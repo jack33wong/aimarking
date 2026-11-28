@@ -4707,16 +4707,39 @@ export class MarkingPipelineService {
             const fileNamePaperHintMatch = uploadedFileNames
                 .join(' ')
                 .replace(/1m11/ig, '1MA1')
-                .match(/(?:^|[^a-z0-9]|edexcel|aqa|ocr|wjec|eduqas|cie)(1ma1|8300|8700|8702|8461|8462|8463|8464|j560|j351|9ma0|wma1[1-4]|wma0[1-3]|wme0[1-3]|wst0[1-3]|wfm0[1-3]|wdm11|wdm01|1bi0|1ch0|1ph0|1en0)[-_\/ ]([0-9]{1,2}[a-z]?|[a-z][0-9]{1,2})\b/i);
+                .match(/(?:^|[^a-z0-9]|edexcel|aqa|ocr|wjec|eduqas|cie)(1ma1|8300|8700|8702|8461|8462|8463|8464|j560|j351|9ma0|8ma0|9fm0|8fm0|wma1[1-4]|wma0[1-3]|wme0[1-3]|wst0[1-3]|wfm0[1-3]|wdm11|wdm01|1bi0|1ch0|1ph0|1en0)[-_\/ ]([0-9]{1,2}[a-z]?|[a-z][0-9]{1,2})\b/i);
             const fileNamePaperHint = fileNamePaperHintMatch
                 ? `${fileNamePaperHintMatch[1].toUpperCase()}/${fileNamePaperHintMatch[2].toUpperCase()}`
                 : undefined;
-            const extractedGeoPaperCode = geoPaperCodeHint
-                ? geoPaperCodeHint.match(/\b([0-9A-Z]{4,6}\/[0-9A-Z]{1,3}|[A-Z]\d{3}[A-Z]\d{2}-\d|8700\/[12]|8300\/[123][FH]|1MA1\/[123][FH]|J560\/0[1-6])\b/i)?.[1]
+            const rawGeoPaperCode = geoPaperCodeHint
+                ? geoPaperCodeHint.match(/\b([0-9A-Z]{4,6}[\/-][0-9A-Z]{1,3}|[A-Z]\d{3}[A-Z]\d{2}-\d|8700[\/-][12]|8300[\/-][123][FH]|1MA1[\/-][123][FH]|J560[\/-]0[1-6])\b/i)?.[1]
+                : undefined;
+            const extractedGeoPaperCode = rawGeoPaperCode
+                ? (/^[A-Z]\d{3}[A-Z]\d{2}-\d$/i.test(rawGeoPaperCode)
+                    ? rawGeoPaperCode.toUpperCase()
+                    : rawGeoPaperCode.replace(/-/g, '/').toUpperCase())
                 : undefined;
             const cleanGeoPaperHint = extractedGeoPaperCode || fileNamePaperHint;
             const validatedCustomHint = isValidExamPaperHint(options.customText) ? options.customText!.trim() : undefined;
             const effectiveExamPaperHint = validatedCustomHint || cleanGeoPaperHint;
+
+            // Extract cover/geometry metadata (board, series, subject) so DB-miss fallback titles stay meaningful (e.g. "Edexcel Further Maths 8FM0/01 · May 2019 Q1–Q10")
+            const coverEvidenceText = [
+                ...geometryResults.map(g => g?.evidence_text_snippet || ''),
+                ...uploadedFileNames
+            ].filter(Boolean).join(' ');
+            const coverExamBoard = geometryResults.find(g => g?.exam_board && !/^(unknown|n\/a|none)$/i.test(g.exam_board.trim()))?.exam_board?.trim();
+            const coverSeriesMatch = coverEvidenceText.match(/\b(January|February|March|April|May|June|July|October|November|Jan|Feb|Mar|Apr|Jun|Jul|Oct|Nov)\s+(20\d{2})\b/i);
+            const coverYearOnlyMatch = !coverSeriesMatch ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/) : null;
+            const coverExamSeries = coverSeriesMatch
+                ? `${coverSeriesMatch[1].charAt(0).toUpperCase()}${coverSeriesMatch[1].slice(1).toLowerCase()} ${coverSeriesMatch[2]}`
+                : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined);
+            const coverSubjectHint = /\bfurther\s+math(?:ematics|s)?\b/i.test(coverEvidenceText)
+                ? 'Further Mathematics'
+                : undefined;
+            const coverMeta = (coverExamBoard || coverExamSeries || coverSubjectHint)
+                ? { examBoard: coverExamBoard, examSeries: coverExamSeries, subject: coverSubjectHint }
+                : undefined;
 
             console.log(`🔍 [MODE DETECTION] Analysis (AFTER overrides):`);
             console.log(`  - All question-only: ${isQuestionMode}`);
@@ -5187,7 +5210,8 @@ export class MarkingPipelineService {
                 inputMarkingScheme,
                 subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
                 subjectProfile,
-                subjectGate
+                subjectGate,
+                coverMeta
             );
 
             const markingSchemesMap = orchestrationResult.markingSchemesMap;

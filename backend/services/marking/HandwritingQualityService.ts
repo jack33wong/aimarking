@@ -473,12 +473,18 @@ export class HandwritingQualityService {
       unmatchedRatio < 0.1;
 
     // Deterministic rating (Option 2: Mathpix confidence_rate + LLM-linked mismatches + unmatched rate)
+    // Guard: when overall matched confidence is already very high (>= CLEAR_AVG, e.g. 0.986 on a
+    // legible multi-question script), do not let LLM UNMATCHED links or a single prose-heavy question
+    // dip falsely downgrade the entire paper to 'needs_care' — cap those cases at 'fair'.
+    const highOverallConf = allMatchedConfidences.length > 0 && overallAvg >= HANDWRITING_THRESHOLDS.CLEAR_AVG;
+    const singleQuestionDipOnly = perQuestion.length >= 2 && highOverallConf;
+
     let rating: HandwritingRating = 'clear';
     if (
       overallAvg < HANDWRITING_THRESHOLDS.FAIR_AVG ||
-      worstQuestionAvg < HANDWRITING_THRESHOLDS.FAIR_MIN_Q ||
+      (!singleQuestionDipOnly && worstQuestionAvg < HANDWRITING_THRESHOLDS.FAIR_MIN_Q) ||
       (totalMismatches >= 3 && mismatchRatio >= 0.35) ||
-      (totalUnmatched >= 4 && unmatchedRatio >= 0.5)
+      (!highOverallConf && totalUnmatched >= 4 && unmatchedRatio >= 0.5)
     ) {
       rating = 'needs_care';
     } else if (

@@ -53,7 +53,7 @@ interface SessionDigestEntry {
 
 const INACTIVITY_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes
 const DEFAULT_SESSION_DIGEST_IDLE_MS = 15 * 60 * 1000; // 15 minutes (combines pre-inspect, marking, remarks & follow-up chat into one digest)
-const PRE_INSPECT_AUTOMERGE_WINDOW_MS = 2 * 60 * 1000; // 2 minutes window to auto-attach orphaned pre-inspect turns to the same user's marking session
+const PRE_INSPECT_AUTOMERGE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes window to auto-attach orphaned pre-inspect turns to the same user's marking session
 const MAX_SESSION_DIGESTS_IN_MEMORY = 500;
 
 export class AdminAlertService {
@@ -958,12 +958,19 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
         (turnType === 'MARKING' || turnType === 'QUESTION_MODE') &&
         !resolvedSessionId.startsWith('pre-inspect-')
       ) {
+        // Compare against job start time (not completion time) so multi-minute marking jobs still merge their PRE_INSPECT turn
+        const jobStartMs = nowMs - Math.max(0, Number(durationMs) || 0);
         const orphanedPreInspectIds: string[] = [];
         for (const [key, candidate] of this.sessionDigests.entries()) {
           if (!key.startsWith('pre-inspect-')) continue;
           if (!isSameActor(candidate)) continue;
-          const ageMs = nowMs - Date.parse(candidate.lastActivityAt || candidate.createdAt);
-          if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= PRE_INSPECT_AUTOMERGE_WINDOW_MS) {
+          const candidateTs = Date.parse(candidate.lastActivityAt || candidate.createdAt);
+          const ageFromStartMs = jobStartMs - candidateTs;
+          const ageFromNowMs = nowMs - candidateTs;
+          if (
+            (Number.isFinite(ageFromStartMs) && ageFromStartMs >= -5000 && ageFromStartMs <= PRE_INSPECT_AUTOMERGE_WINDOW_MS) ||
+            (Number.isFinite(ageFromNowMs) && ageFromNowMs >= 0 && ageFromNowMs <= PRE_INSPECT_AUTOMERGE_WINDOW_MS)
+          ) {
             orphanedPreInspectIds.push(key);
           }
         }

@@ -133,4 +133,27 @@ describe('Session Title & Canonical Formatting', () => {
     expect(formatRejectionTitle('', 'History', true)).toBe('History · Mark Scheme Needed');
     expect(formatRejectionTitle('The uploaded image is blurry or unreadable')).toBe('Unreadable Upload');
   });
+
+  it('uses cover/hint metadata for DB-miss Further Maths papers instead of Practice Paper', () => {
+    const detectionResults = Array.from({ length: 10 }, (_, i) => ({
+      question: { questionNumber: String(i + 1), text: `Q${i + 1} text` },
+      detectionResult: {
+        found: false,
+        match: {
+          board: 'Edexcel',
+          qualification: 'General',
+          paperCode: '8FM0/01',
+          examSeries: 'May 2019',
+          tier: 'N/A',
+          subject: 'Further Mathematics',
+          questionNumber: String(i + 1),
+          marks: 8,
+          isGeneric: true
+        }
+      }
+    }));
+
+    expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
+      .toBe('Edexcel Further Maths 8FM0/01 · May 2019 Q1–Q10');
+  });
 });

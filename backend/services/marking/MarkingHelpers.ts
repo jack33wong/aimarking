@@ -44,6 +44,8 @@ export function createStepLogger(totalSteps: number, startStep: number = 0) {
 export function getShortSubjectName(qualification: string): string {
   const subjectMap: { [key: string]: string } = {
     'MATHEMATICS': 'Maths',
+    'FURTHER MATHEMATICS': 'Further Maths',
+    'FURTHER MATHS': 'Further Maths',
     'PHYSICS': 'Physics',
     'CHEMISTRY': 'Chemistry',
     'BIOLOGY': 'Biology',

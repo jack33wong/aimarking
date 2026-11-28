@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { initializeFirebase, getFirebaseAuth } from './config/firebase.js';
+import { AdminAlertService } from './services/AdminAlertService.js';
 
 // Static import for API spec (bundled by esbuild)
 // @ts-ignore
@@ -214,6 +215,32 @@ function startServer(port: number) {
       throw err;
     }
   });
+
+  // Flush pending in-memory session digest emails before Cloud Run / process shutdown
+  let isShuttingDown = false;
+  const gracefulShutdown = async (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`🛑 [SERVER] Received ${signal}. Flushing pending session digests before exit...`);
+    try {
+      const flushed = await Promise.race([
+        AdminAlertService.flushAllSessionDigests(),
+        new Promise<number>((resolve) => setTimeout(() => resolve(-1), 8000))
+      ]);
+      if (flushed >= 0) {
+        console.log(`✅ [SERVER] Flushed ${flushed} pending session digest(s).`);
+      } else {
+        console.warn('⚠️ [SERVER] Timed out flushing pending session digests after 8s.');
+      }
+    } catch (err) {
+      console.error('❌ [SERVER] Error flushing session digests on shutdown:', err);
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+
+  process.on('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });
+  process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });
 }
 
 // Start the server only if not being imported as a module

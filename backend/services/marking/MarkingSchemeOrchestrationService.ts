@@ -134,7 +134,8 @@ export class MarkingSchemeOrchestrationService {
     inputMarkingScheme?: any,
     guardContaminatedStems?: boolean,
     subjectProfile?: SubjectProfile,
-    subjectGate?: SubjectGate | null
+    subjectGate?: SubjectGate | null,
+    coverMeta?: { examBoard?: string; examSeries?: string; subject?: string }
   ): Promise<MarkingSchemeOrchestrationResult> {
     const markingSchemesMap: Map<string, any> = new Map();
     // Only enforce the subject gate when upstream page evidence is confident.
@@ -808,24 +809,39 @@ export class MarkingSchemeOrchestrationService {
     const inferBoardFromPaperCode = (code?: string): string => {
       if (!code) return 'Unknown';
       const upper = code.toUpperCase();
-      if (/^(1MA1|9MA0|8MA0|WMA\d+|WME\d+|WST\d+|WFM\d+|WDM\d+|4MA1|4MB1|1BI0|1CH0|1PH0|1EN0|1ET0|1SC0)\b/.test(upper)) {
+      if (/^(1MA1|9MA0|8MA0|9FM0|8FM0|WMA\d+|WME\d+|WST\d+|WFM\d+|WDM\d+|4MA1|4MB1|1BI0|1CH0|1PH0|1EN0|1ET0|1SC0)\b/.test(upper)) {
         return 'Edexcel';
       }
-      if (/^(8300|8700|8702|8461|8462|8463|8464|7357|7356)\b/.test(upper)) {
+      if (/^(8300|8700|8702|8461|8462|8463|8464|7357|7356|7367|7366)\b/.test(upper)) {
         return 'AQA';
       }
-      if (/^(J560|J351|H240|H230)\b/.test(upper)) {
+      if (/^(J560|J351|H240|H230|H245|H235)\b/.test(upper)) {
         return 'OCR';
       }
-      if (/^(9709|0580|0606)\b/.test(upper)) {
+      if (/^(9709|9231|0580|0606)\b/.test(upper)) {
         return 'Cambridge';
       }
       return 'Unknown';
     };
-    const explicitHintCode = (examPaperHint && /^[A-Z0-9]{3,6}(?:\/[A-Z0-9]{1,4})?$/i.test(examPaperHint.trim()))
-      ? examPaperHint.trim().toUpperCase()
+    const inferSubjectFromPaperCode = (code?: string): string | undefined => {
+      if (!code) return undefined;
+      const upper = code.toUpperCase();
+      if (/^(8FM0|9FM0|WFM\d+|7366|7367|H235|H245|9231)\b/.test(upper)) {
+        return 'Further Mathematics';
+      }
+      return undefined;
+    };
+    const rawHintTrimmed = examPaperHint ? examPaperHint.trim() : '';
+    const explicitHintCode = (rawHintTrimmed && /^[A-Z0-9]{3,6}(?:[\/-][A-Z0-9]{1,4})?$/i.test(rawHintTrimmed))
+      ? (/^[A-Z]\d{3}[A-Z]\d{2}-\d$/i.test(rawHintTrimmed)
+          ? rawHintTrimmed.toUpperCase()
+          : rawHintTrimmed.replace(/-/g, '/').toUpperCase())
       : undefined;
-    const inferredHintBoard = inferBoardFromPaperCode(explicitHintCode);
+    const inferredHintBoard = inferBoardFromPaperCode(explicitHintCode) !== 'Unknown'
+      ? inferBoardFromPaperCode(explicitHintCode)
+      : (coverMeta?.examBoard || 'Unknown');
+    const inferredHintSubject = inferSubjectFromPaperCode(explicitHintCode) || coverMeta?.subject;
+    const inferredHintSeries = coverMeta?.examSeries || 'N/A';
 
     for (const item of detectionResults) {
       if (!item.detectionResult.match) {
@@ -854,9 +870,9 @@ export class MarkingSchemeOrchestrationService {
             board: inferredHintBoard,
             qualification: 'GCSE',
             paperCode: explicitHintCode || 'Generic Question',
-            examSeries: 'N/A',
+            examSeries: inferredHintSeries,
             tier: 'N/A',
-            subject: effectiveProfile.displayName,
+            subject: inferredHintSubject || effectiveProfile.displayName,
             detectedSubject: effectiveProfile.key,
             paperTitle: `${effectiveProfile.displayName} (No Match)`,
             questionNumber: qNum,
@@ -882,9 +898,9 @@ export class MarkingSchemeOrchestrationService {
             board: inferredHintBoard,
             qualification: 'General',
             paperCode: explicitHintCode || 'Generic Question',
-            examSeries: 'N/A',
+            examSeries: inferredHintSeries,
             tier: 'N/A',
-            subject: explicitHintCode ? effectiveProfile.displayName : (effectiveProfile.key === 'UNIVERSAL_BYOMS' ? effectiveProfile.displayName : 'General'),
+            subject: inferredHintSubject || (explicitHintCode ? effectiveProfile.displayName : (effectiveProfile.key === 'UNIVERSAL_BYOMS' ? effectiveProfile.displayName : 'General')),
             ...(effectiveProfile.key === 'UNIVERSAL_BYOMS' ? { detectedSubject: effectiveProfile.key } : {}),
             paperTitle: explicitHintCode ? `${explicitHintCode} (No Match)` : 'General (No Match)',
             questionNumber: qNum,

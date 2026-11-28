@@ -176,4 +176,42 @@ describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () 
     expect(analysis!.summary.rating).toBe('clear');
     expect(analysis!.summary.issues).toEqual([]);
   });
+
+  it('caps high-confidence multi-question scripts at Fair instead of Needs Care when UNMATCHED links or one prose question dips', () => {
+    const analysis = HandwritingQualityService.analyze([
+      {
+        questionNumber: '1',
+        score: { awardedMarks: 6, totalMarks: 6 },
+        handwritingOcrLinks: [
+          { lineId: 'p1_q1_line_1', classificationText: 'det(M) = -18', linkedOcrId: 'p1_ocr_1', ocrText: 'det(M) = -18', ocrMatchStatus: 'MATCHED', confidenceRate: 0.99, isPrinted: false },
+          { lineId: 'p1_q1_line_5', classificationText: '|63/-18| = 3.5', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' },
+          { lineId: 'p1_q1_line_6', classificationText: 'M(x, mx) = (X, mX)', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' },
+          { lineId: 'p1_q1_line_15', classificationText: 'y = 2x is invariant', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' }
+        ]
+      },
+      {
+        questionNumber: '2',
+        score: { awardedMarks: 5, totalMarks: 5 },
+        handwritingOcrLinks: [
+          { lineId: 'p3_q2_line_1', classificationText: '2W^3 - 12W^2 + 15W + 21 = 0', linkedOcrId: 'p3_ocr_1', ocrText: '2W^3 - 12W^2 + 15W + 21 = 0', ocrMatchStatus: 'MATCHED', confidenceRate: 0.99, isPrinted: false },
+          { lineId: 'p3_q2_line_2', classificationText: 'p = 2, q = -12', linkedOcrId: 'p3_ocr_2', ocrText: 'p = 2, q = -12', ocrMatchStatus: 'MATCHED', confidenceRate: 0.98, isPrinted: false },
+          { lineId: 'p3_q2_line_3', classificationText: 'r = 15, s = 21', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' },
+          { lineId: 'p3_q2_line_4', classificationText: 'W = x + 3', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' }
+        ]
+      },
+      {
+        questionNumber: '4',
+        score: { awardedMarks: 4, totalMarks: 5 },
+        handwritingOcrLinks: [
+          { lineId: 'p7_q4_line_6', classificationText: '-8 = -7', linkedOcrId: 'p7_ocr_6', ocrText: '-8 = -7', ocrMatchStatus: 'MATCHED', confidenceRate: 0.99, isPrinted: false },
+          { lineId: 'p7_q4_line_11', classificationText: '\\therefore \\text{Not parallel.}', linkedOcrId: 'p7_ocr_11', ocrText: ': Mot peodlel.', ocrMatchStatus: 'MATCHED', confidenceRate: 0.95, isPrinted: false, isWrongStep: true, subQuestion: '4', pageIndex: 7 }
+        ]
+      }
+    ]);
+
+    expect(analysis).not.toBeNull();
+    expect(analysis!.summary.confidenceRate).toBeGreaterThanOrEqual(0.95);
+    expect(analysis!.summary.rating).toBe('fair');
+    expect(analysis!.summary.label).toBe('Fair');
+  });
 });
