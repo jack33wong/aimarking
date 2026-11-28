@@ -38,6 +38,7 @@ interface ExamPreset {
     feature1Body: string;
     feature2Image?: string;
     feature2Alt?: string;
+    feature2Fit?: 'contain' | 'cover';
     feature2Title: string;
     feature2Body: string;
     tutorQuestion: string;
@@ -123,6 +124,7 @@ const EXAM_PRESETS: Record<string, ExamPreset> = {
             'International A-Level papers test everything from Chemistry reaction conditions and organic mechanisms (B1) to Maths derivations and Physics calculations (M1/A1). Our spatial AI checks every handwritten line against official Edexcel IAL and Cambridge mark schemes.',
         feature2Image: '/images/ial_mobile_explanation.jpg',
         feature2Alt: 'Cambridge International AS Chemistry 9701/22 Q5 AI Explanation and mistake breakdown on mobile',
+        feature2Fit: 'contain',
         feature2Title: 'Understand Every Dropped Mark — Step by Step',
         feature2Body:
             'See exactly why marks were dropped — from swapped aqueous vs ethanolic NaOH reagents to ionic vs atomic radius phrasing — with examiner-ready explanations and full-mark model answers for Cambridge 9701, 9702, 9700, 9709 and Edexcel IAL.',
@@ -437,25 +439,44 @@ const ProgrammaticLandingPage: React.FC = () => {
                         </p>
                     </div>
                     <div className="aqa-feature-visual">
-                        <div className="exemplar-preview-container">
-                            <div className="aqa-mobile-frame">
-                                <div className="aqa-mobile-screen">
-                                    <img
-                                        src={preset?.feature2Image || (isEnglish ? '/images/english_model_answer_exemplar.jpg?v=3' : '/images/aqa_question_mode_v2.png')}
-                                        alt={preset?.feature2Alt || `${highlightText} Step-by-Step Model Answer`}
-                                        style={{
-                                            width: '100%',
-                                            height: '100%',
-                                            objectFit: isEnglish ? 'contain' : 'cover',
-                                            objectPosition: 'top center',
-                                            padding: isEnglish ? '10px 8px 0 8px' : '0',
-                                            boxSizing: 'border-box',
-                                            backgroundColor: '#ffffff'
-                                        }}
-                                    />
+                        {preset?.feature2Fit === 'contain' ? (
+                            <div
+                                className="aqa-mockup-frame"
+                                style={{ width: '100%', maxWidth: '440px', padding: '10px' }}
+                            >
+                                <img
+                                    src={preset.feature2Image}
+                                    alt={preset.feature2Alt || `${highlightText} Step-by-Step Model Answer`}
+                                    style={{
+                                        width: '100%',
+                                        height: 'auto',
+                                        display: 'block',
+                                        borderRadius: '10px',
+                                        backgroundColor: '#ffffff'
+                                    }}
+                                />
+                            </div>
+                        ) : (
+                            <div className="exemplar-preview-container">
+                                <div className="aqa-mobile-frame">
+                                    <div className="aqa-mobile-screen">
+                                        <img
+                                            src={preset?.feature2Image || (isEnglish ? '/images/english_model_answer_exemplar.jpg?v=3' : '/images/aqa_question_mode_v2.png')}
+                                            alt={preset?.feature2Alt || `${highlightText} Step-by-Step Model Answer`}
+                                            style={{
+                                                width: '100%',
+                                                height: '100%',
+                                                objectFit: isEnglish ? 'contain' : 'cover',
+                                                objectPosition: 'top center',
+                                                padding: isEnglish ? '10px 8px 0 8px' : '0',
+                                                boxSizing: 'border-box',
+                                                backgroundColor: '#ffffff'
+                                            }}
+                                        />
+                                    </div>
                                 </div>
                             </div>
-                        </div>
+                        )}
                     </div>
                 </div>
             </section>
