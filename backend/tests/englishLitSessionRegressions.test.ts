@@ -382,5 +382,93 @@ describe('English Literature / Standalone LoR Session Regressions (sub-179589303
       expect(bioReport.isComplete).toBe(false);
       expect(bioReport.reasons.some(r => r.includes('paper total marks not stated'))).toBe(true);
     });
+
+    it('promotes AQA AO4 [4 marks] SPaG and backfills shared Level 1–6 grids onto later-chunk questions without overwriting Section B/C grids', () => {
+      const sectionALevels = [
+        { level: 6, markRange: '26-30', descriptor: 'Section A critical analysis' },
+        { level: 2, markRange: '6-10', descriptor: 'Section A supported comments' }
+      ];
+      const sectionBLevels = [
+        { level: 6, markRange: '26-30', descriptor: 'Section B comparative analysis' },
+        { level: 2, markRange: '6-10', descriptor: 'Section B supported comparison' }
+      ];
+      const unseen24Levels = [
+        { level: 6, markRange: '21-24', descriptor: 'Unseen critical analysis' }
+      ];
+
+      const rawScheme = {
+        examDetails: {
+          board: 'AQA',
+          subject: 'English Literature',
+          qualification: 'GCSE',
+          paperCode: '8702/2',
+          exam_series: 'Specimen'
+        },
+        subQuestionMaxScores: {
+          '1': 30, // only content marks extracted; AO4 [4 marks] is in notes
+          '4': 30, // later chunk: no levels, AO4 [4 marks] in notes
+          '25': 30, // Section B comparative grid
+          '26': 30, // Section B missing levels -> should inherit Section B comparative grid, NOT Section A
+          '27.1': 24
+        },
+        questions: {
+          '1': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            answer: 'An Inspector Calls [30 marks] AO4 [4 marks]',
+            levels: sectionALevels,
+            indicativeContent: ['Sheila changes'],
+            marks: [{ mark: 'AO1', comments: 'AO4 [4 marks]' }]
+          },
+          '4': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            answer: 'Blood Brothers [30 marks] AO4 [4 marks]',
+            indicativeContent: ['Mickey and Edward'],
+            marks: [{ mark: 'AO1', comments: 'AO4 [4 marks]' }]
+          },
+          '25': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            answer: 'Love and relationships',
+            levels: sectionBLevels,
+            indicativeContent: ['Follower'],
+            marks: [{ mark: 'AO1' }]
+          },
+          '26': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            answer: 'Power and conflict',
+            indicativeContent: ['Ozymandias'],
+            marks: [{ mark: 'AO1' }]
+          },
+          '27.1': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            answer: 'Unseen poetry',
+            levels: unseen24Levels,
+            indicativeContent: ['To a Daughter Leaving Home'],
+            marks: [{ mark: 'AO1' }]
+          }
+        }
+      };
+
+      const canonical = (MarkingSchemeParserService as any).canonicalizeParsedScheme(rawScheme);
+
+      // Q1 and Q4 promote AO4 [4 marks] -> contentMaxMarks=30, spagMaxMarks=4, subQuestionMaxScores=34
+      expect(canonical.questions['1'].spagMaxMarks).toBe(4);
+      expect(canonical.questions['1'].contentMaxMarks).toBe(30);
+      expect(canonical.subQuestionMaxScores['1']).toBe(34);
+
+      expect(canonical.questions['4'].spagMaxMarks).toBe(4);
+      expect(canonical.questions['4'].contentMaxMarks).toBe(30);
+      expect(canonical.subQuestionMaxScores['4']).toBe(34);
+      // Q4 (from later chunk with no Level table) backfills Section A's 30-mark grid
+      expect(canonical.questions['4'].levels).toHaveLength(2);
+      expect(canonical.questions['4'].levels[0].descriptor).toContain('Section A');
+
+      // Q26 backfills Section B's comparative 30-mark grid (not Section A's)
+      expect(canonical.questions['26'].levels).toHaveLength(2);
+      expect(canonical.questions['26'].levels[0].descriptor).toContain('Section B comparative');
+      expect(canonical.subQuestionMaxScores['26']).toBe(30);
+
+      // Q27.1 preserves its 24-mark grid
+      expect(canonical.questions['27.1'].levels[0].markRange).toBe('21-24');
+    });
   });
 });

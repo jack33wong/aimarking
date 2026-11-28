@@ -314,6 +314,17 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
 
     const duplicateQuestionNumbers = detectDuplicateQuestionsInParsedSchemeChunks(validChunks);
 
+    const mergedSharedLevelGrids: Array<{ maxMarks: number; section?: string; levels: any[] }> = [];
+    for (const chunk of validChunks) {
+        if (Array.isArray(chunk.sharedLevelGrids)) {
+            for (const g of chunk.sharedLevelGrids) {
+                if (g && Array.isArray(g.levels) && g.levels.length > 0) {
+                    mergedSharedLevelGrids.push(g);
+                }
+            }
+        }
+    }
+
     return {
         examDetails,
         documentCompleteness: {
@@ -325,6 +336,7 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
         subQuestionMaxScores: mergedSubQuestionMaxScores,
         questions: mergedQuestions,
         generalMarkingGuidance,
+        ...(mergedSharedLevelGrids.length > 0 ? { sharedLevelGrids: mergedSharedLevelGrids } : {}),
         ...(duplicateQuestionNumbers.length > 0 ? { duplicateQuestionNumbers } : {})
     };
 }
@@ -551,8 +563,10 @@ CRITICAL EXTRACTION RULES FOR 100% MARKING ACCURACY:
      * Populate "levels": array of { "level": 1, "markRange": "1-2", "descriptor": "Verbatim band descriptor including any level cap rules" }.
      * Populate "indicativeContent": array of verbatim valid content points listed in the scheme.
      * Also populate "marks" with one summary entry using the scheme's actual AO or Level label (e.g. \`"AO2"\` or \`"Level of Response"\`, NEVER \`"B1"\`) so downstream consumers always have a non-empty "marks" array.
-   - AUXILIARY MARKS (SPaG / QWC / Communication):
-     * If a question states an additional separate mark allocation such as "[12 marks] [SPaG 3 marks]", "[+3 SPaG]", or "[SPaG 4 marks]", set "contentMaxMarks" to the content mark (e.g. 12), set "spagMaxMarks" to the SPaG mark (e.g. 3), AND set "subQuestionMaxScores[key]" to the COMBINED total (e.g. 15) so paper totals match the official exam!
+   - AUXILIARY MARKS (SPaG / AO4 / QWC / Communication):
+     * If a question states an additional separate mark allocation such as "[12 marks] [SPaG 3 marks]", "[+3 SPaG]", "[SPaG 4 marks]", or "[30 marks] AO4 [4 marks]", set "contentMaxMarks" to the content mark (e.g. 12 or 30), set "spagMaxMarks" to the SPaG/AO4 mark (e.g. 3 or 4), AND set "subQuestionMaxScores[key]" to the COMBINED total (e.g. 15 or 34) so paper totals match the official exam!
+   - SECTION-WIDE MARK ALLOCATIONS & SHARED LEVEL GRIDS:
+     * If a section header specifies the mark allocation or Level grid for a range of questions (e.g. "Sections A and B: Questions 1–13 (30 marks)" or "Section B Poetry: Questions 25–26 (30 marks)") and individual question pages only print Indicative Content without repeating "[30 marks]" or the Level table, STILL set each question's "subQuestionMaxScores[key]" to that section's mark allocation (e.g. 30) and attach any shared Level grid visible in this batch to "sharedLevelGrids": [{ "maxMarks": 30, "levels": [...] }].
 
 Output JSON Schema:
 {
@@ -691,6 +705,14 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             parsedObj.subQuestionMaxScores = normalizedScores;
         }
 
+        const parsedFamily = resolveSubjectFamily(
+            parsedObj.examDetails?.subject,
+            parsedObj.examDetails?.paperCode
+        );
+        const isEnglishLit =
+            /english\s+literature|literature\s+in\s+english/i.test(String(parsedObj.examDetails?.subject || '')) ||
+            /(?:^|[^a-z0-9])(8702|1et0|j352|c720|9et0|7712|7717|0475|9695)(?:[^a-z0-9]|$)/i.test(String(parsedObj.examDetails?.paperCode || ''));
+
         if (parsedObj.questions && typeof parsedObj.questions === 'object') {
             const normalizedQuestions: Record<string, any> = {};
             for (const [k, v] of Object.entries(parsedObj.questions)) {
@@ -699,17 +721,21 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 if (v && typeof v === 'object') {
                     const qObj: any = { ...(v as any), questionNumber: ck };
 
-                    // Deterministic SPaG promotion: if the question mentions "[SPaG N marks]" / "+N SPaG"
-                    // in its metadata/notes/answer but subQuestionMaxScores[ck] only recorded the content marks,
-                    // promote spagMaxMarks + contentMaxMarks and include SPaG in subQuestionMaxScores[ck].
+                    // Deterministic SPaG / AO4 promotion: if the question mentions "[SPaG N marks]", "+N SPaG",
+                    // or AQA English Literature "AO4 [4 marks]" in its metadata/notes/answer/guidance but
+                    // subQuestionMaxScores[ck] only recorded the content marks, promote spagMaxMarks + contentMaxMarks
+                    // and include SPaG in subQuestionMaxScores[ck].
                     let spagMax = Number(qObj.spagMaxMarks || 0);
                     if (!spagMax) {
                         const probeText = [
                             qObj.answer,
                             qObj.comments,
-                            ...(Array.isArray(qObj.marks) ? qObj.marks.map((m: any) => `${m?.answer || ''} ${m?.comments || ''} ${m?.guidance || ''}`) : [])
+                            qObj.guidance,
+                            ...(Array.isArray(qObj.marks) ? qObj.marks.map((m: any) => `${m?.mark || ''} ${m?.answer || ''} ${m?.comments || ''} ${m?.guidance || ''}`) : [])
                         ].filter(Boolean).join(' ');
-                        const spagMatch = probeText.match(/\[?\s*(?:SPaG|\+\s*SPaG)\s*[:\-]?\s*(\d+)\s*(?:marks?|m)?\s*\]?|\[\s*\+\s*(\d+)\s*SPaG\s*\]/i);
+                        const spagMatch =
+                            probeText.match(/\[?\s*(?:SPaG|\+\s*SPaG)\s*[:\-]?\s*(\d+)\s*(?:marks?|m)?\s*\]?|\[\s*\+\s*(\d+)\s*SPaG\s*\]/i) ||
+                            (isEnglishLit ? probeText.match(/\bAO4\s*[:\-]?\s*[\[(]\s*(\d+)\s*(?:marks?|m)\s*[\])]/i) : null);
                         if (spagMatch) {
                             const parsedSpag = parseInt(spagMatch[1] || spagMatch[2] || '0', 10);
                             if (parsedSpag > 0 && parsedSpag <= 16) {
@@ -743,10 +769,6 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
 
                     // Sanitize legacy hardcoded Maths "B1"/"B2" mark codes on Humanities/English schemes
                     // so uploaded schemes show their native AO / Level / mark labels (never synthetic B1).
-                    const parsedFamily = resolveSubjectFamily(
-                        parsedObj.examDetails?.subject,
-                        parsedObj.examDetails?.paperCode
-                    );
                     if (
                         (parsedFamily === 'HUMANITIES_ESSAY' || parsedFamily === 'ENGLISH_WRITING') &&
                         Array.isArray(qObj.marks)
@@ -779,6 +801,60 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 }
             }
             parsedObj.questions = normalizedQuestions;
+
+            // Backfill shared Level-of-Response grids across parallel chunks:
+            // In official booklets like AQA 8702/1 (grid on p8–10, Q1–Q13 on p11–23) and 8702/2
+            // (Section A grid on p9–11, Q1–Q24 on p12–35), later parallel chunks only see Indicative Content pages.
+            // Propagate the most recent matching-budget Level grid forward to LoR questions missing `levels`.
+            const extractLevelsMax = (levels: any[]): number => {
+                let mx = 0;
+                for (const lvl of levels || []) {
+                    const nums = String(lvl?.markRange ?? lvl?.maxMarks ?? '').match(/\d+/g)?.map(Number) || [];
+                    if (nums.length > 0) mx = Math.max(mx, ...nums);
+                }
+                return mx;
+            };
+
+            const latestLevelsByMaxMark = new Map<number, any[]>();
+            if (Array.isArray(parsedObj.sharedLevelGrids)) {
+                for (const grid of parsedObj.sharedLevelGrids) {
+                    if (!grid || !Array.isArray(grid.levels) || grid.levels.length === 0) continue;
+                    const gMax = Number(grid.maxMarks || 0) || extractLevelsMax(grid.levels);
+                    if (gMax > 0) {
+                        latestLevelsByMaxMark.set(gMax, grid.levels);
+                    }
+                }
+            }
+
+            const sortedQKeys = Object.keys(parsedObj.questions).sort(compareQuestionKeys);
+            for (const qk of sortedQKeys) {
+                const qObj = parsedObj.questions[qk];
+                if (!qObj || typeof qObj !== 'object') continue;
+                const hasLevels = Array.isArray(qObj.levels) && qObj.levels.length > 0;
+                const spagM = Number(qObj.spagMaxMarks || 0);
+                const subMax = Number(parsedObj.subQuestionMaxScores?.[qk] || 0);
+                const effectiveContentMax =
+                    Number(qObj.contentMaxMarks || 0) ||
+                    (spagM > 0 && subMax > spagM ? subMax - spagM : subMax);
+
+                if (hasLevels) {
+                    const lvlMax = extractLevelsMax(qObj.levels) || effectiveContentMax;
+                    if (lvlMax > 0) {
+                        latestLevelsByMaxMark.set(lvlMax, qObj.levels);
+                    }
+                } else {
+                    const isLoRCandidate =
+                        String(qObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                        ((isEnglishLit || parsedFamily === 'HUMANITIES_ESSAY' || parsedFamily === 'ENGLISH_WRITING') &&
+                            effectiveContentMax >= 8 &&
+                            Array.isArray(qObj.indicativeContent) &&
+                            qObj.indicativeContent.length > 0);
+                    if (isLoRCandidate && effectiveContentMax > 0 && latestLevelsByMaxMark.has(effectiveContentMax)) {
+                        qObj.paradigm = 'LEVEL_OF_RESPONSE';
+                        qObj.levels = JSON.parse(JSON.stringify(latestLevelsByMaxMark.get(effectiveContentMax)));
+                    }
+                }
+            }
         }
 
         pruneRedundantParentQuestionKeys(parsedObj.questions, parsedObj.subQuestionMaxScores);
@@ -1014,9 +1090,18 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 const workerCount = Math.min(MAX_CONCURRENT_CHUNKS, chunks.length);
                 await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
+                // A batch succeeds when it returns valid parsed JSON without error.
+                // Edge batches (first batch = cover/intro/shared grids; last batch = copyright/blank page)
+                // may legitimately contain 0 questions on long Literature/Humanities mark schemes.
                 allChunksSucceeded =
                     chunkObjects.length === chunks.length &&
-                    chunkObjects.every(c => c && c.questions && Object.keys(c.questions).length > 0);
+                    chunkObjects.every((c, idx) => {
+                        if (!c || typeof c !== 'object') return false;
+                        const hasQs = Boolean(c.questions && Object.keys(c.questions).length > 0);
+                        const isEdgeChunk = idx === 0 || idx === chunks.length - 1;
+                        return hasQs || isEdgeChunk;
+                    }) &&
+                    chunkObjects.some(c => Boolean(c?.questions && Object.keys(c.questions).length > 0));
 
                 rawParsedObj = mergeParsedSchemeChunks(chunkObjects);
                 if (!rawParsedObj) {
