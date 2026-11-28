@@ -1066,6 +1066,52 @@ export function applyPointBasedGuillotine(params: {
 
     const priorityMap: Record<string, number> = { 'A': 3, 'B': 2, 'M': 1 };
     let finalizedAnnotations: any[] = [];
+    // Track effective mark weights per annotation so Step 3 (Global Guillotine) respects
+    // CIE/Science sequential ordinal labels (e.g. M1 + M2 = 1 mark each, not 1 + 2 = 3).
+    const effectiveMarkValMap = new Map<any, number>();
+
+    const computeSubGroupEffectiveValues = (annos: any[], subBudget: number) => {
+        const letterOrdinals = new Map<string, Set<number>>();
+        const nonMeta = annos.filter(a => a && a.action !== 'not_attempted' && !a.isUnattempted && a.action !== 'circle');
+        let rawAttemptedSum = 0;
+        for (const a of nonMeta) {
+            const clean = String(a.text || '').trim().replace(/[^a-zA-Z0-9]/g, '');
+            const m = clean.match(/^([BMAPC])([1-9]\d*)$/i);
+            if (m) {
+                const l = m[1].toUpperCase();
+                if (!letterOrdinals.has(l)) letterOrdinals.set(l, new Set());
+                letterOrdinals.get(l)!.add(parseInt(m[2], 10));
+            }
+            const rawV = getAnnotationMarkVal(a);
+            rawAttemptedSum += rawV > 0 ? rawV : (a.action === 'cross' || /^[BMAPC]0$|^0$/i.test(clean) ? 1 : 0);
+        }
+        const ordinalLetters = new Set<string>();
+        letterOrdinals.forEach((nums, l) => {
+            if (nums.has(1) && Array.from(nums).some(n => n >= 2)) ordinalLetters.add(l);
+        });
+        const hasExplicitSubBudget = subBudget > 0 && subBudget < 99;
+        const treatAsOrdinal = Boolean(
+            hasExplicitSubBudget &&
+            nonMeta.length <= subBudget &&
+            rawAttemptedSum > subBudget
+        );
+
+        for (const a of annos) {
+            const rawV = getAnnotationMarkVal(a);
+            if (rawV > 1) {
+                const clean = String(a.text || '').trim().replace(/[^a-zA-Z0-9]/g, '');
+                const m = clean.match(/^([BMAPC])([1-9]\d*)$/i);
+                if (m && (ordinalLetters.has(m[1].toUpperCase()) || treatAsOrdinal)) {
+                    effectiveMarkValMap.set(a, 1);
+                    continue;
+                }
+            }
+            effectiveMarkValMap.set(a, rawV);
+        }
+    };
+
+    const getEffectiveVal = (a: any): number =>
+        effectiveMarkValMap.has(a) ? effectiveMarkValMap.get(a)! : getAnnotationMarkVal(a);
 
     if (bypassSubGuillotineForGeneric) {
         finalizedAnnotations = [...annotations];
@@ -1092,6 +1138,8 @@ export function applyPointBasedGuillotine(params: {
                 subBudget = 99;
             }
 
+            computeSubGroupEffectiveValues(annos, subBudget);
+
             annos.sort((a: any, b: any) => {
                 const pA = priorityMap[(a.text || '').charAt(0).toUpperCase()] || 0;
                 const pB = priorityMap[(b.text || '').charAt(0).toUpperCase()] || 0;
@@ -1102,7 +1150,7 @@ export function applyPointBasedGuillotine(params: {
             let currentSubScore = 0;
 
             annos.forEach(a => {
-                const val = getAnnotationMarkVal(a);
+                const val = getEffectiveVal(a);
                 if (val <= 0) {
                     kept.push(a);
                     return;
@@ -1124,7 +1172,7 @@ export function applyPointBasedGuillotine(params: {
     }
 
     // 3. Final Global Guillotine (just in case sum of subs > total)
-    const currentTotalAwarded = finalizedAnnotations.reduce((sum: number, a: any) => sum + getAnnotationMarkVal(a), 0);
+    const currentTotalAwarded = finalizedAnnotations.reduce((sum: number, a: any) => sum + getEffectiveVal(a), 0);
     if (totalBudget > 0 && currentTotalAwarded > totalBudget) {
         console.log(`[GUILLOTINE] Q${questionNumber} GLOBAL exceeded budget! Total ${totalBudget}. Executing final cut...`);
         finalizedAnnotations.sort((a, b) => {
@@ -1136,7 +1184,7 @@ export function applyPointBasedGuillotine(params: {
         let runningGlobal = 0;
         const globalKept: any[] = [];
         finalizedAnnotations.forEach(a => {
-            const val = getAnnotationMarkVal(a);
+            const val = getEffectiveVal(a);
             const isAwarded = val > 0;
             if (!isAwarded || (runningGlobal + val <= totalBudget)) {
                 globalKept.push(a);

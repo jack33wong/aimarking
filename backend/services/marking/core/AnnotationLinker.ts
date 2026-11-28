@@ -103,6 +103,26 @@ export class AnnotationLinker {
                 /(?:\[\s*(?:tick(?:ed)?|shad(?:ed)|check(?:ed)?|circl(?:ed)|✓|✔)|\b(?:ticked|shaded)\s+box\b|^[✓✔]|\\checkmark)/i.test(rawStudentText);
             const cleanMcqContent = this.stripMcqPrefix(rawStudentText || realStudentContent);
 
+            // 🛡️ [MULTI-MARK LINK PROMOTION]: When the LLM emits a second mark on the same line
+            // (e.g. visual_position: "above"/"below") with a valid in-zone linked_ocr_id but marks
+            // ocr_match_status as "UNMATCHED", promote it to "MATCHED" so it stays anchored to the
+            // exact OCR block/column instead of falling into Path 3 right-edge recovery.
+            if (anno.ocr_match_status === "UNMATCHED" && physicalId && zoneData) {
+                const directBlock = allOcrBlocks.find(b => b.id === physicalId);
+                const directY = directBlock?.coordinates?.y ?? directBlock?.bbox?.[1];
+                const isDirectHeader = directBlock && (
+                    directBlock.id === (zoneData as any).headerBlockId ||
+                    (directBlock as any)._isInstruction ||
+                    (directBlock.text || '').includes('[PRINTED_INSTRUCTION')
+                );
+                if (directBlock && !isDirectHeader && directY !== undefined && ZoneUtils.isPointInZone(directY, zoneData, 0)) {
+                    anno.ocr_match_status = "MATCHED";
+                    if (directBlock.pageIndex !== undefined) {
+                        anno.pageIndex = directBlock.pageIndex;
+                    }
+                }
+            }
+
             if (anno.ocr_match_status === "UNMATCHED" && zoneData && (anno.line_id || anno.lineId)) {
                 const rescueSource = isMcqSelection && cleanMcqContent.length >= 2 ? cleanMcqContent : realStudentContent;
                 const targetText = this.normalizeForRescue(rescueSource);
@@ -304,16 +324,26 @@ export class AnnotationLinker {
                     const usageKey = currentId;
                     const usageCount = unmatchedLineUsage[usageKey] || 0;
                     unmatchedLineUsage[usageKey] = usageCount + 1;
-                    // Anchor to right edge of student work box (box.x + box.width + padding), NEVER box center/interior
+                    // Anchor to right edge of student work box (box.x + box.width + padding), NEVER box center/interior.
+                    // For narrow table cells (w < 30%) or explicit vertical hints ("above"/"below"), stack vertically
+                    // instead of shifting horizontally across table column dividers.
                     const rightPadding = 1.5; // 1.5% of page width (~25px on 1650px page)
-                    const staggerAmount = 6; // 6% horizontal offset per additional mark on same line
+                    const posHint = typeof anno.visual_position === 'string' ? anno.visual_position.toLowerCase() : '';
+                    const stackVertically = posHint === 'above' || posHint === 'below' || (usageCount > 0 && w < 30);
+                    const staggerAmount = stackVertically ? 0 : 6; // 6% horizontal offset on wide prose lines
                     const staggerX = usageCount * staggerAmount;
+                    const verticalOffset = posHint === 'above'
+                        ? -Math.max(2.2, h * 0.9)
+                        : posHint === 'below'
+                            ? Math.max(2.2, h * 0.9)
+                            : (stackVertically ? usageCount * Math.max(2.2, h * 0.9) : 0);
                     const recoveredX = Math.min(88, x + w + rightPadding + staggerX);
+                    const recoveredY = Math.max(2, Math.min(96, y + (h / 2) + verticalOffset));
 
                     console.log(` 📍 [PATH 3] Q${anno.subQuestion}: Line "${currentId}" is UNMATCHED. Recovering position at right edge (x=${recoveredX.toFixed(1)}%).`);
                     anno.visual_position = {
                         x: recoveredX,
-                        y: y + (h / 2),
+                        y: recoveredY,
                         width: 2,
                         height: Math.max(2, h)
                     };

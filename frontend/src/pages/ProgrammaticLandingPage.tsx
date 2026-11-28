@@ -110,24 +110,28 @@ const EXAM_PRESETS: Record<string, ExamPreset> = {
         heroSuffix: '(IAL & IAS) Papers',
         board: 'Pearson Edexcel',
         qualification: 'IAL',
-        defaultSubject: 'Mathematics',
+        defaultSubject: 'Chemistry',
         subtitle:
-            'Scan your handwritten Pearson Edexcel IAL (WMA, WME, WST, WPH, WCH, WBI) and Cambridge International AS & A Level (9709, 9702, 9701, 9700) papers for instant examiner-grade marking.',
+            'Scan your handwritten Pearson Edexcel IAL (WMA, WME, WST, WPH, WCH, WBI) and Cambridge International AS & A Level (9701, 9702, 9700, 9709) papers for instant examiner-grade marking.',
         trustMicrocopy:
             'Supports Edexcel IAL & Cambridge International AS/A-Level written units (A*–E & UMS). No credit card required.',
-        badgeOverlay: 'IAL & IAS Method-Mark Check',
-        feature1Title: 'Built for Multi-Step A-Level Proofs & Working',
+        badgeOverlay: 'CIE 9701 AS Chemistry Marking',
+        feature1Image: '/images/ial_chemistry_marking.jpg',
+        feature1Alt: 'Cambridge International AS Chemistry 9701/22 Table 5.1 and structured answer marking with B0 and B1 annotations',
+        feature1Title: 'Marks Reaction Tables, Mechanisms & Multi-Step Working',
         feature1Body:
-            'International A-Level papers reward rigorous calculus, mechanics diagrams, and multi-stage derivations. Our spatial AI tracks every M1, A1, and B1 mark across multi-page handwritten solutions.',
-        feature2Title: 'Stuck on a Pure or Mechanics Question?',
+            'International A-Level papers test everything from Chemistry reaction conditions and organic mechanisms (B1) to Maths derivations and Physics calculations (M1/A1). Our spatial AI checks every handwritten line against official Edexcel IAL and Cambridge mark schemes.',
+        feature2Image: '/images/ial_mobile_explanation.jpg',
+        feature2Alt: 'Cambridge International AS Chemistry 9701/22 Q5 AI Explanation and mistake breakdown on mobile',
+        feature2Title: 'Understand Every Dropped Mark — Step by Step',
         feature2Body:
-            'Generate structured, step-by-step model answers matching Edexcel IAL and Cambridge 9709 examiner layouts so you learn the exact phrasing and working that earns full marks.',
-        tutorQuestion: 'Why did I lose the final A1 on WMA12 integration?',
+            'See exactly why marks were dropped — from swapped aqueous vs ethanolic NaOH reagents to ionic vs atomic radius phrasing — with examiner-ready explanations and full-mark model answers for Cambridge 9701, 9702, 9700, 9709 and Edexcel IAL.',
+        tutorQuestion: 'Why did I lose 4 marks on CIE 9701/22 Question 5(a)?',
         tutorAnswer:
-            'Your integration method earned M1 A1, but you dropped the final A1 by omitting the constant of integration (+ c) before substituting the boundary condition.',
+            'You earned B1 B1 for Reaction 2 (ethanolic NH3, heat, pressure), but swapped the NaOH conditions for Reactions 1 and 3 — hydrolysis to an alcohol requires aqueous NaOH, while elimination to an alkene needs ethanolic NaOH and heat.',
         tutorTitle: 'Your 24/7 Personal IAL Tutor',
         tutorBody:
-            'Chat directly with our AI on any marked step to unpack official IAL mark schemes, compare alternative methods, and push toward an A*.',
+            'Chat directly with our AI on any marked Chemistry, Physics, Biology, or Maths step to unpack official IAL mark schemes, fix recurring wording gaps, and push toward top grades.',
         accentColor: '#003057',
         filterFn: (p) => p.qualification === 'IAL' || p.qualification === 'International AS'
     },

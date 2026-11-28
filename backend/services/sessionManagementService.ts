@@ -1635,7 +1635,13 @@ export class SessionManagementService {
 
       const isEnglishLit = subjectProfile.key === 'ENGLISH_LITERATURE';
       const isStrictEnglishLoR = isEnglishLanguage || isEnglishLit;
-      const isALevel = !isStrictEnglishLoR && (aiParsed.level === 'ALEVEL' || (examInfo?.examCode && /^9|^8MA|^735|^740|^H2|^H4/i.test(examInfo.examCode)));
+      const examCodeStr = String(examInfo?.examCode || examInfo?.paperCode || '');
+      const examMetaText = `${examInfo?.subject || ''} ${examInfo?.tier || ''} ${examInfo?.paperTitle || ''} ${examCodeStr}`;
+      const isASLevel = !isStrictEnglishLoR && (
+        /\b(?:CIE\s+)?AS[\s-]?Level\b|\bIAS\b/i.test(examMetaText) && !/\bAS\s*(?:&|and|\/)\s*A[\s-]?Level\b/i.test(examMetaText) ||
+        /(?:^|\b)(?:9700|9701|9702|9708|9618|9609)\s*[\/_-]\s*[123]\d\b/i.test(examCodeStr)
+      );
+      const isALevel = !isStrictEnglishLoR && (isASLevel || aiParsed.level === 'ALEVEL' || (examInfo?.examCode && /^9|^8MA|^735|^740|^H2|^H4/i.test(examInfo.examCode)));
       const defaultAxes = isStrictEnglishLoR
         ? (isEnglishLanguage ? englishRadarAxes : subjectProfile.radarAxes)
         : (subjectProfile.key !== 'MATHS' && subjectProfile.radarAxes?.length >= 4
@@ -1768,9 +1774,11 @@ export class SessionManagementService {
         const sanitizedEst: Record<string, number> = {};
         if (rawEst && typeof rawEst === 'object') {
           for (const [k, v] of Object.entries(rawEst)) {
+            const key = String(k).trim();
+            if (isASLevel && key.toUpperCase() === 'A*') continue;
             const num = Math.round(Number(v));
             if (!isNaN(num) && num > 0 && num <= Math.max(totalMarks, 100)) {
-              sanitizedEst[String(k).trim()] = num;
+              sanitizedEst[key] = num;
             }
           }
         }
@@ -1782,14 +1790,22 @@ export class SessionManagementService {
           const scale = (pct: number) => Math.max(1, Math.round((pct / 100) * totalMarks));
           const tierNorm = String(examInfo?.tier || '').toLowerCase();
           if (isALevel) {
-            resolvedBoundaries = {
-              'A*': scale(76),
-              'A': scale(64),
-              'B': scale(53),
-              'C': scale(42),
-              'D': scale(32),
-              'E': scale(22)
-            };
+            resolvedBoundaries = isASLevel
+              ? {
+                'A': scale(64),
+                'B': scale(53),
+                'C': scale(42),
+                'D': scale(32),
+                'E': scale(22)
+              }
+              : {
+                'A*': scale(76),
+                'A': scale(64),
+                'B': scale(53),
+                'C': scale(42),
+                'D': scale(32),
+                'E': scale(22)
+              };
           } else if (tierNorm.includes('foundation')) {
             resolvedBoundaries = {
               '5': scale(67),

@@ -337,4 +337,49 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     hwJumpSpy.mockRestore();
     schemeSpy.mockRestore();
   });
+
+  it('uses "not in database" (not "not yet published") for past exam series with estimated boundaries and shows Top grade band on AS-Level Grade A', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'ALEVEL',
+      headline: 'Strong organic and physical chemistry foundations.',
+      examInfo: {
+        examBoard: 'CIE',
+        subject: 'Chemistry',
+        examCode: '9701/22',
+        examSeries: 'May/June 2022',
+      },
+      markingSource: { type: 'user_uploaded', label: '9701_s22_ms_22.pdf', fileName: '9701_s22_ms_22.pdf' },
+      score: {
+        awardedMarks: 45,
+        totalMarks: 60,
+        percentage: 75,
+        questionsTotal: 6,
+        questionsFullMarks: 1,
+        questionsAttempted: 6,
+      },
+      grading: {
+        grade: 'A',
+        predictedGrade: 'A',
+        boundaries: { A: 40, B: 34, C: 28, D: 22, E: 16 },
+        boundariesSource: 'estimated',
+      },
+      radar: [],
+      mastered: [{ q: 'Q6', text: 'Empirical formula deductions' }],
+      focusNext: [{ q: 'Q5', marksLost: 6, text: 'Specify aqueous vs ethanolic conditions' }],
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    expect(
+      screen.getByText('Estimated boundaries (official May/June 2022 boundaries not in database)')
+    ).toBeInTheDocument();
+    expect(screen.getByText('Top')).toBeInTheDocument();
+    expect(screen.getByText('Highest grade band')).toBeInTheDocument();
+  });
 });

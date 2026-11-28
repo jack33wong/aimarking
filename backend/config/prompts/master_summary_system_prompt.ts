@@ -21,7 +21,8 @@ When "DB_GRADE_BOUNDARIES: MISSING" appears in the prompt, estimate realistic of
 - GCSE Higher Tier: keys ["9", "8", "7", "6", "5", "4", "3"]
 - GCSE Foundation Tier: keys ["5", "4", "3", "2", "1"]
 - GCSE Untiered: keys ["9", "8", "7", "6", "5", "4", "3", "2", "1"]
-- A-Level: keys ["A*", "A", "B", "C", "D", "E"]
+- A-Level (full A-Level / A2 papers): keys ["A*", "A", "B", "C", "D", "E"]
+- AS-Level (including CIE AS-Level components such as 9700/1x-3x, 9701/1x-3x, 9702/1x-3x, 9708/1x-2x, 9618/1x-2x, or any qualification labelled AS-Level): keys ["A", "B", "C", "D", "E"] (NEVER include "A*" for AS-Level)
 
 OUTPUT FORMAT (STRICT JSON ONLY — NO MARKDOWN FENCES, NO EXTRA TEXT):
 {

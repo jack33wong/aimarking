@@ -168,6 +168,56 @@ export class ScoreAuditor {
                 return;
             }
 
+            // 🛡️ [ORDINAL MARK-POINT DETECTION]:
+            // In CIE / Science mark schemes, sequential codes like M1, M2, M3 (or B1, B2) denote
+            // ordinal 1-mark points ("Method point 1", "Method point 2") rather than a 2-mark weight.
+            // Detect when a bucket uses ordinal indexing (without affecting genuine Maths multi-mark
+            // codes like standalone B2 = 2 marks or M1 + A2 = 3 marks):
+            //  1) Same mark letter appears with sequential indices starting at 1 (e.g. both M1 and M2), OR
+            //  2) Explicit sub-question budget exists, total annotations <= budget, and raw attempted
+            //     weight sum exceeds budget solely because an ordinal code (e.g. M2 alongside M0) was parsed as >1.
+            const letterOrdinals = new Map<string, Set<number>>();
+            const nonMetaAnns = anns.filter(
+                a => a && a.action !== 'not_attempted' && !a.isUnattempted && a.action !== 'circle'
+            );
+            let rawAttemptedWeightSum = 0;
+            for (const ann of nonMetaAnns) {
+                const rawCode = String(ann.text || '').trim().replace(/\b(?:AO|L)\d+\b/gi, ' ').trim();
+                const m = rawCode.match(/\b([BMAPC])(\d+)\b/i);
+                if (m) {
+                    const letter = m[1].toUpperCase();
+                    const num = parseInt(m[2], 10);
+                    if (num >= 1) {
+                        if (!letterOrdinals.has(letter)) letterOrdinals.set(letter, new Set());
+                        letterOrdinals.get(letter)!.add(num);
+                    }
+                }
+                rawAttemptedWeightSum += countAttemptedWeight(ann.text || '0', ann.action);
+            }
+            const ordinalLetters = new Set<string>();
+            for (const [letter, nums] of letterOrdinals.entries()) {
+                if (nums.has(1) && Array.from(nums).some(n => n >= 2)) {
+                    ordinalLetters.add(letter);
+                }
+            }
+            const treatBucketCodesAsOrdinal = Boolean(
+                hasExplicitSubBudget &&
+                !bypassSubGuillotineForGeneric &&
+                nonMetaAnns.length <= effectiveSubBudget &&
+                rawAttemptedWeightSum > effectiveSubBudget
+            );
+
+            const resolveBucketMarkValue = (ann: any): number => {
+                const rawVal = sanitizeValue(ann.text || '0', ann.action);
+                if (rawVal <= 1) return rawVal;
+                const rawCode = String(ann.text || '').trim().replace(/\b(?:AO|L)\d+\b/gi, ' ').trim();
+                const m = rawCode.match(/\b([BMAPC])(\d+)\b/i);
+                if (m && (ordinalLetters.has(m[1].toUpperCase()) || treatBucketCodesAsOrdinal)) {
+                    return 1;
+                }
+                return rawVal;
+            };
+
             let currentVal = 0;
             let subInferredMax = 0;
             const survivors: any[] = [];
@@ -176,8 +226,9 @@ export class ScoreAuditor {
                     survivors.push(ann);
                     continue;
                 }
-                const val = sanitizeValue(ann.text || "0", ann.action);
-                subInferredMax += countAttemptedWeight(ann.text || "0", ann.action);
+                const val = resolveBucketMarkValue(ann);
+                const attemptedW = (ann.action === 'cross') ? countAttemptedWeight(ann.text || '0', ann.action) : Math.max(val, countAttemptedWeight(ann.text || '0', ann.action) > 1 && val === 1 ? 1 : countAttemptedWeight(ann.text || '0', ann.action));
+                subInferredMax += attemptedW;
                 if (currentVal + val <= effectiveSubBudget) {
                     survivors.push(ann);
                     currentVal += val;

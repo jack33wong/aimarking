@@ -951,7 +951,14 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
   const boundaryProvenanceText = (() => {
     if (!isPastPaperWithBoundaries) return '';
     if (grading?.boundariesSource === 'estimated') {
-      const seriesLabel = examInfo?.examSeries ? `${examInfo.examSeries} ` : '';
+      const seriesText = (examInfo?.examSeries || '').trim();
+      const yearMatch = seriesText.match(/\b(20\d{2})\b/);
+      const seriesYear = yearMatch ? parseInt(yearMatch[1], 10) : null;
+      const currentYear = new Date().getFullYear();
+      const seriesLabel = seriesText ? `${seriesText} ` : '';
+      if (seriesYear !== null && seriesYear < currentYear) {
+        return `Estimated boundaries (official ${seriesLabel}boundaries not in database)`;
+      }
       return `Estimated boundaries (official ${seriesLabel}boundaries not yet published)`;
     }
     const sourceMeta = [examInfo?.examBoard, examInfo?.examSeries].filter(Boolean).join(' ');

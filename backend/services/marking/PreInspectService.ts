@@ -759,12 +759,12 @@ export class PreInspectService {
     let hasCatalogedOfficialScheme = false;
     const nonSchemeGeos = allGeometries.filter((g) => !g.is_marking_scheme);
 
-    const paperCode = pickBestPaperCode([
+    let paperCode = pickBestPaperCode([
       ...nonSchemeFiles.map((f) => f.paperCode),
       ...perFileRoles.map((f) => f.paperCode),
       ...allGeometries.map((g) => g.paper_code_hint),
     ]);
-    const examBoard = pickExamBoard(
+    let examBoard = pickExamBoard(
       [...nonSchemeFiles.map((f) => f.examBoard), ...perFileRoles.map((f) => f.examBoard), ...allGeometries.map((g) => g.exam_board)],
       paperCode
     );
@@ -777,7 +777,7 @@ export class PreInspectService {
     const hasPrintedQuestions = contentNonSchemeGeos.some((g) => g.has_printed_questions !== false);
     const isUnofficialPaper = hasVerifiedUnofficialGeometryFlag(nonSchemeGeos);
 
-    const labelPrefix = [examBoard, paperCode, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+    let labelPrefix = [examBoard, paperCode, subject].filter(Boolean).join(' · ') || 'Uploaded file';
 
     // 1. Mark scheme only (no student paper / question paper)
     if (hasMarkScheme && nonSchemeFiles.length === 0) {
@@ -943,6 +943,13 @@ export class PreInspectService {
       if (catalogedScheme) {
         hasMarkScheme = true;
         hasCatalogedOfficialScheme = true;
+        if (!paperCode && (catalogedScheme?.examDetails?.paperCode || catalogedScheme?.examDetails?.paper)) {
+          paperCode = String(catalogedScheme.examDetails.paperCode || catalogedScheme.examDetails.paper).trim();
+        }
+        if (!examBoard && catalogedScheme?.examDetails?.board) {
+          examBoard = pickExamBoard([catalogedScheme.examDetails.board], paperCode) || String(catalogedScheme.examDetails.board).trim();
+        }
+        labelPrefix = [examBoard, paperCode, subject].filter(Boolean).join(' · ') || 'Uploaded file';
         nonSchemeFiles.forEach((f) => {
           if (f.requiresMarkScheme) {
             f.hasCatalogedOfficialScheme = true;

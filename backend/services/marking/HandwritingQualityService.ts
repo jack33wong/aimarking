@@ -17,6 +17,7 @@ export interface HandwritingOcrLink {
   isWrongStep?: boolean;
   subQuestion?: string;
   pageIndex?: number;
+  ocrSource?: string;
 }
 
 export interface HandwritingIssue {
@@ -81,14 +82,35 @@ export const HANDWRITING_THRESHOLDS = {
   TYPED_PRINTED_RATIO: 0.9
 } as const;
 
+// Google Cloud Vision (VISION_VERBATIM) outputs lower raw confidence (~0.80–0.88 on clean handwriting)
+// than Mathpix (~0.94–0.99). Apply Vision-calibrated thresholds when links come from vision_verbatim.
+export const VISION_HANDWRITING_THRESHOLDS = {
+  CLEAR_AVG: 0.80,
+  CLEAR_MIN_Q: 0.72,
+  FAIR_AVG: 0.68,
+  FAIR_MIN_Q: 0.58,
+  LOW_LINE_CONF: 0.72
+} as const;
+
 const cleanQNum = (raw: any): string =>
   String(raw ?? '').replace(/^Q/i, '').trim();
 
+const UNICODE_SUB_MAP: Record<string, string> = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9'
+};
+
 const normalizeText = (s: string): string =>
   String(s || '')
+    .replace(/[₀-₉]/g, ch => UNICODE_SUB_MAP[ch] || ch)
+    .replace(/[→⟶←⟵↔⇌⇒⇐]/g, ' ')
+    .replace(/·/g, '.')
     .toLowerCase()
-    .replace(/\\(?:text|mathrm|mathbf|mathbb|operatorname|left|right|quad|qquad|therefore|Rightarrow|rightarrow|,|;|!)\b/g, ' ')
-    .replace(/[\${}\[\]()\\]/g, '')
+    .replace(
+      /\\(?:text|mathrm|mathbf|mathbb|operatorname|ce|left|right|quad|qquad|therefore|longrightarrow|longleftarrow|leftrightarrow|rightleftharpoons|Rightarrow|rightarrow|Leftarrow|leftarrow|to|times|cdot|frac|,|;|!)\b/g,
+      ' '
+    )
+    .replace(/[\${}\[\]()\\_]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -164,6 +186,13 @@ function isNonHandwritingDifference(ocrRaw: string, clsRaw: string, isPrinted?: 
   const alphaCls = coreCls.replace(/[^a-z0-9]/g, '');
   if (alphaOcr.length >= 2 && alphaOcr === alphaCls) return true;
 
+  // Multi-block OCR split: OCR cleanly read one word/line/half of an answer whose remaining
+  // tokens live in an adjacent OCR block (e.g. "Substitution" inside "Electrophilic Substitution",
+  // or "CF 3 CHBr Cl -> • CF3 CH CL" inside "CF3CHBrCl -> •CF3CHCl + •Br").
+  if (alphaOcr.length >= 4 && alphaCls.length > alphaOcr.length && alphaCls.includes(alphaOcr)) {
+    return true;
+  }
+
   // Adjacent-block unit split: OCR block cleanly read the numeric value ("340", "20.5")
   // while classification merged the trailing unit ("340 /s", "340 m/s", "20.5 cm")
   if (/^-?\d+(?:\.\d+)?$/.test(coreOcr) && coreCls.startsWith(coreOcr)) {
@@ -192,16 +221,35 @@ function isOrderedSubsequence(shorter: string, longer: string): boolean {
  * crossed-out squiggle on `= \frac{0.28}{1-0.54}` -> `=\frac{0.28^{2}}{1-0.54}`) when confidence
  * is otherwise high and the step wasn't marked wrong.
  */
-function isMinorOcrArtifact(ocrRaw: string, clsRaw: string, confRate: number, isWrongStep: boolean): boolean {
-  if (isWrongStep || confRate < HANDWRITING_THRESHOLDS.LOW_LINE_CONF) return false;
+function isMinorOcrArtifact(
+  ocrRaw: string,
+  clsRaw: string,
+  confRate: number,
+  isWrongStep: boolean,
+  lowLineConf: number = HANDWRITING_THRESHOLDS.LOW_LINE_CONF
+): boolean {
+  if (isWrongStep || confRate < lowLineConf) return false;
 
   const compactOcr = normalizeText(ocrRaw).replace(/\s+/g, '');
   const compactCls = normalizeText(clsRaw).replace(/\s+/g, '');
   if (compactOcr === compactCls) return true;
 
-  // Strip stray single superscripts (^2, ^1, ^') and compare
-  const stripStraySup = (s: string) => s.replace(/\^[0-9a-z']/g, '');
+  // Strip stray single superscripts (^2, ^1, ^', ^+, ^-) and compare
+  const stripStraySup = (s: string) => s.replace(/\^[0-9a-z'+-]/g, '');
   if (stripStraySup(compactOcr) === stripStraySup(compactCls)) {
+    return true;
+  }
+
+  // OCR homoglyphs (O↔0, I/l↔1) on high-confidence correct steps (e.g. "C3H302" vs "C_3H_3O_2^+"
+  // or split-block "C - 1 bond weaker than" vs "C-I bond weaker than C-Br bond.")
+  const foldHomoglyphs = (s: string) =>
+    stripStraySup(s)
+      .replace(/[^a-z0-9]/g, '')
+      .replace(/0/g, 'o')
+      .replace(/[1l]/g, 'i');
+  const foldedOcr = foldHomoglyphs(compactOcr);
+  const foldedCls = foldHomoglyphs(compactCls);
+  if (foldedOcr.length >= 5 && (foldedOcr === foldedCls || foldedCls.includes(foldedOcr))) {
     return true;
   }
 
@@ -313,7 +361,8 @@ export function buildHandwritingOcrLinks(
       ...(typeof ocrBlock?.isPrinted === 'boolean' ? { isPrinted: ocrBlock.isPrinted } : {}),
       isWrongStep: anno.action === 'cross',
       ...(anno.subQuestion ? { subQuestion: String(anno.subQuestion).replace(/^Q/i, '').trim() } : {}),
-      ...(typeof resolvedPageIndex === 'number' ? { pageIndex: resolvedPageIndex } : {})
+      ...(typeof resolvedPageIndex === 'number' ? { pageIndex: resolvedPageIndex } : {}),
+      ...(ocrBlock?.ocrSource ? { ocrSource: String(ocrBlock.ocrSource) } : {})
     });
   }
 
@@ -329,6 +378,22 @@ export class HandwritingQualityService {
     if (!Array.isArray(allQuestionResults) || allQuestionResults.length === 0) {
       return null;
     }
+
+    // Detect whether OCR confidence scores come predominantly from Google Cloud Vision (VISION_VERBATIM)
+    // rather than Mathpix, so we apply provider-calibrated thresholds.
+    let preMatchedCount = 0;
+    let preVisionCount = 0;
+    for (const qr of allQuestionResults) {
+      const links: HandwritingOcrLink[] = Array.isArray(qr?.handwritingOcrLinks) ? qr.handwritingOcrLinks : [];
+      for (const link of links) {
+        if (link.ocrMatchStatus === 'MATCHED' && link.ocrText) {
+          preMatchedCount++;
+          if (link.ocrSource === 'vision_verbatim') preVisionCount++;
+        }
+      }
+    }
+    const isVisionVerbatim = preMatchedCount > 0 && (preVisionCount / preMatchedCount) >= 0.5;
+    const activeThresholds = isVisionVerbatim ? VISION_HANDWRITING_THRESHOLDS : HANDWRITING_THRESHOLDS;
 
     const perQuestion: PerQuestionHandwritingStats[] = [];
     const allMatchedConfidences: number[] = [];
@@ -386,11 +451,11 @@ export class HandwritingQualityService {
             };
           }
 
-          // Compare Mathpix literal OCR vs Classification text on the exact LLM-linked pair
+          // Compare literal OCR vs Classification text on the exact LLM-linked pair
           const normOcr = normalizeText(link.ocrText);
           const normCls = normalizeText(link.classificationText);
           const sim = textSimilarity(link.ocrText, link.classificationText);
-          const simThreshold = link.isWrongStep || conf < HANDWRITING_THRESHOLDS.LOW_LINE_CONF ? 0.78 : 0.68;
+          const simThreshold = link.isWrongStep || conf < activeThresholds.LOW_LINE_CONF ? 0.78 : 0.68;
 
           if (
             normOcr.length >= 3 &&
@@ -398,7 +463,7 @@ export class HandwritingQualityService {
             normOcr !== normCls &&
             sim <= simThreshold &&
             !isNonHandwritingDifference(link.ocrText, link.classificationText, link.isPrinted) &&
-            !isMinorOcrArtifact(link.ocrText, link.classificationText, conf, Boolean(link.isWrongStep))
+            !isMinorOcrArtifact(link.ocrText, link.classificationText, conf, Boolean(link.isWrongStep), activeThresholds.LOW_LINE_CONF)
           ) {
             qMismatches.push({
               ocrText: truncateSnippet(link.ocrText),
@@ -472,24 +537,24 @@ export class HandwritingQualityService {
       totalMismatches === 0 &&
       unmatchedRatio < 0.1;
 
-    // Deterministic rating (Option 2: Mathpix confidence_rate + LLM-linked mismatches + unmatched rate)
+    // Deterministic rating (OCR confidence + LLM-linked mismatches + unmatched rate)
     // Guard: when overall matched confidence is already very high (>= CLEAR_AVG, e.g. 0.986 on a
     // legible multi-question script), do not let LLM UNMATCHED links or a single prose-heavy question
     // dip falsely downgrade the entire paper to 'needs_care' — cap those cases at 'fair'.
-    const highOverallConf = allMatchedConfidences.length > 0 && overallAvg >= HANDWRITING_THRESHOLDS.CLEAR_AVG;
+    const highOverallConf = allMatchedConfidences.length > 0 && overallAvg >= activeThresholds.CLEAR_AVG;
     const singleQuestionDipOnly = perQuestion.length >= 2 && highOverallConf;
 
     let rating: HandwritingRating = 'clear';
     if (
-      overallAvg < HANDWRITING_THRESHOLDS.FAIR_AVG ||
-      (!singleQuestionDipOnly && worstQuestionAvg < HANDWRITING_THRESHOLDS.FAIR_MIN_Q) ||
+      overallAvg < activeThresholds.FAIR_AVG ||
+      (!singleQuestionDipOnly && worstQuestionAvg < activeThresholds.FAIR_MIN_Q) ||
       (totalMismatches >= 3 && mismatchRatio >= 0.35) ||
       (!highOverallConf && totalUnmatched >= 4 && unmatchedRatio >= 0.5)
     ) {
       rating = 'needs_care';
     } else if (
-      overallAvg < HANDWRITING_THRESHOLDS.CLEAR_AVG ||
-      worstQuestionAvg < HANDWRITING_THRESHOLDS.CLEAR_MIN_Q ||
+      overallAvg < activeThresholds.CLEAR_AVG ||
+      worstQuestionAvg < activeThresholds.CLEAR_MIN_Q ||
       totalWrongStepMismatches >= 1 ||
       totalMismatches >= 2 ||
       (totalUnmatched >= 3 && unmatchedRatio >= 0.3)
@@ -530,8 +595,8 @@ export class HandwritingQualityService {
           _priority: (pq.isWrongAnswer ? 65 : 40) + pq.unmatchedCount * 5
         });
       } else if (
-        pq.avgConfidenceRate < HANDWRITING_THRESHOLDS.CLEAR_MIN_Q ||
-        pq.minConfidenceRate < HANDWRITING_THRESHOLDS.FAIR_MIN_Q
+        pq.avgConfidenceRate < activeThresholds.CLEAR_MIN_Q ||
+        pq.minConfidenceRate < activeThresholds.FAIR_MIN_Q
       ) {
         candidateIssues.push({
           q: pq.q,

@@ -658,14 +658,33 @@ export function logAnnotationSummary(allQuestionResults: QuestionResult[], marki
         let subAwarded = 0;
         let subTotal = 0;
 
-        // Calc awarded
-        subs.get(key)!.forEach(text => {
-          const normalized = (text || '').trim();
-          const firstPart = normalized.split(/[^a-zA-Z0-9]/)[0];
-          // Only count if it's a valid mark code prefix (M, A, B, P, C) and not 0-value
-          if (/^[MABPC][0-9]?/.test(firstPart) && !firstPart.endsWith('0')) {
-            const match = firstPart.match(/(\d+)$/);
-            subAwarded += match ? parseInt(match[1], 10) : 1;
+        // Calc awarded (detect sequential CIE ordinal labels like M1 + M2 = 1 mark each)
+        const subTokens = subs.get(key)!.map(t => (t || '').trim().split(/[^a-zA-Z0-9]/)[0]);
+        const letterNums = new Map<string, Set<number>>();
+        subTokens.forEach(tok => {
+          const m = tok.match(/^([MABPC])(\d+)$/i);
+          if (m) {
+            const l = m[1].toUpperCase();
+            if (!letterNums.has(l)) letterNums.set(l, new Set());
+            letterNums.get(l)!.add(parseInt(m[2], 10));
+          }
+        });
+        const ordinalLetters = new Set<string>();
+        letterNums.forEach((nums, l) => {
+          if (nums.has(1) && Array.from(nums).some(n => n >= 2)) ordinalLetters.add(l);
+        });
+
+        subTokens.forEach(firstPart => {
+          // Count valid coded marks (M, A, B, P, C) and bare positive integer marks ("1", "2"), excluding 0-value marks
+          if (/^[MABPC][0-9]?$/i.test(firstPart) && !firstPart.endsWith('0')) {
+            const m = firstPart.match(/^([MABPC])(\d+)$/i);
+            if (m) {
+              subAwarded += ordinalLetters.has(m[1].toUpperCase()) ? 1 : parseInt(m[2], 10);
+            } else {
+              subAwarded += 1;
+            }
+          } else if (/^[1-9]\d*$/.test(firstPart)) {
+            subAwarded += parseInt(firstPart, 10);
           }
         });
 

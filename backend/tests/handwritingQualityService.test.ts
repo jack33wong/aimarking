@@ -101,4 +101,134 @@ describe('HandwritingQualityService — false-positive filtering', () => {
     expect(result!.summary.issues.length).toBeGreaterThan(0);
     expect(result!.summary.issues[0].q).toBe('8');
   });
+
+  it('ignores chemistry LaTeX arrows/subscripts (\\longrightarrow, _, Unicode →/₂) and calibrates Google Vision (vision_verbatim) confidence cleanly', () => {
+    const result = HandwritingQualityService.analyze([
+      {
+        questionNumber: '1',
+        score: { awardedMarks: 8, totalMarks: 9 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p0_q1_line_11',
+            classificationText: 'Mole of Mg_3N_2 = 0.05',
+            linkedOcrId: 'p0_ocr_45',
+            ocrText: 'more of Mg3 N₂ = 0.05',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.82,
+            isWrongStep: false,
+            subQuestion: '1biv',
+            ocrSource: 'vision_verbatim'
+          }
+        ]
+      },
+      {
+        questionNumber: '5',
+        score: { awardedMarks: 7, totalMarks: 13 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p1_q5_line_13',
+            classificationText: '\\text{CH}_3\\text{CH}_2\\text{CH}_2\\text{COOH} + [\\text{H}] \\longrightarrow \\text{CH}_3\\text{CH}_2\\text{CH}_2\\text{CH}_2\\text{OH}',
+            linkedOcrId: 'p1_ocr_44',
+            ocrText: 'CH3 CH2 CH2COOH + [ H ] → CH 3 CH 2 CH 2 CH 2 OH',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.83,
+            isWrongStep: true,
+            subQuestion: '5ciii',
+            ocrSource: 'vision_verbatim'
+          }
+        ]
+      }
+    ]);
+
+    expect(result).not.toBeNull();
+    expect(result!.summary.rating).toBe('clear');
+    expect(result!.summary.label).toBe('Clear');
+    expect(result!.summary.issues).toHaveLength(0);
+  });
+
+  it('ignores multi-block OCR splits where OCR cleanly read one line or fragment of the full answer', () => {
+    const result = HandwritingQualityService.analyze([
+      {
+        questionNumber: '4',
+        score: { awardedMarks: 6, totalMarks: 8 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p0_q4_line_6',
+            classificationText: '\\text{CF}_3\\text{CHBrCl} \\rightarrow \\cdot \\text{CF}_3\\text{CHCl} + \\cdot \\text{Br}',
+            linkedOcrId: 'p0_ocr_49',
+            ocrText: 'CF 3 CHBr Cl → • CF3 CH CL',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.84,
+            isWrongStep: false,
+            subQuestion: '4bii',
+            ocrSource: 'vision_verbatim'
+          }
+        ]
+      },
+      {
+        questionNumber: '5',
+        score: { awardedMarks: 7, totalMarks: 13 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p0_q5_line_8',
+            classificationText: 'Electrophilic Substitution',
+            linkedOcrId: 'p0_ocr_30',
+            ocrText: 'Substitution',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.85,
+            isWrongStep: true,
+            subQuestion: '5a',
+            ocrSource: 'vision_verbatim'
+          }
+        ]
+      }
+    ]);
+
+    expect(result).not.toBeNull();
+    expect(result!.summary.rating).toBe('clear');
+    expect(result!.summary.issues).toHaveLength(0);
+  });
+
+  it('ignores high-confidence OCR homoglyphs (O↔0, I↔1) on correct chemistry steps', () => {
+    const result = HandwritingQualityService.analyze([
+      {
+        questionNumber: '5',
+        score: { awardedMarks: 7, totalMarks: 13 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p0_q5_line_9',
+            classificationText: '\\text{C-I bond weaker than C-Br bond.}',
+            linkedOcrId: 'p0_ocr_35',
+            ocrText: 'C - 1 bond weaker than',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.84,
+            isWrongStep: false,
+            subQuestion: '5b',
+            ocrSource: 'vision_verbatim'
+          }
+        ]
+      },
+      {
+        questionNumber: '6',
+        score: { awardedMarks: 7, totalMarks: 7 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p1_q6_line_14',
+            classificationText: 'C_3H_3O_2^+',
+            linkedOcrId: 'p1_ocr_39',
+            ocrText: 'C3H302',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.85,
+            isWrongStep: false,
+            subQuestion: '6cii',
+            ocrSource: 'vision_verbatim'
+          }
+        ]
+      }
+    ]);
+
+    expect(result).not.toBeNull();
+    expect(result!.summary.rating).toBe('clear');
+    expect(result!.summary.issues).toHaveLength(0);
+  });
 });

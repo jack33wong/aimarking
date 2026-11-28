@@ -10,6 +10,7 @@ import {
 } from '../services/marking/MarkingHelpers.js';
 import { MarkingSchemeParserService, mergeParsedSchemeChunks } from '../services/marking/MarkingSchemeParserService.js';
 import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
+import { lookupCatalogedOfficialSchemeIfEligible } from '../services/marking/PreFlightRules.js';
 import * as firebaseConfig from '../config/firebase.js';
 
 function makeOfficialScheme(overrides: Record<string, any> = {}) {
@@ -414,6 +415,144 @@ describe('Official scheme guards, subject alias collapsing, and 3-segment paper 
                 auditContext: { sourceFileName: 'scan_official.pdf' }
             });
             expect(resGenuineOfficial.persisted).toBe(true);
+        });
+    });
+
+    describe('lookupCatalogedOfficialSchemeIfEligible — question-text DB fallback', () => {
+        it('resolves an auto-cataloged official Chemistry scheme by verbatim snippet containment inside multi-part fullExamPapers when no paper code is visible', async () => {
+            const cieChemScheme = makeOfficialScheme({
+                examDetails: {
+                    board: 'CIE',
+                    paperCode: '9701/22',
+                    subject: 'Chemistry',
+                    qualification: 'AS-Level',
+                    exam_series: 'May/June 2022',
+                    paperTotalMarks: 60
+                }
+            });
+
+            const cieChemPaper = {
+                id: 'official_paper_cie_9701_22_may_june_2022',
+                metadata: {
+                    exam_board: 'CIE',
+                    exam_code: '9701/22',
+                    subject: 'Chemistry',
+                    qualification: 'AS-Level',
+                    exam_series: 'May/June 2022'
+                },
+                questions: [
+                    {
+                        question_number: '1',
+                        question_text: 'Magnesium has a melting point of 650°C and high electrical conductivity. Explain these properties of magnesium by referring to its structure and bonding.',
+                        sub_questions: [
+                            { question_part: 'bi', text: 'When magnesium is heated in air, magnesium oxide, MgO, is the major product.' },
+                            { question_part: 'biv', text: 'When 3.645g of Mg(s) burns in excess N_2(g) to form Mg_3N_2(s), 23.05 kJ of energy is released.' }
+                        ]
+                    },
+                    {
+                        question_number: '4',
+                        question_text: 'Bromine reacts with butane in the presence of ultraviolet light to form bromobutane. Two structural isomers with the molecular formula \\text{C}_4\\text{H}_9\\text{Br} are produced during this reaction.',
+                        sub_questions: [
+                            { question_part: 'ai', text: 'Draw the two structural isomers and state the systematic name of each isomer.' },
+                            { question_part: 'biii', text: 'Complete Fig. 4.2 to show the arrangement of electrons in a bromine atom using the electrons in boxes notation.' }
+                        ]
+                    },
+                    {
+                        question_number: '6',
+                        question_text: 'Z is a molecule which contains the elements carbon, hydrogen and oxygen only. Z contains only alkene and carboxyl functional groups.'
+                    }
+                ]
+            };
+
+            const qds = QuestionDetectionService.getInstance();
+            jest.spyOn(qds, 'getMarkingSchemesList').mockResolvedValue([cieChemScheme]);
+            const papersSpy = jest.spyOn(qds, 'getExamPapersList').mockResolvedValue([cieChemPaper]);
+
+            const croppedChemPages: any[] = [
+                {
+                    is_acceptable_quality: true,
+                    is_supported_doc: false,
+                    is_marking_scheme: false,
+                    detected_subject: 'UNSUPPORTED_SUBJECT',
+                    unsupported_subject_name: 'Chemistry',
+                    paper_code_hint: '',
+                    evidence_text_snippet: 'Magnesium has a melting point of 650 degrees C and high electrical conductivity.',
+                    first_question_number: 1
+                },
+                {
+                    is_acceptable_quality: true,
+                    is_supported_doc: false,
+                    is_marking_scheme: false,
+                    detected_subject: 'UNSUPPORTED_SUBJECT',
+                    unsupported_subject_name: 'Chemistry',
+                    paper_code_hint: '',
+                    evidence_text_snippet: 'Bromine reacts with butane in the presence of ultraviolet light to form bromobutane.',
+                    first_question_number: 4
+                }
+            ];
+
+            const res = await lookupCatalogedOfficialSchemeIfEligible({
+                geometryResults: croppedChemPages,
+                unsupportedPages: croppedChemPages,
+                distinctUnsupportedSubjects: ['Chemistry']
+            });
+
+            expect(papersSpy).toHaveBeenCalled();
+            expect(res.skippedUnofficial).toBe(false);
+            expect(res.catalogedScheme?.examDetails?.paperCode).toBe('9701/22');
+        });
+
+        it('rejects a question-text DB fallback match whose subject is incompatible with the upload', async () => {
+            const mathsScheme = makeOfficialScheme({
+                examDetails: {
+                    board: 'Edexcel',
+                    paperCode: '9MA0/01',
+                    subject: 'Mathematics',
+                    qualification: 'A-Level',
+                    exam_series: 'June 2022'
+                }
+            });
+
+            const mathsPaper = {
+                id: 'official_paper_edexcel_9ma0_01_june_2022',
+                metadata: {
+                    exam_board: 'Edexcel',
+                    exam_code: '9MA0/01',
+                    subject: 'Mathematics',
+                    qualification: 'A-Level',
+                    exam_series: 'June 2022'
+                },
+                questions: [
+                    {
+                        question_number: '1',
+                        question_text: 'Calculate the enthalpy change of formation of magnesium nitride from its elements.'
+                    }
+                ]
+            };
+
+            const qds = QuestionDetectionService.getInstance();
+            jest.spyOn(qds, 'getMarkingSchemesList').mockResolvedValue([mathsScheme]);
+            jest.spyOn(qds, 'getExamPapersList').mockResolvedValue([mathsPaper]);
+
+            const croppedChemPages: any[] = [
+                {
+                    is_acceptable_quality: true,
+                    is_supported_doc: false,
+                    is_marking_scheme: false,
+                    detected_subject: 'UNSUPPORTED_SUBJECT',
+                    unsupported_subject_name: 'Chemistry',
+                    paper_code_hint: '',
+                    evidence_text_snippet: 'Calculate the enthalpy change of formation of magnesium nitride from its elements.'
+                }
+            ];
+
+            const res = await lookupCatalogedOfficialSchemeIfEligible({
+                geometryResults: croppedChemPages,
+                unsupportedPages: croppedChemPages,
+                distinctUnsupportedSubjects: ['Chemistry']
+            });
+
+            expect(res.catalogedScheme).toBeNull();
         });
     });
 });
