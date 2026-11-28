@@ -155,6 +155,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
   const [showImageMode, setShowImageMode] = useState<boolean>(false);
   const [activeImageIndex, setActiveImageIndex] = useState<number>(0);
+  const [showAllUnfilteredPapers, setShowAllUnfilteredPapers] = useState<boolean>(false);
 
 
   // Metadata & Autocomplete State
@@ -513,8 +514,19 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       if (dateA.year !== dateB.year) return dateB.year - dateA.year;
       if (dateA.month !== dateB.month) return dateB.month - dateA.month;
       return a.localeCompare(b);
-    }).slice(0, 10);
+    });
   }, [metadata.papers, metadata.boards, metadata.qualifications, metadata.tiers, selectedTags, selectedQualification, selectedBoard, selectedSubject, getPaperQualification, getPaperBoard, getPaperSubject, chatInput, mode, showAutocomplete, normalizePaperSearch]);
+
+  const isUnfilteredBrowse =
+    !selectedQualification &&
+    !selectedBoard &&
+    !selectedSubject &&
+    selectedTags.length === 0 &&
+    !chatInput.trim();
+  const visibleResults = (isUnfilteredBrowse && !showAllUnfilteredPapers)
+    ? filteredResults.slice(0, 10)
+    : filteredResults;
+  const hiddenUnfilteredCount = filteredResults.length - visibleResults.length;
   const dropdownRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1972,9 +1984,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             <div className="past-papers-empty">
               Loading past papers...
             </div>
-          ) : filteredResults.length > 0 ? (
+          ) : visibleResults.length > 0 ? (
             <div className="autocomplete-results-list past-papers-list">
-              {filteredResults.map((result: string, index: number) => {
+              {visibleResults.map((result: string, index: number) => {
                 const isSelected = selectedPaper === result;
                 return (
                   <div
@@ -1988,6 +2000,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   </div>
                 );
               })}
+              {hiddenUnfilteredCount > 0 && (
+                <button
+                  type="button"
+                  className="past-papers-show-all-btn"
+                  onClick={() => setShowAllUnfilteredPapers(true)}
+                >
+                  Showing 10 most recent of {filteredResults.length} papers · Show all
+                </button>
+              )}
             </div>
           ) : (
             <div className="past-papers-empty">

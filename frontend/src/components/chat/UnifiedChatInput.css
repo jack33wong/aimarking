@@ -1054,6 +1054,26 @@
   white-space: nowrap;
 }
 
+.past-papers-show-all-btn {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px dashed var(--border-primary, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary, #9ca3af);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.past-papers-show-all-btn:hover {
+  color: var(--text-primary, #f3f4f6);
+  border-color: var(--text-secondary, #9ca3af);
+  background: rgba(255, 255, 255, 0.04);
+}
+
 @media (max-width: 768px) {
   .past-papers-list .autocomplete-item,
   .autocomplete-dropdown .autocomplete-item {
