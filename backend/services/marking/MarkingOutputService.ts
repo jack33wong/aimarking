@@ -112,6 +112,8 @@ export class MarkingOutputService {
             const hasDensityError = pageQuestions.some((q: any) => (q.isError && q.errorMessage === 'Too Dense') || q.hasDensityError);
 
             // Build End-of-Question Rubric Stamps for Level-of-Response questions whose final page is this pageIndex
+            // Skip emitting a duplicate bottom-right rubric box when an inline annotation on this page already
+            // displays the same holistic score fraction (e.g. "12/34 · L2 (10/30) + SPaG 2/4").
             const rubricStampsForThisPage = pageQuestions
                 .filter((q: any) => {
                     const stamp = q.rubricEvaluation?.rubricStamp;
@@ -120,7 +122,18 @@ export class MarkingOutputService {
                         ? q.sourceImageIndices
                         : [q.pageIndex];
                     const lastPage = Math.max(...qPages);
-                    return lastPage === pageIndex;
+                    if (lastPage !== pageIndex) return false;
+
+                    const qAnnotsOnPage = (q.annotations || []).filter((a: any) => a.pageIndex === pageIndex);
+                    const stampFractionMatch = String(stamp).match(/\b(\d+\s*\/\s*\d+)\b/);
+                    if (stampFractionMatch) {
+                        const normalizedFrac = stampFractionMatch[1].replace(/\s+/g, '');
+                        const alreadyShownInline = qAnnotsOnPage.some((a: any) =>
+                            String(a?.text || '').replace(/\s+/g, '').includes(normalizedFrac)
+                        );
+                        if (alreadyShownInline) return false;
+                    }
+                    return true;
                 })
                 .map((q: any) => {
                     const qAnnotsOnPage = (q.annotations || []).filter((a: any) => a.pageIndex === pageIndex);

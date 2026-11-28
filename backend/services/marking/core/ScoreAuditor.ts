@@ -374,17 +374,22 @@ export class ScoreAuditor {
     } {
         const parsedFallback = this.parseScore(studentScore);
         const schemeMax = Number(scheme?.totalMarks || scheme?.marks || 0);
+        const schemeContentMax = Number(scheme?.contentMaxMarks || 0);
+        const schemeSpagMax = Number(scheme?.spagMaxMarks || 0);
         const evalMax = Number(rubricEvaluation?.maxMarks || 0);
         let totalMarks = schemeMax > 0 ? schemeMax : (evalMax > 0 ? evalMax : parsedFallback.totalMarks);
 
         const aoBreakdown: any[] = Array.isArray(rubricEvaluation?.aoBreakdown)
             ? rubricEvaluation.aoBreakdown
             : [];
+        const hasNumericAoBreakdown = aoBreakdown.some(
+            item => item && typeof item === 'object' && (Number(item.maxMarks) > 0 || Number(item.awardedMarks) > 0)
+        );
 
         let awardedMarks = Number(rubricEvaluation?.awardedMarks ?? parsedFallback.awardedMarks ?? 0);
-        const scoringType = rubricEvaluation?.scoringType || (aoBreakdown.length > 1 ? 'DUAL_AO_LOR' : 'SINGLE_AO_LOR');
+        const scoringType = rubricEvaluation?.scoringType || (hasNumericAoBreakdown && aoBreakdown.length > 1 ? 'DUAL_AO_LOR' : 'SINGLE_AO_LOR');
 
-        if (aoBreakdown.length > 0) {
+        if (hasNumericAoBreakdown) {
             let sumAwarded = 0;
             let sumMax = 0;
             aoBreakdown.forEach(item => {
@@ -403,6 +408,56 @@ export class ScoreAuditor {
             }
         }
 
+        // Reconcile standalone SPaG marks (e.g. AQA English Literature 30 + 4 SPaG = 34, History 16 + 4 = 20)
+        // when the LLM reports content marks in rubricEvaluation.awardedMarks/maxMarks and SPaG separately in rubricEvaluation.spag.
+        const spagObj = rubricEvaluation?.spag && typeof rubricEvaluation.spag === 'object' ? rubricEvaluation.spag : null;
+        const spagMax = spagObj ? Math.max(0, Number(spagObj.maxMarks || 0)) : 0;
+        const spagAwarded = spagObj
+            ? Math.max(0, Math.min(Number(spagObj.awardedMarks || 0), spagMax > 0 ? spagMax : 99))
+            : 0;
+        const aoAlreadyIncludesSpag =
+            hasNumericAoBreakdown &&
+            aoBreakdown.some(
+                item => /spag|ao4|ao6/i.test(String(item?.ao || item?.label || '')) && Number(item?.maxMarks || 0) > 0
+            );
+
+        let spagAddedSeparately = false;
+        let contentAwardedForLog = awardedMarks;
+        let contentMaxForLog = evalMax > 0 ? evalMax : totalMarks;
+
+        if (spagMax > 0 && !aoAlreadyIncludesSpag && evalMax > 0) {
+            const evalTotalWithSpag = evalMax + spagMax;
+            const alreadyIncludedInEval =
+                (schemeContentMax > 0 && evalMax >= schemeContentMax + spagMax) ||
+                (parsedFallback.totalMarks === evalMax &&
+                    parsedFallback.awardedMarks === awardedMarks &&
+                    evalMax !== schemeContentMax);
+
+            if (!alreadyIncludedInEval) {
+                const expectedCombinedMax =
+                    schemeMax > 0 && schemeMax >= evalTotalWithSpag
+                        ? schemeMax
+                        : (parsedFallback.totalMarks === evalTotalWithSpag ||
+                           schemeSpagMax === spagMax ||
+                           evalTotalWithSpag > totalMarks
+                            ? evalTotalWithSpag
+                            : totalMarks);
+                if (expectedCombinedMax > totalMarks) {
+                    totalMarks = expectedCombinedMax;
+                }
+                if (
+                    parsedFallback.awardedMarks === awardedMarks + spagAwarded ||
+                    expectedCombinedMax === evalTotalWithSpag ||
+                    (schemeMax > 0 && schemeMax === evalTotalWithSpag)
+                ) {
+                    contentAwardedForLog = awardedMarks;
+                    contentMaxForLog = evalMax;
+                    awardedMarks = awardedMarks + spagAwarded;
+                    spagAddedSeparately = true;
+                }
+            }
+        }
+
         if (totalMarks > 0) {
             awardedMarks = Math.max(0, Math.min(awardedMarks, totalMarks));
         } else {
@@ -414,26 +469,32 @@ export class ScoreAuditor {
             scoringType,
             awardedMarks,
             maxMarks: totalMarks,
-            aoBreakdown
+            aoBreakdown,
+            ...(spagObj ? { spag: { ...spagObj, awardedMarks: spagAwarded, maxMarks: spagMax } } : {})
         };
 
         // Ensure a clean, deterministic rubricStamp exists
         if (!updatedEval.rubricStamp || typeof updatedEval.rubricStamp !== 'string') {
-            if (aoBreakdown.length > 1) {
+            if (hasNumericAoBreakdown && aoBreakdown.length > 1) {
                 const parts = aoBreakdown.map(b => {
                     const lvl = b.level ? ` (L${b.level})` : '';
                     return `${b.ao || 'AO'}: ${b.awardedMarks}/${b.maxMarks}${lvl}`;
                 });
                 updatedEval.rubricStamp = `[${parts.join(' + ')} = ${awardedMarks}/${totalMarks}]`;
+            } else if (spagAddedSeparately) {
+                const lvlTag = updatedEval.awardedLevel ? `L${updatedEval.awardedLevel}` : (updatedEval.levelLabel || 'Rubric');
+                updatedEval.rubricStamp = `[${awardedMarks}/${totalMarks} · ${lvlTag} (${contentAwardedForLog}/${contentMaxForLog}) + SPaG ${spagAwarded}/${spagMax}]`;
             } else {
                 const lvlLabel = updatedEval.levelLabel || (updatedEval.awardedLevel ? `Level ${updatedEval.awardedLevel}` : 'Rubric');
                 updatedEval.rubricStamp = `[${lvlLabel} | ${awardedMarks}/${totalMarks} marks]`;
             }
         }
 
-        const breakdownLog = aoBreakdown.length > 0
+        const breakdownLog = hasNumericAoBreakdown
             ? aoBreakdown.map(b => `${b.ao || 'AO'}=${b.awardedMarks}/${b.maxMarks}${b.level ? ` (L${b.level})` : ''}`).join(' + ')
-            : `${updatedEval.levelLabel || 'LoR'}=${awardedMarks}/${totalMarks}`;
+            : (spagAddedSeparately
+                ? `${updatedEval.levelLabel || 'LoR'}=${contentAwardedForLog}/${contentMaxForLog} + SPaG=${spagAwarded}/${spagMax}`
+                : `${updatedEval.levelLabel || 'LoR'}=${awardedMarks}/${totalMarks}`);
 
         console.log(
             `📊 [RUBRIC-AUDIT] Q${questionId} (${scoringType}): ${breakdownLog} => Total=${awardedMarks}/${totalMarks} | Annotations=${annotations?.length || 0} (non-additive)`

@@ -12,6 +12,7 @@ export interface PageMap {
     }>;
     category?: "frontPage" | "questionAnswer" | "questionOnly" | "metadata";
     flatQuestions?: string[]; // For backward compatibility in Pass 2
+    isStandaloneNewAnswer?: boolean; // True when an unnumbered questionAnswer page starts a fresh separate essay/question
 }
 
 export class ClassificationMapper {
@@ -156,7 +157,8 @@ export class ClassificationMapper {
                     pageIndex: img.pageIndex, // ✅ CORRECT: Global Index (e.g., 10)
                     questions: structuredQuestions,
                     category: normalizedCategory,
-                    flatQuestions: flatQuestions
+                    flatQuestions: flatQuestions,
+                    ...(p.isStandaloneNewAnswer === true ? { isStandaloneNewAnswer: true } : {})
                 };
                 results.push(result);
 
@@ -262,40 +264,18 @@ export class ClassificationMapper {
                                 existing.category,
                                 res.category,
                                 mergedFlat.length > 0
-                            )
+                            ),
+                            ...((existing.isStandaloneNewAnswer || res.isStandaloneNewAnswer) && mergedFlat.length === 0
+                                ? { isStandaloneNewAnswer: true }
+                                : {})
                         };
                     }
                 });
             });
 
-            const sortedResults = results.sort((a, b) => a.pageIndex - b.pageIndex);
-
-            // 🛡️ CONTINUATION PAGE INHERITANCE (Multi-Page Booklet Answers):
-            // In GCSE/A-Level answer booklets (especially English Language/Literature), a question starts on Page N
-            // with a printed question number (e.g. "3" or "4"), followed by 1–3 lined continuation pages (Page N+1, N+2)
-            // that contain student handwriting (category === 'questionAnswer') but NO printed question number header.
-            // If we leave `questions: []` on those lined pages, Pass 2 treats them as standalone unnumbered full-page
-            // tasks and labels them by their 1-based page index (e.g. Page 6 -> "Q6", Page 9 -> "Q9")!
-            for (let i = 1; i < sortedResults.length; i++) {
-                const current = sortedResults[i];
-                const prev = sortedResults[i - 1];
-                if (
-                    current.category === 'questionAnswer' &&
-                    (!current.questions || current.questions.length === 0) &&
-                    prev.questions &&
-                    prev.questions.length > 0
-                ) {
-                    const lastPrevQ = prev.questions[prev.questions.length - 1];
-                    const inheritedBaseQ = String(lastPrevQ.questionNumber || '').replace(/[^0-9]/g, '') || lastPrevQ.questionNumber;
-                    if (inheritedBaseQ) {
-                        current.questions = [{ questionNumber: inheritedBaseQ }];
-                        current.flatQuestions = [inheritedBaseQ];
-                        console.log(
-                            `   🔗 [MAPPER CONTINUATION] Global[${current.pageIndex}] (unnumbered questionAnswer page) inherited Q${inheritedBaseQ} from Global[${prev.pageIndex}]`
-                        );
-                    }
-                }
-            }
+            const sortedResults = ClassificationMapper.applyContinuationInheritance(
+                results.sort((a, b) => a.pageIndex - b.pageIndex)
+            );
 
             const duration = (Date.now() - startTime) / 1000;
             console.log(`✅ [MAPPER] Map Pass complete in ${duration.toFixed(2)}s. Mapped ${sortedResults.length} pages.`);
@@ -305,5 +285,38 @@ export class ClassificationMapper {
             console.error('❌ [MAPPER] Map Pass failed:', error);
             return [];
         }
+    }
+
+    /**
+     * 🛡️ CONTINUATION PAGE INHERITANCE (Multi-Page Booklet Answers):
+     * In GCSE/A-Level answer booklets (especially English Language/Literature), a question starts on Page N
+     * with a printed question number (e.g. "3" or "4"), followed by 1–3 lined continuation pages (Page N+1, N+2)
+     * that contain student handwriting (category === 'questionAnswer') but NO printed question number header.
+     * However, if the Mapper flags `isStandaloneNewAnswer: true` (e.g. loose-leaf page with a fresh name/teacher
+     * header and a brand-new essay on an unseen poem), do NOT merge it into the previous question.
+     */
+    static applyContinuationInheritance(sortedResults: PageMap[]): PageMap[] {
+        for (let i = 1; i < sortedResults.length; i++) {
+            const current = sortedResults[i];
+            const prev = sortedResults[i - 1];
+            if (
+                current.category === 'questionAnswer' &&
+                !current.isStandaloneNewAnswer &&
+                (!current.questions || current.questions.length === 0) &&
+                prev.questions &&
+                prev.questions.length > 0
+            ) {
+                const lastPrevQ = prev.questions[prev.questions.length - 1];
+                const inheritedBaseQ = String(lastPrevQ.questionNumber || '').replace(/[^0-9]/g, '') || lastPrevQ.questionNumber;
+                if (inheritedBaseQ) {
+                    current.questions = [{ questionNumber: inheritedBaseQ }];
+                    current.flatQuestions = [inheritedBaseQ];
+                    console.log(
+                        `   🔗 [MAPPER CONTINUATION] Global[${current.pageIndex}] (unnumbered questionAnswer page) inherited Q${inheritedBaseQ} from Global[${prev.pageIndex}]`
+                    );
+                }
+            }
+        }
+        return sortedResults;
     }
 }

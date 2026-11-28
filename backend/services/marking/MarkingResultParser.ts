@@ -217,17 +217,57 @@ export class MarkingResultParser {
             parsedResponse.rubricEvaluation.scoringType !== 'POINT_BASED';
 
         if (isLoR) {
-            const systemMax = normalizedScheme?.totalMarks || parsedResponse.rubricEvaluation?.maxMarks || 0;
-            const authoritativeTotal = this.resolveBudget(parsedResponse.meta, systemMax, inputQuestionNumber) || systemMax;
+            const evalMax = Number(parsedResponse.rubricEvaluation?.maxMarks || 0);
+            const spagObj = parsedResponse.rubricEvaluation?.spag && typeof parsedResponse.rubricEvaluation.spag === 'object'
+                ? parsedResponse.rubricEvaluation.spag
+                : null;
+            const spagMax = spagObj ? Math.max(0, Number(spagObj.maxMarks || 0)) : 0;
+            const spagAwarded = spagObj
+                ? Math.max(0, Math.min(Number(spagObj.awardedMarks || 0), spagMax > 0 ? spagMax : 99))
+                : 0;
+            const schemeTotal = Number(normalizedScheme?.totalMarks || 0);
+            const schemeContentMax = Number((normalizedScheme as any)?.contentMaxMarks || 0);
+            const systemMax = schemeTotal || evalMax || 0;
+            let authoritativeTotal = this.resolveBudget(parsedResponse.meta, systemMax, inputQuestionNumber) || systemMax;
             let rubricAwarded = Number(parsedResponse.rubricEvaluation.awardedMarks ?? parsedResponse.studentScore?.awardedMarks ?? 0);
 
-            if (Array.isArray(parsedResponse.rubricEvaluation.aoBreakdown) && parsedResponse.rubricEvaluation.aoBreakdown.length > 0) {
-                const sumAo = parsedResponse.rubricEvaluation.aoBreakdown.reduce(
+            const aoArr: any[] = Array.isArray(parsedResponse.rubricEvaluation.aoBreakdown)
+                ? parsedResponse.rubricEvaluation.aoBreakdown
+                : [];
+            const hasNumericAo = aoArr.some(
+                (b: any) => b && typeof b === 'object' && (Number(b.maxMarks) > 0 || Number(b.awardedMarks) > 0)
+            );
+            if (hasNumericAo) {
+                const sumAo = aoArr.reduce(
                     (s: number, b: any) => s + (Number(b.awardedMarks) || 0),
                     0
                 );
-                if (parsedResponse.rubricEvaluation.aoBreakdown.length > 1 || sumAo > 0) {
+                if (aoArr.length > 1 || sumAo > 0) {
                     rubricAwarded = sumAo;
+                }
+            }
+
+            const aoIncludesSpag =
+                hasNumericAo &&
+                aoArr.some((b: any) => /spag|ao4|ao6/i.test(String(b?.ao || b?.label || '')) && Number(b?.maxMarks || 0) > 0);
+            const rawStudentAwarded = Number(parsedResponse.studentScore?.awardedMarks ?? NaN);
+            const rawStudentTotal = Number(parsedResponse.studentScore?.totalMarks ?? NaN);
+
+            if (spagMax > 0 && !aoIncludesSpag && evalMax > 0) {
+                const evalTotalWithSpag = evalMax + spagMax;
+                const alreadyIncludedInEval =
+                    (schemeContentMax > 0 && evalMax >= schemeContentMax + spagMax) ||
+                    (rawStudentTotal === evalMax && rawStudentAwarded === rubricAwarded && evalMax !== schemeContentMax);
+                if (!alreadyIncludedInEval) {
+                    if (evalTotalWithSpag > authoritativeTotal) {
+                        authoritativeTotal = evalTotalWithSpag;
+                    }
+                    if (
+                        rawStudentAwarded === rubricAwarded + spagAwarded ||
+                        authoritativeTotal === evalTotalWithSpag
+                    ) {
+                        rubricAwarded += spagAwarded;
+                    }
                 }
             }
 

@@ -69,6 +69,7 @@ export interface PerQuestionHandwritingStats {
 export interface HandwritingAnalysisResult {
   summary: HandwritingSummaryPayload;
   perQuestion: PerQuestionHandwritingStats[];
+  isVisionVerbatim?: boolean;
 }
 
 // Tunable thresholds (Mathpix confidence_rate skews high; mismatches & unmatched lines catch garbled handwriting)
@@ -635,7 +636,8 @@ export class HandwritingQualityService {
         issues,
         ...(isTyped ? { isTyped: true } : {})
       },
-      perQuestion
+      perQuestion,
+      isVisionVerbatim
     };
   }
 
@@ -645,6 +647,8 @@ export class HandwritingQualityService {
   public static formatForSummaryPrompt(analysis: HandwritingAnalysisResult | null): string {
     if (!analysis || analysis.summary.isTyped) return '';
     const { summary, perQuestion } = analysis;
+    const activeThresholds = analysis.isVisionVerbatim ? VISION_HANDWRITING_THRESHOLDS : HANDWRITING_THRESHOLDS;
+    const ocrLabel = analysis.isVisionVerbatim ? 'OCR' : 'Mathpix';
 
     const lines: string[] = [
       `HANDWRITING OCR SIGNALS (Deterministic rating: ${summary.label}, avg confidence_rate: ${summary.confidenceRate}):`
@@ -655,8 +659,8 @@ export class HandwritingQualityService {
         pq =>
           pq.mismatches.length > 0 ||
           pq.unmatchedCount >= 2 ||
-          pq.avgConfidenceRate < HANDWRITING_THRESHOLDS.LOW_LINE_CONF ||
-          pq.minConfidenceRate < HANDWRITING_THRESHOLDS.FAIR_MIN_Q
+          pq.avgConfidenceRate < activeThresholds.LOW_LINE_CONF ||
+          pq.minConfidenceRate < activeThresholds.FAIR_MIN_Q
       )
       .sort((a, b) => (b.mismatches.length - a.mismatches.length) || (a.avgConfidenceRate - b.avgConfidenceRate))
       .slice(0, 4);
@@ -670,7 +674,7 @@ export class HandwritingQualityService {
           const m = pq.mismatches[0];
           const label = m.subQ ? `Q${m.subQ}` : `Q${pq.q}`;
           lines.push(
-            `- ${label} (${status}, conf ${pq.avgConfidenceRate}): Mathpix literally read "${m.ocrText}" vs student line "${m.intendedText}"`
+            `- ${label} (${status}, conf ${pq.avgConfidenceRate}): ${ocrLabel} literally read "${m.ocrText}" vs student line "${m.intendedText}"`
           );
         } else if (pq.unmatchedCount >= 2) {
           const label = pq.unmatchedSubQ ? `Q${pq.unmatchedSubQ}` : `Q${pq.q}`;
@@ -687,5 +691,106 @@ export class HandwritingQualityService {
     }
 
     return lines.join('\n') + '\n\n';
+  }
+
+  /**
+   * Merges deterministic handwriting analysis with LLM-refined tip & issue notes,
+   * strictly grounding `ocrText` and `intendedText` to the deterministic OCR/Classification
+   * pairs so the summary LLM can never fabricate unrelated text (e.g. substituting a different
+   * poem title for an accurately read word).
+   */
+  public static mergeSummaryHandwritingFeedback(
+    base: HandwritingSummaryPayload,
+    aiTipRaw: unknown,
+    aiIssuesRaw: unknown
+  ): HandwritingSummaryPayload {
+    if (base.isTyped) return base;
+
+    const aiTip = typeof aiTipRaw === 'string' && aiTipRaw.trim()
+      ? aiTipRaw.trim()
+      : base.tip;
+
+    if (base.rating === 'clear' || !Array.isArray(base.issues) || base.issues.length === 0) {
+      return {
+        ...base,
+        tip: aiTip,
+        issues: base.rating === 'clear' ? [] : base.issues
+      };
+    }
+
+    const aiList = Array.isArray(aiIssuesRaw) ? aiIssuesRaw : [];
+    const tokenize = (s: string): string[] =>
+      normalizeText(s).replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+
+    const isGroundedInBase = (candidate: string, reference?: string): boolean => {
+      const cand = candidate.trim();
+      const ref = (reference || '').trim();
+      if (!cand || !ref) return false;
+      const candNorm = normalizeText(cand);
+      const refNorm = normalizeText(ref);
+      if (!candNorm || !refNorm) return false;
+      if (refNorm.includes(candNorm) || candNorm.includes(refNorm)) return true;
+
+      const candTokens = tokenize(cand);
+      const refTokenSet = new Set(tokenize(ref));
+      if (candTokens.length === 0 || refTokenSet.size === 0) return false;
+      const matched = candTokens.filter(t => refTokenSet.has(t)).length;
+      const precision = matched / candTokens.length;
+      const recall = matched / refTokenSet.size;
+      return precision >= 0.7 && recall >= 0.4;
+    };
+
+    const usedBaseIndices = new Set<number>();
+    const cleanedAiIssues: HandwritingIssue[] = [];
+
+    for (const it of aiList.slice(0, 3)) {
+      if (!it || !it.q || (!it.ocrText && !it.note)) continue;
+      const rawQ = String(it.q).replace(/^Q/i, '').trim();
+      const mainMatch = rawQ.match(/^(\d+)/);
+      const mainQ = mainMatch ? mainMatch[1] : rawQ;
+
+      let matchedIdx = base.issues.findIndex(
+        (b, idx) => !usedBaseIndices.has(idx) && b.subQ && b.subQ.toLowerCase() === rawQ.toLowerCase()
+      );
+      if (matchedIdx === -1) {
+        matchedIdx = base.issues.findIndex(
+          (b, idx) => !usedBaseIndices.has(idx) && (b.q === mainQ || b.q === rawQ)
+        );
+      }
+      if (matchedIdx === -1) continue;
+
+      usedBaseIndices.add(matchedIdx);
+      const matchedBase = base.issues[matchedIdx];
+      const subQ = matchedBase.subQ || (rawQ !== mainQ ? rawQ : undefined);
+      const pageIndex = typeof matchedBase.pageIndex === 'number' ? matchedBase.pageIndex : undefined;
+
+      const candidateOcr = String(it.ocrText || '').trim();
+      const groundedOcr = isGroundedInBase(candidateOcr, matchedBase.ocrText)
+        ? candidateOcr
+        : matchedBase.ocrText;
+
+      const candidateIntended = it.intendedText ? String(it.intendedText).trim() : '';
+      const groundedIntended = matchedBase.intendedText
+        ? (isGroundedInBase(candidateIntended, matchedBase.intendedText)
+            ? candidateIntended
+            : matchedBase.intendedText)
+        : undefined;
+
+      cleanedAiIssues.push({
+        q: matchedBase.q || mainQ,
+        ...(subQ ? { subQ } : {}),
+        ...(typeof pageIndex === 'number' ? { pageIndex } : {}),
+        ocrText: groundedOcr,
+        ...(groundedIntended ? { intendedText: groundedIntended } : {}),
+        ...(typeof matchedBase.confidenceRate === 'number' ? { confidenceRate: matchedBase.confidenceRate } : {}),
+        note: String(it.note || matchedBase.note || 'Write symbols and key terms clearly here.').trim()
+      });
+    }
+
+    return {
+      ...base,
+      tip: aiTip,
+      issues: cleanedAiIssues.length > 0 ? cleanedAiIssues : base.issues
+    };
   }
 }

@@ -202,6 +202,8 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
     );
     const sourceDisclaimer = sourceDisclaimers.join(' | ');
 
+    const hasOptionalQuestions = validChunks.some(c => c?.examDetails?.hasOptionalQuestions === true);
+
     const examDetails: Record<string, any> = {
         board: pickMetaField('board', 'Custom'),
         subject: pickMetaField('subject', ''),
@@ -210,6 +212,7 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
         tier: pickMetaField('tier', 'N/A'),
         exam_series: pickMetaField('exam_series', 'N/A'),
         paperTotalMarks,
+        ...(hasOptionalQuestions ? { hasOptionalQuestions: true } : {}),
         ...(isUnofficialOrPractice ? { isUnofficialOrPractice: true } : {}),
         ...(sourceDisclaimer ? { sourceDisclaimer } : {})
     };
@@ -561,6 +564,7 @@ Output JSON Schema:
     "tier": "Higher | Foundation | Extended | Core | HL | SL | FRQ | N/A",
     "exam_series": "Exam series if visible, else 'N/A'",
     "paperTotalMarks": "Integer total/maximum mark for the WHOLE paper ONLY if explicitly printed in the document (e.g. 'Total for paper: 100', 'Maximum mark: 80'), else null",
+    "hasOptionalQuestions": "boolean — true ONLY if candidates choose between optional questions/set texts/topics (e.g. English Literature set texts & poetry clusters, History depth studies, Religious Studies themes, Geography optional sections) so the sum of all questions in the mark scheme exceeds the candidate's paper total; false if all questions are compulsory",
     "isUnofficialOrPractice": "boolean — true ONLY if the document itself is a synthetic/practice, mock, predicted, or rewritten mark scheme (e.g. MarkMe, SaveMyExams, 'Practice Paper', 'Predicted Paper', 'Not produced or endorsed by AQA/Edexcel', 'June 2024 Format'); false for genuine official exam board mark schemes even if they carry third-party archive watermarks/footers like 'PapaCambridge', 'GCE Guide', 'Dynamic Papers', or 'PMT'",
     "sourceDisclaimer": "Short verbatim third-party practice/mock branding or non-endorsement disclaimer printed on the document (e.g. 'MarkMe', 'Not produced or endorsed by AQA'). Return '' for official past paper archive watermarks like 'PapaCambridge' or 'GCE Guide'."
   },
@@ -1300,6 +1304,24 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     }
 
     /**
+     * Identifies official exam papers that contain optional-choice sections (e.g. GCSE/A-Level
+     * English Literature set texts & poetry clusters, History options, Religious Studies themes,
+     * Geography optional sections) where students answer only a subset of the printed questions,
+     * so summing every question in the mark scheme exceeds the candidate's paper total.
+     */
+    static isMultiOptionPaperSubject(subject?: string, paperCode?: string): boolean {
+        const s = String(subject || '').toLowerCase();
+        const c = String(paperCode || '').toLowerCase();
+        if (/\b(math|mathematics|further\s+maths|biology|chemistry|physics|combined\s+science|trilogy|synergy|english\s+language|computer\s+science)\b/i.test(s)) {
+            return false;
+        }
+        if (/(?:^|[^a-z0-9])(8702|1et0|j352|c720|9et0|7712|7717|0475|9695|8145|1hi0|j410|j411|7041|7042|9hi0|0470|9489|8062|8063|1ra0|1rb0|j625|7062|9rs0|8035|1ga0|1gb0|j383|j384|7037|9ge0|0460|9696|8192|7192|7152|9pl0)(?:[^a-z0-9]|$)/i.test(c)) {
+            return true;
+        }
+        return /\b(english\s+literature|literature\s+in\s+english|history|religious\s+studies|geography|sociology|classical\s+civilisation|philosophy|politics|drama|theatre|film\s+studies|media\s+studies|law)\b/i.test(s);
+    }
+
+    /**
      * STRICT completeness check for an auto-persisted official marking scheme.
      * Rejects partial uploads (missing pages, selected questions only, single-question schemes).
      *
@@ -1308,7 +1330,10 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
      *  2. Every question key has a positive max score
      *  3. Base question numbers are contiguous from 1..N (no gaps / missing trailing questions)
      *  4. Sub-question parts are contiguous within each base (1.1, 1.2, 1.3 ... / a, b, c ...)
-     *  5. Sum of marks equals the paper's stated total (from question paper cover or mark scheme)
+     *  5. Sum of marks equals the paper's stated total (from question paper cover or mark scheme),
+     *     OR for verified multi-option official schemes (e.g. English Literature 8702, History, RS)
+     *     that pass Checks 1–4 with strong structural completeness (dc.isComplete === true, Q1..N >= 4,
+     *     schemeTotalMarks >= 60, and schemeTotalMarks >= expectedTotalMarks when stated).
      */
     static assessSchemeCompleteness(parsedScheme: any, paperStatedTotal?: number | null): CompletenessReport {
         const reasons: string[] = [];
@@ -1385,7 +1410,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             }
         }
 
-        // 5. Total marks must match the paper's stated total
+        // 5. Total marks must match the paper's stated total (with calibrated support for multi-option official schemes)
         const schemeStatedTotal = toPositiveInt(parsedScheme?.examDetails?.paperTotalMarks);
         const paperTotal = toPositiveInt(paperStatedTotal);
         let expectedTotalMarks: number | null = null;
@@ -1401,10 +1426,34 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             expectedTotalSource = 'mark_scheme';
         }
 
+        const isMultiOptionScheme =
+            parsedScheme?.examDetails?.hasOptionalQuestions === true ||
+            this.isMultiOptionPaperSubject(
+                parsedScheme?.examDetails?.subject,
+                parsedScheme?.examDetails?.paperCode
+            );
+        const hasStrongStructuralCompleteness =
+            reasons.length === 0 &&
+            dc?.isComplete === true &&
+            baseNums.length >= 4 &&
+            schemeTotalMarks >= 60;
+
         if (!expectedTotalMarks) {
-            reasons.push('Cannot verify completeness: paper total marks not stated on question paper cover or mark scheme');
+            if (isMultiOptionScheme && hasStrongStructuralCompleteness) {
+                warnings.push(
+                    `Multi-option official scheme verified structurally (Q1–Q${maxBase}, ${schemeTotalMarks} total option marks; single paper total not stated on cover)`
+                );
+            } else {
+                reasons.push('Cannot verify completeness: paper total marks not stated on question paper cover or mark scheme');
+            }
         } else if (schemeTotalMarks !== expectedTotalMarks) {
-            reasons.push(`Mark scheme total (${schemeTotalMarks}) does not match paper total (${expectedTotalMarks}, from ${expectedTotalSource?.replace('_', ' ')})`);
+            if (isMultiOptionScheme && hasStrongStructuralCompleteness && schemeTotalMarks > expectedTotalMarks) {
+                warnings.push(
+                    `Multi-option official scheme: sum of all optional questions (${schemeTotalMarks} marks) exceeds candidate paper total (${expectedTotalMarks} marks)`
+                );
+            } else {
+                reasons.push(`Mark scheme total (${schemeTotalMarks}) does not match paper total (${expectedTotalMarks}, from ${expectedTotalSource?.replace('_', ' ')})`);
+            }
         }
 
         return {
@@ -1680,6 +1729,12 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     marks: Array.isArray(qObj.marks) ? qObj.marks : []
                 };
                 if (qObj.paradigm) cleanQuestionEntry.paradigm = qObj.paradigm;
+                if (typeof qObj.contentMaxMarks === 'number' && qObj.contentMaxMarks > 0) {
+                    cleanQuestionEntry.contentMaxMarks = qObj.contentMaxMarks;
+                }
+                if (typeof qObj.spagMaxMarks === 'number' && qObj.spagMaxMarks > 0) {
+                    cleanQuestionEntry.spagMaxMarks = qObj.spagMaxMarks;
+                }
                 if (Array.isArray(qObj.levels) && qObj.levels.length > 0) cleanQuestionEntry.levels = qObj.levels;
                 if (Array.isArray(qObj.indicativeContent) && qObj.indicativeContent.length > 0) {
                     cleanQuestionEntry.indicativeContent = qObj.indicativeContent;
@@ -1689,7 +1744,14 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 questionsToSave[cleanKey] = cleanQuestionEntry;
             }
 
-            const totalMarks = Object.values(subQuestionMaxScores).reduce((sum: number, v: any) => sum + (Number(v) || 0), 0);
+            const summedMarks = Object.values(subQuestionMaxScores).reduce((sum: number, v: any) => sum + (Number(v) || 0), 0);
+            const statedPaperTotal = toPositiveInt(parsedObj?.examDetails?.paperTotalMarks);
+            const isMultiOption =
+                parsedObj?.examDetails?.hasOptionalQuestions === true ||
+                this.isMultiOptionPaperSubject(subject, paperCode);
+            const totalMarks = (isMultiOption && statedPaperTotal && summedMarks > statedPaperTotal)
+                ? statedPaperTotal
+                : summedMarks;
             const uniqueBaseQuestions = new Set(
                 Object.keys(questionsToSave).map(k => getBaseQuestionNumber(k) || k)
             );

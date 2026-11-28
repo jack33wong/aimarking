@@ -751,9 +751,13 @@ export class SVGOverlayService {
 
     const gapAfterSymbol = Math.max(2, Math.round(8 * fontScaleFactor));
     const gapAfterCode = Math.max(3, Math.round(10 * fontScaleFactor));
+    // For action="circle", createCircleAnnotation already draws the hollow orange ring over the target word.
+    // Suppress the redundant '⭕' glyph before labels like "[SPaG]" or "[Flaw]" to prevent double circles.
+    const suppressDuplicateCircleGlyph = symbol === '⭕' && Boolean(compactCodeText);
 
-    const line1Width = symbolSize +
-      (markingCodeWidth ? gapAfterSymbol + markingCodeWidth : 0) +
+    const line1Width =
+      (suppressDuplicateCircleGlyph ? 0 : symbolSize) +
+      (markingCodeWidth ? (suppressDuplicateCircleGlyph ? 0 : gapAfterSymbol) + markingCodeWidth : 0) +
       (classTextWidth ? gapAfterCode + classTextWidth : 0) +
       Math.max(2, Math.round(8 * fontScaleFactor));
 
@@ -1023,9 +1027,11 @@ export class SVGOverlayService {
 
     let currentX = symRect.x;
     if (!isFlipped) {
-      mainSVG += `<text x="${currentX}" y="${symbolY}" text-anchor="start" fill="${mainColor}" ${haloStyle}
+      if (!suppressDuplicateCircleGlyph) {
+        mainSVG += `<text x="${currentX}" y="${symbolY}" text-anchor="start" fill="${mainColor}" ${haloStyle}
                   font-family="${this.CONFIG.fontFamily}" font-size="${symbolSize}" font-weight="bold">${symbol}</text>`;
-      currentX += symbolSize + gapAfterSymbol;
+        currentX += symbolSize + gapAfterSymbol;
+      }
 
       if (compactCodeText) {
         mainSVG += `<text x="${currentX}" y="${symbolY}" text-anchor="start" fill="${mainColor}" ${haloStyle}
@@ -1037,9 +1043,11 @@ export class SVGOverlayService {
                       font-family="${this.CONFIG.fontFamily}" font-size="${classificationSize}" font-weight="normal" opacity="0.85">(${this.escapeXml(displayClassText)})</text>`;
       }
     } else {
-      mainSVG += `<text x="${currentX}" y="${symbolY}" text-anchor="end" fill="${mainColor}" ${haloStyle}
+      if (!suppressDuplicateCircleGlyph) {
+        mainSVG += `<text x="${currentX}" y="${symbolY}" text-anchor="end" fill="${mainColor}" ${haloStyle}
                   font-family="${this.CONFIG.fontFamily}" font-size="${symbolSize}" font-weight="bold">${symbol}</text>`;
-      currentX -= (symbolSize + gapAfterSymbol);
+        currentX -= (symbolSize + gapAfterSymbol);
+      }
 
       if (compactCodeText) {
         mainSVG += `<text x="${currentX}" y="${symbolY}" text-anchor="end" fill="${mainColor}" ${haloStyle}
