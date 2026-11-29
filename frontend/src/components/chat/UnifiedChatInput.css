@@ -1171,6 +1171,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  background: var(--background-white-main);
   animation: dropdown-fade-in-inline 0.2s ease;
 }
 
@@ -1305,14 +1306,17 @@
   border-color: var(--border-strong);
 }
 
-.past-papers-list {
-  flex: 1 1 auto;
+.autocomplete-results-list.past-papers-list {
+  flex: 0 1 auto;
   min-height: 0;
-  max-height: none;
+  max-height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
-  padding-right: 4px;
+  background: var(--background-nav);
+  border-radius: 14px;
+  padding: 6px;
+  box-sizing: border-box;
 }
 
 .past-papers-list .autocomplete-item {
