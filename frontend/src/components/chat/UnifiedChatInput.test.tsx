@@ -12,10 +12,12 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { uid: 'test-user', displayName: 'Test User' } }),
 }));
 
+let mockIsModelAnswerMode = false;
+
 jest.mock('../../contexts/MarkingPageContext', () => ({
   useMarkingPage: () => ({
     onGenerateModelAnswer: jest.fn(),
-    isModelAnswerMode: false,
+    isModelAnswerMode: mockIsModelAnswerMode,
     setIsModelAnswerMode: jest.fn(),
     isMarkingSchemeMode: false,
     setIsMarkingSchemeMode: jest.fn(),
@@ -828,20 +830,20 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     expect(screen.getByTestId('send-button')).toBeDisabled();
   });
 
-  test('renders cold-start pre-inspect panel on empty first-time composer and tracks action clicks', async () => {
+  test('renders Gemini-style starter actions on empty first-time composer and tracks action clicks', async () => {
     const { trackFunnelEvent } = require('../../utils/funnelTracker');
     sessionStorage.clear();
 
     renderInput();
 
     await waitFor(() => {
-      expect(screen.getByText('What would you like to do?')).toBeInTheDocument();
+      expect(screen.getByText('What are we marking today?')).toBeInTheDocument();
     });
-    expect(screen.getByText(/Upload your completed answers to mark/i)).toBeInTheDocument();
-    expect(screen.getByText(/Scan your handwritten answers with camera/i)).toBeInTheDocument();
-    expect(screen.getByText(/Browse built-in past papers/i)).toBeInTheDocument();
+    expect(screen.getByText(/Upload paper \(PDF or photos\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Scan with camera/i)).toBeInTheDocument();
+    expect(screen.getByText(/Browse past papers/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText(/Browse built-in past papers/i));
+    fireEvent.click(screen.getByText(/Browse past papers/i));
     expect(trackFunnelEvent).toHaveBeenCalledWith(
       'past_papers_opened',
       expect.objectContaining({ source: 'cold_start' }),
@@ -957,8 +959,15 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await waitFor(() => {
         expect(screen.getByText('IB Diploma')).toBeInTheDocument();
       });
-      expect(screen.getByText(/Upload your IB Diploma paper & official mark scheme/i)).toBeInTheDocument();
+      expect(screen.getByText(/Upload IB Diploma paper & mark scheme/i)).toBeInTheDocument();
       expect(screen.queryByText(/1MA1\/1H/)).not.toBeInTheDocument();
+
+      // Clicking X on the inline exam chip clears the exam filter cleanly
+      fireEvent.click(screen.getByRole('button', { name: 'Clear exam filter' }));
+      await waitFor(() => {
+        expect(screen.queryByText('IB Diploma')).not.toBeInTheDocument();
+      });
+      expect(screen.getByText(/Upload paper \(PDF or photos\)/i)).toBeInTheDocument();
     } finally {
       clearLandingExamContext();
     }
@@ -983,5 +992,41 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       expect.objectContaining({ mode: 'first-time', hasFiles: false }),
       'test-user'
     );
+  });
+
+  test('keeps Send disabled when typing generic board name "AQA" in Model Answer mode even if only 1 AQA paper exists', async () => {
+    const ConfigService = require('../../services/configService').default;
+    ConfigService.getExamMetadata.mockResolvedValueOnce({
+      boards: ['AQA'],
+      qualifications: ['GCSE'],
+      tiers: [],
+      papers: ['GCSE AQA - 8464/B/1H - June 2024'],
+      codes: ['8464/B/1H'],
+    });
+
+    mockIsModelAnswerMode = true;
+    try {
+      const { container } = renderInput();
+      await waitFor(() => {
+        expect(ConfigService.getExamMetadata).toHaveBeenCalled();
+      });
+
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: 'AQA' } });
+
+      expect(screen.getByTestId('send-button')).toBeDisabled();
+      expect(screen.queryByText(/What would you like to do with/i)).not.toBeInTheDocument();
+      expect(
+        screen.getByText(/Please select a specific paper from Past Papers or enter a paper code/i)
+      ).toBeInTheDocument();
+
+      // Entering an actual paper code enables Send
+      fireEvent.change(textarea, { target: { value: '8464/B/1H' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('send-button')).not.toBeDisabled();
+      });
+    } finally {
+      mockIsModelAnswerMode = false;
+    }
   });
 });

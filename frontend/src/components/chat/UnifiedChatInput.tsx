@@ -908,7 +908,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       const isFromPendingRedirect = pendingModelAnswerPaper && trimmedInput === pendingModelAnswerPaper;
       if ((isFromTrustedLink && trimmedInput === params.get('code')) || isFromPendingRedirect) return true;
 
-      // Unique match required for search
+      // Unique match required for search, and typed text must include a paper code/number
+      // (prevents generic board/subject words like "AQA" from enabling Send when a filter narrows to 1 paper)
+      if (!/\d/.test(trimmedInput)) return false;
       const matches = getMatchingPapers(trimmedInput);
       return matches.length === 1;
     }
@@ -934,7 +936,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (mode !== 'first-time') return null;
     if (selectedPaper) return selectedPaper;
     const trimmed = combinedInput.trim();
-    if (!trimmed) return null;
+    if (!trimmed || !/\d/.test(trimmed)) return null;
     const matches = getMatchingPapers(trimmed);
     return matches.length === 1 ? matches[0] : null;
   }, [mode, selectedPaper, combinedInput, getMatchingPapers]);
@@ -947,8 +949,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [mode, selectedPaper, combinedInput, getMatchingPapers]);
 
   const validationMessageType = useMemo(() => {
-    // Suppress warning if not in paper mode, input is physically empty (no text typed),  const validationMessageType = useMemo(() => {
     if (!(isModelAnswerMode || isMarkingSchemeMode) || !chatInput.trim() || canSend || isFollowUp) return null;
+
+    const trimmed = combinedInput.trim();
+    if (!selectedPaper && !/\d/.test(trimmed)) return 'too_generic';
 
     const matches = getMatchingPapers(combinedInput);
     if (matches.length === 0) return 'not_found';
@@ -965,7 +969,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (matches.length > 1) return 'ambiguous_both';
 
     return 'not_found';
-  }, [isModelAnswerMode, isMarkingSchemeMode, combinedInput, canSend, getMatchingPapers]);
+  }, [isModelAnswerMode, isMarkingSchemeMode, chatInput, combinedInput, selectedPaper, canSend, isFollowUp, getMatchingPapers]);
 
   const showValidationWarning = useMemo(() => {
     return !!validationMessageType;
@@ -2045,10 +2049,18 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     }, user?.uid || null);
 
     if (action === 'model_answer') {
+      if (!selectedPaper) {
+        setSelectedPaper(matchedPaper);
+        setChatInput('');
+      }
       setIsMarkingSchemeMode(false);
       setIsModelAnswerMode(true);
       inputRef.current?.focus();
     } else if (action === 'marking_scheme') {
+      if (!selectedPaper) {
+        setSelectedPaper(matchedPaper);
+        setChatInput('');
+      }
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(true);
       inputRef.current?.focus();
@@ -2174,13 +2186,37 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     [selectedPaper, parsePaperCardMeta]
   );
 
+  const activeFilterLabel = [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' · ');
+  const activeExamLabel = activeFilterLabel || unmatchedLandingExamLabel;
+  const showInlineExamPill = Boolean(activeExamLabel && !showAutocomplete);
+  const isCompactPill =
+    mode === 'first-time' &&
+    !selectedPaper &&
+    !imageFile &&
+    imageFiles.length === 0 &&
+    !isModelAnswerMode &&
+    !isMarkingSchemeMode &&
+    !showInlineExamPill &&
+    !isExpanded &&
+    !isNegative &&
+    !chatInput.includes('\n') &&
+    chatInput.length < 44;
+  const showColdStarterList =
+    mode === 'first-time' &&
+    !showAutocomplete &&
+    !isProcessing &&
+    attachedFilesList.length === 0 &&
+    !matchedPaper &&
+    !isModelAnswerMode &&
+    !isMarkingSchemeMode &&
+    chatInput.trim().length === 0;
+
   return (
     <>
       {mode === 'first-time' && !showAutocomplete && (
         <div className={`chat-title-section ${isExpanded ? 'shift-up' : ''}`}>
-          <div className="user-greeting">
-            <Sparkles size={18} className="greeting-sparkle" />
-            <span>Hi {user?.displayName?.split(' ')[0] || 'there'}</span>
+          <div className="gemini-hero-sparkle" aria-hidden="true">
+            <Sparkles size={24} className="greeting-sparkle" />
           </div>
           <p className="chat-title-greeting">
             What are we marking today?
@@ -2618,7 +2654,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
-          {mode === 'first-time' && !isProcessing && attachedFilesList.length === 0 && !paperSuggestionDismissed && (matchedPaper || (!showAutocomplete && !isModelAnswerMode && !isMarkingSchemeMode)) && (
+          {mode === 'first-time' && !isProcessing && attachedFilesList.length === 0 && !paperSuggestionDismissed && (matchedPaper || (!showAutocomplete && !isModelAnswerMode && !isMarkingSchemeMode && chatInput.trim().length > 0)) && (
             <div className="pre-inspect-panel" role="status" aria-live="polite">
               {matchedPaper ? (
                 <>
@@ -2681,7 +2717,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     )}
                   </div>
                 </>
-              ) : chatInput.trim().length > 0 ? (
+              ) : (
                 <>
                   <div className="pre-inspect-header">
                     <span className="pre-inspect-title">
@@ -2738,67 +2774,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     )}
                   </div>
                 </>
-              ) : (() => {
-                const activeFilterLabel = [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' · ');
-                const activeExamLabel = activeFilterLabel || unmatchedLandingExamLabel;
-                return (
-                  <>
-                    <div className="pre-inspect-header">
-                      <span className="pre-inspect-title" title={activeExamLabel || 'What would you like to do?'}>
-                        {activeExamLabel || 'What would you like to do?'}
-                      </span>
-                      <button
-                        type="button"
-                        className="pre-inspect-dismiss"
-                        onClick={() => setPaperSuggestionDismissed(true)}
-                        title="Dismiss"
-                        aria-label="Dismiss"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                    <div className="pre-inspect-list">
-                      <button
-                        type="button"
-                        className="pre-inspect-list-row"
-                        onClick={() => handlePaperSuggestionAction('upload')}
-                      >
-                        <Paperclip size={14} className="pre-inspect-row-icon" />
-                        <span>
-                          {unmatchedLandingExamLabel
-                            ? `Upload your ${unmatchedLandingExamLabel} paper & official mark scheme (PDF or photos · mark scheme pages are free)`
-                            : 'Upload your completed answers to mark (PDF or photos · mark scheme optional & free)'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="pre-inspect-list-row"
-                        onClick={() => handlePaperSuggestionAction('scan')}
-                      >
-                        <Smartphone size={14} className="pre-inspect-row-icon" />
-                        <span>Scan your handwritten answers with camera</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="pre-inspect-list-row"
-                        onClick={() => handlePaperSuggestionAction('browse_papers')}
-                      >
-                        <Library size={14} className="pre-inspect-row-icon" />
-                        <span>
-                          {activeFilterLabel
-                            ? `Browse ${activeFilterLabel} past papers for model answers or mark schemes`
-                            : 'Browse built-in past papers for model answers or mark schemes'}
-                        </span>
-                      </button>
-                    </div>
-                  </>
-                );
-              })()}
+              )}
             </div>
           )}
 
           <div
-            className={`followup-single-line-container ${isExpanded ? 'expanded' : ''} ${isTextSendBlocked ? 'negative-credits' : ''} ${isDragging ? 'drag-over' : ''}`}
+            className={`followup-single-line-container ${isCompactPill ? 'compact-pill' : ''} ${isExpanded ? 'expanded' : ''} ${isTextSendBlocked ? 'negative-credits' : ''} ${isDragging ? 'drag-over' : ''}`}
             onDragEnter={handleDragEnter}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -2963,7 +2944,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               <div className="followup-text-wrapper">
                 <textarea
                   ref={inputRef}
-                  rows={mode === 'follow-up' ? 1 : 2}
+                  rows={mode === 'follow-up' || isCompactPill ? 1 : 2}
                   value={chatInput}
                   onChange={handleInputChange}
                   onKeyPress={handleKeyPress}
@@ -2982,12 +2963,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                                   ? "Upload your answers to mark, or choose an action below..."
                                   : "Upload your answers to mark, or choose an action above...")
                               : isModelAnswerMode
-                                ? "Search or select a past paper to generate a model answer (e.g. 1MA1/2H, 8700/1)..."
+                                ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
                                 : isMarkingSchemeMode
-                                  ? "Search or select a past paper to explain its mark scheme (e.g. 1MA1/2H, 8700/1)..."
+                                  ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
                                   : (imageFile || imageFiles.length > 0)
                                     ? "Add instructions or press send to mark..."
-                                    : "Drop an exam paper, mark scheme, or enter a code (e.g. 1MA1/2H, 0610/41)..."
+                                    : "Drop a paper or enter a code..."
                   }
                   disabled={isProcessing}
                   className="followup-text-input"
@@ -3004,12 +2985,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     <span>
                       {(() => {
                         switch (validationMessageType) {
+                          case 'too_generic':
+                            return 'Please select a specific paper from Past Papers or enter a paper code (e.g. 8700/1, 1MA1/2H).';
                           case 'ambiguous_tier':
                             return 'Multiple papers found. Please specify the tier (e.g., Higher or Foundation).';
                           case 'ambiguous_series':
                             return 'Multiple papers found. Please specify the year/series (e.g., June 2022).';
                           case 'ambiguous_both':
-                            return 'Multiple papers found. Please select a specific paper from the suggestions below.';
+                            return 'Multiple papers found. Please select a specific paper from Past Papers.';
                           case 'not_found':
                           default:
                             return 'Please select a valid exam paper to continue';
@@ -3166,6 +3149,28 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {showInlineExamPill && activeExamLabel && (
+                      <span className="inline-mode-pill inline-mode-pill--exam" title={activeExamLabel}>
+                        <Sparkles size={13} className="inline-mode-pill-icon" />
+                        <span className="inline-mode-pill-label">{activeExamLabel}</span>
+                        <button
+                          type="button"
+                          className="inline-mode-pill-remove"
+                          onClick={() => {
+                            clearLandingExamContext();
+                            setSelectedQualification(null);
+                            setSelectedBoard(null);
+                            setSelectedSubject(null);
+                            setUnmatchedLandingExamLabel(null);
+                          }}
+                          title="Clear exam filter"
+                          aria-label="Clear exam filter"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    )}
 
                     {isModelAnswerMode && (
                       <span className="inline-mode-pill">
@@ -3349,12 +3354,47 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             )}
           </div>
 
-          {mode === 'first-time' && !showAutocomplete && (
+          {showColdStarterList && (
+            <div className="gemini-starter-list" aria-label="Quick actions">
+              <button
+                type="button"
+                className="gemini-starter-item"
+                onClick={() => handlePaperSuggestionAction('upload')}
+              >
+                <Paperclip size={15} className="gemini-starter-icon" />
+                <span className="gemini-starter-text">
+                  {unmatchedLandingExamLabel
+                    ? `Upload ${unmatchedLandingExamLabel} paper & mark scheme`
+                    : 'Upload paper (PDF or photos)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="gemini-starter-item"
+                onClick={() => handlePaperSuggestionAction('scan')}
+              >
+                <Smartphone size={15} className="gemini-starter-icon" />
+                <span className="gemini-starter-text">Scan with camera</span>
+              </button>
+              <button
+                type="button"
+                className="gemini-starter-item"
+                onClick={() => handlePaperSuggestionAction('browse_papers')}
+              >
+                <Library size={15} className="gemini-starter-icon" />
+                <span className="gemini-starter-text">
+                  {activeFilterLabel
+                    ? `Browse ${activeFilterLabel} past papers`
+                    : 'Browse past papers'}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {mode === 'first-time' && !showAutocomplete && matchedPaper && (isModelAnswerMode || isMarkingSchemeMode) && (
             <div className="composer-below-section">
               <p className="composer-capability-note">
-                {matchedPaper && (isModelAnswerMode || isMarkingSchemeMode)
-                  ? `Ready — press Enter or click ↑ to ${isModelAnswerMode ? 'generate model answer' : 'explain mark scheme'}`
-                  : 'Official GCSE & A-Level Maths & English mark schemes built in · Any other subject supported'}
+                {`Ready — press Enter or click ↑ to ${isModelAnswerMode ? 'generate model answer' : 'explain mark scheme'}`}
               </p>
             </div>
           )}

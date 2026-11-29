@@ -87,13 +87,39 @@
 /* Chat Title Section */
 .chat-title-section {
   text-align: center;
-  margin: 0 auto 24px auto;
-  max-width: 860px;
+  margin: 0 auto 22px auto;
+  max-width: 720px;
   width: 100%;
   padding: 0 4px;
   position: relative;
   z-index: 50;
   transition: transform 0.3s ease;
+}
+
+.gemini-hero-sparkle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.landing-exam-context-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-bottom: 12px;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  background: var(--bg-surface-1);
+  border: 1px solid var(--border-main);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-title-section.shift-up {
@@ -279,9 +305,13 @@
   padding: 0;
   margin: 0 auto;
   width: 100%;
-  max-width: 860px;
+  max-width: 720px;
   display: flex;
   flex-direction: column;
+}
+
+.landing-chat-input-placeholder:has(.past-papers-gallery) .followup-chat-input-bar.first-time {
+  max-width: 860px;
 }
 
 .followup-chat-input-bar.follow-up-bottom {
@@ -328,10 +358,67 @@
 .followup-chat-input-bar.first-time .followup-single-line-container {
   background: var(--bg-surface-1);
   border: 1px solid var(--border-main);
-  border-radius: 18px;
-  padding: 6px;
+  border-radius: 22px;
+  padding: 10px 14px;
   gap: 0;
-  box-shadow: 0 8px 28px var(--shadow-S);
+  box-shadow: 0 4px 20px var(--shadow-S);
+}
+
+/* Gemini-style sleek single-row pill when composer is empty in first-time mode */
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill {
+  border-radius: 9999px;
+  padding: 8px 10px;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .followup-controls-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  min-height: 40px;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .followup-text-wrapper {
+  order: 2;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .followup-text-input {
+  min-height: 24px;
+  max-height: 40px;
+  padding: 6px 4px;
+  font-size: 15.5px;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .followup-buttons-row {
+  display: contents;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .followup-left-buttons {
+  order: 1;
+  flex-shrink: 0;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .followup-right-buttons {
+  order: 3;
+  flex-shrink: 0;
+  margin-left: 0;
+  gap: 6px;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .add-files-btn.plus-menu-trigger {
+  background: transparent;
+  border-color: transparent;
+}
+
+.followup-chat-input-bar.first-time .followup-single-line-container.compact-pill .add-files-btn.plus-menu-trigger:hover:not(:disabled) {
+  background: var(--bg-surface-2);
+  border-color: transparent;
 }
 
 .followup-single-line-container:focus-within {
@@ -522,30 +609,24 @@
   padding: 2px 2px 0;
 }
 
-/* Inner Elevated Input Box inside Two-Tier Frame (First-Time Mode) */
+/* Clean single-surface input in First-Time Mode (no double-nested box) */
 .followup-chat-input-bar.first-time .followup-controls-row {
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: 13px;
-  padding: 10px 12px;
-  transition: border-color 0.16s ease;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 2px 2px 0;
 }
 
-.followup-chat-input-bar.first-time .followup-single-line-container:focus-within .followup-controls-row {
-  border-color: var(--border-strong);
-}
-
-/* Make inner buttons stand out cleanly on top of --bg-surface-2 in First-Time mode */
 .followup-chat-input-bar.first-time .followup-upload-button,
 .followup-chat-input-bar.first-time .model-selector-button {
-  background: var(--bg-surface-1);
-  border: 1px solid var(--border-subtle);
+  background: transparent;
+  border: 1px solid transparent;
 }
 
 .followup-chat-input-bar.first-time .followup-upload-button:hover:not(:disabled),
 .followup-chat-input-bar.first-time .model-selector-button:hover:not(:disabled) {
-  background: var(--bg-surface-3);
-  border-color: var(--border-strong);
+  background: var(--bg-surface-2);
+  border-color: var(--border-subtle);
 }
 
 /* Text Input */
@@ -876,6 +957,149 @@
 
 .followup-chat-input-bar:not(.first-time) .btn-icon {
   display: inline-flex !important;
+}
+
+/* ============================================================================
+   GEMINI-STYLE BORDERLESS STARTER ACTIONS (BELOW PILL ON DESKTOP, CENTERED ON MOBILE)
+   ============================================================================ */
+
+.gemini-starter-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 14px;
+  padding: 0 10px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.gemini-starter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.gemini-starter-item:hover {
+  background: var(--fill-tsp-gray-main);
+  color: var(--text-primary);
+}
+
+.gemini-starter-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  transition: color 0.15s ease;
+}
+
+.gemini-starter-item:hover .gemini-starter-icon {
+  color: var(--icon-secondary);
+}
+
+.gemini-starter-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 768px) {
+  .chat-container:has(.focused-app-entry) {
+    padding-top: 0;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) {
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 100%;
+    justify-content: flex-start;
+    padding: 0 14px calc(14px + env(safe-area-inset-bottom));
+    box-sizing: border-box;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .landing-chat-input-placeholder {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    height: 100%;
+    width: 100%;
+    margin-top: 0;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .chat-title-section {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin-top: 0;
+    margin-bottom: 0;
+    padding: 0 12px;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .chat-title-greeting {
+    font-size: 27px;
+    font-weight: 400;
+    letter-spacing: -0.02em;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .followup-chat-input-bar.first-time {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .followup-input-wrapper {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .gemini-starter-list {
+    order: 1;
+    width: 100%;
+    align-items: flex-start;
+    margin: 0 0 16px 0;
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .gemini-starter-item {
+    font-size: 14px;
+    color: var(--text-primary);
+    padding: 9px 10px;
+    gap: 14px;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .gemini-starter-icon {
+    color: var(--text-secondary);
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .pre-inspect-panel {
+    order: 2;
+    margin-top: 0;
+    margin-bottom: 8px;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .followup-single-line-container {
+    order: 3;
+    margin-top: 0;
+  }
+
+  .focused-app-entry:not(:has(.past-papers-gallery)) .composer-below-section {
+    order: 4;
+    margin-top: 8px;
+  }
 }
 
 /* ============================================================================
@@ -1281,7 +1505,7 @@
 }
 
 .past-papers-list .autocomplete-item.selected {
-  background: var(--bg-surface-2);
+  background: var(--bg-canvas);
   color: var(--text-primary);
 }
 
@@ -1457,11 +1681,30 @@
   height: 36px;
   padding: 0 10px 0 14px;
   border-radius: 9999px;
-  background: #333537;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #e3e3e3;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-main);
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.inline-mode-pill--exam {
+  max-width: 280px;
+}
+
+.inline-mode-pill-icon {
+  flex-shrink: 0;
+  color: var(--text-brand-light);
+}
+
+.inline-mode-pill-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .inline-mode-pill-remove {
@@ -1470,17 +1713,31 @@
   justify-content: center;
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   border-radius: 9999px;
   border: none;
   background: transparent;
-  color: rgba(227, 227, 227, 0.72);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .inline-mode-pill-remove:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: var(--bg-surface-3);
+  color: var(--text-primary);
+}
+
+@media (max-width: 768px) {
+  .inline-mode-pill {
+    height: 32px;
+    padding: 0 8px 0 11px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .inline-mode-pill--exam {
+    max-width: 205px;
+  }
 }
 
 /* ============================================================================
@@ -1644,6 +1901,7 @@
   flex-direction: column;
   gap: 2px;
   margin-top: 2px;
+  background: var(--background-nav);
 }
 
 .autocomplete-results-label {

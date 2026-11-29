@@ -1639,6 +1639,19 @@
 
   .menu-toggle {
     display: flex;
+    border: none;
+  }
+
+  .profile-button {
+    border: none;
+    padding: 2px;
+    gap: 0;
+  }
+
+  .profile-button .chevron,
+  .profile-button .profile-dropdown-icon,
+  .profile-button svg.chevron-icon {
+    display: none;
   }
 
   .header-logo {
