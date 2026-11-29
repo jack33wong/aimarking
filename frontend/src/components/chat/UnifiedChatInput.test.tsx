@@ -13,6 +13,8 @@ jest.mock('../../contexts/AuthContext', () => ({
 }));
 
 let mockIsModelAnswerMode = false;
+let mockInitialInput = '';
+let mockPendingModelAnswerPaper: string | null = null;
 
 jest.mock('../../contexts/MarkingPageContext', () => ({
   useMarkingPage: () => ({
@@ -22,11 +24,13 @@ jest.mock('../../contexts/MarkingPageContext', () => ({
     isMarkingSchemeMode: false,
     setIsMarkingSchemeMode: jest.fn(),
     onExplainMarkingScheme: jest.fn(),
-    initialInput: '',
-    setInitialInput: jest.fn(),
+    initialInput: mockInitialInput,
+    setInitialInput: jest.fn(() => {
+      mockInitialInput = '';
+    }),
     showModelAnswerConfirmation: false,
     setShowModelAnswerConfirmation: jest.fn(),
-    pendingModelAnswerPaper: null,
+    pendingModelAnswerPaper: mockPendingModelAnswerPaper,
     setPendingModelAnswerPaper: jest.fn(),
     pendingConfirmationMode: null,
     setPendingConfirmationMode: jest.fn(),
@@ -1034,6 +1038,43 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       });
     } finally {
       mockIsModelAnswerMode = false;
+    }
+  });
+
+  test('promotes deep-linked paper code (e.g. 9701-22-MAY2022) into a PAPER attachment tile and clears raw code text', async () => {
+    const ConfigService = require('../../services/configService').default;
+    ConfigService.getExamMetadata.mockResolvedValueOnce({
+      boards: ['CIE'],
+      qualifications: ['International AS'],
+      tiers: [],
+      papers: ['International AS CIE - 9701/22 - May/June 2022'],
+      codes: ['9701/22'],
+      paperMeta: {
+        'International AS CIE - 9701/22 - May/June 2022': {
+          qualification: 'International AS',
+          board: 'CIE',
+          subject: 'Chemistry',
+          code: '9701/22',
+          series: 'May/June 2022',
+          tier: '',
+        },
+      },
+    });
+
+    mockInitialInput = '9701-22-MAY2022';
+    mockPendingModelAnswerPaper = '9701-22-MAY2022';
+    try {
+      const { container } = renderInput();
+
+      await waitFor(() => {
+        expect(screen.getByText('PAPER')).toBeInTheDocument();
+      });
+      expect(screen.getByText('CIE 9701/22')).toBeInTheDocument();
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      expect(textarea.value).toBe('');
+    } finally {
+      mockInitialInput = '';
+      mockPendingModelAnswerPaper = null;
     }
   });
 });

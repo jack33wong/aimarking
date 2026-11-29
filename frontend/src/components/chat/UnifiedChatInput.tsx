@@ -371,6 +371,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [unmatchedLandingExamLabel, setUnmatchedLandingExamLabel] = useState<string | null>(null);
   const landingContextAppliedRef = useRef<boolean>(false);
   const hasTrackedTypingRef = useRef<boolean>(false);
+  const pendingDeepLinkCodeRef = useRef<string | null>(null);
   const [showPlusMenu, setShowPlusMenu] = useState<boolean>(false);
   const [plusMenuOpenUpward, setPlusMenuOpenUpward] = useState<boolean>(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -704,6 +705,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   // V16.7 Sync input with initialInput from context (for redirection)
   useEffect(() => {
     if (initialInput) {
+      pendingDeepLinkCodeRef.current = initialInput.trim();
       setChatInput(initialInput);
       setInitialInput(''); // Clear after syncing
     }
@@ -853,6 +855,21 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       return a.localeCompare(b);
     });
   }, [metadata.papers, metadata.boards, metadata.qualifications, metadata.tiers, selectedBoard, selectedSubject, getPaperSubject, normalizePaperSearch]);
+
+  // Promote deep-linked paper code (e.g. /app?code=9701-22-MAY2022&mode=model) into a clean selectedPaper tile
+  // once exam metadata finishes loading, so cancelling the confirmation modal keeps the paper cleanly selected.
+  useEffect(() => {
+    if (mode !== 'first-time' || isMetadataLoading || selectedPaper) return;
+    const candidateCode = (pendingDeepLinkCodeRef.current || pendingModelAnswerPaper || '').trim();
+    if (!candidateCode || !/\d/.test(candidateCode)) return;
+
+    const matches = getMatchingPapers(candidateCode);
+    pendingDeepLinkCodeRef.current = null;
+    if (matches.length === 1) {
+      setSelectedPaper(matches[0]);
+      setChatInput((prev) => (prev.trim().toLowerCase() === candidateCode.toLowerCase() ? '' : prev));
+    }
+  }, [mode, isMetadataLoading, selectedPaper, pendingModelAnswerPaper, getMatchingPapers]);
 
   const isInvalidPreInspect = mode === 'first-time' && preInspectResult?.overallStatus === 'invalid';
   const isWaitingForPreInspect = mode === 'first-time' && isPreInspecting && !preInspectTimedOut;
@@ -3491,10 +3508,31 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       {/* Model Answer / Marking Scheme Confirmation Modal */}
       {(() => {
         const isMarkScheme = pendingConfirmationMode === 'markingscheme' || isMarkingSchemeMode;
+        const modalResolvedPaper =
+          selectedPaper ||
+          (pendingModelAnswerPaper && !isMetadataLoading
+            ? (() => {
+                const m = getMatchingPapers(pendingModelAnswerPaper);
+                return m.length === 1 ? m[0] : null;
+              })()
+            : null);
+        const modalPaperMeta = modalResolvedPaper ? parsePaperCardMeta(modalResolvedPaper) : null;
+        const modalPaperLabel = modalPaperMeta
+          ? `${modalPaperMeta.title} (${modalPaperMeta.subtitle})`
+          : pendingModelAnswerPaper;
+
         return (
           <ConfirmationModal
             isOpen={showModelAnswerConfirmation}
             onClose={() => {
+              if (!selectedPaper && modalResolvedPaper) {
+                setSelectedPaper(modalResolvedPaper);
+                if (pendingModelAnswerPaper) {
+                  setChatInput((prev) =>
+                    prev.trim().toLowerCase() === pendingModelAnswerPaper.trim().toLowerCase() ? '' : prev
+                  );
+                }
+              }
               setShowModelAnswerConfirmation(false);
               setPendingModelAnswerPaper(null);
               setPendingConfirmationMode?.(null);
@@ -3507,14 +3545,16 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   onGenerateModelAnswer(pendingModelAnswerPaper);
                 }
               }
+              setSelectedPaper(null);
+              setChatInput('');
               setShowModelAnswerConfirmation(false);
               setPendingModelAnswerPaper(null);
               setPendingConfirmationMode?.(null);
             }}
             title={isMarkScheme ? "Explain Marking Scheme" : "Generate Model Answers"}
             message={isMarkScheme
-              ? `Would you like to explain the marking scheme for "${pendingModelAnswerPaper}"? This will consume credits for AI processing.`
-              : `Would you like to generate model answers for "${pendingModelAnswerPaper}"? This will consume credits for AI processing.`
+              ? `Would you like to explain the marking scheme for "${modalPaperLabel}"? This will consume credits for AI processing.`
+              : `Would you like to generate model answers for "${modalPaperLabel}"? This will consume credits for AI processing.`
             }
             confirmText={isMarkScheme ? "Explain" : "Generate"}
             cancelText="Cancel"
