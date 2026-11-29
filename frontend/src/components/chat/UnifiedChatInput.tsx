@@ -369,9 +369,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [isMetadataLoading, setIsMetadataLoading] = useState<boolean>(true);
   const [paperSuggestionDismissed, setPaperSuggestionDismissed] = useState<boolean>(false);
   const [unmatchedLandingExamLabel, setUnmatchedLandingExamLabel] = useState<string | null>(null);
+  const [pendingDeepLinkCode, setPendingDeepLinkCode] = useState<string | null>(null);
   const landingContextAppliedRef = useRef<boolean>(false);
   const hasTrackedTypingRef = useRef<boolean>(false);
-  const pendingDeepLinkCodeRef = useRef<string | null>(null);
   const [showPlusMenu, setShowPlusMenu] = useState<boolean>(false);
   const [plusMenuOpenUpward, setPlusMenuOpenUpward] = useState<boolean>(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -609,7 +609,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
     const params = new URLSearchParams(location.search);
     const hasDeepLink = Boolean(params.get('code') || params.get('action') || params.get('mode'));
-    if (hasDeepLink || initialInput || pendingModelAnswerPaper || selectedPaper) return;
+    if (hasDeepLink || initialInput || pendingModelAnswerPaper || pendingDeepLinkCode || selectedPaper) return;
 
     const landingCtx = getLandingExamContext();
     if (!landingCtx) return;
@@ -680,6 +680,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     location.search,
     initialInput,
     pendingModelAnswerPaper,
+    pendingDeepLinkCode,
     selectedPaper,
     metadata.qualifications,
     metadata.boards,
@@ -705,7 +706,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   // V16.7 Sync input with initialInput from context (for redirection)
   useEffect(() => {
     if (initialInput) {
-      pendingDeepLinkCodeRef.current = initialInput.trim();
+      setPendingDeepLinkCode(initialInput.trim());
       setChatInput(initialInput);
       setInitialInput(''); // Clear after syncing
     }
@@ -857,19 +858,19 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [metadata.papers, metadata.boards, metadata.qualifications, metadata.tiers, selectedBoard, selectedSubject, getPaperSubject, normalizePaperSearch]);
 
   // Promote deep-linked paper code (e.g. /app?code=9701-22-MAY2022&mode=model) into a clean selectedPaper tile
-  // once exam metadata finishes loading, so cancelling the confirmation modal keeps the paper cleanly selected.
+  // once exam metadata has papers loaded, so cancelling the confirmation modal keeps the paper cleanly selected.
   useEffect(() => {
-    if (mode !== 'first-time' || isMetadataLoading || selectedPaper) return;
-    const candidateCode = (pendingDeepLinkCodeRef.current || pendingModelAnswerPaper || '').trim();
+    if (mode !== 'first-time' || isMetadataLoading || metadata.papers.length === 0 || selectedPaper) return;
+    const candidateCode = (pendingDeepLinkCode || pendingModelAnswerPaper || '').trim();
     if (!candidateCode || !/\d/.test(candidateCode)) return;
 
     const matches = getMatchingPapers(candidateCode);
-    pendingDeepLinkCodeRef.current = null;
+    setPendingDeepLinkCode(null);
     if (matches.length === 1) {
       setSelectedPaper(matches[0]);
       setChatInput((prev) => (prev.trim().toLowerCase() === candidateCode.toLowerCase() ? '' : prev));
     }
-  }, [mode, isMetadataLoading, selectedPaper, pendingModelAnswerPaper, getMatchingPapers]);
+  }, [mode, isMetadataLoading, metadata.papers.length, selectedPaper, pendingDeepLinkCode, pendingModelAnswerPaper, getMatchingPapers]);
 
   const isInvalidPreInspect = mode === 'first-time' && preInspectResult?.overallStatus === 'invalid';
   const isWaitingForPreInspect = mode === 'first-time' && isPreInspecting && !preInspectTimedOut;
@@ -1001,11 +1002,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [validationMessageType]);
 
   const handleSuggestionClick = (suggestion: string) => {
-    // Attach selected paper as a visual card inside the composer (keep gallery open on both mobile and desktop)
-    // Do not auto-focus textarea so mobile virtual keyboard stays dismissed while browsing
+    // Attach selected paper as a visual card inside the composer and auto-close the Past Papers panel
+    // Do not auto-focus textarea so mobile virtual keyboard stays dismissed
     setSelectedPaper(suggestion);
     setSelectedTags([]);
     setChatInput('');
+    setShowAutocomplete(false);
     setPaperSuggestionDismissed(false);
   };
 
@@ -2080,7 +2082,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       }
       setIsMarkingSchemeMode(false);
       setIsModelAnswerMode(true);
-      inputRef.current?.focus();
+      if (typeof window !== 'undefined' && window.innerWidth > 768) {
+        inputRef.current?.focus();
+      }
     } else if (action === 'marking_scheme') {
       if (!selectedPaper) {
         setSelectedPaper(matchedPaper);
@@ -2088,7 +2092,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       }
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(true);
-      inputRef.current?.focus();
+      if (typeof window !== 'undefined' && window.innerWidth > 768) {
+        inputRef.current?.focus();
+      }
     }
   }, [
     isNegative,
@@ -2213,7 +2219,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
   const activeFilterLabel = [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' · ');
   const activeExamLabel = activeFilterLabel || unmatchedLandingExamLabel;
-  const showInlineExamPill = Boolean(activeExamLabel && !showAutocomplete);
+  // Hide generic exam filter pill once a specific paper or Model Answer / Mark Scheme mode is active
+  // (avoids redundant double pills wrapping awkwardly next to "+" on mobile)
+  const showInlineExamPill = Boolean(
+    activeExamLabel &&
+    !showAutocomplete &&
+    !selectedPaper &&
+    !isModelAnswerMode &&
+    !isMarkingSchemeMode
+  );
   const isCompactPill =
     mode === 'first-time' &&
     !selectedPaper &&
@@ -2673,7 +2687,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   )}
 
                   {!isPaperPickerOpen && preInspectResult.suggestions && preInspectResult.suggestions.length > 0 && (
-                    <div className="pre-inspect-list">
+                    <div className="pre-inspect-list" onMouseDown={(e) => e.preventDefault()}>
                       {preInspectResult.suggestions.map((suggestion) => (
                         <button
                           key={suggestion.id}
@@ -2703,7 +2717,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
-          {mode === 'first-time' && !isProcessing && attachedFilesList.length === 0 && !paperSuggestionDismissed && (matchedPaper || (!showAutocomplete && !isModelAnswerMode && !isMarkingSchemeMode && chatInput.trim().length > 0)) && (
+          {mode === 'first-time' && !isProcessing && attachedFilesList.length === 0 && !paperSuggestionDismissed && !isModelAnswerMode && !isMarkingSchemeMode && (matchedPaper || (!showAutocomplete && chatInput.trim().length > 0)) && (
             <div className="pre-inspect-panel" role="status" aria-live="polite">
               {matchedPaper ? (
                 <>
@@ -2721,7 +2735,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       <X size={14} />
                     </button>
                   </div>
-                  <div className="pre-inspect-list">
+                  <div className="pre-inspect-list" onMouseDown={(e) => e.preventDefault()}>
                     <button
                       type="button"
                       className="pre-inspect-list-row"
@@ -2784,7 +2798,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       <X size={14} />
                     </button>
                   </div>
-                  <div className="pre-inspect-list">
+                  <div className="pre-inspect-list" onMouseDown={(e) => e.preventDefault()}>
                     {typedMatchingPaperCount > 0 && (
                       <button
                         type="button"
@@ -2861,7 +2875,23 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               (isExpanded && ((previewImage || previewImages.length > 0) || (imageFile && isPDF(imageFile)) || (imageFiles.length > 0 && imageFiles.some(file => isPDF(file)))))) && (
               <div className="composer-attachments-strip">
                 {mode === 'first-time' && selectedPaper && selectedPaperMeta && (
-                  <div className="attachment-tile paper-tile" title={`${selectedPaperMeta.title} · ${selectedPaperMeta.subtitle}`}>
+                  <div
+                    className="attachment-tile paper-tile"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (!isProcessing) {
+                        setShowAutocomplete((prev) => !prev);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isProcessing) {
+                        e.preventDefault();
+                        setShowAutocomplete((prev) => !prev);
+                      }
+                    }}
+                    title={`${selectedPaperMeta.title} · ${selectedPaperMeta.subtitle} (click to change paper)`}
+                  >
                     <span className="attachment-tile-badge">PAPER</span>
                     <div className="attachment-tile-footer">
                       <span className="attachment-tile-title">{selectedPaperMeta.title}</span>
@@ -3533,6 +3563,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   );
                 }
               }
+              setIsModelAnswerMode(false);
+              setIsMarkingSchemeMode(false);
               setShowModelAnswerConfirmation(false);
               setPendingModelAnswerPaper(null);
               setPendingConfirmationMode?.(null);

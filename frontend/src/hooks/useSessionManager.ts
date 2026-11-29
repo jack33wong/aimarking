@@ -22,12 +22,14 @@ interface ServiceState {
     sidebarSessions: UnifiedSession[];
 }
 
+const EMPTY_MESSAGES: UnifiedMessage[] = [];
+
 export const useSessionManager = () => {
   const { getAuthToken } = useAuth();
   
   const [sessionState, setSessionState] = useState<SessionState>({
     currentSession: null,
-    chatMessages: [],
+    chatMessages: EMPTY_MESSAGES,
     sessionTitle: '',
     isFavorite: false,
     rating: 0,
@@ -42,12 +44,29 @@ export const useSessionManager = () => {
     // This correctly handles the type mismatch between the JS service and the TS hook.
     const syncWithService = (serviceState: any) => {
       const { currentSession } = serviceState as ServiceState;
-      setSessionState({
-        currentSession,
-        chatMessages: currentSession?.messages || [],
-        sessionTitle: currentSession?.title || '',
-        isFavorite: currentSession?.favorite || false,
-        rating: currentSession?.rating || 0,
+      const nextMessages = currentSession?.messages || EMPTY_MESSAGES;
+      const nextTitle = currentSession?.title || '';
+      const nextFavorite = currentSession?.favorite || false;
+      const nextRating = currentSession?.rating || 0;
+
+      // Avoid spurious re-renders & fresh [] references when only sidebarSessions updated
+      setSessionState((prev) => {
+        if (
+          prev.currentSession === currentSession &&
+          prev.chatMessages === nextMessages &&
+          prev.sessionTitle === nextTitle &&
+          prev.isFavorite === nextFavorite &&
+          prev.rating === nextRating
+        ) {
+          return prev;
+        }
+        return {
+          currentSession,
+          chatMessages: nextMessages,
+          sessionTitle: nextTitle,
+          isFavorite: nextFavorite,
+          rating: nextRating,
+        };
       });
     };
 

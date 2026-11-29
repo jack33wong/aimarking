@@ -679,7 +679,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .followup-right-buttons {
@@ -988,10 +990,23 @@
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.gemini-starter-item:hover {
+@media (hover: hover) {
+  .gemini-starter-item:hover {
+    background: var(--fill-tsp-gray-main);
+    color: var(--text-primary);
+  }
+
+  .gemini-starter-item:hover .gemini-starter-icon {
+    color: var(--icon-secondary);
+  }
+}
+
+.gemini-starter-item:active {
   background: var(--fill-tsp-gray-main);
   color: var(--text-primary);
 }
@@ -1000,10 +1015,6 @@
   flex-shrink: 0;
   color: var(--text-secondary);
   transition: color 0.15s ease;
-}
-
-.gemini-starter-item:hover .gemini-starter-icon {
-  color: var(--icon-secondary);
 }
 
 .gemini-starter-text {
@@ -1569,6 +1580,23 @@
   background: #333537;
   border: 1px solid rgba(255, 255, 255, 0.08);
   color: #e3e3e3;
+}
+
+.attachment-tile.paper-tile {
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+@media (hover: hover) {
+  .attachment-tile.paper-tile:hover {
+    border-color: rgba(255, 255, 255, 0.24);
+    background: #3b3d40;
+  }
+}
+
+.attachment-tile.paper-tile:active {
+  background: #3b3d40;
 }
 
 .attachment-tile.image-tile {
@@ -2736,6 +2764,8 @@
   text-align: left;
   cursor: pointer;
   border-radius: 6px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
@@ -2743,7 +2773,18 @@
   border-bottom: none;
 }
 
-.pre-inspect-list-row:hover {
+@media (hover: hover) {
+  .pre-inspect-list-row:hover {
+    color: var(--text-primary);
+    background: var(--fill-tsp-gray-main);
+  }
+
+  .pre-inspect-list-row:hover .pre-inspect-row-icon {
+    color: var(--icon-secondary);
+  }
+}
+
+.pre-inspect-list-row:active {
   color: var(--text-primary);
   background: var(--fill-tsp-gray-main);
 }
@@ -2751,10 +2792,6 @@
 .pre-inspect-row-icon {
   flex-shrink: 0;
   color: var(--icon-tertiary);
-}
-
-.pre-inspect-list-row:hover .pre-inspect-row-icon {
-  color: var(--icon-secondary);
 }
 
 @media (max-width: 768px) {

@@ -100,15 +100,12 @@ const Sidebar: React.FC<SidebarProps> = ({
 
     // Only skip if initializing for the SAME tab
     if (isInitializingRef.current && activeTabRef.current === activeTab) {
-      console.log(`[PERF] Sidebar: initializeSessions already in progress for ${activeTab}, skipping.`);
       return;
     }
     
     activeTabRef.current = activeTab;
     const currentRequestId = ++activeRequestIdRef.current;
 
-    const startTime = performance.now();
-    console.log(`[PERF] Sidebar: Starting initializeSessions for user ${user.uid}, tab ${activeTab} (req #${currentRequestId})`);
     isInitializingRef.current = true;
     setInitialLoading(true);
     setHasMore(true);
@@ -136,12 +133,9 @@ const Sidebar: React.FC<SidebarProps> = ({
       }
 
       const response = await MarkingHistoryService.getMarkingHistoryFromSessions(targetUserId, 50, authToken, undefined, messageType as any) as MarkingHistoryResponse;
-      const endTime = performance.now();
-      console.log(`[PERF] Sidebar: getMarkingHistoryFromSessions took ${(endTime - startTime).toFixed(2)}ms for 50 records`);
 
       // Guard: Discard stale response if activeTab changed or a newer request was dispatched
       if (currentRequestId !== activeRequestIdRef.current || activeTabRef.current !== activeTab) {
-        console.log(`[PERF] Sidebar: Dropping stale response for tab ${activeTab} (req #${currentRequestId} vs current #${activeRequestIdRef.current})`);
         return;
       }
 
@@ -162,8 +156,6 @@ const Sidebar: React.FC<SidebarProps> = ({
         isInitializingRef.current = false;
         setInitialLoading(false);
       }
-      const totalTime = performance.now() - startTime;
-      console.log(`[PERF] Sidebar: initializeSessions total time: ${totalTime.toFixed(2)}ms`);
     }
   }, [user?.uid, getAuthToken, activeTab]);
 
@@ -193,8 +185,6 @@ const Sidebar: React.FC<SidebarProps> = ({
     if (!user?.uid || isLoadingMore || !hasMore || initialLoading) return;
 
     const requestTab = activeTab;
-    const startTime = performance.now();
-    console.log(`[PERF] Sidebar: Starting loadMoreSessions for tab ${requestTab}`);
     setIsLoadingMore(true);
     try {
       const authToken = await getAuthToken();
@@ -216,12 +206,9 @@ const Sidebar: React.FC<SidebarProps> = ({
       }
 
       const response = await MarkingHistoryService.getMarkingHistoryFromSessions(targetUserId, 50, authToken, lastUpdatedAt as any, messageType as any) as MarkingHistoryResponse;
-      const endTime = performance.now();
-      console.log(`[PERF] Sidebar: getMarkingHistoryFromSessions (more) took ${(endTime - startTime).toFixed(2)}ms`);
 
       // Guard: Discard if tab changed while loading more
       if (activeTabRef.current !== requestTab) {
-        console.log(`[PERF] Sidebar: Dropping loadMoreSessions response because activeTab changed from ${requestTab} to ${activeTabRef.current}`);
         return;
       }
 
@@ -244,8 +231,6 @@ const Sidebar: React.FC<SidebarProps> = ({
       console.error('Failed to load more sessions:', error);
     } finally {
       setIsLoadingMore(false);
-      const totalTime = performance.now() - startTime;
-      console.log(`[PERF] Sidebar: loadMoreSessions total time: ${totalTime.toFixed(2)}ms`);
     }
   }, [user?.uid, isLoadingMore, hasMore, initialLoading, chatSessions, getAuthToken, activeTab]);
 

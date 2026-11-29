@@ -549,7 +549,9 @@ export const MarkingPageProvider = ({
   useEffect(() => {
 
     if (!currentSession) {
-      if (!pendingModelAnswerPaper && !showModelAnswerConfirmation) {
+      // Only reset mode flags when transitioning OUT of a loaded session back to empty /app,
+      // not repeatedly while currentSession is already null (which would wipe manual mode toggles).
+      if (lastSyncedModeSessionId.current !== null && !pendingModelAnswerPaper && !showModelAnswerConfirmation) {
         setIsModelAnswerMode(false);
         setIsMarkingSchemeMode(false);
       }

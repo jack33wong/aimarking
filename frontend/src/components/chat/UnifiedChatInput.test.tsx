@@ -15,12 +15,13 @@ jest.mock('../../contexts/AuthContext', () => ({
 let mockIsModelAnswerMode = false;
 let mockInitialInput = '';
 let mockPendingModelAnswerPaper: string | null = null;
+const mockSetIsModelAnswerMode = jest.fn();
 
 jest.mock('../../contexts/MarkingPageContext', () => ({
   useMarkingPage: () => ({
     onGenerateModelAnswer: jest.fn(),
     isModelAnswerMode: mockIsModelAnswerMode,
-    setIsModelAnswerMode: jest.fn(),
+    setIsModelAnswerMode: mockSetIsModelAnswerMode,
     isMarkingSchemeMode: false,
     setIsMarkingSchemeMode: jest.fn(),
     onExplainMarkingScheme: jest.fn(),
@@ -1064,7 +1065,7 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     mockInitialInput = '9701-22-MAY2022';
     mockPendingModelAnswerPaper = '9701-22-MAY2022';
     try {
-      const { container } = renderInput();
+      const { container, rerender, props } = renderInput();
 
       await waitFor(() => {
         expect(screen.getByText('PAPER')).toBeInTheDocument();
@@ -1072,9 +1073,28 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       expect(screen.getByText('CIE 9701/22')).toBeInTheDocument();
       const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
       expect(textarea.value).toBe('');
+
+      // Single click on "Generate model answers for this paper" activates Model Answer mode
+      mockSetIsModelAnswerMode.mockClear();
+      const genBtn = screen.getByRole('button', { name: /Generate model answers for this paper/i });
+      fireEvent.click(genBtn);
+      expect(mockSetIsModelAnswerMode).toHaveBeenCalledWith(true);
+
+      // Once isModelAnswerMode is true, pre-inspect-panel hides and bottom action strip does not appear
+      mockIsModelAnswerMode = true;
+      rerender(<UnifiedChatInput {...props} />);
+      expect(screen.queryByRole('button', { name: /Generate model answers for this paper/i })).not.toBeInTheDocument();
+      expect(container.querySelector('.composer-bottom-action-strip')).toBeNull();
+
+      // Exiting Model Answer mode restores pre-inspect-panel cleanly instead of showing bottom action strip
+      mockIsModelAnswerMode = false;
+      rerender(<UnifiedChatInput {...props} />);
+      expect(screen.getByRole('button', { name: /Generate model answers for this paper/i })).toBeInTheDocument();
+      expect(container.querySelector('.composer-bottom-action-strip')).toBeNull();
     } finally {
       mockInitialInput = '';
       mockPendingModelAnswerPaper = null;
+      mockIsModelAnswerMode = false;
     }
   });
 });
