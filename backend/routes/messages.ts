@@ -11,7 +11,7 @@ import { createUserMessage, createAIMessage, createChatProgressData, handleAIMes
 import { ProgressTracker, getStepsForMode } from '../utils/progressTracker.js';
 import type { UnifiedMessage, QuestionPart } from '../types/index.js';
 import { isValidSuggestedFollowUpMode as isFollowUpMode } from '../config/suggestedFollowUpConfig.js';
-import { checkCredits, deductCredits } from '../services/creditService.js';
+import { checkCredits, deductCredits, evaluateGraceFollowUpEligibility, GRACE_FOLLOWUP_LIMIT } from '../services/creditService.js';
 import UsageTracker from '../utils/UsageTracker.js';
 import { GuestUsageService } from '../services/guestUsageService.js';
 import SubscriptionService from '../services/subscriptionService.js';
@@ -137,7 +137,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
 
     // Resolve tier aliases ('auto', 'fast', 'thinking', etc.) to the canonical Gemini model ID
     const { resolveModelTier } = await import('../config/aiModels.js');
-    const resolvedModel = resolveModelTier(model || 'auto');
+    let resolvedModel = resolveModelTier(model || 'auto');
 
     // Use authenticated user ID or anonymous
     const userId = req.user?.uid || 'anonymous';
@@ -184,6 +184,80 @@ router.post('/chat', optionalAuth, async (req, res) => {
       });
     }
 
+    // Auto-resolve follow-up mode BEFORE credit/grace evaluation so restricted modes
+    // (similarquestions, model-answer, marking-scheme) stay strictly blocked at <= 0 credits.
+    let followUpMode = mode;
+    if (!followUpMode || followUpMode === 'chat') {
+      const lower = typeof message === 'string' ? message.toLowerCase() : '';
+      if (lower.includes('similar') && lower.includes('practice')) {
+        followUpMode = 'similarquestions';
+      } else if (lower.includes('model answer')) {
+        followUpMode = 'model-answer';
+      } else if (lower.includes('marking scheme') || lower.includes('show marking scheme')) {
+        followUpMode = 'marking-scheme';
+      }
+    }
+
+    // Check credits before uploading images or creating sessions (skip for anonymous users).
+    // When credits are exhausted (<= 0), allow up to GRACE_FOLLOWUP_LIMIT (10) text-only Q&A / Explain
+    // follow-up turns on an existing marked session (forced 'fast' model, zero extra negative debt).
+    let creditWarning: string | undefined;
+    let isGraceFollowUp = false;
+    let graceFollowUpsNextUsed = 0;
+    if (isAuthenticated && userId !== 'anonymous') {
+      try {
+        const estimatedCost = ((imageData ? imageData.length / 1000 : 0) + (message?.length || 0) / 100) * 0.001;
+        const userPlan = (req as any).userPlan;
+        const creditCheck = await checkCredits(userId, estimatedCost, userPlan);
+        creditWarning = creditCheck.warning;
+
+        if (!creditCheck.canProceed) {
+          const existingSessionForGrace =
+            sessionId && typeof sessionId === 'string' && !sessionId.startsWith('temp-')
+              ? await FirestoreService.getUnifiedSession(sessionId)
+              : null;
+
+          const graceCheck = evaluateGraceFollowUpEligibility({
+            userId,
+            hasImageData: Boolean(imageData),
+            followUpMode,
+            sessionId,
+            existingSession: existingSessionForGrace as any,
+          });
+
+          if (graceCheck.allowed) {
+            isGraceFollowUp = true;
+            graceFollowUpsNextUsed = graceCheck.used + 1;
+            resolvedModel = resolveModelTier('fast');
+            console.log(
+              `💬 [GRACE-FOLLOWUP] Allowing free follow-up ${graceFollowUpsNextUsed}/${graceCheck.limit} for depleted user ${userId} (session: ${sessionId}, forced model: ${resolvedModel})`
+            );
+          } else {
+            const graceLimitReached = graceCheck.reason === 'grace_limit_reached';
+            const errorMsg = graceLimitReached
+              ? `You have used all ${graceCheck.limit} free follow-up questions for this marked paper. Please top up or upgrade to continue.`
+              : creditCheck.warning;
+            return res.status(403).json({
+              success: false,
+              error: errorMsg,
+              credits_exhausted: true,
+              grace_limit_reached: graceLimitReached,
+              grace_reason: graceCheck.reason,
+              grace_used: graceCheck.used,
+              grace_limit: graceCheck.limit,
+              remaining: creditCheck.remaining
+            });
+          }
+        }
+
+        if (creditWarning && !isGraceFollowUp) {
+          console.log(`💳 Credit warning for user ${userId}: ${creditWarning}`);
+        }
+      } catch (error) {
+        console.error('❌ Credit check failed:', error);
+      }
+    }
+
     // Upload image to Firebase Storage if imageData is provided
     let imageLink = null;
     if (imageData && isAuthenticated) {
@@ -213,7 +287,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
         imageLink: imageLink, // Only for authenticated users
         imageData: imageData, // For both authenticated and unauthenticated users
         sessionId: sessionId,
-        model: model,
+        model: resolvedModel,
         contextQuestionId: contextQuestionId
       });
 
@@ -240,33 +314,6 @@ router.post('/chat', optionalAuth, async (req, res) => {
       }
     }
 
-    // Check credits before processing (skip for anonymous users)
-    let creditWarning: string | undefined;
-    if (isAuthenticated && userId !== 'anonymous') {
-      try {
-        // Estimate cost based on message length and image size
-        const estimatedCost = ((imageData ? imageData.length / 1000 : 0) + (message?.length || 0) / 100) * 0.001;
-        const userPlan = (req as any).userPlan;
-        const creditCheck = await checkCredits(userId, estimatedCost, userPlan);
-        creditWarning = creditCheck.warning;
-
-        if (!creditCheck.canProceed) {
-          return res.status(403).json({
-            success: false,
-            error: creditCheck.warning,
-            credits_exhausted: true,
-            remaining: creditCheck.remaining
-          });
-        }
-
-        if (creditWarning) {
-          console.log(`💳 Credit warning for user ${userId}: ${creditWarning}`);
-        }
-      } catch (error) {
-        console.error('❌ Credit check failed:', error);
-      }
-    }
-
     // Generate AI response using real AI service
     let aiResponse: string;
     let apiUsed = 'Unknown API';
@@ -284,19 +331,6 @@ router.post('/chat', optionalAuth, async (req, res) => {
       customUserInstructions?: string;
     } | undefined = undefined;
     const startTime = Date.now();
-
-    // Auto-resolve follow-up mode from message text if mode is missing or 'chat'
-    let followUpMode = mode;
-    if (!followUpMode || followUpMode === 'chat') {
-      const lower = typeof message === 'string' ? message.toLowerCase() : '';
-      if (lower.includes('similar') && lower.includes('practice')) {
-        followUpMode = 'similarquestions';
-      } else if (lower.includes('model answer')) {
-        followUpMode = 'model-answer';
-      } else if (lower.includes('marking scheme') || lower.includes('show marking scheme')) {
-        followUpMode = 'marking-scheme';
-      }
-    }
 
     let capturedChatLogs: CapturedLogResult | null = null;
     try {
@@ -781,26 +815,37 @@ router.post('/chat', optionalAuth, async (req, res) => {
       }
     }
 
-    // Deduct credits after processing (skip for anonymous users)
+    // Deduct credits after processing (skip for anonymous users & grace follow-up turns)
     if (isAuthenticated && userId !== 'anonymous') {
       try {
-        // Wait briefly to ensure usageRecord is created
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        // Get usage cost from usageRecords collection
-        const { getFirestore } = await import('../config/firebase.js');
         const db = getFirestore();
-        if (db) {
-          // Use UsageTracker for accurate INCREMENTAL cost calculation for this interaction
-          const incrementalCost = usageTracker.calculateCost(resolvedModel).total;
+        if (isGraceFollowUp) {
+          // Persist per-session grace follow-up counter WITHOUT deducting credits (zero extra negative debt on upgrade)
+          if (db && currentSessionId) {
+            await db.collection('unifiedSessions').doc(currentSessionId).set(
+              { graceFollowUpsUsed: graceFollowUpsNextUsed, updatedAt: new Date().toISOString() },
+              { merge: true }
+            );
+          }
+          console.log(
+            `💬 [GRACE-FOLLOWUP] Recorded grace turn ${graceFollowUpsNextUsed}/${GRACE_FOLLOWUP_LIMIT} on session ${currentSessionId} (0 credits deducted)`
+          );
+        } else {
+          // Wait briefly to ensure usageRecord is created
+          await new Promise(resolve => setTimeout(resolve, 500));
 
-          if (incrementalCost > 0) {
-            await deductCredits(userId, incrementalCost, currentSessionId);
-            console.log(`💳 Deducted ${incrementalCost.toFixed(2)} cost (session: ${currentSessionId}, incremental) from user ${userId}`);
+          if (db) {
+            // Use UsageTracker for accurate INCREMENTAL cost calculation for this interaction
+            const incrementalCost = usageTracker.calculateCost(resolvedModel).total;
+
+            if (incrementalCost > 0) {
+              await deductCredits(userId, incrementalCost, currentSessionId);
+              console.log(`💳 Deducted ${incrementalCost.toFixed(2)} cost (session: ${currentSessionId}, incremental) from user ${userId}`);
+            }
           }
         }
       } catch (error) {
-        console.error('❌ Credit deduction failed:', error);
+        console.error('❌ Credit deduction / grace tracking failed:', error);
         // Don't fail the request if credit deduction fails
       }
     }
@@ -872,7 +917,17 @@ router.post('/chat', optionalAuth, async (req, res) => {
         success: true,
         aiMessage: aiMessage,
         sessionId: currentSessionId,
-        sessionTitle: sessionTitle
+        sessionTitle: sessionTitle,
+        ...(isGraceFollowUp
+          ? {
+              graceFollowUp: {
+                active: true,
+                used: graceFollowUpsNextUsed,
+                limit: GRACE_FOLLOWUP_LIMIT,
+                remaining: Math.max(0, GRACE_FOLLOWUP_LIMIT - graceFollowUpsNextUsed),
+              },
+            }
+          : {}),
       });
     } else {
       // Anonymous users get only AI message for frontend to append

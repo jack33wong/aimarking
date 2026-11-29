@@ -9,6 +9,92 @@ import { AdminAlertService } from './AdminAlertService.js';
 
 const db = getFirestore();
 
+/**
+ * Maximum number of free text-only follow-up / explain questions allowed per marked session
+ * after a user's credit balance drops to <= 0 (applies to both Free and depleted Pro/Ultra users).
+ */
+export const GRACE_FOLLOWUP_LIMIT = 10;
+
+export interface GraceFollowUpEligibilityResult {
+    allowed: boolean;
+    reason:
+        | 'eligible'
+        | 'image_not_allowed'
+        | 'restricted_mode'
+        | 'missing_session'
+        | 'session_not_owned'
+        | 'not_marked_session'
+        | 'grace_limit_reached';
+    used: number;
+    limit: number;
+    remaining: number;
+}
+
+/**
+ * Pure, deterministic check for whether an exhausted-credit user (remaining <= 0)
+ * may send a grace text-only follow-up / explain message on an existing marked session.
+ */
+export function evaluateGraceFollowUpEligibility(params: {
+    userId: string;
+    hasImageData: boolean;
+    followUpMode?: string | null;
+    sessionId?: string | null;
+    existingSession?: {
+        id?: string;
+        userId?: string;
+        messageType?: string;
+        usageMode?: string;
+        graceFollowUpsUsed?: number;
+        messages?: Array<{ markingContext?: any }>;
+    } | null;
+    limit?: number;
+}): GraceFollowUpEligibilityResult {
+    const limit = params.limit ?? GRACE_FOLLOWUP_LIMIT;
+    const used = Math.max(0, Number(params.existingSession?.graceFollowUpsUsed || 0));
+    const remaining = Math.max(0, limit - used);
+
+    if (params.hasImageData) {
+        return { allowed: false, reason: 'image_not_allowed', used, limit, remaining };
+    }
+
+    const normalizedMode = String(params.followUpMode || '').trim().toLowerCase();
+    if (normalizedMode && normalizedMode !== 'chat' && normalizedMode !== 'explain') {
+        return { allowed: false, reason: 'restricted_mode', used, limit, remaining };
+    }
+
+    const sid = String(params.sessionId || '').trim();
+    if (!sid || sid.startsWith('temp-') || !params.existingSession) {
+        return { allowed: false, reason: 'missing_session', used, limit, remaining };
+    }
+
+    if (params.existingSession.userId && params.existingSession.userId !== params.userId) {
+        return { allowed: false, reason: 'session_not_owned', used, limit, remaining };
+    }
+
+    const isMarkedSession = Boolean(
+        sid.startsWith('sub-') ||
+        params.existingSession.messageType === 'Marking' ||
+        params.existingSession.usageMode === 'marking' ||
+        (Array.isArray(params.existingSession.messages) &&
+            params.existingSession.messages.some((m) => Boolean(m?.markingContext)))
+    );
+    if (!isMarkedSession) {
+        return { allowed: false, reason: 'not_marked_session', used, limit, remaining };
+    }
+
+    if (used >= limit) {
+        return { allowed: false, reason: 'grace_limit_reached', used, limit, remaining: 0 };
+    }
+
+    return {
+        allowed: true,
+        reason: 'eligible',
+        used,
+        limit,
+        remaining: Math.max(0, limit - used)
+    };
+}
+
 interface UserCredits {
     userId: string;
     planId: 'free' | 'pro' | 'ultra' | 'admin_test';

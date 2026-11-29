@@ -83,7 +83,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     pendingModelAnswerPaper,
     setPendingModelAnswerPaper,
     pendingConfirmationMode,
-    setPendingConfirmationMode
+    setPendingConfirmationMode,
+    graceFollowUpStatus,
   } = useMarkingPage();
 
   // [FIX] Priority: Context State (User Toggles) should determine active mode.
@@ -798,11 +799,52 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const isInvalidPreInspect = mode === 'first-time' && preInspectResult?.overallStatus === 'invalid';
   const isWaitingForPreInspect = mode === 'first-time' && isPreInspecting && !preInspectTimedOut;
 
+  const graceFollowUpInfo = useMemo(() => {
+    const limit = graceFollowUpStatus?.limit ?? 10;
+    if (graceFollowUpStatus) {
+      return {
+        isMarkedSession: Boolean(graceFollowUpStatus.isMarkedSession),
+        used: Number(graceFollowUpStatus.used || 0),
+        limit,
+        remaining: Math.max(0, Number(graceFollowUpStatus.remaining ?? (limit - Number(graceFollowUpStatus.used || 0)))),
+      };
+    }
+    const sid = currentSession?.id ? String(currentSession.id) : '';
+    const isMarkedSession = Boolean(
+      sid &&
+      !sid.startsWith('temp-') &&
+      (
+        sid.startsWith('sub-') ||
+        currentSession?.messageType === 'Marking' ||
+        currentSession?.usageMode === 'marking' ||
+        (Array.isArray(currentSession?.messages) && currentSession.messages.some((m: any) => Boolean(m?.markingContext)))
+      )
+    );
+    const used = Math.max(0, Number(currentSession?.graceFollowUpsUsed || 0));
+    return {
+      isMarkedSession,
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+    };
+  }, [graceFollowUpStatus, currentSession]);
+
+  const canUseGraceFollowUp =
+    mode === 'follow-up' &&
+    isNegative &&
+    !isModelAnswerMode &&
+    !isMarkingSchemeMode &&
+    graceFollowUpInfo.isMarkedSession &&
+    graceFollowUpInfo.remaining > 0;
+
+  const isTextSendBlocked = isNegative && !canUseGraceFollowUp;
+
   const canSend = useMemo(() => {
-    if (isProcessing || isNegative) return false;
+    if (isProcessing || isTextSendBlocked) return false;
 
     // 1. Specialized Mode Check (Model Answer / Marking Scheme)
     if (isModelAnswerMode || isMarkingSchemeMode) {
+      if (isNegative) return false;
       if (mode === 'follow-up') return !!combinedInput.trim();
       if (selectedPaper) return true;
 
@@ -825,6 +867,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     const hasFiles = !!(imageFile || imageFiles.length > 0);
 
     if (mode === 'follow-up') {
+      if (canUseGraceFollowUp) {
+        // Exhausted-credit grace mode: text-only follow-ups & explain allowed, files strictly blocked
+        return !hasFiles && !!combinedInput.trim();
+      }
       // In follow-up chat, either text or files is sufficient
       return hasFiles || !!combinedInput.trim();
     } else {
@@ -832,7 +878,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       // and block accidental Send on pre-inspect invalid/non-academic files
       return hasFiles && !isInvalidPreInspect && !isWaitingForPreInspect;
     }
-  }, [isProcessing, isNegative, isInvalidPreInspect, isWaitingForPreInspect, isModelAnswerMode, isMarkingSchemeMode, selectedPaper, combinedInput, imageFile, imageFiles.length, getMatchingPapers, location.search, mode]);
+  }, [isProcessing, isNegative, isTextSendBlocked, canUseGraceFollowUp, isInvalidPreInspect, isWaitingForPreInspect, isModelAnswerMode, isMarkingSchemeMode, selectedPaper, combinedInput, imageFile, imageFiles.length, getMatchingPapers, location.search, mode]);
 
   const matchedPaper = useMemo(() => {
     if (mode !== 'first-time') return null;
@@ -1576,10 +1622,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [attachedFilesSignature, mode, isProcessing]);
 
   const handleSendClick = useCallback(async (overrideText?: string, bypassInvalidGuard = false) => {
+    const hasAttachedFiles = Boolean(imageFile || imageFiles.length > 0);
+    const blockedByCredits = isTextSendBlocked || (isNegative && hasAttachedFiles);
     const canBypassInvalid =
-      bypassInvalidGuard && !isProcessing && !isNegative && Boolean(imageFile || imageFiles.length > 0);
-    if ((!canSend && !canBypassInvalid) || isNegative) {
-      if (isNegative) {
+      bypassInvalidGuard && !isProcessing && !isNegative && hasAttachedFiles;
+    if ((!canSend && !canBypassInvalid) || blockedByCredits) {
+      if (blockedByCredits) {
         handleNegativeCreditsRedirect('send_button_blocked');
       }
       return;
@@ -1705,7 +1753,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       }
     }
   }, [
-    canSend, isNegative, isProcessing, combinedInput, imageFile, imageFiles, isMultiImage, mode,
+    canSend, isNegative, isTextSendBlocked, isProcessing, combinedInput, imageFile, imageFiles, isMultiImage, mode,
     onAnalyzeImage, onFollowUpImage, onAnalyzeMultiImage, onFollowUpMultiImage, onSendMessage,
     onGenerateModelAnswer, onExplainMarkingScheme, isModelAnswerMode, isMarkingSchemeMode, handleNegativeCreditsRedirect,
     user, preInspectResult, userConfirmedPaper, preInspectRejected
@@ -1936,8 +1984,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!canSend || isNegative) {
-        if (isNegative) {
+      if (!canSend || isTextSendBlocked) {
+        if (isTextSendBlocked) {
           handleNegativeCreditsRedirect('send_button_blocked');
         }
         return;
@@ -2529,16 +2577,22 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
           )}
 
           <div
-            className={`followup-single-line-container ${isExpanded ? 'expanded' : ''} ${isNegative ? 'negative-credits' : ''} ${isDragging ? 'drag-over' : ''}`}
+            className={`followup-single-line-container ${isExpanded ? 'expanded' : ''} ${isTextSendBlocked ? 'negative-credits' : ''} ${isDragging ? 'drag-over' : ''}`}
             onDragEnter={handleDragEnter}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
             {isNegative && (
-              <div className="negative-credits-warning">
-                <span className="warning-icon">⚠️</span>
-                <span>You have insufficient credits. Please top up or upgrade to continue.</span>
+              <div className={`negative-credits-warning ${canUseGraceFollowUp ? 'grace-followup-info' : ''}`}>
+                <span className="warning-icon">{canUseGraceFollowUp ? '💬' : '⚠️'}</span>
+                <span>
+                  {canUseGraceFollowUp
+                    ? `Out of marking credits · ${graceFollowUpInfo.remaining} free follow-up question${graceFollowUpInfo.remaining === 1 ? '' : 's'} left on this paper.`
+                    : mode === 'follow-up' && graceFollowUpInfo.isMarkedSession && graceFollowUpInfo.remaining === 0
+                      ? `You've used all ${graceFollowUpInfo.limit} free follow-up questions on this paper. Please top up or upgrade to continue.`
+                      : 'You have insufficient credits. Please top up or upgrade to continue.'}
+                </span>
                 <button
                   className="warning-action-btn"
                   onClick={(e) => {
@@ -2922,7 +2976,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                         disabled={isProcessing || isNegative}
                         title={
                           isNegative
-                            ? "You have exhausted your credits. Please top up to continue."
+                            ? "Out of credits — top up to upload or mark new papers"
                             : "Upload PDF or photos · Mark scheme optional (free, doesn't count toward page limit)"
                         }
                       >
@@ -2946,7 +3000,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           }
                         }}
                         disabled={isProcessing || isNegative}
-                        title={isNegative ? "You have exhausted your credits. Please top up to continue." : "Scan from Mobile"}
+                        title={isNegative ? "Out of credits — top up to upload or mark new papers" : "Scan from Mobile"}
                       >
                         <span className="btn-icon"><Smartphone size={16} /></span>
                         <span className="btn-text">Scan with Camera</span>
@@ -3010,7 +3064,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   {/* 👇 SendButton disabled logic updated to check combinedInput */}
                   <SendButton
                     onClick={() => handleSendClick()}
-                    disabled={!canSend || isNegative}
+                    disabled={!canSend || isTextSendBlocked}
                     loading={isProcessing}
                     variant={(imageFile || imageFiles.length > 0) && !isInvalidPreInspect ? 'success' : 'primary'}
                     size={mode === 'first-time' ? 'main' : 'small'}

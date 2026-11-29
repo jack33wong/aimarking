@@ -190,6 +190,35 @@ export const MarkingPageProvider = ({
 
   const { credits, isNegative, refreshCredits, ensureCredits, loading: creditsLoading } = useCredits();
   const [showCreditsModal, setShowCreditsModal] = React.useState(false);
+  const GRACE_FOLLOWUP_LIMIT = 10;
+  const [graceFollowUpUsedBySession, setGraceFollowUpUsedBySession] = React.useState({});
+
+  const graceFollowUpStatus = useMemo(() => {
+    const sid = currentSession?.id || null;
+    const isStableSession = Boolean(sid && !String(sid).startsWith('temp-'));
+    const allMsgs = (currentSession?.messages && currentSession.messages.length > 0)
+      ? currentSession.messages
+      : (chatMessages || []);
+    const isMarkedSession = Boolean(
+      isStableSession && (
+        String(sid).startsWith('sub-') ||
+        currentSession?.messageType === 'Marking' ||
+        currentSession?.usageMode === 'marking' ||
+        allMsgs.some((m) => Boolean(m?.markingContext))
+      )
+    );
+    const persistedUsed = Math.max(0, Number(currentSession?.graceFollowUpsUsed || 0));
+    const localUsed = sid ? Math.max(0, Number(graceFollowUpUsedBySession[sid] || 0)) : 0;
+    const used = Math.max(persistedUsed, localUsed);
+    const remaining = Math.max(0, GRACE_FOLLOWUP_LIMIT - used);
+    return {
+      eligible: Boolean(user && isNegative && isMarkedSession),
+      isMarkedSession,
+      used,
+      limit: GRACE_FOLLOWUP_LIMIT,
+      remaining,
+    };
+  }, [user, isNegative, currentSession, chatMessages, graceFollowUpUsedBySession]);
 
   useEffect(() => {
     if (showCreditsModal) {
@@ -806,8 +835,47 @@ export const MarkingPageProvider = ({
       return;
     }
 
+    const liveSession = simpleSessionService.getCurrentSession() || currentSession;
+    const targetSessionId = liveSession?.id || null;
+
     // --- CREDIT ENFORCEMENT ---
-    if (await checkNegativeCredits()) {
+    // Allow exhausted-credit users up to GRACE_FOLLOWUP_LIMIT (10) text-only Q&A / Explain turns
+    // on an existing marked session; strictly block new sessions and heavy follow-up modes.
+    const lowerText = trimmedText.toLowerCase();
+    const isRestrictedFollowUpPrompt = Boolean(
+      isModelAnswerMode ||
+      isMarkingSchemeMode ||
+      (lowerText.includes('similar') && lowerText.includes('practice')) ||
+      lowerText.includes('model answer') ||
+      lowerText.includes('marking scheme') ||
+      lowerText.includes('show marking scheme')
+    );
+    const liveMsgs = (liveSession?.messages && liveSession.messages.length > 0)
+      ? liveSession.messages
+      : (chatMessages || []);
+    const liveIsMarkedSession = Boolean(
+      targetSessionId &&
+      !String(targetSessionId).startsWith('temp-') &&
+      (
+        String(targetSessionId).startsWith('sub-') ||
+        liveSession?.messageType === 'Marking' ||
+        liveSession?.usageMode === 'marking' ||
+        liveMsgs.some((m) => Boolean(m?.markingContext))
+      )
+    );
+    const liveGraceUsed = Math.max(
+      Number(liveSession?.graceFollowUpsUsed || 0),
+      targetSessionId ? Number(graceFollowUpUsedBySession[targetSessionId] || 0) : 0
+    );
+    const canBypassForGraceFollowUp = Boolean(
+      user &&
+      isNegative &&
+      !isRestrictedFollowUpPrompt &&
+      liveIsMarkedSession &&
+      liveGraceUsed < GRACE_FOLLOWUP_LIMIT
+    );
+
+    if (!canBypassForGraceFollowUp && await checkNegativeCredits()) {
       if (typeof clearFile === 'function') clearFile();
       return false;
     }
@@ -816,9 +884,6 @@ export const MarkingPageProvider = ({
       const match = text.match(/(?:question|q)\s*(\d+)/i);
       return match ? match[1] : null;
     };
-
-    const liveSession = simpleSessionService.getCurrentSession() || currentSession;
-    const targetSessionId = liveSession?.id || null;
 
     try {
       textRequestInProgress.current = true;
@@ -898,7 +963,9 @@ export const MarkingPageProvider = ({
 
       // Determine usageMode for prompt weighting
       let usageMode = isModelAnswerMode ? 'model-answer' : isMarkingSchemeMode ? 'marking-scheme' : 'chat';
-      const followUpModel = getSessionModel(liveSession) || selectedModel || 'fast';
+      const followUpModel = canBypassForGraceFollowUp
+        ? 'fast'
+        : (getSessionModel(liveSession) || selectedModel || 'fast');
 
       const response = await apiClient.post('/api/messages/chat', {
         message: trimmedText,
@@ -914,6 +981,12 @@ export const MarkingPageProvider = ({
       const data = response.data;
 
       if (data.success) {
+        if (targetSessionId && typeof data.graceFollowUp?.used === 'number') {
+          setGraceFollowUpUsedBySession((prev) => ({
+            ...prev,
+            [targetSessionId]: data.graceFollowUp.used,
+          }));
+        }
         // Use the new standardized completion handler
         simpleSessionService.handleTextChatComplete(data, followUpModel, targetSessionId);
       } else {
@@ -944,6 +1017,13 @@ export const MarkingPageProvider = ({
         }
         return false;
       } else if (err.credits_exhausted || err.response?.data?.credits_exhausted || err?.message?.includes('exhausted your credits')) {
+        const respGraceUsed = err.response?.data?.grace_used;
+        if (targetSessionId && typeof respGraceUsed === 'number') {
+          setGraceFollowUpUsedBySession((prev) => ({
+            ...prev,
+            [targetSessionId]: respGraceUsed,
+          }));
+        }
         setShowCreditsModal(true);
         refreshCredits();
       }
@@ -956,7 +1036,8 @@ export const MarkingPageProvider = ({
   }, [
     user, isNegative, checkNegativeCredits, getAuthToken, currentSession, chatMessages, selectedModel,
     activeQuestionId, activeImageIndex, splitModeImages, isModelAnswerMode, isMarkingSchemeMode,
-    addMessage, clearSession, startAIThinking, stopAIThinking, stopProcessing, handleError, startProcessing
+    addMessage, clearSession, startAIThinking, stopAIThinking, stopProcessing, handleError, startProcessing,
+    graceFollowUpUsedBySession
   ]);
 
   const onGenerateModelAnswer = useCallback(async (input) => {
@@ -2365,6 +2446,7 @@ export const MarkingPageProvider = ({
     isContextFilterActive, setContextFilterActive,
     visibleTableIds: state.visibleTableIds,
     isNegative,
+    graceFollowUpStatus,
     setShowCreditsModal,
     showCreditsModal,
     credits,
@@ -2393,6 +2475,7 @@ export const MarkingPageProvider = ({
     isContextFilterActive, setContextFilterActive,
     state.visibleTableIds,
     isNegative,
+    graceFollowUpStatus,
     setShowCreditsModal,
     showCreditsModal, credits, refreshCredits, ensureCredits,
     setSidebarOpen,

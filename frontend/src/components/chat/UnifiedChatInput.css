@@ -1724,6 +1724,12 @@
   font-weight: 500;
 }
 
+.negative-credits-warning.grace-followup-info {
+  background: var(--function-warning-tsp);
+  border-color: var(--function-warning-border);
+  color: var(--text-primary);
+}
+
 .input-validation-message {
   display: flex;
   align-items: center;

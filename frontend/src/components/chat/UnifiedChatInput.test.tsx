@@ -773,4 +773,58 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     expect(titleEl).toHaveClass('pre-inspect-title--user-ms');
     expect(titleEl?.textContent).toContain('9701_s22_ms_22.pdf');
   });
+
+  test('allows text follow-up / explain at <= 0 credits on a marked session while keeping file upload and mode buttons disabled', async () => {
+    const markedSession = {
+      id: 'sub-1795947993379-66p1am',
+      messageType: 'Marking',
+      graceFollowUpsUsed: 2,
+      messages: [{ markingContext: { questionResults: [{ number: '1' }] } }],
+    };
+    const { container, props } = renderInput({
+      mode: 'follow-up',
+      isNegative: true,
+      currentSession: markedSession,
+    });
+
+    // Shows calm grace follow-up counter (8 left out of 10)
+    expect(screen.getByText(/8 free follow-up questions left on this paper/i)).toBeInTheDocument();
+
+    // Upload, camera, Model Answer, and Explain Mark Scheme buttons must stay disabled
+    expect(screen.getByRole('button', { name: /Add Files/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Scan with Camera/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Generate Model Answer/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Explain Mark Scheme/i })).toBeDisabled();
+
+    // Typing a follow-up / explain question enables Send and calls onSendMessage
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Explain why I lost a mark on Q1(b)(iv)' } });
+
+    const sendBtn = screen.getByTestId('send-button');
+    expect(sendBtn).not.toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(sendBtn);
+    });
+    expect(props.onSendMessage).toHaveBeenCalledWith('Explain why I lost a mark on Q1(b)(iv)');
+  });
+
+  test('blocks text follow-up once all 10 grace follow-up questions on the marked session are exhausted', () => {
+    const exhaustedSession = {
+      id: 'sub-1795947993379-66p1am',
+      messageType: 'Marking',
+      graceFollowUpsUsed: 10,
+      messages: [{ markingContext: { questionResults: [{ number: '1' }] } }],
+    };
+    const { container } = renderInput({
+      mode: 'follow-up',
+      isNegative: true,
+      currentSession: exhaustedSession,
+    });
+
+    expect(screen.getByText(/used all 10 free follow-up questions/i)).toBeInTheDocument();
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Another follow-up question' } });
+    expect(screen.getByTestId('send-button')).toBeDisabled();
+  });
 });
