@@ -333,6 +333,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [selectedQualification, selectedBoard, metadata.qualificationBoardSubjects, metadata.boardSubjects, metadata.subjects, metadata.papers, getPaperQualification, getPaperBoard, getPaperSubject, normalizeSubjectName]);
 
   const handleQualificationSelect = (qual: string | null) => {
+    setUnmatchedLandingExamLabel(null);
     setSelectedQualification(qual);
     setHighlightedIndex(-1);
     if (qual && selectedBoard) {
@@ -351,6 +352,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   };
 
   const handleBoardSelect = (board: string | null) => {
+    setUnmatchedLandingExamLabel(null);
     setSelectedBoard(board);
     setHighlightedIndex(-1);
     if (board && selectedSubject) {
@@ -427,7 +429,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (mode !== 'first-time') return [];
 
     // If autocomplete is closed and no text/filters are active, skip computing suggestions
-    if (!showAutocomplete && chatInput.trim().length === 0 && selectedTags.length === 0 && !selectedQualification && !selectedBoard && !selectedSubject) {
+    if (!showAutocomplete && chatInput.trim().length === 0 && selectedTags.length === 0 && !selectedQualification && !selectedBoard && !selectedSubject && !unmatchedLandingExamLabel) {
+      return [];
+    }
+
+    // If user arrived from an exam landing page whose qualification is not in the built-in DB yet
+    // (e.g. SQA National 5, IB Diploma, AP), show 0 built-in papers rather than unrelated GCSE/A-Level papers.
+    if (unmatchedLandingExamLabel && !selectedQualification && !selectedBoard && !selectedSubject) {
       return [];
     }
 
@@ -525,7 +533,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       if (dateA.month !== dateB.month) return dateB.month - dateA.month;
       return a.localeCompare(b);
     });
-  }, [metadata.papers, metadata.boards, metadata.qualifications, metadata.tiers, selectedTags, selectedQualification, selectedBoard, selectedSubject, getPaperQualification, getPaperBoard, getPaperSubject, chatInput, mode, showAutocomplete, normalizePaperSearch]);
+  }, [metadata.papers, metadata.boards, metadata.qualifications, metadata.tiers, selectedTags, selectedQualification, selectedBoard, selectedSubject, unmatchedLandingExamLabel, getPaperQualification, getPaperBoard, getPaperSubject, chatInput, mode, showAutocomplete, normalizePaperSearch]);
 
   const isUnfilteredBrowse =
     !selectedQualification &&
@@ -2225,13 +2233,19 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       )}
 
       {mode === 'first-time' && showAutocomplete && (() => {
-        const hasActiveGalleryFilter = Boolean(
-          selectedQualification || selectedBoard || selectedSubject || selectedTags.length > 0 || chatInput.trim()
+        const isUnmatchedExamActive = Boolean(
+          unmatchedLandingExamLabel && !selectedQualification && !selectedBoard && !selectedSubject
         );
-        const showQualificationRow = metadata.qualifications.length > 1 || selectedQualification !== null;
-        const showBoardRow = availableBoards.length > 1 || selectedBoard !== null;
-        const showSubjectRow = availableSubjects.length > 1 || selectedSubject !== null;
-        const byomsScopeLabel = [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' ');
+        const hasActiveGalleryFilter = Boolean(
+          selectedQualification || selectedBoard || selectedSubject || unmatchedLandingExamLabel || selectedTags.length > 0 || chatInput.trim()
+        );
+        const showQualificationRow = metadata.qualifications.length > 1 || selectedQualification !== null || isUnmatchedExamActive;
+        const showBoardRow = !isUnmatchedExamActive && (availableBoards.length > 1 || selectedBoard !== null);
+        const showSubjectRow = !isUnmatchedExamActive && (availableSubjects.length > 1 || selectedSubject !== null);
+        const byomsScopeLabel =
+          [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' ') ||
+          unmatchedLandingExamLabel ||
+          '';
 
         return (
         <div className="past-papers-gallery" ref={dropdownRef}>
@@ -2249,6 +2263,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   type="button"
                   className="past-papers-reset-btn"
                   onClick={() => {
+                    clearLandingExamContext();
+                    setUnmatchedLandingExamLabel(null);
                     setSelectedQualification(null);
                     setSelectedBoard(null);
                     setSelectedSubject(null);
@@ -2279,8 +2295,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={selectedQualification === null}
-                  className={`past-papers-tab ${selectedQualification === null ? 'active' : ''}`}
+                  aria-selected={selectedQualification === null && !isUnmatchedExamActive}
+                  className={`past-papers-tab ${selectedQualification === null && !isUnmatchedExamActive ? 'active' : ''}`}
                   onClick={() => handleQualificationSelect(null)}
                 >
                   All Levels
@@ -2297,6 +2313,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     {qual}
                   </button>
                 ))}
+                {isUnmatchedExamActive && unmatchedLandingExamLabel && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={true}
+                    className="past-papers-tab active"
+                    onClick={() => {
+                      clearLandingExamContext();
+                      setUnmatchedLandingExamLabel(null);
+                    }}
+                  >
+                    {unmatchedLandingExamLabel}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -2424,7 +2454,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
           ) : (
             <div className="past-papers-empty">
               <p className="past-papers-empty-text">
-                No matching past papers found. Try clearing a filter or typing another paper code.
+                {isUnmatchedExamActive && unmatchedLandingExamLabel
+                  ? `No ${unmatchedLandingExamLabel} past papers in the built-in library yet.`
+                  : 'No matching past papers found. Try clearing a filter or typing another paper code.'}
               </p>
               <button
                 type="button"
@@ -2433,7 +2465,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               >
                 <Paperclip size={13} className="pre-inspect-row-icon" />
                 <span>
-                  Upload your {byomsScopeLabel ? `${byomsScopeLabel} ` : ''}paper &amp; official mark scheme (free)
+                  Don&apos;t see your {byomsScopeLabel ? `${byomsScopeLabel} ` : ''}paper? Upload it with the official mark scheme (free)
                 </span>
               </button>
             </div>
@@ -3383,8 +3415,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               >
                 <Library size={15} className="gemini-starter-icon" />
                 <span className="gemini-starter-text">
-                  {activeFilterLabel
-                    ? `Browse ${activeFilterLabel} past papers`
+                  {activeExamLabel
+                    ? `Browse ${activeExamLabel} past papers`
                     : 'Browse past papers'}
                 </span>
               </button>

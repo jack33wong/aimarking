@@ -962,12 +962,19 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       expect(screen.getByText(/Upload IB Diploma paper & mark scheme/i)).toBeInTheDocument();
       expect(screen.queryByText(/1MA1\/1H/)).not.toBeInTheDocument();
 
-      // Clicking X on the inline exam chip clears the exam filter cleanly
-      fireEvent.click(screen.getByRole('button', { name: 'Clear exam filter' }));
+      // Clicking Browse opens Past Papers filtered to 0 IB Diploma papers with active tab + BYOMS row
+      fireEvent.click(screen.getByText(/Browse IB Diploma past papers/i));
       await waitFor(() => {
-        expect(screen.queryByText('IB Diploma')).not.toBeInTheDocument();
+        expect(screen.getByText('· 0')).toBeInTheDocument();
       });
-      expect(screen.getByText(/Upload paper \(PDF or photos\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/Don't see your IB Diploma paper\? Upload it with the official mark scheme \(free\)/i)).toBeInTheDocument();
+      expect(screen.queryByText(/1MA1\/1H/)).not.toBeInTheDocument();
+
+      // Clicking All Levels clears the unmatched exam filter and shows built-in papers
+      fireEvent.click(screen.getByRole('tab', { name: 'All Levels' }));
+      await waitFor(() => {
+        expect(screen.getByText(/1MA1\/1H/)).toBeInTheDocument();
+      });
     } finally {
       clearLandingExamContext();
     }
