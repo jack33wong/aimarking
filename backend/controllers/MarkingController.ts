@@ -572,6 +572,22 @@ export class MarkingController {
                 }
             }
 
+            let userConfirmedPaper: any = undefined;
+            if (req.body.userConfirmedPaper) {
+                try {
+                    const parsed = typeof req.body.userConfirmedPaper === 'string'
+                        ? JSON.parse(req.body.userConfirmedPaper)
+                        : req.body.userConfirmedPaper;
+                    if (parsed && typeof parsed === 'object' && (parsed.paperCode || parsed.displayLabel)) {
+                        userConfirmedPaper = parsed;
+                    }
+                } catch {
+                    console.warn('⚠️ [MARKING] Ignoring invalid userConfirmedPaper payload');
+                }
+            }
+            const preInspectRejected =
+                req.body.preInspectRejected === true || req.body.preInspectRejected === 'true';
+
             const options = {
                 userId: (req as any).user?.uid,
                 sessionId: sessionId,
@@ -580,6 +596,11 @@ export class MarkingController {
                 allowGenericSubjectMarking: req.body.allowGenericSubjectMarking === true || req.body.allowGenericSubjectMarking === 'true',
                 bypassDuplicateQuestionGuard: req.body.bypassDuplicateQuestionGuard === true || req.body.bypassDuplicateQuestionGuard === 'true',
                 bypassPreCheckPause: req.body.bypassPreCheckPause === true || req.body.bypassPreCheckPause === 'true',
+                ...(typeof req.body.preInspectToken === 'string' && req.body.preInspectToken.trim()
+                    ? { preInspectToken: req.body.preInspectToken.trim() }
+                    : {}),
+                ...(userConfirmedPaper ? { userConfirmedPaper } : {}),
+                ...(preInspectRejected ? { preInspectRejected } : {}),
                 ...(selectedRawPageIndices ? { selectedRawPageIndices } : {})
             };
 

@@ -203,6 +203,19 @@ function startServer(port: number) {
                 console.log('✅ [FIREBASE] Auth Certificate Cache Warmed Up');
             });
     }
+
+    // 🔥 Warm up Exam Papers & Marking Schemes in-memory cache (eliminates cold-start Firestore scan on first Pre-Inspect)
+    import('./services/marking/questionDetectionService.js')
+        .then(({ QuestionDetectionService }) => {
+            const qds = QuestionDetectionService.getInstance();
+            return Promise.all([qds.getExamPapersList(), qds.getMarkingSchemesList()]);
+        })
+        .then(([papers, schemes]) => {
+            console.log(`✅ [DB-CACHE] Warmed up ${papers.length} exam papers & ${schemes.length} marking schemes`);
+        })
+        .catch((err) => {
+            console.warn('⚠️ [DB-CACHE] Startup warmup skipped:', err?.message || err);
+        });
   });
 
   server.on('error', (err: any) => {

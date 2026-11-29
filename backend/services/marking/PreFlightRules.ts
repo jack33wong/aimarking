@@ -209,15 +209,39 @@ export function findDistinctFullPaperCodes(codes: Array<string | undefined>): st
 /**
  * Shared auto-cataloged official Mark Scheme DB lookup used by both Pre-Inspect and MarkingPipelineService.
  * Skips lookup for unofficial/practice papers.
+ * When `allowAllSubjects` is true (Pre-Inspect v2), runs the 3-tier zero-LLM cascade across ALL subjects in DB
+ * (Maths, English Language, Sciences, Humanities, etc.).
  */
 export async function lookupCatalogedOfficialSchemeIfEligible(params: {
   geometryResults: Array<GeometryAnalysisResult | undefined>;
   unsupportedPages: GeometryAnalysisResult[];
   distinctUnsupportedSubjects: string[];
   customText?: string;
-}): Promise<{ catalogedScheme: any | null; skippedUnofficial: boolean }> {
-  const { geometryResults, unsupportedPages, distinctUnsupportedSubjects, customText } = params;
-  if (unsupportedPages.length === 0 || distinctUnsupportedSubjects.length > 1) {
+  allowAllSubjects?: boolean;
+}): Promise<{
+  catalogedScheme: any | null;
+  skippedUnofficial: boolean;
+  matchedVia?: 'code_series' | 'snippet_containment' | 'strict_question_detect';
+}> {
+  const { geometryResults, unsupportedPages, distinctUnsupportedSubjects, customText, allowAllSubjects = false } = params;
+  if (!allowAllSubjects && (unsupportedPages.length === 0 || distinctUnsupportedSubjects.length > 1)) {
+    return { catalogedScheme: null, skippedUnofficial: false };
+  }
+  if (allowAllSubjects && distinctUnsupportedSubjects.length > 1) {
+    return { catalogedScheme: null, skippedUnofficial: false };
+  }
+
+  const candidatePages: GeometryAnalysisResult[] = allowAllSubjects
+    ? geometryResults.filter(
+        (g): g is GeometryAnalysisResult =>
+          Boolean(g) &&
+          !g!.is_marking_scheme &&
+          g!.is_acceptable_quality !== false &&
+          g!.detected_subject !== 'NON_ACADEMIC'
+      )
+    : unsupportedPages;
+
+  if (candidatePages.length === 0) {
     return { catalogedScheme: null, skippedUnofficial: false };
   }
 
@@ -236,23 +260,40 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
   }
 
   try {
-    const primarySubjName = distinctUnsupportedSubjects[0] || unsupportedPages[0]?.unsupported_subject_name || undefined;
-    const fullSeriesMatch = combinedGeoHints.match(/\b((?:June|May|Summer|November|Autumn|January|Winter)\s+20\d{2})\b/i);
+    let primarySubjName = distinctUnsupportedSubjects[0] || unsupportedPages[0]?.unsupported_subject_name || undefined;
+    if (!primarySubjName && allowAllSubjects) {
+      const detectedSubj = candidatePages.find((g) => g.detected_subject)?.detected_subject;
+      if (detectedSubj === 'MATHS') primarySubjName = 'Mathematics';
+      else if (detectedSubj === 'ENGLISH_LANGUAGE') primarySubjName = 'English Language';
+      else if (detectedSubj === 'ENGLISH_LITERATURE') primarySubjName = 'English Literature';
+      else if (detectedSubj === 'UNSUPPORTED_SUBJECT') {
+        primarySubjName = candidatePages.find((g) => g.unsupported_subject_name)?.unsupported_subject_name;
+      }
+    }
+
+    const fullSeriesMatch = combinedGeoHints.match(
+      /\b((?:May\/June|Oct\/Nov|May\/Jun|Oct\/November|June|May|Summer|November|Nov|Autumn|January|Jan|Winter)\s+20\d{2})\b/i
+    );
     const yearOnlyMatch = combinedGeoHints.match(/\b(20\d{2})\b/);
     const examSeriesHint = fullSeriesMatch?.[1] || yearOnlyMatch?.[1];
+    const detectedPaperCodes = findDistinctFullPaperCodes(candidatePages.map((g) => g.paper_code_hint));
 
     const { MarkingSchemeParserService } = await import('./MarkingSchemeParserService.js');
+    // Tier 1: Exact paper code + unambiguous series (never guesses an arbitrary year if multiple series exist)
     let catalogedScheme = await MarkingSchemeParserService.findCatalogedSchemeByPaperHint(
       combinedGeoHints,
       primarySubjName,
-      examSeriesHint
+      examSeriesHint,
+      { requireExplicitSeriesIfAmbiguous: true }
     );
+    let matchedVia: 'code_series' | 'snippet_containment' | 'strict_question_detect' | undefined = catalogedScheme
+      ? 'code_series'
+      : undefined;
 
-    // 📚 [QUESTION-TEXT DB FALLBACK]:
-    // When cropped/interior pages omit the paper code footer (e.g. "9701/22"), match verbatim
-    // evidence_text_snippet question stems via asymmetric containment against the in-memory
-    // fullExamPapers catalog (symmetric Dice in detectQuestion scores ~0.20 on a 1-sentence
-    // snippet vs an 800-char multi-part question). Zero extra LLM calls.
+    // Tier 2: 📚 [QUESTION-TEXT DB FALLBACK]
+    // Match verbatim evidence_text_snippet question stems via asymmetric containment against the in-memory
+    // fullExamPapers catalog (also disambiguates multi-year paper codes like 1MA1/1H when no year is printed).
+    // Zero extra LLM calls.
     if (!catalogedScheme) {
       const normalizeForContainment = (s: string): string =>
         String(s || '')
@@ -265,7 +306,7 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
           .trim();
 
       const seenSnippets = new Set<string>();
-      const snippetCandidates = unsupportedPages
+      const snippetCandidates = candidatePages
         .map((g) => {
           const raw = String(g?.evidence_text_snippet || '').trim();
           const norm = normalizeForContainment(raw);
@@ -310,7 +351,12 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
           return normalizeForContainment(parts.join(' '));
         };
 
-        const matchesSnippet = (paperNorm: string, paperWords: Set<string>, paperBigrams: Set<string>, snip: { norm: string; words: string[] }): boolean => {
+        const matchesSnippet = (
+          paperNorm: string,
+          paperWords: Set<string>,
+          paperBigrams: Set<string>,
+          snip: { norm: string; words: string[] }
+        ): boolean => {
           if (paperNorm.includes(snip.norm)) return true;
           if (snip.words.length < 6 || snip.norm.length < 30) return false;
           let matchedWords = 0;
@@ -323,53 +369,70 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
           for (let i = 0; i < totalBigrams; i++) {
             if (paperBigrams.has(`${snip.words[i]} ${snip.words[i + 1]}`)) matchedBigrams++;
           }
-          return (matchedBigrams / totalBigrams) >= 0.75;
+          return matchedBigrams / totalBigrams >= 0.75;
         };
 
-        let bestMatch: { paper: any; matchedCount: number; matchedChars: number; sampleSnippet: string } | null = null;
+        const normPaperCode = (c: string) => String(c || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+        const codeFilterSet = new Set(detectedPaperCodes.map(normPaperCode));
 
-        for (const paper of allPapers || []) {
-          const meta = paper?.metadata || {};
-          const code = String(meta.exam_code || meta.code || '').trim();
-          if (!code) continue;
-          const paperSubj = String(meta.subject || '').trim();
-          if (primarySubjName && paperSubj && !areSubjectsCompatible(primarySubjName, paperSubj)) {
-            continue;
-          }
-          const paperSeries = String(meta.exam_series || meta.series || '').trim();
-          if (hintYear && paperSeries && !paperSeries.includes(hintYear)) {
-            continue;
-          }
+        const scanPool = (pool: any[]) => {
+          let bestMatch: { paper: any; matchedCount: number; matchedChars: number; sampleSnippet: string } | null = null;
 
-          const paperNorm = collectPaperText(paper);
-          if (paperNorm.length < 30) continue;
-          const pWordsArr = paperNorm.split(' ');
-          const pWordSet = new Set(pWordsArr);
-          const pBigramSet = new Set<string>();
-          for (let i = 0; i < pWordsArr.length - 1; i++) {
-            pBigramSet.add(`${pWordsArr[i]} ${pWordsArr[i + 1]}`);
-          }
+          for (const paper of pool) {
+            const meta = paper?.metadata || {};
+            const code = String(meta.exam_code || meta.code || '').trim();
+            if (!code) continue;
+            const paperSubj = String(meta.subject || '').trim();
+            if (primarySubjName && paperSubj && !areSubjectsCompatible(primarySubjName, paperSubj)) {
+              continue;
+            }
+            const paperSeries = String(meta.exam_series || meta.series || '').trim();
+            if (hintYear && paperSeries && !paperSeries.includes(hintYear)) {
+              continue;
+            }
 
-          let matchedCount = 0;
-          let matchedChars = 0;
-          let sampleSnippet = '';
-          for (const snip of snippetCandidates) {
-            if (matchesSnippet(paperNorm, pWordSet, pBigramSet, snip)) {
-              matchedCount++;
-              matchedChars += snip.norm.length;
-              if (!sampleSnippet) sampleSnippet = snip.raw;
+            const paperNorm = collectPaperText(paper);
+            if (paperNorm.length < 30) continue;
+            const pWordsArr = paperNorm.split(' ');
+            const pWordSet = new Set(pWordsArr);
+            const pBigramSet = new Set<string>();
+            for (let i = 0; i < pWordsArr.length - 1; i++) {
+              pBigramSet.add(`${pWordsArr[i]} ${pWordsArr[i + 1]}`);
+            }
+
+            let matchedCount = 0;
+            let matchedChars = 0;
+            let sampleSnippet = '';
+            for (const snip of snippetCandidates) {
+              if (matchesSnippet(paperNorm, pWordSet, pBigramSet, snip)) {
+                matchedCount++;
+                matchedChars += snip.norm.length;
+                if (!sampleSnippet) sampleSnippet = snip.raw;
+              }
+            }
+
+            if (
+              matchedCount > 0 &&
+              (!bestMatch ||
+                matchedCount > bestMatch.matchedCount ||
+                (matchedCount === bestMatch.matchedCount && matchedChars > bestMatch.matchedChars))
+            ) {
+              bestMatch = { paper, matchedCount, matchedChars, sampleSnippet };
             }
           }
+          return bestMatch;
+        };
 
-          if (
-            matchedCount > 0 &&
-            (!bestMatch ||
-              matchedCount > bestMatch.matchedCount ||
-              (matchedCount === bestMatch.matchedCount && matchedChars > bestMatch.matchedChars))
-          ) {
-            bestMatch = { paper, matchedCount, matchedChars, sampleSnippet };
-          }
-        }
+        // Scope to detected paper-code candidates first (instant multi-year disambiguation);
+        // fall back to full subject pool only if no paper code was detected.
+        const scopedPapers =
+          codeFilterSet.size > 0
+            ? (allPapers || []).filter((p: any) =>
+                codeFilterSet.has(normPaperCode(p?.metadata?.exam_code || p?.metadata?.code || ''))
+              )
+            : [];
+        const bestMatch =
+          scopedPapers.length > 0 ? scanPool(scopedPapers) : scanPool(allPapers || []);
 
         if (bestMatch) {
           const meta = bestMatch.paper.metadata || {};
@@ -381,10 +444,12 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
           const resolved = await MarkingSchemeParserService.findCatalogedSchemeByPaperHint(
             matchedCode,
             primarySubjName || matchedSubj,
-            matchedSeries || examSeriesHint
+            matchedSeries || examSeriesHint,
+            { requireExplicitSeriesIfAmbiguous: true }
           );
           if (resolved) {
             catalogedScheme = resolved;
+            matchedVia = 'snippet_containment';
             console.log(
               `📚 [AUTO-CATALOG TEXT-FALLBACK] Matched ${bestMatch.matchedCount}/${snippetCandidates.length} snippet(s) (e.g. "${bestMatch.sampleSnippet.slice(0, 60)}") -> ${matchedBoard} ${matchedCode} (${matchedSeries || 'N/A'})`
             );
@@ -393,9 +458,233 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
       }
     }
 
-    return { catalogedScheme: catalogedScheme || null, skippedUnofficial: false };
+    // Tier 3 (Short Maths Fallback): For compact pure-Maths snippets (e.g. "Solve 3x^2 - 5x - 2 = 0")
+    // that are too short for 5-word Tier 2 containment, run strict high-threshold detectQuestion().
+    if (!catalogedScheme && allowAllSubjects && primarySubjName === 'Mathematics') {
+      const shortMathsPage = candidatePages.find(
+        (g) =>
+          g.detected_subject === 'MATHS' &&
+          typeof g.evidence_text_snippet === 'string' &&
+          g.evidence_text_snippet.trim().length >= 12 &&
+          !g.is_cover_page
+      );
+      if (shortMathsPage && shortMathsPage.evidence_text_snippet) {
+        const { QuestionDetectionService } = await import('./questionDetectionService.js');
+        const qds = QuestionDetectionService.getInstance();
+        const hintForDetect = [detectedPaperCodes[0], examSeriesHint].filter(Boolean).join(' ') || undefined;
+        const detectRes = await qds.detectQuestion(
+          shortMathsPage.evidence_text_snippet.trim(),
+          shortMathsPage.first_question_number ? String(shortMathsPage.first_question_number) : undefined,
+          hintForDetect,
+          { subjectGateKey: 'MATHS', allowCroppedQ1Exemption: false }
+        );
+        const topAudit = detectRes?.hintMetadata?.auditTrail?.[0];
+        const topTextScoreMatch = topAudit?.scoreBreakdown?.match(/Txt:([0-9.]+)/);
+        const topTextScore = detectRes.match?.textSimilarity ?? (topTextScoreMatch ? parseFloat(topTextScoreMatch[1]) : 0);
+        const matchConfidence = detectRes.match?.confidence || 0;
+        if (
+          detectRes?.found &&
+          detectRes.match?.paperCode &&
+          detectRes.match?.markingScheme &&
+          matchConfidence >= 0.85 &&
+          (topTextScore === 0 || topTextScore >= 0.65)
+        ) {
+          const resolved = await MarkingSchemeParserService.findCatalogedSchemeByPaperHint(
+            detectRes.match.paperCode,
+            'Mathematics',
+            detectRes.match.examSeries || examSeriesHint,
+            { requireExplicitSeriesIfAmbiguous: true }
+          );
+          if (resolved) {
+            catalogedScheme = resolved;
+            matchedVia = 'strict_question_detect';
+            console.log(
+              `📚 [PRE-INSPECT STRICT-MATHS] Matched short Maths snippet -> ${detectRes.match.board || ''} ${detectRes.match.paperCode} (${detectRes.match.examSeries || 'N/A'}) (conf=${matchConfidence.toFixed(2)})`
+            );
+          }
+        }
+      }
+    }
+
+    return { catalogedScheme: catalogedScheme || null, skippedUnofficial: false, matchedVia };
   } catch {
     return { catalogedScheme: null, skippedUnofficial: false };
+  }
+}
+
+export interface UserConfirmedPaperPayload {
+  board?: string;
+  qualification?: string;
+  paperCode?: string;
+  examSeries?: string;
+  subject?: string;
+  displayLabel?: string;
+}
+
+/**
+ * Fast (~1ms, 0 LLM calls) post-OCR verification gate that checks 1–3 extracted questions
+ * (beginning, middle, end) against a single candidate DB paper in `fullExamPapers`.
+ * Prevents a false-positive Pre-Inspect match (or misclicked user selection) from ever
+ * marking a student's work against the wrong mark scheme.
+ */
+export async function verifyCandidatePaperAgainstExtractedQuestions(params: {
+  candidatePaper: UserConfirmedPaperPayload;
+  individualQuestions: Array<{ text?: string; questionNumber?: string | null; parentText?: string }>;
+  hasPrintedQuestions?: boolean;
+  isUserConfirmed?: boolean;
+}): Promise<{
+  verified: boolean;
+  matchedCount: number;
+  probedCount: number;
+  reason: string;
+}> {
+  const { candidatePaper, individualQuestions, hasPrintedQuestions = true, isUserConfirmed = false } = params;
+
+  if (!hasPrintedQuestions && isUserConfirmed) {
+    return { verified: true, matchedCount: 0, probedCount: 0, reason: 'answers_only_user_confirmed' };
+  }
+
+  const targetCode = String(candidatePaper?.paperCode || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+  if (!targetCode) {
+    return { verified: true, matchedCount: 0, probedCount: 0, reason: 'no_paper_code_to_verify' };
+  }
+
+  try {
+    const { QuestionDetectionService } = await import('./questionDetectionService.js');
+    const qds = QuestionDetectionService.getInstance();
+    const allPapers = await qds.getExamPapersList();
+
+    const normCode = (c: string) => String(c || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+    const targetSeries = String(candidatePaper?.examSeries || '').trim().toLowerCase();
+    const targetYear = targetSeries.match(/\b(20\d{2})\b/)?.[1];
+
+    const seasonGroup = (str: string) => {
+      const lower = str.toLowerCase();
+      if (/\b(june|may|summer)\b/.test(lower)) return 'summer';
+      if (/\b(november|nov|autumn)\b/.test(lower)) return 'autumn';
+      if (/\b(january|jan|winter)\b/.test(lower)) return 'winter';
+      return '';
+    };
+    const targetSeason = seasonGroup(targetSeries);
+
+    const candidateDbPaper = (allPapers || []).find((paper: any) => {
+      const meta = paper?.metadata || {};
+      const code = normCode(meta.exam_code || meta.code || '');
+      if (code !== targetCode) return false;
+      const pSeries = String(meta.exam_series || meta.series || '').trim();
+      if (targetYear && pSeries && !pSeries.includes(targetYear)) return false;
+      if (targetSeason && pSeries) {
+        const pSeason = seasonGroup(pSeries);
+        if (pSeason && pSeason !== targetSeason) return false;
+      }
+      return true;
+    });
+
+    // If `fullExamPapers` doesn't have a doc for this scheme-only paper, don't falsely reject it
+    if (!candidateDbPaper) {
+      return { verified: true, matchedCount: 0, probedCount: 0, reason: 'no_full_exam_paper_doc_to_verify' };
+    }
+
+    const normalize = (s: string): string =>
+      String(s || '')
+        .replace(/\\text\{([^}]*)\}/g, '$1')
+        .replace(/\\[a-zA-Z]+/g, ' ')
+        .replace(/[$^{}\\_]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    // Collect full paper text once
+    const paperParts: string[] = [];
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object') return;
+      for (const key of ['question_text', 'text', 'question', 'questionText', 'sub_question', 'context']) {
+        if (typeof node[key] === 'string' && node[key].trim()) {
+          paperParts.push(node[key]);
+        }
+      }
+      const subs = node.sub_questions || node.subQuestions;
+      if (Array.isArray(subs)) subs.forEach(walk);
+    };
+    const qs = candidateDbPaper?.questions;
+    if (Array.isArray(qs)) qs.forEach(walk);
+    else if (qs && typeof qs === 'object') Object.values(qs).forEach(walk);
+
+    const paperNorm = normalize(paperParts.join(' '));
+    if (paperNorm.length < 30) {
+      return { verified: true, matchedCount: 0, probedCount: 0, reason: 'empty_db_paper_text' };
+    }
+    const pWords = paperNorm.split(' ');
+    const pWordSet = new Set(pWords);
+    const pBigramSet = new Set<string>();
+    for (let i = 0; i < pWords.length - 1; i++) {
+      pBigramSet.add(`${pWords[i]} ${pWords[i + 1]}`);
+    }
+
+    // Pick up to 3 substantive extracted questions (start, middle, end) to catch both wrong papers and mixed-paper batches
+    const substantive = (individualQuestions || [])
+      .map((q) => {
+        const combined = [q?.parentText || '', q?.text || ''].filter(Boolean).join(' ').trim();
+        const norm = normalize(combined);
+        const words = norm ? norm.split(' ') : [];
+        return { norm, words };
+      })
+      .filter((item) => item.norm.length >= 20 && item.words.length >= 4);
+
+    if (substantive.length === 0) {
+      return { verified: true, matchedCount: 0, probedCount: 0, reason: 'no_substantive_question_text' };
+    }
+
+    const probeIndices = Array.from(
+      new Set(
+        substantive.length <= 3
+          ? substantive.map((_, idx) => idx)
+          : [0, Math.floor(substantive.length / 2), substantive.length - 1]
+      )
+    );
+    const probes = probeIndices.map((idx) => substantive[idx]);
+
+    let matchedCount = 0;
+    for (const probe of probes) {
+      if (paperNorm.includes(probe.norm)) {
+        matchedCount++;
+        continue;
+      }
+      // Sliding-window / asymmetric overlap tolerant of minor OCR typos
+      let wordHits = 0;
+      for (const w of probe.words) {
+        if (pWordSet.has(w)) wordHits++;
+      }
+      const wordRatio = wordHits / probe.words.length;
+      const totalBigrams = Math.max(1, probe.words.length - 1);
+      let bigramHits = 0;
+      for (let i = 0; i < probe.words.length - 1; i++) {
+        if (pBigramSet.has(`${probe.words[i]} ${probe.words[i + 1]}`)) bigramHits++;
+      }
+      const bigramRatio = bigramHits / totalBigrams;
+      if (wordRatio >= 0.72 && bigramRatio >= 0.45) {
+        matchedCount++;
+      }
+    }
+
+    if (matchedCount >= 1) {
+      return {
+        verified: true,
+        matchedCount,
+        probedCount: probes.length,
+        reason: 'verified_against_db_paper',
+      };
+    }
+
+    return {
+      verified: false,
+      matchedCount: 0,
+      probedCount: probes.length,
+      reason: 'zero_question_matches_in_candidate_paper',
+    };
+  } catch {
+    return { verified: true, matchedCount: 0, probedCount: 0, reason: 'verification_error_fail_open' };
   }
 }
 

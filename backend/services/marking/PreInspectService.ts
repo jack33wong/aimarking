@@ -56,12 +56,25 @@ export interface PreInspectSuggestionAction {
   prompt?: string;
 }
 
+export type PreInspectMarkSchemeSource = 'db_official' | 'user_attached' | 'none';
+
+export interface PreInspectMatchedPaper {
+  board?: string;
+  qualification?: string;
+  subject?: string;
+  paperCode?: string;
+  examSeries?: string;
+  displayLabel: string;
+  schemeDocId?: string;
+}
+
 export interface PreInspectFileSummary {
   fileName: string;
   role: PreInspectFileRole;
   examBoard?: string;
   subject?: string;
   paperCode?: string;
+  examSeries?: string;
   pageCount: number;
   sampledPages: number[];
   inspected?: boolean;
@@ -80,6 +93,10 @@ export interface PreInspectResponse {
   examBoard?: string;
   subject?: string;
   paperCode?: string;
+  examSeries?: string;
+  markSchemeSource: PreInspectMarkSchemeSource;
+  matchedPaper?: PreInspectMatchedPaper;
+  attachedMarkSchemeFileName?: string;
   hasMarkScheme: boolean;
   requiresMarkScheme: boolean;
   hasHandwriting: boolean;
@@ -125,11 +142,21 @@ interface CachedPreInspectEntry {
   files: CachedPreInspectFileEntry[];
   usageSnapshot: PreInspectUsageSnapshot;
   consumed: boolean;
+  matchedPaper?: PreInspectMatchedPaper;
+  catalogedScheme?: any;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_CACHE_ENTRIES = 500;
 const MAX_INSPECTED_IMAGES = 2;
+
+export function selectStrategicLooseImageIndices(imageCount: number): number[] {
+  if (imageCount <= 0) return [];
+  if (imageCount === 1) return [0];
+  if (imageCount === 2) return [0, 1];
+  // 3+ loose images: inspect first page (cover / Q1) + middle page (interior questions) for higher DB match rate
+  return [0, Math.floor(imageCount / 2)];
+}
 
 export function selectStrategicPdfPageIndices(pageCount: number): number[] {
   if (pageCount <= 1) return [0];
@@ -301,6 +328,7 @@ export class PreInspectService {
         overallStatus: 'invalid',
         docType: isStructural ? 'pdf_structural_error' : 'page_limit_exceeded',
         isWarning: true,
+        markSchemeSource: 'none',
         hasMarkScheme: false,
         requiresMarkScheme: false,
         hasHandwriting: false,
@@ -318,17 +346,17 @@ export class PreInspectService {
       };
     }
 
-    // Determine which image files should be inspected (up to MAX_INSPECTED_IMAGES in a loose image batch)
-    let imageInspectQuota = 0;
-    const shouldInspectImageAtIndex = files.map((file) => {
+    // Determine which loose image files should be inspected ([0, mid] when >= 3 images, matching client compression quota)
+    const imageFileIndices: number[] = [];
+    files.forEach((file, idx) => {
       const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
-      if (isPdf) return false;
-      if (imageInspectQuota < MAX_INSPECTED_IMAGES) {
-        imageInspectQuota++;
-        return true;
-      }
-      return false;
+      if (!isPdf) imageFileIndices.push(idx);
     });
+    const selectedLoosePositions = new Set(selectStrategicLooseImageIndices(imageFileIndices.length));
+    const selectedFileIdxSet = new Set<number>(
+      Array.from(selectedLoosePositions).map((pos) => imageFileIndices[pos]).filter((idx) => idx !== undefined)
+    );
+    const shouldInspectImageAtIndex = files.map((_file, idx) => selectedFileIdxSet.has(idx));
 
     // Process all files in PARALLEL (huge latency win for multi-PDF / Paper + MS uploads!)
     const perFileResults = await Promise.all(
@@ -497,7 +525,7 @@ export class PreInspectService {
     const allPageDims = perFileResults.flatMap((r) => r.pageDims || r.geos.map(() => ({})));
     const firstPdfStructuralError = perFileResults.find((r) => (r as any).pdfStructuralError)?.pdfStructuralError;
 
-    const combined = await this.buildCombinedDecision(
+    const { decision: combined, catalogedScheme } = await this.buildCombinedDecision(
       perFileRoles,
       allGeometries,
       pageLimits,
@@ -528,10 +556,12 @@ export class PreInspectService {
       files: cachedFileEntries,
       usageSnapshot,
       consumed: false,
+      ...(combined.matchedPaper ? { matchedPaper: combined.matchedPaper } : {}),
+      ...(catalogedScheme ? { catalogedScheme } : {}),
     });
 
     console.log(
-      `✅ [PRE-INSPECT] Complete in ${(durationMs / 1000).toFixed(2)}s | status=${combined.overallStatus} | docType=${combined.docType} | board=${combined.examBoard || 'N/A'} | subject=${combined.subject || 'N/A'} | paper=${combined.paperCode || 'N/A'} | reqs=${usageSnapshot.requestCount} | tokens=${(usageSnapshot.inputTokens + usageSnapshot.outputTokens).toLocaleString()} | cost=$${costUsd.toFixed(6)}`
+      `✅ [PRE-INSPECT] Complete in ${(durationMs / 1000).toFixed(2)}s | status=${combined.overallStatus} | docType=${combined.docType} | msSource=${combined.markSchemeSource} | board=${combined.examBoard || 'N/A'} | subject=${combined.subject || 'N/A'} | paper=${combined.paperCode || 'N/A'} | series=${combined.examSeries || 'N/A'} | reqs=${usageSnapshot.requestCount} | tokens=${(usageSnapshot.inputTokens + usageSnapshot.outputTokens).toLocaleString()} | cost=$${costUsd.toFixed(6)}`
     );
 
     return {
@@ -549,9 +579,9 @@ export class PreInspectService {
   }
 
   /**
-   * Reuse cached pre-inspect geometry during the full marking pipeline so we don't pay twice
-   * for pages already inspected. Also merges pre-inspect usage into the marking UsageTracker
-   * and links the PRE_INSPECT digest turn into the real marking session digest.
+   * Reuse cached pre-inspect geometry & matched official DB paper/scheme during the full marking pipeline
+   * so we don't pay twice for pages already inspected. Also merges pre-inspect usage into the marking
+   * UsageTracker and links the PRE_INSPECT digest turn into the real marking session digest.
    */
   public static consumeCachedGeometry(params: {
     preInspectToken?: string;
@@ -563,6 +593,8 @@ export class PreInspectService {
     reusedByFileAndPage: Map<string, GeometryAnalysisResult>;
     reusedPageCount: number;
     mergedUsage?: PreInspectUsageSnapshot;
+    matchedPaper?: PreInspectMatchedPaper;
+    catalogedScheme?: any;
   } {
     const empty = { reusedByFileAndPage: new Map<string, GeometryAnalysisResult>(), reusedPageCount: 0 };
     const { preInspectToken, userId, files, usageTracker, targetSessionId } = params;
@@ -649,6 +681,8 @@ export class PreInspectService {
       reusedByFileAndPage,
       reusedPageCount: reusedByFileAndPage.size,
       mergedUsage: entry.usageSnapshot,
+      ...(entry.matchedPaper ? { matchedPaper: entry.matchedPaper } : {}),
+      ...(entry.catalogedScheme ? { catalogedScheme: entry.catalogedScheme } : {}),
     };
   }
 
@@ -714,18 +748,24 @@ export class PreInspectService {
     pdfStructuralError?: string,
     allAsymmetricFlags: boolean[] = [],
     allPageDims: Array<{ width?: number; height?: number }> = []
-  ): Promise<Omit<PreInspectResponse, 'preInspectToken' | 'perFileRoles' | 'usage' | 'durationMs'>> {
+  ): Promise<{
+    decision: Omit<PreInspectResponse, 'preInspectToken' | 'perFileRoles' | 'usage' | 'durationMs'>;
+    catalogedScheme?: any;
+  }> {
     if (pdfStructuralError) {
       return {
-        overallStatus: 'invalid',
-        docType: 'pdf_structural_error',
-        isWarning: true,
-        hasMarkScheme: false,
-        requiresMarkScheme: false,
-        hasHandwriting: false,
-        bannerTitle: pdfStructuralError,
-        bannerMessage: '',
-        suggestions: [{ id: 'replace-file', label: 'Replace file', action: 'replace_file' }],
+        decision: {
+          overallStatus: 'invalid',
+          docType: 'pdf_structural_error',
+          isWarning: true,
+          markSchemeSource: 'none',
+          hasMarkScheme: false,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: pdfStructuralError,
+          bannerMessage: '',
+          suggestions: [{ id: 'replace-file', label: 'Replace file', action: 'replace_file' }],
+        },
       };
     }
 
@@ -740,23 +780,31 @@ export class PreInspectService {
         console.warn(`⚠️ [PRE-INSPECT LAYOUT GUARD] ${layoutPolicy.rejectionReason}`);
         const { bannerTitle, bannerMessage } = formatPreInspectUnsupportedLayoutBanner(layoutPolicy.isOneNoteDetected);
         return {
-          overallStatus: 'invalid',
-          docType: 'unsupported_layout',
-          isWarning: true,
-          hasMarkScheme: false,
-          requiresMarkScheme: false,
-          hasHandwriting: false,
-          bannerTitle,
-          bannerMessage,
-          suggestions: [{ id: 'replace-file', label: 'Replace file', action: 'replace_file' }],
+          decision: {
+            overallStatus: 'invalid',
+            docType: 'unsupported_layout',
+            isWarning: true,
+            markSchemeSource: 'none',
+            hasMarkScheme: false,
+            requiresMarkScheme: false,
+            hasHandwriting: false,
+            bannerTitle,
+            bannerMessage,
+            suggestions: [{ id: 'replace-file', label: 'Replace file', action: 'replace_file' }],
+          },
         };
       }
     }
 
     const schemeFiles = perFileRoles.filter((f) => f.role === 'mark_scheme');
     const nonSchemeFiles = perFileRoles.filter((f) => f.role !== 'mark_scheme');
-    let hasMarkScheme = schemeFiles.length > 0 || allGeometries.some((g) => g.is_marking_scheme);
+    const hasUploadedMarkScheme = schemeFiles.length > 0 || allGeometries.some((g) => g.is_marking_scheme);
+    const attachedMarkSchemeFileName = schemeFiles[0]?.fileName;
+    let hasMarkScheme = hasUploadedMarkScheme;
     let hasCatalogedOfficialScheme = false;
+    let matchedCatalogedScheme: any = null;
+    let matchedPaper: PreInspectMatchedPaper | undefined;
+    let examSeries: string | undefined;
     const nonSchemeGeos = allGeometries.filter((g) => !g.is_marking_scheme);
 
     let paperCode = pickBestPaperCode([
@@ -768,7 +816,7 @@ export class PreInspectService {
       [...nonSchemeFiles.map((f) => f.examBoard), ...perFileRoles.map((f) => f.examBoard), ...allGeometries.map((g) => g.exam_board)],
       paperCode
     );
-    const subject = nonSchemeFiles.find((f) => f.subject)?.subject
+    let subject = nonSchemeFiles.find((f) => f.subject)?.subject
       || perFileRoles.find((f) => f.subject)?.subject
       || allGeometries.map(formatSubjectLabel).find(Boolean);
 
@@ -777,83 +825,96 @@ export class PreInspectService {
     const hasPrintedQuestions = contentNonSchemeGeos.some((g) => g.has_printed_questions !== false);
     const isUnofficialPaper = hasVerifiedUnofficialGeometryFlag(nonSchemeGeos);
 
-    let labelPrefix = [examBoard, paperCode, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+    let labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
 
     // 1. Mark scheme only (no student paper / question paper)
     if (hasMarkScheme && nonSchemeFiles.length === 0) {
       const msLabel = [examBoard, paperCode, subject].filter(Boolean).join(' · ');
       return {
-        overallStatus: 'action_needed',
-        docType: 'mark_scheme_only',
-        isWarning: true,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme: true,
-        requiresMarkScheme: false,
-        hasHandwriting: false,
-        bannerTitle: `${msLabel ? `${msLabel} · ` : ''}Mark scheme only — attach student paper`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'attach-paper', label: 'Attach student paper to mark', action: 'attach_file' },
-        ],
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'mark_scheme_only',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'user_attached',
+          attachedMarkSchemeFileName,
+          hasMarkScheme: true,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: `${msLabel ? `${msLabel} · ` : ''}Mark scheme only — attach student paper`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'attach-paper', label: 'Attach student paper to mark', action: 'attach_file' },
+          ],
+        },
       };
     }
 
     // 2. All non-scheme pages unreadable / blurry
     if (nonSchemeGeos.length > 0 && nonSchemeGeos.every((g) => g.is_acceptable_quality === false)) {
       return {
-        overallStatus: 'invalid',
-        docType: 'unreadable',
-        isWarning: true,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme,
-        requiresMarkScheme: false,
-        hasHandwriting: false,
-        bannerTitle: 'Image looks blurry or unreadable',
-        bannerMessage: '',
-        suggestions: [
-          { id: 'replace-file', label: 'Replace file', action: 'replace_file' },
-        ],
+        decision: {
+          overallStatus: 'invalid',
+          docType: 'unreadable',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: 'Image looks blurry or unreadable',
+          bannerMessage: '',
+          suggestions: [
+            { id: 'replace-file', label: 'Replace file', action: 'replace_file' },
+          ],
+        },
       };
     }
 
     // 3. All non-scheme pages explicitly non-academic
     if (nonSchemeGeos.length > 0 && nonSchemeGeos.every((g) => g.detected_subject === 'NON_ACADEMIC')) {
       return {
-        overallStatus: 'invalid',
-        docType: 'non_academic',
-        isWarning: true,
-        hasMarkScheme,
-        requiresMarkScheme: false,
-        hasHandwriting: false,
-        bannerTitle: 'Not an academic exam or homework image',
-        bannerMessage: '',
-        suggestions: [
-          { id: 'replace-file', label: 'Replace file', action: 'replace_file' },
-        ],
+        decision: {
+          overallStatus: 'invalid',
+          docType: 'non_academic',
+          isWarning: true,
+          markSchemeSource: 'none',
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: 'Not an academic exam or homework image',
+          bannerMessage: '',
+          suggestions: [
+            { id: 'replace-file', label: 'Replace file', action: 'replace_file' },
+          ],
+        },
       };
     }
 
     // 4. Cover page only / blank PDF (short PDF with only cover/blank pages)
     if (nonSchemeFiles.length > 0 && nonSchemeFiles.every((f) => f.role === 'cover_only')) {
       return {
-        overallStatus: 'action_needed',
-        docType: 'cover_only',
-        isWarning: true,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme,
-        requiresMarkScheme: false,
-        hasHandwriting: false,
-        bannerTitle: `${labelPrefix} · Cover page only (no questions found)`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'replace-cover', label: 'Replace with question or answer pages', action: 'replace_file' },
-        ],
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'cover_only',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: `${labelPrefix} · Cover page only (no questions found)`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'replace-cover', label: 'Replace with question or answer pages', action: 'replace_file' },
+          ],
+        },
       };
     }
 
@@ -863,20 +924,24 @@ export class PreInspectService {
       const schemeCode = normalizeFullPaperCode(schemeFiles.find((f) => f.paperCode)?.paperCode);
       if (studentCode && schemeCode && studentCode !== schemeCode) {
         return {
-          overallStatus: 'action_needed',
-          docType: 'paper_mismatch',
-          isWarning: true,
-          examBoard,
-          subject,
-          paperCode: studentCode,
-          hasMarkScheme: true,
-          requiresMarkScheme: false,
-          hasHandwriting,
-          bannerTitle: `Paper mismatch: ${studentCode} paper vs ${schemeCode} mark scheme`,
-          bannerMessage: '',
-          suggestions: [
-            { id: 'replace-mismatch', label: 'Replace mismatched file', action: 'replace_file' },
-          ],
+          decision: {
+            overallStatus: 'action_needed',
+            docType: 'paper_mismatch',
+            isWarning: true,
+            examBoard,
+            subject,
+            paperCode: studentCode,
+            markSchemeSource: 'user_attached',
+            attachedMarkSchemeFileName,
+            hasMarkScheme: true,
+            requiresMarkScheme: false,
+            hasHandwriting,
+            bannerTitle: `Paper mismatch: ${studentCode} paper vs ${schemeCode} mark scheme`,
+            bannerMessage: '',
+            suggestions: [
+              { id: 'replace-mismatch', label: 'Replace mismatched file', action: 'replace_file' },
+            ],
+          },
         };
       }
     }
@@ -888,20 +953,24 @@ export class PreInspectService {
     ]);
     if (distinctStudentPaperCodes.length > 1) {
       return {
-        overallStatus: 'action_needed',
-        docType: 'multi_paper_not_supported',
-        isWarning: true,
-        examBoard,
-        subject,
-        paperCode: distinctStudentPaperCodes[0],
-        hasMarkScheme,
-        requiresMarkScheme: false,
-        hasHandwriting,
-        bannerTitle: `Multiple papers detected (${distinctStudentPaperCodes.slice(0, 2).join(' & ')}) — upload 1 paper at a time`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'replace-multi-paper', label: 'Replace with a single paper', action: 'replace_file' },
-        ],
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'multi_paper_not_supported',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode: distinctStudentPaperCodes[0],
+          markSchemeSource: hasUploadedMarkScheme ? 'user_attached' : 'none',
+          attachedMarkSchemeFileName,
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting,
+          bannerTitle: `Multiple papers detected (${distinctStudentPaperCodes.slice(0, 2).join(' & ')}) — upload 1 paper at a time`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'replace-multi-paper', label: 'Replace with a single paper', action: 'replace_file' },
+          ],
+        },
       };
     }
 
@@ -910,50 +979,84 @@ export class PreInspectService {
     const studentLimitCheck = checkStudentPageLimit(studentPageCount, pageLimits);
     if (studentLimitCheck.exceeded) {
       return {
-        overallStatus: 'action_needed',
-        docType: 'page_limit_exceeded',
-        isWarning: true,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme,
-        requiresMarkScheme: false,
-        hasHandwriting,
-        bannerTitle: studentLimitCheck.shortTitle || `Upload exceeds ${studentLimitCheck.limit} student page limit`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'replace-oversized', label: 'Replace with fewer pages', action: 'replace_file' },
-        ],
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'page_limit_exceeded',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: hasUploadedMarkScheme ? 'user_attached' : 'none',
+          attachedMarkSchemeFileName,
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting,
+          bannerTitle: studentLimitCheck.shortTitle || `Upload exceeds ${studentLimitCheck.limit} student page limit`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'replace-oversized', label: 'Replace with fewer pages', action: 'replace_file' },
+          ],
+        },
       };
     }
 
-    // 6. Other academic subject without a mark scheme (shared DRY filter + DB official scheme lookup)
+    // 6. All-subject Official DB Mark Scheme lookup (shared DRY filter + 3-tier zero-LLM cascade)
     if (!hasMarkScheme && nonSchemeGeos.length >= 2) {
       rescueMinorityUnsupportedPagesInSupportedBatch(nonSchemeGeos);
     }
     const needsMarkSchemeGeos = filterAcademicUnsupportedPages(nonSchemeGeos);
     const distinctUnsupportedSubjects = extractDistinctUnsupportedSubjects(needsMarkSchemeGeos);
+    const isAnswersOnlyWithoutQuestions =
+      hasHandwriting && !hasPrintedQuestions && !hasUploadedMarkScheme && contentNonSchemeGeos.length > 0;
 
-    if (!hasMarkScheme && needsMarkSchemeGeos.length > 0 && distinctUnsupportedSubjects.length <= 1) {
-      const { catalogedScheme } = await lookupCatalogedOfficialSchemeIfEligible({
-        geometryResults: nonSchemeGeos,
-        unsupportedPages: needsMarkSchemeGeos,
-        distinctUnsupportedSubjects,
-      });
+    if (!hasUploadedMarkScheme && !isUnofficialPaper && !isAnswersOnlyWithoutQuestions && nonSchemeGeos.length > 0 && distinctUnsupportedSubjects.length <= 1) {
+      let lookupTimeoutId: ReturnType<typeof setTimeout> | undefined;
+      const lookupResult = await Promise.race([
+        lookupCatalogedOfficialSchemeIfEligible({
+          geometryResults: nonSchemeGeos,
+          unsupportedPages: needsMarkSchemeGeos,
+          distinctUnsupportedSubjects,
+          allowAllSubjects: true,
+        }),
+        new Promise<{ catalogedScheme: null; skippedUnofficial: false }>((resolve) => {
+          lookupTimeoutId = setTimeout(() => resolve({ catalogedScheme: null, skippedUnofficial: false }), 1500);
+          lookupTimeoutId.unref?.();
+        }),
+      ]);
+      if (lookupTimeoutId) clearTimeout(lookupTimeoutId);
+      const { catalogedScheme } = lookupResult;
       if (catalogedScheme) {
+        matchedCatalogedScheme = catalogedScheme;
         hasMarkScheme = true;
         hasCatalogedOfficialScheme = true;
-        if (!paperCode && (catalogedScheme?.examDetails?.paperCode || catalogedScheme?.examDetails?.paper)) {
-          paperCode = String(catalogedScheme.examDetails.paperCode || catalogedScheme.examDetails.paper).trim();
+        const d = catalogedScheme.examDetails || {};
+        if (d.paperCode || d.paper) {
+          paperCode = String(d.paperCode || d.paper).trim();
         }
-        if (!examBoard && catalogedScheme?.examDetails?.board) {
-          examBoard = pickExamBoard([catalogedScheme.examDetails.board], paperCode) || String(catalogedScheme.examDetails.board).trim();
+        if (d.board) {
+          examBoard = pickExamBoard([d.board], paperCode) || String(d.board).trim();
         }
-        labelPrefix = [examBoard, paperCode, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+        if (d.exam_series || d.date) {
+          examSeries = String(d.exam_series || d.date).trim();
+        }
+        if (!subject && d.subject) {
+          subject = String(d.subject).trim();
+        }
+        labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+        matchedPaper = {
+          board: examBoard,
+          qualification: d.qualification ? String(d.qualification).trim() : undefined,
+          subject: subject || (d.subject ? String(d.subject).trim() : undefined),
+          paperCode,
+          examSeries,
+          displayLabel: [examBoard, paperCode, examSeries].filter(Boolean).join(' · ') || labelPrefix,
+          schemeDocId: catalogedScheme.id ? String(catalogedScheme.id) : undefined,
+        };
         nonSchemeFiles.forEach((f) => {
-          if (f.requiresMarkScheme) {
-            f.hasCatalogedOfficialScheme = true;
-          }
+          f.hasCatalogedOfficialScheme = true;
+          if (examSeries && !f.examSeries) f.examSeries = examSeries;
+          if (paperCode && !f.paperCode) f.paperCode = paperCode;
+          if (examBoard && !f.examBoard) f.examBoard = examBoard;
         });
       }
     }
@@ -962,104 +1065,134 @@ export class PreInspectService {
       const subjLabel = distinctUnsupportedSubjects[0] || formatSubjectLabel(needsMarkSchemeGeos[0]) || subject || 'This subject';
       const titleLead = [examBoard, paperCode, subjLabel].filter(Boolean).join(' · ');
       return {
-        overallStatus: 'action_needed',
-        docType: 'missing_mark_scheme',
-        isWarning: false,
-        examBoard,
-        subject: subjLabel,
-        paperCode,
-        hasMarkScheme: false,
-        requiresMarkScheme: true,
-        hasHandwriting,
-        bannerTitle: `${titleLead} — attach a mark scheme for official grading`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
-          { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
-        ],
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'missing_mark_scheme',
+          isWarning: false,
+          examBoard,
+          subject: subjLabel,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme: false,
+          requiresMarkScheme: true,
+          hasHandwriting,
+          bannerTitle: `${titleLead} — attach a mark scheme for official grading`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
+            { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
+          ],
+        },
       };
     }
 
     // 7. Answers only without printed questions & without a mark scheme (e.g. English Language essay/answers on lined paper)
-    if (hasHandwriting && !hasPrintedQuestions && !hasMarkScheme && contentNonSchemeGeos.length > 0) {
+    if (isAnswersOnlyWithoutQuestions) {
       return {
-        overallStatus: 'action_needed',
-        docType: 'answers_without_questions',
-        isWarning: true,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme: false,
-        requiresMarkScheme: false,
-        hasHandwriting: true,
-        bannerTitle: `${labelPrefix} · Answers only (no questions detected) — generic mark scheme will be used`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'attach-q-or-ms', label: 'Attach question paper or mark scheme for official grading', action: 'attach_file' },
-        ],
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'answers_without_questions',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme: false,
+          requiresMarkScheme: false,
+          hasHandwriting: true,
+          bannerTitle: `${labelPrefix} · Answers only (no questions detected) — generic mark scheme will be used`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'attach-q-or-ms', label: 'Attach question paper or mark scheme for official grading', action: 'attach_file' },
+          ],
+        },
       };
     }
 
     // 8. Unofficial / practice paper without a mark scheme
     if (isUnofficialPaper && !hasMarkScheme) {
       return {
-        overallStatus: hasHandwriting ? 'ready' : 'action_needed',
-        docType: 'unofficial_paper',
-        isWarning: false,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme: false,
-        requiresMarkScheme: false,
-        hasHandwriting,
-        bannerTitle: hasHandwriting
-          ? `${labelPrefix} · Practice/unofficial paper · Ready to mark (attach mark scheme if available)`
-          : `${labelPrefix} · Practice/unofficial paper — attach its mark scheme if available`,
-        bannerMessage: '',
-        suggestions: [
-          { id: 'attach-practice-ms', label: 'Attach mark scheme (optional)', action: 'attach_file' },
-        ],
+        decision: {
+          overallStatus: hasHandwriting ? 'ready' : 'action_needed',
+          docType: 'unofficial_paper',
+          isWarning: false,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme: false,
+          requiresMarkScheme: false,
+          hasHandwriting,
+          bannerTitle: hasHandwriting
+            ? `${labelPrefix} · Practice/unofficial paper · Ready to mark (attach mark scheme if available)`
+            : `${labelPrefix} · Practice/unofficial paper — attach its mark scheme if available`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'attach-practice-ms', label: 'Attach mark scheme (optional)', action: 'attach_file' },
+          ],
+        },
       };
     }
+
+    const resolvedSource: PreInspectMarkSchemeSource = hasCatalogedOfficialScheme
+      ? 'db_official'
+      : hasUploadedMarkScheme
+        ? 'user_attached'
+        : 'none';
 
     // 9. Ready — Student work detected (Maths/Eng Lang or Any Subject + Mark Scheme)
     if (hasHandwriting || hasMarkScheme) {
       return {
-        overallStatus: 'ready',
-        docType: 'student_work',
-        isWarning: false,
-        examBoard,
-        subject,
-        paperCode,
-        hasMarkScheme,
-        requiresMarkScheme: false,
-        hasHandwriting,
-        bannerTitle: hasCatalogedOfficialScheme
-          ? `${labelPrefix} · Official mark scheme found · Ready to mark`
-          : hasMarkScheme
-            ? `${labelPrefix} + Mark Scheme · Ready to mark`
-            : `${labelPrefix} · Ready to mark`,
-        bannerMessage: '',
-        suggestions: [],
+        decision: {
+          overallStatus: 'ready',
+          docType: 'student_work',
+          isWarning: false,
+          examBoard,
+          subject,
+          paperCode,
+          examSeries,
+          markSchemeSource: resolvedSource,
+          matchedPaper,
+          attachedMarkSchemeFileName,
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting,
+          bannerTitle: hasCatalogedOfficialScheme
+            ? `${labelPrefix} · Official mark scheme found · Ready to mark`
+            : hasUploadedMarkScheme
+              ? `${labelPrefix} · Using your attached mark scheme · Ready to mark`
+              : `${labelPrefix} · Ready to mark`,
+          bannerMessage: '',
+          suggestions: [],
+        },
+        catalogedScheme: matchedCatalogedScheme || undefined,
       };
     }
 
     // 10. Ready — Blank question paper (no handwriting detected yet)
     return {
-      overallStatus: 'ready',
-      docType: 'question_paper',
-      isWarning: false,
-      examBoard,
-      subject,
-      paperCode,
-      hasMarkScheme,
-      requiresMarkScheme: false,
-      hasHandwriting: false,
-      bannerTitle: `${labelPrefix} · Question paper detected`,
-      bannerMessage: '',
-      suggestions: [
-        { id: 'attach-answers', label: 'Attach my handwritten answers to mark', action: 'attach_file' },
-      ],
+      decision: {
+        overallStatus: 'ready',
+        docType: 'question_paper',
+        isWarning: false,
+        examBoard,
+        subject,
+        paperCode,
+        examSeries,
+        markSchemeSource: resolvedSource,
+        matchedPaper,
+        hasMarkScheme,
+        requiresMarkScheme: false,
+        hasHandwriting: false,
+        bannerTitle: hasCatalogedOfficialScheme
+          ? `${labelPrefix} · Official mark scheme found · Question paper detected`
+          : `${labelPrefix} · Question paper detected`,
+        bannerMessage: '',
+        suggestions: [
+          { id: 'attach-answers', label: 'Attach my handwritten answers to mark', action: 'attach_file' },
+        ],
+      },
+      catalogedScheme: matchedCatalogedScheme || undefined,
     };
   }
 }

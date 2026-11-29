@@ -608,4 +608,169 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       expect(props.onAnalyzeImage).toHaveBeenCalledTimes(1);
     });
   });
+
+  test('holds Send button while pre-inspect is running, then renders function-success Official MS title and inline 2-click Change picker', async () => {
+    const ConfigService = require('../../services/configService').default;
+    ConfigService.getExamMetadata.mockResolvedValue({
+      boards: ['CIE'],
+      qualifications: ['International AS'],
+      tiers: [],
+      papers: [
+        'International AS CIE - 9701/22 - May/June 2022',
+        'International AS CIE - 9701/22 - Oct/Nov 2022',
+        'International AS CIE - 9701/22 - May/June 2023',
+      ],
+      codes: ['9701/22'],
+      paperMeta: {
+        'International AS CIE - 9701/22 - May/June 2022': {
+          qualification: 'International AS',
+          board: 'CIE',
+          subject: 'Chemistry',
+          code: '9701/22',
+          series: 'May/June 2022',
+          tier: '',
+        },
+        'International AS CIE - 9701/22 - Oct/Nov 2022': {
+          qualification: 'International AS',
+          board: 'CIE',
+          subject: 'Chemistry',
+          code: '9701/22',
+          series: 'Oct/Nov 2022',
+          tier: '',
+        },
+        'International AS CIE - 9701/22 - May/June 2023': {
+          qualification: 'International AS',
+          board: 'CIE',
+          subject: 'Chemistry',
+          code: '9701/22',
+          series: 'May/June 2023',
+          tier: '',
+        },
+      },
+    });
+
+    const { preInspectUploadedFiles, setPendingPreInspectContext } = require('../../services/preInspectService');
+    let resolvePreInspect: (val: any) => void;
+    preInspectUploadedFiles.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePreInspect = resolve; })
+    );
+
+    const { container } = renderInput();
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const file = createMockFile('chem-page.jpg', 'image/jpeg', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } });
+    });
+
+    // While Pre-Inspect is in flight, Send must be held
+    await waitFor(() => {
+      expect(screen.getByText(/Checking mark scheme/i)).toBeInTheDocument();
+      expect(preInspectUploadedFiles).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId('send-button')).toBeDisabled();
+
+    // Resolve Pre-Inspect with official DB mark scheme match
+    await act(async () => {
+      resolvePreInspect!({
+        preInspectToken: 'tok-official-1',
+        overallStatus: 'ready',
+        docType: 'student_work',
+        isWarning: false,
+        examBoard: 'CIE',
+        subject: 'Chemistry',
+        paperCode: '9701/22',
+        examSeries: 'May/June 2022',
+        markSchemeSource: 'db_official',
+        matchedPaper: {
+          board: 'CIE',
+          subject: 'Chemistry',
+          paperCode: '9701/22',
+          examSeries: 'May/June 2022',
+          displayLabel: 'CIE · 9701/22 · May/June 2022',
+        },
+        hasMarkScheme: true,
+        requiresMarkScheme: false,
+        hasHandwriting: true,
+        bannerTitle: 'CIE · 9701/22 · May/June 2022 · Chemistry · Official mark scheme found · Ready to mark',
+        bannerMessage: '',
+        suggestions: [],
+        perFileRoles: [{ fileName: 'chem-page.jpg', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+      });
+    });
+
+    // Send unlocks and green function-success title + Official MS badge appear
+    await waitFor(() => {
+      expect(screen.getByTestId('send-button')).not.toBeDisabled();
+    });
+    const titleEl = container.querySelector('.pre-inspect-title');
+    expect(titleEl).toHaveClass('function-success');
+    expect(titleEl?.textContent).toContain('May/June 2022');
+    expect(screen.getByText('Official MS')).toBeInTheDocument();
+
+    // Click Change -> pick Oct/Nov 2022 in 1 click (sibling series pinned at top)
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Oct\/Nov 2022/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText(/Oct\/Nov 2022/i));
+
+    expect(setPendingPreInspectContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userConfirmedPaper: expect.objectContaining({
+          paperCode: '9701/22',
+          examSeries: 'Oct/Nov 2022',
+        }),
+        preInspectRejected: false,
+      })
+    );
+    expect(container.querySelector('.pre-inspect-title')?.textContent).toContain('Oct/Nov 2022');
+
+    // Open Change again and reject suggestion -> sets preInspectRejected: true
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    fireEvent.click(screen.getByRole('button', { name: /Not in list — auto-detect during marking/i }));
+    expect(setPendingPreInspectContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userConfirmedPaper: null,
+        preInspectRejected: true,
+      })
+    );
+  });
+
+  test('renders Your MS badge when user attaches their own mark scheme', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-user-ms',
+      overallStatus: 'ready',
+      docType: 'student_work',
+      isWarning: false,
+      examBoard: 'CIE',
+      subject: 'Chemistry',
+      paperCode: '9701/22',
+      markSchemeSource: 'user_attached',
+      attachedMarkSchemeFileName: '9701_s22_ms_22.pdf',
+      hasMarkScheme: true,
+      requiresMarkScheme: false,
+      hasHandwriting: true,
+      bannerTitle: 'CIE · 9701/22 · Chemistry · Using your attached mark scheme · Ready to mark',
+      bannerMessage: '',
+      suggestions: [],
+      perFileRoles: [{ fileName: 'paper.pdf', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+    });
+
+    const { container } = renderInput();
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const file = createMockFile('paper.pdf', 'application/pdf', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Your MS')).toBeInTheDocument();
+    });
+    const titleEl = container.querySelector('.pre-inspect-title');
+    expect(titleEl).toHaveClass('pre-inspect-title--user-ms');
+    expect(titleEl?.textContent).toContain('9701_s22_ms_22.pdf');
+  });
 });

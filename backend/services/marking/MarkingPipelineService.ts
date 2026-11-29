@@ -20,7 +20,9 @@ import {
     filterAcademicUnsupportedPages,
     extractDistinctUnsupportedSubjects,
     lookupCatalogedOfficialSchemeIfEligible,
-    rescueMinorityUnsupportedPagesInSupportedBatch
+    rescueMinorityUnsupportedPagesInSupportedBatch,
+    verifyCandidatePaperAgainstExtractedQuestions,
+    type UserConfirmedPaperPayload
 } from './PreFlightRules.js';
 import { createProgressData } from '../../utils/sseUtils.js';
 import axios from 'axios';
@@ -1240,6 +1242,9 @@ export interface MarkingOptions {
     customText?: string;
     allowGenericSubjectMarking?: boolean;
     selectedRawPageIndices?: number[];
+    preInspectToken?: string;
+    userConfirmedPaper?: UserConfirmedPaperPayload;
+    preInspectRejected?: boolean;
 }
 
 export function filterPagesBySelectedRawIndices(params: {
@@ -1680,6 +1685,26 @@ export class MarkingPipelineService {
             const season = options.season || 'June';
             const inputQuestionNumber = options.questionNumber;
             let inputMarkingScheme = options.markingScheme;
+            const userConfirmedPaper: UserConfirmedPaperPayload | undefined =
+                options.userConfirmedPaper ||
+                (typeof req.body?.userConfirmedPaper === 'string'
+                    ? (() => { try { return JSON.parse(req.body.userConfirmedPaper); } catch { return undefined; } })()
+                    : (req.body?.userConfirmedPaper && typeof req.body.userConfirmedPaper === 'object' ? req.body.userConfirmedPaper : undefined));
+            const preInspectRejected = Boolean(
+                options.preInspectRejected ||
+                req.body?.preInspectRejected === true ||
+                req.body?.preInspectRejected === 'true'
+            );
+            let preInspectReuse: ReturnType<typeof PreInspectService.consumeCachedGeometry> = {
+                reusedByFileAndPage: new Map(),
+                reusedPageCount: 0
+            };
+            let preInspectDbCandidate: {
+                source: 'user_confirmed' | 'pre_inspect' | 'auto_catalog';
+                paper: UserConfirmedPaperPayload;
+                scheme?: any;
+            } | null = null;
+            let inputMarkingSchemeCameFromDb = false;
 
             // Determine selected tier (preserves 'fast' | 'thinking' | 'pro')
             const selectedTier = (options.model && options.model !== 'auto') ? options.model : getDefaultModel();
@@ -2690,7 +2715,7 @@ export class MarkingPipelineService {
             const preInspectToken =
                 (options as any)?.preInspectToken ||
                 (typeof req.body?.preInspectToken === 'string' ? req.body.preInspectToken.trim() : undefined);
-            const preInspectReuse = PreInspectService.consumeCachedGeometry({
+            preInspectReuse = PreInspectService.consumeCachedGeometry({
                 preInspectToken,
                 userId: userId || (req as any).user?.uid,
                 files,
@@ -2930,9 +2955,50 @@ export class MarkingPipelineService {
 
             const distinctUnsupportedSubjects = extractDistinctUnsupportedSubjects(unsupportedPageResults);
 
-            // 📚 [AUTO-CATALOGED OFFICIAL SCHEME LOOKUP] (shared DRY rule via PreFlightRules.ts):
+            // 📚 [PRE-INSPECT V2 & AUTO-CATALOGED OFFICIAL SCHEME LOOKUP] (shared DRY rule via PreFlightRules.ts):
             const studentPdfCount = files.filter(f => f?.mimetype === 'application/pdf' && !isExplicitMarkSchemePdfFile(f)).length;
-            if (!hasUploadedMarkingScheme && unsupportedPageResults.length > 0 && distinctUnsupportedSubjects.length <= 1 && studentPdfCount <= 1) {
+            if (!hasUploadedMarkingScheme && userConfirmedPaper?.paperCode) {
+                try {
+                    const { MarkingSchemeParserService } = await import('./MarkingSchemeParserService.js');
+                    const confirmedScheme = await MarkingSchemeParserService.findCatalogedSchemeByPaperHint(
+                        userConfirmedPaper.paperCode,
+                        userConfirmedPaper.subject,
+                        userConfirmedPaper.examSeries,
+                        { requireExplicitSeriesIfAmbiguous: false }
+                    );
+                    preInspectDbCandidate = {
+                        source: 'user_confirmed',
+                        paper: userConfirmedPaper,
+                        scheme: confirmedScheme || undefined
+                    };
+                    if (confirmedScheme && unsupportedPageResults.length > 0) {
+                        inputMarkingScheme = confirmedScheme;
+                        hasUploadedMarkingScheme = true;
+                        inputMarkingSchemeCameFromDb = true;
+                        console.log(
+                            `✅ [USER-CONFIRMED PAPER] Resolved DB scheme for "${userConfirmedPaper.paperCode}" (${userConfirmedPaper.examSeries || 'N/A'})`
+                        );
+                    }
+                } catch {
+                    // Non-fatal: continue to normal lookup
+                }
+            } else if (!hasUploadedMarkingScheme && !preInspectRejected && preInspectReuse.matchedPaper) {
+                preInspectDbCandidate = {
+                    source: 'pre_inspect',
+                    paper: preInspectReuse.matchedPaper,
+                    scheme: preInspectReuse.catalogedScheme || undefined
+                };
+                if (preInspectReuse.catalogedScheme && unsupportedPageResults.length > 0 && distinctUnsupportedSubjects.length <= 1 && studentPdfCount <= 1) {
+                    inputMarkingScheme = preInspectReuse.catalogedScheme;
+                    hasUploadedMarkingScheme = true;
+                    inputMarkingSchemeCameFromDb = true;
+                    console.log(
+                        `♻️ [PRE-INSPECT SCHEME REUSE] Reusing official ${preInspectReuse.matchedPaper.subject || 'DB'} marking scheme for "${preInspectReuse.matchedPaper.paperCode}" (${preInspectReuse.matchedPaper.examSeries || 'N/A'}) — skipped duplicate DB lookup!`
+                    );
+                }
+            }
+
+            if (!hasUploadedMarkingScheme && !preInspectRejected && unsupportedPageResults.length > 0 && distinctUnsupportedSubjects.length <= 1 && studentPdfCount <= 1) {
                 const { catalogedScheme, skippedUnofficial } = await lookupCatalogedOfficialSchemeIfEligible({
                     geometryResults,
                     unsupportedPages: unsupportedPageResults,
@@ -2946,6 +3012,17 @@ export class MarkingPipelineService {
                 } else if (catalogedScheme) {
                     inputMarkingScheme = catalogedScheme;
                     hasUploadedMarkingScheme = true;
+                    inputMarkingSchemeCameFromDb = true;
+                    preInspectDbCandidate = {
+                        source: 'auto_catalog',
+                        paper: {
+                            board: catalogedScheme.examDetails?.board,
+                            paperCode: catalogedScheme.examDetails?.paperCode || catalogedScheme.examDetails?.paper,
+                            examSeries: catalogedScheme.examDetails?.exam_series || catalogedScheme.examDetails?.date,
+                            subject: catalogedScheme.examDetails?.subject,
+                        },
+                        scheme: catalogedScheme
+                    };
                     const primarySubjName = distinctUnsupportedSubjects[0] || unsupportedPageResults[0]?.unsupported_subject_name || undefined;
                     console.log(
                         `📚 [AUTO-CATALOG SCHEME] Found official ${catalogedScheme.examDetails?.subject || primarySubjName} marking scheme in DB for "${catalogedScheme.examDetails?.paperCode}" (${catalogedScheme.examDetails?.exam_series || 'N/A'})! Grading automatically without requiring user mark scheme upload.`
@@ -4769,7 +4846,18 @@ export class MarkingPipelineService {
                 : undefined;
             const cleanGeoPaperHint = extractedGeoPaperCode || fileNamePaperHint;
             const validatedCustomHint = isValidExamPaperHint(options.customText) ? options.customText!.trim() : undefined;
-            const effectiveExamPaperHint = validatedCustomHint || cleanGeoPaperHint;
+            const userConfirmedHintStr = userConfirmedPaper
+                ? [userConfirmedPaper.board, userConfirmedPaper.paperCode, userConfirmedPaper.examSeries].filter(Boolean).join(' ').trim() || userConfirmedPaper.displayLabel
+                : undefined;
+            const preInspectMatchedHintStr = (!preInspectRejected && preInspectReuse.matchedPaper)
+                ? [preInspectReuse.matchedPaper.board, preInspectReuse.matchedPaper.paperCode, preInspectReuse.matchedPaper.examSeries].filter(Boolean).join(' ').trim() || preInspectReuse.matchedPaper.displayLabel
+                : undefined;
+            // Priority hierarchy: 1) User-confirmed paper -> 2) Explicit typed instruction -> 3) Unmodified Pre-Inspect hint -> 4) Geometry/filename hint (unless rejected) -> 5) Full DB detection
+            let effectiveExamPaperHint =
+                userConfirmedHintStr ||
+                validatedCustomHint ||
+                preInspectMatchedHintStr ||
+                (preInspectRejected ? undefined : cleanGeoPaperHint);
 
             // Extract cover/geometry metadata (board, series, subject) so DB-miss fallback titles stay meaningful (e.g. "Edexcel Further Maths 8FM0/01 · May 2019 Q1–Q10")
             const coverEvidenceText = [
@@ -5247,6 +5335,53 @@ export class MarkingPipelineService {
                             });
                         })
                         .catch(() => {});
+                }
+            }
+
+            // 🛡️ [PRE-INSPECT V2 — 1ms POST-OCR VERIFICATION GATE]:
+            // Before skipping global DB search or locking a DB-sourced candidate scheme/hint, verify 1–3 extracted
+            // questions (start, middle, end) against that single candidate paper in `fullExamPapers` (~1ms).
+            // Prevents any Pre-Inspect false positive (or misclicked user selection) from grading with the wrong scheme!
+            const hasPhysicalUserUploadedScheme = Boolean(
+                deferredSchemePdfFiles.length > 0 ||
+                interceptedSchemeImages.length > 0 ||
+                options.markingScheme
+            );
+            if (!preResolvedOrchestrationResult && !hasPhysicalUserUploadedScheme && preInspectDbCandidate && individualQuestions.length > 0) {
+                const hasPrintedQs = geometryResults.some(
+                    (g) => g && !g.is_marking_scheme && !g.is_cover_page && g.has_printed_questions !== false
+                );
+                const verifyRes = await verifyCandidatePaperAgainstExtractedQuestions({
+                    candidatePaper: preInspectDbCandidate.paper,
+                    individualQuestions,
+                    hasPrintedQuestions: hasPrintedQs,
+                    isUserConfirmed: preInspectDbCandidate.source === 'user_confirmed',
+                });
+                const candLabel = preInspectDbCandidate.paper.displayLabel ||
+                    [preInspectDbCandidate.paper.board, preInspectDbCandidate.paper.paperCode, preInspectDbCandidate.paper.examSeries].filter(Boolean).join(' ');
+
+                if (verifyRes.verified) {
+                    if (preInspectDbCandidate.source === 'user_confirmed' && preInspectDbCandidate.scheme && !inputMarkingScheme) {
+                        inputMarkingScheme = preInspectDbCandidate.scheme;
+                        inputMarkingSchemeCameFromDb = true;
+                        console.log(
+                            `⚡ [USER-CONFIRMED SCHEME] Verified "${candLabel}" (${verifyRes.matchedCount}/${verifyRes.probedCount}, ${verifyRes.reason}) — skipping global DB search!`
+                        );
+                    } else if (verifyRes.probedCount > 0) {
+                        console.log(
+                            `✅ [PRE-INSPECT VERIFY] Confirmed "${candLabel}" (${verifyRes.matchedCount}/${verifyRes.probedCount} extracted questions matched)`
+                        );
+                    }
+                } else {
+                    console.warn(
+                        `⚠️ [PRE-INSPECT MISMATCH] Candidate paper "${candLabel}" matched 0/${verifyRes.probedCount} extracted questions — rejecting false positive and falling back to full DB detection!`
+                    );
+                    if (inputMarkingSchemeCameFromDb) {
+                        inputMarkingScheme = undefined;
+                        inputMarkingSchemeCameFromDb = false;
+                    }
+                    // Fall back to explicit typed hint if present, otherwise full unrestricted global detection
+                    effectiveExamPaperHint = validatedCustomHint || undefined;
                 }
             }
 

@@ -2,12 +2,24 @@ import { jest } from '@jest/globals';
 import {
   PreInspectService,
   selectStrategicPdfPageIndices,
+  selectStrategicLooseImageIndices,
 } from '../services/marking/PreInspectService.js';
 import { ImageGeometryService } from '../services/marking/ImageGeometryService.js';
+import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
+import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
+import { verifyCandidatePaperAgainstExtractedQuestions } from '../services/marking/PreFlightRules.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
 
 describe('PreInspectService: strategic page selection, usage tracking, digest merge, and geometry reuse', () => {
+  beforeEach(() => {
+    jest.spyOn(QuestionDetectionService, 'getInstance').mockReturnValue({
+      getMarkingSchemesList: jest.fn(async () => []),
+      getExamPapersList: jest.fn(async () => []),
+      detectQuestion: jest.fn(async () => ({ found: false })),
+    } as any);
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -353,5 +365,129 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(res.isWarning).toBe(true);
     expect(res.bannerTitle).toMatch(/OneNote Printout/i);
     expect(res.suggestions[0]?.action).toBe('replace_file');
+  });
+
+  it('samples [0, mid] for >= 3 loose images so interior pages are inspected', () => {
+    expect(selectStrategicLooseImageIndices(1)).toEqual([0]);
+    expect(selectStrategicLooseImageIndices(2)).toEqual([0, 1]);
+    expect(selectStrategicLooseImageIndices(11)).toEqual([0, 5]);
+    expect(selectStrategicLooseImageIndices(6)).toEqual([0, 3]);
+  });
+
+  it('does NOT guess an arbitrary year when multiple series exist for the same paper code without a year hint, and disambiguates via snippet containment', async () => {
+    const scheme2022 = {
+      id: 'ms-1ma1-2h-jun22',
+      examDetails: { board: 'Pearson Edexcel', paperCode: '1MA1/2H', subject: 'Mathematics', exam_series: 'June 2022' },
+      questions: { '1': { answer: '42', marks: [{ mark: 'B1', answer: '42' }] } },
+    };
+    const scheme2023 = {
+      id: 'ms-1ma1-2h-jun23',
+      examDetails: { board: 'Pearson Edexcel', paperCode: '1MA1/2H', subject: 'Mathematics', exam_series: 'June 2023' },
+      questions: { '1': { answer: '99', marks: [{ mark: 'B1', answer: '99' }] } },
+    };
+    const examPaper2022 = {
+      metadata: { exam_board: 'Pearson Edexcel', exam_code: '1MA1/2H', subject: 'Mathematics', exam_series: 'June 2022' },
+      questions: [{ question_text: 'A rectangular garden has perimeter 48 metres and width x metres.' }],
+    };
+    const examPaper2023 = {
+      metadata: { exam_board: 'Pearson Edexcel', exam_code: '1MA1/2H', subject: 'Mathematics', exam_series: 'June 2023' },
+      questions: [{ question_text: 'A factory manufactures circular metal discs with diameter 14 centimetres.' }],
+    };
+
+    jest.spyOn(QuestionDetectionService, 'getInstance').mockReturnValue({
+      getMarkingSchemesList: jest.fn(async () => [scheme2022, scheme2023]),
+      getExamPapersList: jest.fn(async () => [examPaper2022, examPaper2023]),
+      detectQuestion: jest.fn(async () => ({ found: false })),
+    } as any);
+
+    // Without a year hint, findCatalogedSchemeByPaperHint must refuse to guess an arbitrary series
+    const ambiguous = await MarkingSchemeParserService.findCatalogedSchemeByPaperHint('1MA1/2H', 'Mathematics', undefined);
+    expect(ambiguous).toBeNull();
+
+    // Pre-Inspect uses Tier 2 snippet containment to pinpoint June 2023 accurately and cache the scheme for reuse
+    const mathsImg = {
+      fieldname: 'files',
+      originalname: 'maths-q1.jpg',
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('maths-jun23-page-bytes'),
+      size: 22,
+    } as Express.Multer.File;
+
+    jest.spyOn(ImageGeometryService, 'analyze').mockResolvedValueOnce({
+      is_acceptable_quality: true,
+      needs_rotation: 0,
+      is_two_page_spread: false,
+      is_marking_scheme: false,
+      is_supported_doc: true,
+      detected_subject: 'MATHS',
+      exam_board: 'Pearson Edexcel',
+      paper_code_hint: '1MA1/2H',
+      evidence_text_snippet: 'A factory manufactures circular metal discs with diameter 14 centimetres.',
+      has_handwriting: true,
+      has_printed_questions: true,
+    });
+
+    const res = await PreInspectService.inspectFiles({
+      files: [mathsImg],
+      userId: 'user-maths-disambig',
+      digestSessionId: 'pre-inspect-maths-disambig-1',
+      usageTracker: new UsageTracker(),
+    });
+
+    expect(res.overallStatus).toBe('ready');
+    expect(res.markSchemeSource).toBe('db_official');
+    expect(res.paperCode).toBe('1MA1/2H');
+    expect(res.examSeries).toBe('June 2023');
+    expect(res.matchedPaper?.schemeDocId).toBe('ms-1ma1-2h-jun23');
+    expect(res.bannerTitle).toContain('June 2023');
+
+    const reused = PreInspectService.consumeCachedGeometry({
+      preInspectToken: res.preInspectToken,
+      userId: 'user-maths-disambig',
+      files: [mathsImg],
+    });
+    expect(reused.matchedPaper?.examSeries).toBe('June 2023');
+    expect(reused.catalogedScheme?.id).toBe('ms-1ma1-2h-jun23');
+  });
+
+  it('post-OCR verification gate confirms true paper matches and rejects false-positive candidate papers', async () => {
+    const examPaper2022 = {
+      metadata: { exam_board: 'CIE', exam_code: '9701/22', subject: 'Chemistry', exam_series: 'May/June 2022' },
+      questions: [
+        { question_text: 'Magnesium has a melting point of 650 C and high electrical conductivity.' },
+        { question_text: 'Radium is an element found in Group 2 of the Periodic Table.' },
+      ],
+    };
+
+    jest.spyOn(QuestionDetectionService, 'getInstance').mockReturnValue({
+      getExamPapersList: jest.fn(async () => [examPaper2022]),
+    } as any);
+
+    // True match passes
+    const ok = await verifyCandidatePaperAgainstExtractedQuestions({
+      candidatePaper: { board: 'CIE', paperCode: '9701/22', examSeries: 'May/June 2022', subject: 'Chemistry' },
+      individualQuestions: [
+        { questionNumber: '1a', text: 'Magnesium has a melting point of 650 C and high electrical conductivity.' },
+      ],
+      hasPrintedQuestions: true,
+      isUserConfirmed: false,
+    });
+    expect(ok.verified).toBe(true);
+    expect(ok.matchedCount).toBe(1);
+
+    // False positive (completely unrelated questions from another year) is rejected
+    const bad = await verifyCandidatePaperAgainstExtractedQuestions({
+      candidatePaper: { board: 'CIE', paperCode: '9701/22', examSeries: 'May/June 2022', subject: 'Chemistry' },
+      individualQuestions: [
+        { questionNumber: '1a', text: 'Sulfur dioxide reacts with oxygen in the Contact Process to form sulfur trioxide.' },
+        { questionNumber: '2a', text: 'Explain the trend in boiling points of the halogens down Group 17.' },
+      ],
+      hasPrintedQuestions: true,
+      isUserConfirmed: true,
+    });
+    expect(bad.verified).toBe(false);
+    expect(bad.matchedCount).toBe(0);
+    expect(bad.probedCount).toBe(2);
   });
 });

@@ -36,12 +36,25 @@ export interface PreInspectSuggestionAction {
   prompt?: string;
 }
 
+export type PreInspectMarkSchemeSource = 'db_official' | 'user_attached' | 'none';
+
+export interface PreInspectMatchedPaper {
+  board?: string;
+  qualification?: string;
+  subject?: string;
+  paperCode?: string;
+  examSeries?: string;
+  displayLabel: string;
+  schemeDocId?: string;
+}
+
 export interface PreInspectFileSummary {
   fileName: string;
   role: PreInspectFileRole;
   examBoard?: string;
   subject?: string;
   paperCode?: string;
+  examSeries?: string;
   pageCount: number;
   sampledPages: number[];
   inspected?: boolean;
@@ -61,6 +74,10 @@ export interface PreInspectResult {
   examBoard?: string;
   subject?: string;
   paperCode?: string;
+  examSeries?: string;
+  markSchemeSource?: PreInspectMarkSchemeSource;
+  matchedPaper?: PreInspectMatchedPaper;
+  attachedMarkSchemeFileName?: string;
   hasMarkScheme: boolean;
   requiresMarkScheme: boolean;
   hasHandwriting: boolean;
@@ -82,10 +99,14 @@ const MAX_PREINSPECT_FILE_BYTES = 20 * 1024 * 1024; // 20 MB ceiling for fast pr
 // Shared pending pre-inspect state consumed automatically by markingApiService on Send
 let pendingPreInspectToken: string | null = null;
 let pendingAllowGenericSubjectMarking = false;
+let pendingUserConfirmedPaper: PreInspectMatchedPaper | null = null;
+let pendingPreInspectRejected = false;
 
 export function setPendingPreInspectContext(opts: {
   preInspectToken?: string | null;
   allowGenericSubjectMarking?: boolean;
+  userConfirmedPaper?: PreInspectMatchedPaper | null;
+  preInspectRejected?: boolean;
 }) {
   if ('preInspectToken' in opts) {
     pendingPreInspectToken = opts.preInspectToken || null;
@@ -93,18 +114,30 @@ export function setPendingPreInspectContext(opts: {
   if ('allowGenericSubjectMarking' in opts) {
     pendingAllowGenericSubjectMarking = Boolean(opts.allowGenericSubjectMarking);
   }
+  if ('userConfirmedPaper' in opts) {
+    pendingUserConfirmedPaper = opts.userConfirmedPaper || null;
+  }
+  if ('preInspectRejected' in opts) {
+    pendingPreInspectRejected = Boolean(opts.preInspectRejected);
+  }
 }
 
 export function consumePendingPreInspectContext(): {
   preInspectToken: string | null;
   allowGenericSubjectMarking: boolean;
+  userConfirmedPaper: PreInspectMatchedPaper | null;
+  preInspectRejected: boolean;
 } {
   const snapshot = {
     preInspectToken: pendingPreInspectToken,
     allowGenericSubjectMarking: pendingAllowGenericSubjectMarking,
+    userConfirmedPaper: pendingUserConfirmedPaper,
+    preInspectRejected: pendingPreInspectRejected,
   };
   pendingPreInspectToken = null;
   pendingAllowGenericSubjectMarking = false;
+  pendingUserConfirmedPaper = null;
+  pendingPreInspectRejected = false;
   return snapshot;
 }
 
@@ -147,17 +180,22 @@ export async function preInspectUploadedFiles(
   const eligibleFiles = files.filter((f) => f && f.size > 0 && f.size <= MAX_PREINSPECT_FILE_BYTES);
   if (eligibleFiles.length === 0) return null;
 
-  const MAX_INSPECTED_IMAGES_CLIENT = 2;
-  let imageQuota = 0;
-  const shouldCompressImageAtIdx = eligibleFiles.map((f) => {
+  // Mirror backend loose-image sampling ([0, mid] for >= 3 images) so the exact 2 inspected images are compressed & uploaded
+  const imageFileIndices: number[] = [];
+  eligibleFiles.forEach((f, idx) => {
     const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
-    if (isPdf) return false;
-    if (imageQuota < MAX_INSPECTED_IMAGES_CLIENT) {
-      imageQuota++;
-      return true;
-    }
-    return false;
+    if (!isPdf) imageFileIndices.push(idx);
   });
+  const selectedLoosePositions =
+    imageFileIndices.length <= 1
+      ? [0]
+      : imageFileIndices.length === 2
+        ? [0, 1]
+        : [0, Math.floor(imageFileIndices.length / 2)];
+  const selectedFileIdxSet = new Set<number>(
+    selectedLoosePositions.map((pos) => imageFileIndices[pos]).filter((idx) => idx !== undefined)
+  );
+  const shouldCompressImageAtIdx = eligibleFiles.map((_f, idx) => selectedFileIdxSet.has(idx));
 
   const createPlaceholderFile = (file: File) =>
     new File([new Uint8Array([0])], file.name || 'image.jpg', { type: file.type || 'image/jpeg' });
@@ -246,17 +284,37 @@ export function recomputePreInspectFromSummaries(
   const paperCode = nonSchemeFiles.find((f) => f.paperCode)?.paperCode || perFileRoles.find((f) => f.paperCode)?.paperCode;
   const examBoard = nonSchemeFiles.find((f) => f.examBoard)?.examBoard || perFileRoles.find((f) => f.examBoard)?.examBoard;
   const subject = nonSchemeFiles.find((f) => f.subject)?.subject || perFileRoles.find((f) => f.subject)?.subject;
+  const examSeries = nonSchemeFiles.find((f) => f.examSeries)?.examSeries || perFileRoles.find((f) => f.examSeries)?.examSeries;
+  const attachedMarkSchemeFileName = schemeFiles[0]?.fileName;
   const hasHandwriting = nonSchemeFiles.some((f) => f.hasHandwriting === true || f.role === 'student_paper');
   const contentFiles = nonSchemeFiles.filter((f) => f.role !== 'cover_only' && f.role !== 'non_academic' && f.role !== 'unreadable');
   const hasPrintedQuestions = contentFiles.length === 0 ? true : contentFiles.some((f) => f.hasPrintedQuestions !== false);
   const isUnofficialPaper = nonSchemeFiles.some((f) => f.isUnofficialPaper === true);
-  const labelPrefix = [examBoard, paperCode, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+  const labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+  const resolvedMarkSchemeSource: PreInspectMarkSchemeSource = hasCatalogedOfficialScheme
+    ? 'db_official'
+    : hasUploadedMarkScheme
+      ? 'user_attached'
+      : 'none';
+  const matchedPaper: PreInspectMatchedPaper | undefined = hasCatalogedOfficialScheme
+    ? {
+        board: examBoard,
+        subject,
+        paperCode,
+        examSeries,
+        displayLabel: [examBoard, paperCode, examSeries].filter(Boolean).join(' · ') || labelPrefix,
+      }
+    : undefined;
 
   const base = {
     preInspectToken: existingToken,
     examBoard,
     subject,
     paperCode,
+    examSeries,
+    markSchemeSource: resolvedMarkSchemeSource,
+    matchedPaper,
+    attachedMarkSchemeFileName,
     hasMarkScheme,
     requiresMarkScheme: false,
     hasHandwriting,

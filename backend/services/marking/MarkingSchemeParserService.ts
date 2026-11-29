@@ -2127,7 +2127,8 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     static async findCatalogedSchemeByPaperHint(
         paperCodeHint?: string,
         subjectHint?: string,
-        examSeriesHint?: string
+        examSeriesHint?: string,
+        options?: { requireExplicitSeriesIfAmbiguous?: boolean }
     ): Promise<any | null> {
         try {
             const rawHint = String(paperCodeHint || '').trim();
@@ -2254,10 +2255,30 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 filtered = exactSubj.length > 0 ? exactSubj : compatible;
             }
 
-            const chosen = filtered.find((s: any) => s?.questions && Object.keys(s.questions).length > 0);
-            if (!chosen) return null;
+            const validCandidates = filtered.filter((s: any) => s?.questions && Object.keys(s.questions).length > 0);
+            if (validCandidates.length === 0) return null;
+
+            // 🛡️ [MULTI-YEAR AMBIGUITY GUARD]:
+            // When multiple distinct exam series/years exist for the same paper code (e.g. 1MA1/1H 2019–2024)
+            // and the caller has NO explicit 4-digit year hint, NEVER guess an arbitrary year (filtered[0]).
+            // Returning null forces the caller to disambiguate via question-text snippet containment.
+            const requireExplicitSeries = options?.requireExplicitSeriesIfAmbiguous !== false;
+            const hasExplicitYear = Boolean(examSeriesHint && /\b20\d{2}\b/.test(String(examSeriesHint)));
+            if (requireExplicitSeries && !hasExplicitYear && validCandidates.length > 1) {
+                const distinctSeries = new Set(
+                    validCandidates
+                        .map((s: any) => String(s?.examDetails?.exam_series || s?.examDetails?.date || '').trim().toLowerCase())
+                        .filter(Boolean)
+                );
+                if (distinctSeries.size > 1) {
+                    return null;
+                }
+            }
+
+            const chosen = validCandidates[0];
 
             return {
+                id: chosen.id,
                 examDetails: chosen.examDetails,
                 questions: chosen.questions,
                 subQuestionMaxScores: chosen.subQuestionMaxScores || {},

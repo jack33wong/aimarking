@@ -28,6 +28,7 @@ import {
   recomputePreInspectFromSummaries,
   setPendingPreInspectContext,
   type PreInspectFileSummary,
+  type PreInspectMatchedPaper,
   type PreInspectResult,
   type PreInspectSuggestionAction,
 } from '../../services/preInspectService';
@@ -142,7 +143,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   // On-attach Pre-Inspect State (fast 1-3 page preview for instant UX guidance + backend geometry reuse)
   const [preInspectResult, setPreInspectResult] = useState<PreInspectResult | null>(null);
   const [isPreInspecting, setIsPreInspecting] = useState<boolean>(false);
+  const [preInspectTimedOut, setPreInspectTimedOut] = useState<boolean>(false);
   const [preInspectDismissed, setPreInspectDismissed] = useState<boolean>(false);
+  const [userConfirmedPaper, setUserConfirmedPaper] = useState<PreInspectMatchedPaper | null>(null);
+  const [preInspectRejected, setPreInspectRejected] = useState<boolean>(false);
+  const [isPaperPickerOpen, setIsPaperPickerOpen] = useState<boolean>(false);
+  const [paperPickerQuery, setPaperPickerQuery] = useState<string>('');
+  const paperPickerInputRef = useRef<HTMLInputElement>(null);
   const preInspectAbortRef = useRef<AbortController | null>(null);
   /** Per-file cached pre-inspect summaries keyed by `${name}:${size}:${lastModified}` so removing a file never re-inspects remaining files */
   const inspectedFileMapRef = useRef<Map<string, PreInspectFileSummary>>(new Map());
@@ -789,6 +796,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [metadata.papers, metadata.boards, metadata.qualifications, metadata.tiers, selectedBoard, selectedSubject, getPaperSubject, normalizePaperSearch]);
 
   const isInvalidPreInspect = mode === 'first-time' && preInspectResult?.overallStatus === 'invalid';
+  const isWaitingForPreInspect = mode === 'first-time' && isPreInspecting && !preInspectTimedOut;
 
   const canSend = useMemo(() => {
     if (isProcessing || isNegative) return false;
@@ -820,10 +828,11 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       // In follow-up chat, either text or files is sufficient
       return hasFiles || !!combinedInput.trim();
     } else {
-      // First-time standard upload: FILES ARE MANDATORY, and block accidental Send on pre-inspect invalid/non-academic files
-      return hasFiles && !isInvalidPreInspect;
+      // First-time standard upload: FILES ARE MANDATORY; hold Send briefly while Pre-Inspect runs (4s fail-open timeout)
+      // and block accidental Send on pre-inspect invalid/non-academic files
+      return hasFiles && !isInvalidPreInspect && !isWaitingForPreInspect;
     }
-  }, [isProcessing, isNegative, isInvalidPreInspect, isModelAnswerMode, isMarkingSchemeMode, selectedPaper, combinedInput, imageFile, imageFiles.length, getMatchingPapers, location.search, mode]);
+  }, [isProcessing, isNegative, isInvalidPreInspect, isWaitingForPreInspect, isModelAnswerMode, isMarkingSchemeMode, selectedPaper, combinedInput, imageFile, imageFiles.length, getMatchingPapers, location.search, mode]);
 
   const matchedPaper = useMemo(() => {
     if (mode !== 'first-time') return null;
@@ -1462,11 +1471,21 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectResult(null);
       setLatestPreInspectSessionId(null);
       setIsPreInspecting(false);
+      setPreInspectTimedOut(false);
       setPreInspectDismissed(false);
+      setUserConfirmedPaper(null);
+      setPreInspectRejected(false);
+      setIsPaperPickerOpen(false);
+      setPaperPickerQuery('');
       if (attachedFilesList.length === 0) {
         inspectedFileMapRef.current.clear();
         lastPreInspectTokenRef.current = '';
-        setPendingPreInspectContext({ preInspectToken: null, allowGenericSubjectMarking: false });
+        setPendingPreInspectContext({
+          preInspectToken: null,
+          allowGenericSubjectMarking: false,
+          userConfirmedPaper: null,
+          preInspectRejected: false,
+        });
       }
       return;
     }
@@ -1483,17 +1502,38 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       const localResult = recomputePreInspectFromSummaries(cachedSummaries, lastPreInspectTokenRef.current);
       setPreInspectDismissed(false);
       setIsPreInspecting(false);
+      setPreInspectTimedOut(false);
+      setUserConfirmedPaper(null);
+      setPreInspectRejected(false);
+      setIsPaperPickerOpen(false);
+      setPaperPickerQuery('');
       setPreInspectResult(localResult);
-      setPendingPreInspectContext({ preInspectToken: lastPreInspectTokenRef.current });
+      setPendingPreInspectContext({
+        preInspectToken: lastPreInspectTokenRef.current,
+        userConfirmedPaper: null,
+        preInspectRejected: false,
+      });
       return;
     }
 
     setPreInspectDismissed(false);
     setPreInspectResult(null);
+    setUserConfirmedPaper(null);
+    setPreInspectRejected(false);
+    setIsPaperPickerOpen(false);
+    setPaperPickerQuery('');
+    setPreInspectTimedOut(false);
     setIsPreInspecting(true);
 
     const controller = new AbortController();
     preInspectAbortRef.current = controller;
+
+    // 4-second fail-open timeout so Send is never blocked indefinitely on slow networks
+    const failOpenTimer = window.setTimeout(() => {
+      if (!controller.signal.aborted) {
+        setPreInspectTimedOut(true);
+      }
+    }, 4000);
 
     const timer = window.setTimeout(async () => {
       try {
@@ -1502,6 +1542,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
           signal: controller.signal,
         });
         if (!controller.signal.aborted) {
+          window.clearTimeout(failOpenTimer);
           if (res?.preInspectToken) {
             lastPreInspectTokenRef.current = res.preInspectToken;
           }
@@ -1515,17 +1556,21 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
           }
           setPreInspectResult(res);
           setIsPreInspecting(false);
+          setPreInspectTimedOut(false);
         }
       } catch (err: any) {
         if (!controller.signal.aborted && err?.name !== 'AbortError') {
+          window.clearTimeout(failOpenTimer);
           setPreInspectResult(null);
           setIsPreInspecting(false);
+          setPreInspectTimedOut(false);
         }
       }
     }, 50);
 
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(failOpenTimer);
       controller.abort();
     };
   }, [attachedFilesSignature, mode, isProcessing]);
@@ -1548,10 +1593,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       preInspectAbortRef.current.abort();
       preInspectAbortRef.current = null;
     }
-    if (lastPreInspectTokenRef.current) {
-      setPendingPreInspectContext({ preInspectToken: lastPreInspectTokenRef.current });
-    }
+    setPendingPreInspectContext({
+      preInspectToken: lastPreInspectTokenRef.current || null,
+      userConfirmedPaper,
+      preInspectRejected,
+    });
     setIsPreInspecting(false);
+    setPreInspectTimedOut(false);
+    setIsPaperPickerOpen(false);
     const textToSend = typeof overrideText === 'string' ? overrideText : combinedInput;
     const fileToSend = imageFile;
     const filesToSend = imageFiles;
@@ -1636,7 +1685,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectResult(null);
       setLatestPreInspectSessionId(null);
       setIsPreInspecting(false);
+      setPreInspectTimedOut(false);
       setPreInspectDismissed(false);
+      setUserConfirmedPaper(null);
+      setPreInspectRejected(false);
+      setIsPaperPickerOpen(false);
+      setPaperPickerQuery('');
 
       // Finalize Mobile Session if it exists
       if (mobileSessionId) {
@@ -1654,8 +1708,136 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     canSend, isNegative, isProcessing, combinedInput, imageFile, imageFiles, isMultiImage, mode,
     onAnalyzeImage, onFollowUpImage, onAnalyzeMultiImage, onFollowUpMultiImage, onSendMessage,
     onGenerateModelAnswer, onExplainMarkingScheme, isModelAnswerMode, isMarkingSchemeMode, handleNegativeCreditsRedirect,
-    user, preInspectResult
+    user, preInspectResult, userConfirmedPaper, preInspectRejected
   ]);
+
+  const effectiveMatchedPaper = useMemo<PreInspectMatchedPaper | null>(() => {
+    if (preInspectRejected) return null;
+    if (userConfirmedPaper) return userConfirmedPaper;
+    if (preInspectResult?.matchedPaper) return preInspectResult.matchedPaper;
+    if (preInspectResult?.markSchemeSource === 'db_official' && preInspectResult.paperCode) {
+      return {
+        board: preInspectResult.examBoard,
+        subject: preInspectResult.subject,
+        paperCode: preInspectResult.paperCode,
+        examSeries: preInspectResult.examSeries,
+        displayLabel: [preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.examSeries]
+          .filter(Boolean)
+          .join(' · '),
+      };
+    }
+    return null;
+  }, [preInspectRejected, userConfirmedPaper, preInspectResult]);
+
+  const effectiveMarkSchemeSource = useMemo<'db_official' | 'user_attached' | 'none'>(() => {
+    if (userConfirmedPaper) return 'db_official';
+    if (preInspectResult?.markSchemeSource === 'user_attached') return 'user_attached';
+    if (preInspectRejected) return 'none';
+    return preInspectResult?.markSchemeSource || 'none';
+  }, [userConfirmedPaper, preInspectRejected, preInspectResult]);
+
+  const preInspectPickerOptions = useMemo(() => {
+    const allPapers = metadata.papers || [];
+    if (allPapers.length === 0) return [];
+    const normCode = (c?: string) => String(c || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+    const activeCode = normCode(effectiveMatchedPaper?.paperCode || preInspectResult?.paperCode);
+    const activeSubject = (effectiveMatchedPaper?.subject || preInspectResult?.subject || '').toLowerCase();
+    const trimmed = paperPickerQuery.trim();
+
+    if (!trimmed) {
+      const sameCode: string[] = [];
+      const sameSubject: string[] = [];
+      const others: string[] = [];
+      for (const paperStr of allPapers) {
+        const pm = metadata.paperMeta?.[paperStr];
+        const pCode = normCode(pm?.code);
+        const pSubj = (pm?.subject || getPaperSubject(paperStr) || '').toLowerCase();
+        if (activeCode && (pCode === activeCode || normCode(paperStr).includes(activeCode))) {
+          sameCode.push(paperStr);
+        } else if (activeSubject && pSubj && pSubj.includes(activeSubject)) {
+          sameSubject.push(paperStr);
+        } else {
+          others.push(paperStr);
+        }
+      }
+      // Pin sibling series of the same paper code at the very top for 2-click, zero-typing year fixes
+      return [...sameCode.slice(0, 6), ...sameSubject.slice(0, 4), ...others.slice(0, 4)].slice(0, 8);
+    }
+
+    const qNorm = normalizePaperSearch(trimmed);
+    const tokens = qNorm.split(' ').filter(Boolean);
+    return allPapers
+      .filter((paperStr) => {
+        const pm = metadata.paperMeta?.[paperStr];
+        const haystack = normalizePaperSearch(
+          [paperStr, pm?.board, pm?.code, pm?.series, pm?.subject, pm?.qualification, pm?.tier]
+            .filter(Boolean)
+            .join(' ')
+        );
+        return tokens.every((tok) => haystack.includes(tok));
+      })
+      .slice(0, 8);
+  }, [
+    metadata.papers,
+    metadata.paperMeta,
+    effectiveMatchedPaper,
+    preInspectResult?.paperCode,
+    preInspectResult?.subject,
+    paperPickerQuery,
+    getPaperSubject,
+    normalizePaperSearch,
+  ]);
+
+  const handleOpenPaperPicker = useCallback(() => {
+    setPaperPickerQuery('');
+    setIsPaperPickerOpen(true);
+    window.setTimeout(() => {
+      paperPickerInputRef.current?.focus();
+    }, 20);
+  }, []);
+
+  const handleSelectPreInspectPaper = useCallback((paperStr: string) => {
+    const pm = metadata.paperMeta?.[paperStr];
+    const cardMeta = parsePaperCardMeta(paperStr);
+    const picked: PreInspectMatchedPaper = pm
+      ? {
+          board: pm.board,
+          qualification: pm.qualification,
+          subject: normalizeSubjectName(pm.subject || getPaperSubject(paperStr)),
+          paperCode: pm.code,
+          examSeries: pm.series,
+          displayLabel: [pm.board, pm.code, pm.series].filter(Boolean).join(' · ') || cardMeta.title,
+        }
+      : {
+          board: getPaperBoard(paperStr),
+          qualification: getPaperQualification(paperStr),
+          subject: getPaperSubject(paperStr),
+          paperCode: paperStr.split(' - ')[1]?.trim() || cardMeta.title,
+          examSeries: paperStr.split(' - ').slice(2).join(' - ').trim() || undefined,
+          displayLabel: cardMeta.title,
+        };
+    setUserConfirmedPaper(picked);
+    setPreInspectRejected(false);
+    setIsPaperPickerOpen(false);
+    setPaperPickerQuery('');
+    setPendingPreInspectContext({
+      preInspectToken: lastPreInspectTokenRef.current || null,
+      userConfirmedPaper: picked,
+      preInspectRejected: false,
+    });
+  }, [metadata.paperMeta, parsePaperCardMeta, normalizeSubjectName, getPaperSubject, getPaperBoard, getPaperQualification]);
+
+  const handleRejectPreInspectPaper = useCallback(() => {
+    setUserConfirmedPaper(null);
+    setPreInspectRejected(true);
+    setIsPaperPickerOpen(false);
+    setPaperPickerQuery('');
+    setPendingPreInspectContext({
+      preInspectToken: lastPreInspectTokenRef.current || null,
+      userConfirmedPaper: null,
+      preInspectRejected: true,
+    });
+  }, []);
 
   const handlePreInspectAction = useCallback((suggestion: PreInspectSuggestionAction) => {
     if (suggestion.action === 'attach_file') {
@@ -2040,27 +2222,166 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               {isPreInspecting ? (
                 <div className="pre-inspect-loading-row">
                   <Sparkles size={13} className="pre-inspect-spin" />
-                  <span>Checking file…</span>
+                  <span>{preInspectTimedOut ? 'Still checking mark scheme — you can send now' : 'Checking mark scheme…'}</span>
                 </div>
               ) : preInspectResult ? (
                 <>
-                  <div className="pre-inspect-header">
-                    <span className={`pre-inspect-title ${preInspectResult.isWarning || isInvalidPreInspect ? 'pre-inspect-title--warning' : ''}`}>
-                      {preInspectResult.bannerTitle}
-                    </span>
-                    {!isInvalidPreInspect && (
-                      <button
-                        type="button"
-                        className="pre-inspect-dismiss"
-                        onClick={() => setPreInspectDismissed(true)}
-                        title="Dismiss"
-                        aria-label="Dismiss"
-                      >
-                        <X size={14} />
-                      </button>
-                    )}
-                  </div>
-                  {preInspectResult.suggestions && preInspectResult.suggestions.length > 0 && (
+                  {(() => {
+                    const isWarn = Boolean(preInspectResult.isWarning || isInvalidPreInspect);
+                    const isOfficialDbMs = !isWarn && effectiveMarkSchemeSource === 'db_official';
+                    const isUserAttachedMs = !isWarn && effectiveMarkSchemeSource === 'user_attached';
+                    const canChangePaper =
+                      !isWarn &&
+                      !isUserAttachedMs &&
+                      preInspectResult.overallStatus === 'ready' &&
+                      (metadata.papers?.length || 0) > 0;
+
+                    const officialLabel = effectiveMatchedPaper
+                      ? [
+                          effectiveMatchedPaper.board,
+                          effectiveMatchedPaper.paperCode,
+                          effectiveMatchedPaper.examSeries,
+                          effectiveMatchedPaper.subject,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : preInspectResult.bannerTitle;
+
+                    const userMsTitle = preInspectResult.attachedMarkSchemeFileName
+                      ? `${[preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.subject].filter(Boolean).join(' · ') || 'Paper'} · Using your attached mark scheme (${preInspectResult.attachedMarkSchemeFileName})`
+                      : preInspectResult.bannerTitle;
+
+                    const titleClassName = isWarn
+                      ? 'pre-inspect-title pre-inspect-title--warning'
+                      : isOfficialDbMs
+                        ? 'pre-inspect-title function-success'
+                        : isUserAttachedMs
+                          ? 'pre-inspect-title pre-inspect-title--user-ms'
+                          : 'pre-inspect-title';
+
+                    return (
+                      <div className="pre-inspect-header">
+                        <div className="pre-inspect-title-group">
+                          {isOfficialDbMs && (
+                            <span
+                              className="pre-inspect-badge pre-inspect-badge--official"
+                              title="Matched from preview pages — verified against every question during marking"
+                            >
+                              <Check size={11} />
+                              Official MS
+                            </span>
+                          )}
+                          {isUserAttachedMs && (
+                            <span className="pre-inspect-badge pre-inspect-badge--user">
+                              <FileText size={11} />
+                              Your MS
+                            </span>
+                          )}
+                          <span
+                            className={titleClassName}
+                            title={
+                              isOfficialDbMs
+                                ? 'Matched from preview pages — verified against every question during marking'
+                                : undefined
+                            }
+                            onClick={canChangePaper ? () => (isPaperPickerOpen ? setIsPaperPickerOpen(false) : handleOpenPaperPicker()) : undefined}
+                            style={canChangePaper ? { cursor: 'pointer' } : undefined}
+                          >
+                            {isOfficialDbMs
+                              ? `${officialLabel} · Official mark scheme ready`
+                              : isUserAttachedMs
+                                ? userMsTitle
+                                : preInspectRejected
+                                  ? `${[preInspectResult.examBoard, preInspectResult.subject].filter(Boolean).join(' · ') || 'Paper'} · Will auto-detect during marking`
+                                  : preInspectResult.bannerTitle}
+                          </span>
+                        </div>
+                        <div className="pre-inspect-header-actions">
+                          {canChangePaper && (
+                            <button
+                              type="button"
+                              className="pre-inspect-change-btn"
+                              onClick={() => (isPaperPickerOpen ? setIsPaperPickerOpen(false) : handleOpenPaperPicker())}
+                            >
+                              {isPaperPickerOpen ? 'Close' : isOfficialDbMs ? 'Change' : 'Select paper'}
+                            </button>
+                          )}
+                          {!isInvalidPreInspect && !isOfficialDbMs && (
+                            <button
+                              type="button"
+                              className="pre-inspect-dismiss"
+                              onClick={() => setPreInspectDismissed(true)}
+                              title="Dismiss"
+                              aria-label="Dismiss"
+                            >
+                              <X size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {isPaperPickerOpen && (
+                    <div className="pre-inspect-picker" role="dialog" aria-label="Change detected past paper">
+                      <input
+                        ref={paperPickerInputRef}
+                        type="text"
+                        className="pre-inspect-picker-input"
+                        value={paperPickerQuery}
+                        onChange={(e) => setPaperPickerQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setIsPaperPickerOpen(false);
+                          }
+                        }}
+                        placeholder="Search past paper (e.g. 1MA1/2H, 9701/22, June 2023)..."
+                      />
+                      <div className="pre-inspect-picker-list">
+                        {preInspectPickerOptions.length > 0 ? (
+                          preInspectPickerOptions.map((paperStr) => {
+                            const card = parsePaperCardMeta(paperStr);
+                            return (
+                              <button
+                                key={paperStr}
+                                type="button"
+                                className="pre-inspect-picker-item"
+                                onClick={() => handleSelectPreInspectPaper(paperStr)}
+                              >
+                                <span className="pre-inspect-picker-item-title">{card.title}</span>
+                                <span className="pre-inspect-picker-item-sub">{card.subtitle}</span>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <div className="pre-inspect-picker-empty">No matching official paper in DB</div>
+                        )}
+                      </div>
+                      <div className="pre-inspect-picker-footer">
+                        <button
+                          type="button"
+                          className="pre-inspect-picker-escape"
+                          onClick={handleRejectPreInspectPaper}
+                        >
+                          Not in list — auto-detect during marking
+                        </button>
+                        <button
+                          type="button"
+                          className="pre-inspect-picker-escape"
+                          onClick={() => {
+                            setIsPaperPickerOpen(false);
+                            const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
+                            fileInput?.click();
+                          }}
+                        >
+                          Attach my own mark scheme
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {!isPaperPickerOpen && preInspectResult.suggestions && preInspectResult.suggestions.length > 0 && (
                     <div className="pre-inspect-list">
                       {preInspectResult.suggestions.map((suggestion) => (
                         <button

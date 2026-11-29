@@ -174,7 +174,11 @@ export class QuestionDetectionService {
     extractedQuestionText: string,
     questionNumberHint?: string | null,
     examPaperHint?: string | null,
-    detectionOptions?: { allowCroppedQ1Exemption?: boolean; subjectGateKey?: GateableSubjectKey | null }
+    detectionOptions?: {
+      allowCroppedQ1Exemption?: boolean;
+      subjectGateKey?: GateableSubjectKey | null;
+      strictProbeBeforeRescue?: boolean;
+    }
   ): Promise<QuestionDetectionResult> {
     try {
       console.log('🚨 [HINT CHECK] Received Hint:', examPaperHint);
@@ -224,7 +228,7 @@ export class QuestionDetectionService {
       const isNarrowSearch = primaryPapers.length > 0;
       const searchPool = isNarrowSearch ? primaryPapers : allExamPapers;
 
-      const isRescueMode = isNarrowSearch && primaryPapers.length <= 2;
+      const isRescueMode = isNarrowSearch && primaryPapers.length <= 2 && !detectionOptions?.strictProbeBeforeRescue;
       const allowCroppedQ1Exemption = detectionOptions?.allowCroppedQ1Exemption ?? true;
 
       // ⚡ [BLANK-QUESTION DIRECT DB LOOKUP]:

@@ -1035,6 +1035,12 @@ class SimpleSessionService {
       if (preInspectCtx.allowGenericSubjectMarking && !formData.has('allowGenericSubjectMarking')) {
         formData.append('allowGenericSubjectMarking', 'true');
       }
+      if (preInspectCtx.userConfirmedPaper && !formData.has('userConfirmedPaper')) {
+        formData.append('userConfirmedPaper', JSON.stringify(preInspectCtx.userConfirmedPaper));
+      }
+      if (preInspectCtx.preInspectRejected && !formData.has('preInspectRejected')) {
+        formData.append('preInspectRejected', 'true');
+      }
 
 
       const response = await fetch(`${API_CONFIG.BASE_URL}/api/marking/process`, {
@@ -1223,6 +1229,12 @@ class SimpleSessionService {
       }
       if (preInspectCtx.allowGenericSubjectMarking && !formData.has('allowGenericSubjectMarking')) {
         formData.append('allowGenericSubjectMarking', 'true');
+      }
+      if (preInspectCtx.userConfirmedPaper && !formData.has('userConfirmedPaper')) {
+        formData.append('userConfirmedPaper', JSON.stringify(preInspectCtx.userConfirmedPaper));
+      }
+      if (preInspectCtx.preInspectRejected && !formData.has('preInspectRejected')) {
+        formData.append('preInspectRejected', 'true');
       }
 
       const response = await fetch(`${API_CONFIG.BASE_URL}/api/marking/process`, {
