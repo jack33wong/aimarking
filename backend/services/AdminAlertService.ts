@@ -130,15 +130,25 @@ export class AdminAlertService {
     event?: string,
     path?: string,
     metadata?: any,
-    userAgent?: string
+    userAgent?: string,
+    clientTimestamp?: string
   ): void {
     try {
       this.sweepExpiredTimers();
 
-      const now = new Date().toISOString();
+      // Preserve client event timestamp when valid and within +/- 5 min of server clock
+      // so Cloud Run cold-start request batching does not distort funnel timelines.
+      const serverNowMs = Date.now();
+      let resolvedTimestamp = new Date(serverNowMs).toISOString();
+      if (clientTimestamp) {
+        const parsedMs = Date.parse(clientTimestamp);
+        if (Number.isFinite(parsedMs) && Math.abs(serverNowMs - parsedMs) <= 5 * 60 * 1000) {
+          resolvedTimestamp = new Date(parsedMs).toISOString();
+        }
+      }
       const logEntry: FunnelEventLog = {
         event: event || 'unknown',
-        timestamp: now,
+        timestamp: resolvedTimestamp,
         ...(path ? { path } : {}),
         ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
       };

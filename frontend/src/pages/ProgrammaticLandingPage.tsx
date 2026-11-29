@@ -28,6 +28,8 @@ interface ExamPreset {
     heroSuffix: string;
     board: string;
     qualification: string;
+    qualificationAliases?: string[];
+    multiBoard?: boolean;
     defaultSubject: string;
     subtitle: string;
     trustMicrocopy: string;
@@ -55,6 +57,8 @@ const EXAM_PRESETS: Record<string, ExamPreset> = {
         heroSuffix: '& O Level Papers',
         board: 'CIE',
         qualification: 'IGCSE',
+        qualificationAliases: ['IGCSE', 'O Level'],
+        multiBoard: true,
         defaultSubject: 'Mathematics',
         subtitle:
             'Stop staring at confusing Cambridge mark schemes. Scan your handwritten IGCSE (0580, 0610, 0620, 0625) or Edexcel International GCSE (4MA1) papers and let our AI grade every step like a real examiner.',
@@ -111,6 +115,8 @@ const EXAM_PRESETS: Record<string, ExamPreset> = {
         heroSuffix: '(IAL & IAS) Papers',
         board: 'Pearson Edexcel',
         qualification: 'IAL',
+        qualificationAliases: ['IAL', 'International AS'],
+        multiBoard: true,
         defaultSubject: 'Chemistry',
         subtitle:
             'Scan your handwritten Pearson Edexcel IAL (WMA, WME, WST, WPH, WCH, WBI) and Cambridge International AS & A Level (9701, 9702, 9700, 9709) papers for instant examiner-grade marking.',
@@ -294,9 +300,11 @@ const ProgrammaticLandingPage: React.FC = () => {
 
     useEffect(() => {
         saveLandingExamContext({
-            board: resolvedBoard,
+            board: preset?.multiBoard ? '' : resolvedBoard,
             subject: preset ? '' : resolvedSubject,
             qualification: resolvedQual,
+            qualificationAliases: preset?.qualificationAliases,
+            qualificationLabel: preset?.highlightText || resolvedQual,
             sourcePath: location.pathname + location.search,
         });
     }, [preset, resolvedBoard, resolvedSubject, resolvedQual, location.pathname, location.search]);

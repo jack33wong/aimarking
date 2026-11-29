@@ -379,3 +379,24 @@ test('AdminAlertService auto-merges orphaned PRE_INSPECT into same user MARKING 
     process.env.MARKING_LOG_EMAIL_MODE = prevMode;
   }
 });
+
+test('AdminAlertService preserves valid client timestamps within +/-5m and falls back on skewed/invalid timestamps', () => {
+  const prevPersist = (AdminAlertService as any).persistTelemetryEvent;
+  (AdminAlertService as any).persistTelemetryEvent = async () => {};
+  try {
+    const anonId = `anon_ts_test_${Date.now()}`;
+    const validClientTs = new Date(Date.now() - 8500).toISOString();
+    const skewedClientTs = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+
+    AdminAlertService.recordTelemetryEvent(anonId, undefined, 'route_changed', '/', { navType: 'navigate' }, undefined, validClientTs);
+    AdminAlertService.recordTelemetryEvent(anonId, undefined, 'route_changed', '/login', {}, undefined, skewedClientTs);
+
+    const history = AdminAlertService.getRecentFunnelHistory(anonId);
+    assert.equal(history.length, 2);
+    assert.equal(history[0].timestamp, validClientTs);
+    assert.notEqual(history[1].timestamp, skewedClientTs);
+    assert.ok(Math.abs(Date.now() - Date.parse(history[1].timestamp)) < 5000);
+  } finally {
+    (AdminAlertService as any).persistTelemetryEvent = prevPersist;
+  }
+});

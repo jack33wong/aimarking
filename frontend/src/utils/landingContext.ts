@@ -1,7 +1,9 @@
 export interface LandingExamContext {
-  board: string;          // e.g. 'Pearson Edexcel', 'AQA', 'OCR'
-  subject: string;        // e.g. 'Mathematics', 'English Language'
-  qualification?: string; // e.g. 'GCSE', 'A-Level'
+  board: string;                    // e.g. 'Pearson Edexcel', 'AQA', 'OCR', or '' for multi-board presets
+  subject: string;                  // e.g. 'Mathematics', 'English Language', or '' for all-subject presets
+  qualification?: string;           // e.g. 'GCSE', 'A-Level', 'IAL', 'IGCSE', 'IB', 'AP'
+  qualificationAliases?: string[];  // e.g. ['IAL', 'International AS'] for DB metadata matching
+  qualificationLabel?: string;      // Display label e.g. 'International A-Level', 'IB Diploma'
   sourcePath: string;
   timestamp: number;
 }
@@ -84,7 +86,7 @@ export const getLandingExamContext = (): LandingExamContext | null => {
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LandingExamContext;
-    if (!parsed || !parsed.board || !parsed.subject) return null;
+    if (!parsed || (!parsed.board && !parsed.qualification && !parsed.qualificationLabel)) return null;
     if (parsed.timestamp && Date.now() - parsed.timestamp > MAX_CONTEXT_AGE_MS) {
       sessionStorage.removeItem(STORAGE_KEY);
       return null;

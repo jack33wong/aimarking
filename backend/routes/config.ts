@@ -367,7 +367,8 @@ router.post('/telemetry', express.json({ type: ['application/json', 'text/plain'
     }
 
     const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
-    AdminAlertService.recordTelemetryEvent(anonymousId, userId, event, path, metadata, userAgent);
+    const clientTimestamp = typeof timestamp === 'string' ? timestamp : undefined;
+    AdminAlertService.recordTelemetryEvent(anonymousId, userId, event, path, metadata, userAgent, clientTimestamp);
 
     if (event === 'marking_engagement_summary' && metadata?.sessionId) {
       import('../services/firestoreService.js')

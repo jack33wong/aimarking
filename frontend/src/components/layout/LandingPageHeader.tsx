@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { trackFunnelEvent } from '../../utils/funnelTracker';
 import './LandingPageHeader.css';
 
 export const LandingPageHeader: React.FC = () => {
@@ -51,8 +52,28 @@ export const LandingPageHeader: React.FC = () => {
                             <Link to="/app" className="nav-btn-black" onClick={() => setIsMenuOpen(false)}>Open App</Link>
                         ) : (
                             <>
-                                <Link to="/login" state={{ fromLanding: true }} className="nav-link" onClick={() => setIsMenuOpen(false)}>Sign in</Link>
-                                <Link to="/login" state={{ fromLanding: true, mode: 'signup' }} className="nav-btn-black" onClick={() => setIsMenuOpen(false)}>Sign up</Link>
+                                <Link
+                                    to="/login"
+                                    state={{ fromLanding: true }}
+                                    className="nav-link"
+                                    onClick={() => {
+                                        trackFunnelEvent('landing_header_auth_clicked', { action: 'signin', placement: 'mobile_menu' });
+                                        setIsMenuOpen(false);
+                                    }}
+                                >
+                                    Sign in
+                                </Link>
+                                <Link
+                                    to="/login"
+                                    state={{ fromLanding: true, mode: 'signup' }}
+                                    className="nav-btn-black"
+                                    onClick={() => {
+                                        trackFunnelEvent('landing_header_auth_clicked', { action: 'signup', placement: 'mobile_menu' });
+                                        setIsMenuOpen(false);
+                                    }}
+                                >
+                                    Sign up
+                                </Link>
                             </>
                         )}
                     </div>
@@ -63,8 +84,22 @@ export const LandingPageHeader: React.FC = () => {
                         <Link to="/app" className="nav-btn-black">Open App</Link>
                     ) : (
                         <>
-                            <Link to="/login" state={{ fromLanding: true }} className="nav-link">Sign in</Link>
-                            <Link to="/login" state={{ fromLanding: true, mode: 'signup' }} className="nav-btn-black">Sign up</Link>
+                            <Link
+                                to="/login"
+                                state={{ fromLanding: true }}
+                                className="nav-link"
+                                onClick={() => trackFunnelEvent('landing_header_auth_clicked', { action: 'signin', placement: 'desktop_header' })}
+                            >
+                                Sign in
+                            </Link>
+                            <Link
+                                to="/login"
+                                state={{ fromLanding: true, mode: 'signup' }}
+                                className="nav-btn-black"
+                                onClick={() => trackFunnelEvent('landing_header_auth_clicked', { action: 'signup', placement: 'desktop_header' })}
+                            >
+                                Sign up
+                            </Link>
                         </>
                     )}
 

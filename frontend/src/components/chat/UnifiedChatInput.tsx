@@ -366,7 +366,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [showAutocomplete, setShowAutocomplete] = useState<boolean>(false);
   const [isMetadataLoading, setIsMetadataLoading] = useState<boolean>(true);
   const [paperSuggestionDismissed, setPaperSuggestionDismissed] = useState<boolean>(false);
+  const [unmatchedLandingExamLabel, setUnmatchedLandingExamLabel] = useState<string | null>(null);
   const landingContextAppliedRef = useRef<boolean>(false);
+  const hasTrackedTypingRef = useRef<boolean>(false);
   const [showPlusMenu, setShowPlusMenu] = useState<boolean>(false);
   const [plusMenuOpenUpward, setPlusMenuOpenUpward] = useState<boolean>(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -576,6 +578,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     const handleWorkspaceReset = () => {
       clearLandingExamContext();
       landingContextAppliedRef.current = true;
+      setUnmatchedLandingExamLabel(null);
       setChatInput('');
       setSelectedPaper(null);
       setSelectedTags([]);
@@ -604,11 +607,29 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
     landingContextAppliedRef.current = true;
 
-    // 1. Match qualification only if it actually exists in DB
-    const targetQual = (landingCtx.qualification || '').trim().toLowerCase();
-    const matchedQual = targetQual
-      ? (metadata.qualifications || []).find((q: string) => q.toLowerCase() === targetQual) || null
-      : null;
+    // 1. Match qualification (including preset aliases like IAL -> International AS) against DB metadata
+    const candidateQuals = [
+      landingCtx.qualification,
+      ...(Array.isArray(landingCtx.qualificationAliases) ? landingCtx.qualificationAliases : []),
+    ]
+      .map((q) => (q || '').trim().toLowerCase())
+      .filter(Boolean);
+
+    let matchedQual: string | null = null;
+    for (const targetQual of candidateQuals) {
+      const found = (metadata.qualifications || []).find((q: string) => q.toLowerCase() === targetQual);
+      if (found) {
+        matchedQual = found;
+        break;
+      }
+    }
+
+    // If the landing page specified a qualification that has no papers in DB yet (e.g. IB, AP, National 5, O Level),
+    // do NOT fall back to filtering unrelated GCSE/A-Level papers — instead show a tailored cold-start prompt.
+    if (candidateQuals.length > 0 && !matchedQual) {
+      setUnmatchedLandingExamLabel(landingCtx.qualificationLabel || landingCtx.qualification || null);
+      return;
+    }
 
     // 2. Match board against boards available under the matched qualification (or all boards)
     const candidateBoards = matchedQual && metadata.qualificationBoards?.[matchedQual]?.length
@@ -635,10 +656,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       ? candidateSubjects.find((s: string) => s.toLowerCase() === targetSubject) || null
       : null;
 
+    if (!matchedQual && !matchedBoard && !matchedSubject) {
+      setUnmatchedLandingExamLabel(landingCtx.qualificationLabel || landingCtx.board || null);
+      return;
+    }
+
+    setUnmatchedLandingExamLabel(null);
     setSelectedQualification(matchedQual);
     setSelectedBoard(matchedBoard);
     setSelectedSubject(matchedSubject);
-    setShowAutocomplete(true);
   }, [
     mode,
     isMetadataLoading,
@@ -654,6 +680,19 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     metadata.qualificationBoardSubjects
   ]);
 
+  // Keep active filter pills scrolled into view on mobile horizontal strips
+  useEffect(() => {
+    if (!showAutocomplete || !dropdownRef.current) return;
+    const activeTabs = dropdownRef.current.querySelectorAll<HTMLElement>(
+      '.past-papers-tab.active, .past-papers-subtab.active'
+    );
+    activeTabs.forEach((el) => {
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+      }
+    });
+  }, [showAutocomplete, selectedQualification, selectedBoard, selectedSubject]);
+
   // V16.7 Sync input with initialInput from context (for redirection)
   useEffect(() => {
     if (initialInput) {
@@ -667,10 +706,21 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
   // Filter suggestions based on input (never auto-open past paper list on typing)
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const prevEmpty = chatInput.trim().length === 0;
     const value = e.target.value;
     setChatInput(value);
     if (mode === 'first-time') {
       setHighlightedIndex(-1);
+      if (prevEmpty && value.trim().length > 0) {
+        setPaperSuggestionDismissed(false);
+        if (!hasTrackedTypingRef.current) {
+          hasTrackedTypingRef.current = true;
+          trackFunnelEvent('composer_text_typed', {
+            mode,
+            hasFiles: Boolean(imageFile || imageFiles.length > 0),
+          }, user?.uid || null);
+        }
+      }
     }
   };
 
@@ -887,6 +937,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (!trimmed) return null;
     const matches = getMatchingPapers(trimmed);
     return matches.length === 1 ? matches[0] : null;
+  }, [mode, selectedPaper, combinedInput, getMatchingPapers]);
+
+  const typedMatchingPaperCount = useMemo(() => {
+    if (mode !== 'first-time' || selectedPaper) return 0;
+    const trimmed = combinedInput.trim();
+    if (!trimmed) return 0;
+    return getMatchingPapers(trimmed).length;
   }, [mode, selectedPaper, combinedInput, getMatchingPapers]);
 
   const validationMessageType = useMemo(() => {
@@ -1713,6 +1770,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (success) {
       clearLandingExamContext();
       landingContextAppliedRef.current = true;
+      setUnmatchedLandingExamLabel(null);
       setChatInput('');
       setSelectedPaper(null);
       setSelectedTags([]);
@@ -1922,13 +1980,27 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [removePreview, preInspectResult, handleSendClick, combinedInput]);
 
   useEffect(() => {
-    if (matchedPaper || showAutocomplete) {
+    if (matchedPaper || showAutocomplete || unmatchedLandingExamLabel) {
       setPaperSuggestionDismissed(false);
     }
-  }, [matchedPaper, showAutocomplete, selectedBoard, selectedSubject]);
+  }, [matchedPaper, showAutocomplete, selectedQualification, selectedBoard, selectedSubject, unmatchedLandingExamLabel]);
 
   const handlePaperSuggestionAction = useCallback((action: 'model_answer' | 'marking_scheme' | 'upload' | 'scan' | 'browse_papers') => {
+    const panelSource = matchedPaper
+      ? 'matched_paper'
+      : showAutocomplete
+        ? 'past_papers_open'
+        : chatInput.trim().length > 0
+          ? 'typing_helper'
+          : unmatchedLandingExamLabel
+            ? 'landing_exam_cold_start'
+            : 'cold_start';
+
     if (action === 'browse_papers') {
+      trackFunnelEvent('past_papers_opened', {
+        source: panelSource,
+        examContext: unmatchedLandingExamLabel || selectedQualification || null,
+      }, user?.uid || null);
       setShowAutocomplete(true);
       return;
     }
@@ -1937,18 +2009,29 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       return;
     }
     if (action === 'upload') {
+      trackFunnelEvent('paper_suggestion_action_clicked', {
+        action,
+        source: panelSource,
+        examContext: unmatchedLandingExamLabel || selectedQualification || null,
+      }, user?.uid || null);
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(false);
       handleUploadClick();
       return;
     }
     if (action === 'scan') {
+      trackFunnelEvent('paper_suggestion_action_clicked', {
+        action,
+        source: panelSource,
+        examContext: unmatchedLandingExamLabel || selectedQualification || null,
+      }, user?.uid || null);
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(false);
       const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
       if (isMobile) {
         handleOpenCameraHandoff();
       } else {
+        trackFunnelEvent('mobile_qr_modal_opened', { source: panelSource }, user?.uid || null);
         setIsMobileUploadOpen(true);
       }
       return;
@@ -1958,6 +2041,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     trackFunnelEvent('paper_suggestion_action_clicked', {
       action,
       paper: matchedPaper,
+      source: panelSource,
     }, user?.uid || null);
 
     if (action === 'model_answer') {
@@ -1977,6 +2061,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     handleUploadClick,
     handleOpenCameraHandoff,
     matchedPaper,
+    showAutocomplete,
+    chatInput,
+    unmatchedLandingExamLabel,
+    selectedQualification,
     isProcessing,
     user?.uid,
   ]);
@@ -2100,10 +2188,56 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
         </div>
       )}
 
-      {mode === 'first-time' && showAutocomplete && (
+      {mode === 'first-time' && showAutocomplete && (() => {
+        const hasActiveGalleryFilter = Boolean(
+          selectedQualification || selectedBoard || selectedSubject || selectedTags.length > 0 || chatInput.trim()
+        );
+        const showQualificationRow = metadata.qualifications.length > 1 || selectedQualification !== null;
+        const showBoardRow = availableBoards.length > 1 || selectedBoard !== null;
+        const showSubjectRow = availableSubjects.length > 1 || selectedSubject !== null;
+        const byomsScopeLabel = [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' ');
+
+        return (
         <div className="past-papers-gallery" ref={dropdownRef}>
+          {/* Compact header bar: count + Reset + dedicated Close button */}
+          <div className="past-papers-gallery-header">
+            <div className="past-papers-gallery-heading">
+              <span className="past-papers-gallery-title">Past Papers</span>
+              {!isMetadataLoading && (
+                <span className="past-papers-gallery-count">· {filteredResults.length}</span>
+              )}
+            </div>
+            <div className="past-papers-gallery-header-actions">
+              {hasActiveGalleryFilter && (
+                <button
+                  type="button"
+                  className="past-papers-reset-btn"
+                  onClick={() => {
+                    setSelectedQualification(null);
+                    setSelectedBoard(null);
+                    setSelectedSubject(null);
+                    setSelectedTags([]);
+                    setChatInput('');
+                    setHighlightedIndex(-1);
+                  }}
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                className="autocomplete-close-btn"
+                onClick={() => setShowAutocomplete(false)}
+                title="Close Past Papers"
+                aria-label="Close Past Papers"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+
           {/* Level 1: Qualifications / Exam Levels (loaded dynamically from DB) */}
-          {metadata.qualifications.length > 0 && (
+          {showQualificationRow && (
             <div className="past-papers-gallery-top">
               <div className="past-papers-tabs" role="tablist" aria-label="Exam levels">
                 <button
@@ -2128,25 +2262,17 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                className="autocomplete-close-btn"
-                onClick={() => setShowAutocomplete(false)}
-                title="Close Past Papers"
-              >
-                <X size={16} />
-              </button>
             </div>
           )}
 
-          {/* Level 2: Exam Boards (dynamically cascaded from selected Level) */}
-          <div className={metadata.qualifications.length > 0 ? 'past-papers-subfilters' : 'past-papers-gallery-top'}>
-            <div className={metadata.qualifications.length > 0 ? 'past-papers-subfilters' : 'past-papers-tabs'} role="tablist" aria-label="Exam boards">
+          {/* Level 2: Exam Boards (hidden when only 1 board exists and none selected) */}
+          {showBoardRow && (
+            <div className="past-papers-subfilters" role="tablist" aria-label="Exam boards">
               <button
                 type="button"
                 role="tab"
                 aria-selected={selectedBoard === null}
-                className={`${metadata.qualifications.length > 0 ? 'past-papers-subtab' : 'past-papers-tab'} ${selectedBoard === null ? 'active' : ''}`}
+                className={`${showQualificationRow ? 'past-papers-subtab' : 'past-papers-tab'} ${selectedBoard === null ? 'active' : ''}`}
                 onClick={() => handleBoardSelect(null)}
               >
                 All Boards
@@ -2157,27 +2283,17 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={selectedBoard === board}
-                  className={`${metadata.qualifications.length > 0 ? 'past-papers-subtab' : 'past-papers-tab'} ${selectedBoard === board ? 'active' : ''}`}
+                  className={`${showQualificationRow ? 'past-papers-subtab' : 'past-papers-tab'} ${selectedBoard === board ? 'active' : ''}`}
                   onClick={() => handleBoardSelect(selectedBoard === board ? null : board)}
                 >
                   {board}
                 </button>
               ))}
             </div>
-            {metadata.qualifications.length === 0 && (
-              <button
-                type="button"
-                className="autocomplete-close-btn"
-                onClick={() => setShowAutocomplete(false)}
-                title="Close Past Papers"
-              >
-                <X size={16} />
-              </button>
-            )}
-          </div>
+          )}
 
-          {/* Level 3: Subjects (dynamically cascaded from Level + Board) */}
-          {availableSubjects.length > 0 && (
+          {/* Level 3: Subjects (hidden when only 1 subject exists and none selected) */}
+          {showSubjectRow && (
             <div className="past-papers-subfilters" role="tablist" aria-label="Subjects">
               <button
                 type="button"
@@ -2209,7 +2325,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
-          {/* Clean single-column list items */}
+          {/* Scannable 2-column list items */}
           {isMetadataLoading && metadata.papers.length === 0 ? (
             <div className="past-papers-empty">
               Loading past papers...
@@ -2218,15 +2334,32 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             <div className="autocomplete-results-list past-papers-list">
               {visibleResults.map((result: string, index: number) => {
                 const isSelected = selectedPaper === result;
+                const pm = metadata.paperMeta?.[result];
+                const cardMeta = parsePaperCardMeta(result);
+                const qualLabel = pm?.qualification || getPaperQualification(result);
+                const subjLabel = normalizeSubjectName(pm?.subject || getPaperSubject(result));
+                const tierLabel = pm?.tier || '';
+                const seriesLabel = pm?.series || (result.split(' - ').slice(2).join(' - ').split(',')[0]?.trim() || '');
+                const metaParts = [
+                  [qualLabel, subjLabel].filter(Boolean).join(' '),
+                  tierLabel,
+                ].filter(Boolean).join(' · ');
+
                 return (
                   <div
                     key={result}
-                    className={`autocomplete-item ${index === highlightedIndex ? 'highlighted' : ''} ${isSelected ? 'selected' : ''}`}
+                    className={`autocomplete-item past-paper-row ${index === highlightedIndex ? 'highlighted' : ''} ${isSelected ? 'selected' : ''}`}
                     onClick={() => handleSuggestionClick(result)}
                   >
-                    <Brain size={12} className="suggestion-icon" />
-                    <span className="suggestion-text">{formatPaperDisplayLabel(result)}</span>
-                    {isSelected && <Check size={12} className="check-icon" />}
+                    <FileText size={13} className="suggestion-icon" />
+                    <div className="past-paper-row-main">
+                      <span className="past-paper-row-title">{cardMeta.title}</span>
+                      {metaParts && <span className="past-paper-row-meta">{metaParts}</span>}
+                    </div>
+                    <div className="past-paper-row-right">
+                      {seriesLabel && <span className="past-paper-row-series">{seriesLabel}</span>}
+                      {isSelected && <Check size={13} className="check-icon" />}
+                    </div>
                   </div>
                 );
               })}
@@ -2239,14 +2372,39 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   Showing 10 most recent of {filteredResults.length} papers · Show all
                 </button>
               )}
+              {filteredResults.length <= 3 && (
+                <button
+                  type="button"
+                  className="past-papers-byoms-row"
+                  onClick={() => handlePaperSuggestionAction('upload')}
+                >
+                  <Paperclip size={13} className="pre-inspect-row-icon" />
+                  <span>
+                    Don&apos;t see your {byomsScopeLabel ? `${byomsScopeLabel} ` : ''}paper? Upload it with the official mark scheme (free)
+                  </span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="past-papers-empty">
-              No matching past papers found. Try clearing a filter or typing another paper code.
+              <p className="past-papers-empty-text">
+                No matching past papers found. Try clearing a filter or typing another paper code.
+              </p>
+              <button
+                type="button"
+                className="past-papers-byoms-row"
+                onClick={() => handlePaperSuggestionAction('upload')}
+              >
+                <Paperclip size={13} className="pre-inspect-row-icon" />
+                <span>
+                  Upload your {byomsScopeLabel ? `${byomsScopeLabel} ` : ''}paper &amp; official mark scheme (free)
+                </span>
+              </button>
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       <div className={`followup-chat-input-bar ${isExpanded ? 'expanded' : ''} ${mode}`}>
         <div className="followup-input-wrapper">
@@ -2460,7 +2618,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
-          {mode === 'first-time' && !isProcessing && attachedFilesList.length === 0 && !paperSuggestionDismissed && (matchedPaper || showAutocomplete) && (
+          {mode === 'first-time' && !isProcessing && attachedFilesList.length === 0 && !paperSuggestionDismissed && (matchedPaper || (!showAutocomplete && !isModelAnswerMode && !isMarkingSchemeMode)) && (
             <div className="pre-inspect-panel" role="status" aria-live="polite">
               {matchedPaper ? (
                 <>
@@ -2523,11 +2681,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     )}
                   </div>
                 </>
-              ) : (
+              ) : chatInput.trim().length > 0 ? (
                 <>
                   <div className="pre-inspect-header">
                     <span className="pre-inspect-title">
-                      What would you like to do{selectedQualification || selectedBoard || selectedSubject ? ` (${[selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' · ')})` : ''}?
+                      {typedMatchingPaperCount > 0
+                        ? `Found ${typedMatchingPaperCount} matching past papers — select one or attach your answers`
+                        : 'To mark your work, attach your paper (PDF or photos) — no need to type first'}
                     </span>
                     <button
                       type="button"
@@ -2540,27 +2700,23 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     </button>
                   </div>
                   <div className="pre-inspect-list">
-                    <button
-                      type="button"
-                      className="pre-inspect-list-row"
-                      onClick={() => {
-                        if (filteredResults.length > 0) {
-                          setHighlightedIndex(0);
-                          const listEl = dropdownRef.current?.querySelector('.past-papers-list');
-                          listEl?.scrollTo({ top: 0, behavior: 'smooth' });
-                        }
-                      }}
-                    >
-                      <Sparkles size={14} className="pre-inspect-row-icon" />
-                      <span>Select a past paper from the list above for model answers or mark schemes</span>
-                    </button>
+                    {typedMatchingPaperCount > 0 && (
+                      <button
+                        type="button"
+                        className="pre-inspect-list-row"
+                        onClick={() => handlePaperSuggestionAction('browse_papers')}
+                      >
+                        <Library size={14} className="pre-inspect-row-icon" />
+                        <span>Browse {typedMatchingPaperCount} matching past papers for model answers or mark schemes</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="pre-inspect-list-row"
                       onClick={() => handlePaperSuggestionAction('upload')}
                     >
                       <Paperclip size={14} className="pre-inspect-row-icon" />
-                      <span>Upload your completed answers to mark (PDF or photos)</span>
+                      <span>Upload your completed answers to mark (PDF or photos · mark scheme optional &amp; free)</span>
                     </button>
                     <button
                       type="button"
@@ -2570,9 +2726,74 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       <Smartphone size={14} className="pre-inspect-row-icon" />
                       <span>Scan your handwritten answers with camera</span>
                     </button>
+                    {typedMatchingPaperCount === 0 && (
+                      <button
+                        type="button"
+                        className="pre-inspect-list-row"
+                        onClick={() => handlePaperSuggestionAction('browse_papers')}
+                      >
+                        <Library size={14} className="pre-inspect-row-icon" />
+                        <span>Browse built-in past papers for model answers or mark schemes</span>
+                      </button>
+                    )}
                   </div>
                 </>
-              )}
+              ) : (() => {
+                const activeFilterLabel = [selectedQualification, selectedBoard, selectedSubject].filter(Boolean).join(' · ');
+                const activeExamLabel = activeFilterLabel || unmatchedLandingExamLabel;
+                return (
+                  <>
+                    <div className="pre-inspect-header">
+                      <span className="pre-inspect-title" title={activeExamLabel || 'What would you like to do?'}>
+                        {activeExamLabel || 'What would you like to do?'}
+                      </span>
+                      <button
+                        type="button"
+                        className="pre-inspect-dismiss"
+                        onClick={() => setPaperSuggestionDismissed(true)}
+                        title="Dismiss"
+                        aria-label="Dismiss"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <div className="pre-inspect-list">
+                      <button
+                        type="button"
+                        className="pre-inspect-list-row"
+                        onClick={() => handlePaperSuggestionAction('upload')}
+                      >
+                        <Paperclip size={14} className="pre-inspect-row-icon" />
+                        <span>
+                          {unmatchedLandingExamLabel
+                            ? `Upload your ${unmatchedLandingExamLabel} paper & official mark scheme (PDF or photos · mark scheme pages are free)`
+                            : 'Upload your completed answers to mark (PDF or photos · mark scheme optional & free)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pre-inspect-list-row"
+                        onClick={() => handlePaperSuggestionAction('scan')}
+                      >
+                        <Smartphone size={14} className="pre-inspect-row-icon" />
+                        <span>Scan your handwritten answers with camera</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pre-inspect-list-row"
+                        onClick={() => handlePaperSuggestionAction('browse_papers')}
+                      >
+                        <Library size={14} className="pre-inspect-row-icon" />
+                        <span>
+                          {activeFilterLabel
+                            ? `Browse ${activeFilterLabel} past papers for model answers or mark schemes`
+                            : 'Browse built-in past papers for model answers or mark schemes'}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
 
@@ -2757,7 +2978,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           : selectedPaper && isMarkingSchemeMode
                             ? "Press Enter or click ↑ to explain mark scheme..."
                             : selectedPaper && !(imageFile || imageFiles.length > 0)
-                              ? "Upload your answers to mark, or choose an action below..."
+                              ? (paperSuggestionDismissed
+                                  ? "Upload your answers to mark, or choose an action below..."
+                                  : "Upload your answers to mark, or choose an action above...")
                               : isModelAnswerMode
                                 ? "Search or select a past paper to generate a model answer (e.g. 1MA1/2H, 8700/1)..."
                                 : isMarkingSchemeMode
@@ -2813,6 +3036,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             const rect = plusMenuRef.current?.getBoundingClientRect();
                             const spaceBelow = rect ? window.innerHeight - rect.bottom : 400;
                             setPlusMenuOpenUpward(spaceBelow < 300);
+                            trackFunnelEvent('plus_menu_opened', { mode }, user?.uid || null);
                           }
                           setShowPlusMenu((prev) => !prev);
                         }}
@@ -2862,6 +3086,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                               if (isMobile) {
                                 handleOpenCameraHandoff();
                               } else {
+                                trackFunnelEvent('mobile_qr_modal_opened', { source: 'plus_menu' }, user?.uid || null);
                                 setIsMobileUploadOpen(true);
                               }
                             }}
@@ -2878,7 +3103,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             role="menuitem"
                             onClick={() => {
                               setShowPlusMenu(false);
-                              setShowAutocomplete((prev) => !prev);
+                              setShowAutocomplete((prev) => {
+                                if (!prev) {
+                                  trackFunnelEvent('past_papers_opened', { source: 'plus_menu' }, user?.uid || null);
+                                }
+                                return !prev;
+                              });
                             }}
                           >
                             <Library size={16} className="plus-dropdown-icon" />

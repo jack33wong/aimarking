@@ -72,9 +72,14 @@ const AnalyticsTracker = () => {
             }, userIdRef.current);
         };
 
+        let wasHidden = false;
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'hidden') {
+                wasHidden = true;
                 trackFunnelEvent('page_hidden', {}, userIdRef.current);
+            } else if (document.visibilityState === 'visible' && wasHidden) {
+                wasHidden = false;
+                trackFunnelEvent('page_visible', {}, userIdRef.current);
             }
         };
 

@@ -827,4 +827,161 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     fireEvent.change(textarea, { target: { value: 'Another follow-up question' } });
     expect(screen.getByTestId('send-button')).toBeDisabled();
   });
+
+  test('renders cold-start pre-inspect panel on empty first-time composer and tracks action clicks', async () => {
+    const { trackFunnelEvent } = require('../../utils/funnelTracker');
+    sessionStorage.clear();
+
+    renderInput();
+
+    await waitFor(() => {
+      expect(screen.getByText('What would you like to do?')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Upload your completed answers to mark/i)).toBeInTheDocument();
+    expect(screen.getByText(/Scan your handwritten answers with camera/i)).toBeInTheDocument();
+    expect(screen.getByText(/Browse built-in past papers/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/Browse built-in past papers/i));
+    expect(trackFunnelEvent).toHaveBeenCalledWith(
+      'past_papers_opened',
+      expect.objectContaining({ source: 'cold_start' }),
+      'test-user'
+    );
+  });
+
+  test('keeps landing screen calm and pre-filters Past Papers to International AS on 1-click browse from /exams/international-a-level', async () => {
+    const { saveLandingExamContext, clearLandingExamContext } = require('../../utils/landingContext');
+    const ConfigService = require('../../services/configService').default;
+    ConfigService.getExamMetadata.mockResolvedValueOnce({
+      boards: ['AQA', 'CIE', 'Pearson Edexcel'],
+      qualifications: ['GCSE', 'IGCSE', 'A-Level', 'International AS'],
+      tiers: [],
+      papers: [
+        'GCSE Pearson Edexcel - 1MA1/1H - June 2024',
+        'International AS CIE - 9701/22 - May/June 2022',
+      ],
+      codes: ['1MA1/1H', '9701/22'],
+      qualificationBoards: {
+        GCSE: ['Pearson Edexcel'],
+        'International AS': ['CIE'],
+      },
+      paperMeta: {
+        'GCSE Pearson Edexcel - 1MA1/1H - June 2024': {
+          qualification: 'GCSE',
+          board: 'Pearson Edexcel',
+          subject: 'Mathematics',
+          code: '1MA1/1H',
+          series: 'June 2024',
+          tier: 'Higher Tier',
+        },
+        'International AS CIE - 9701/22 - May/June 2022': {
+          qualification: 'International AS',
+          board: 'CIE',
+          subject: 'Chemistry',
+          code: '9701/22',
+          series: 'May/June 2022',
+          tier: '',
+        },
+      },
+    });
+
+    saveLandingExamContext({
+      board: '',
+      subject: '',
+      qualification: 'IAL',
+      qualificationAliases: ['IAL', 'International AS'],
+      qualificationLabel: 'International A-Level',
+      sourcePath: '/exams/international-a-level',
+    });
+
+    try {
+      renderInput();
+
+      // Arrival stays calm (gallery closed) with International AS context in the prompt
+      await waitFor(() => {
+        expect(screen.getByText('International AS')).toBeInTheDocument();
+      });
+      const browseRow = screen.getByText(/Browse International AS past papers/i);
+      expect(browseRow).toBeInTheDocument();
+      expect(screen.queryByText(/9701\/22/)).not.toBeInTheDocument();
+
+      // Clicking Browse opens the gallery pre-filtered to International AS and hides the redundant prompt
+      fireEvent.click(browseRow);
+      await waitFor(() => {
+        expect(screen.getByText('CIE 9701/22')).toBeInTheDocument();
+      });
+      expect(screen.getByText('May/June 2022')).toBeInTheDocument();
+      expect(screen.queryByText(/1MA1\/1H/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Browse International AS past papers/i)).not.toBeInTheDocument();
+
+      // Single-option Board/Subject rows are hidden; compact header count + Reset + BYOMS row appear
+      expect(screen.queryByText('All Boards')).not.toBeInTheDocument();
+      expect(screen.queryByText('All Subjects')).not.toBeInTheDocument();
+      expect(screen.getByText('Past Papers')).toBeInTheDocument();
+      expect(screen.getByText('· 1')).toBeInTheDocument();
+      expect(screen.getByText(/Don't see your International AS paper\?/i)).toBeInTheDocument();
+
+      // Clicking Reset clears active filters and reveals all papers
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+      await waitFor(() => {
+        expect(screen.getByText(/1MA1\/1H/)).toBeInTheDocument();
+      });
+    } finally {
+      clearLandingExamContext();
+    }
+  });
+
+  test('shows tailored cold-start prompt instead of unrelated GCSE papers when landing exam has no DB papers yet', async () => {
+    const { saveLandingExamContext, clearLandingExamContext } = require('../../utils/landingContext');
+    const ConfigService = require('../../services/configService').default;
+    ConfigService.getExamMetadata.mockResolvedValueOnce({
+      boards: ['AQA', 'Pearson Edexcel'],
+      qualifications: ['GCSE', 'A-Level'],
+      tiers: [],
+      papers: ['GCSE Pearson Edexcel - 1MA1/1H - June 2024'],
+      codes: ['1MA1/1H'],
+    });
+
+    saveLandingExamContext({
+      board: 'IB',
+      subject: '',
+      qualification: 'IB',
+      qualificationAliases: ['IB'],
+      qualificationLabel: 'IB Diploma',
+      sourcePath: '/exams/ib-diploma',
+    });
+
+    try {
+      renderInput();
+
+      await waitFor(() => {
+        expect(screen.getByText('IB Diploma')).toBeInTheDocument();
+      });
+      expect(screen.getByText(/Upload your IB Diploma paper & official mark scheme/i)).toBeInTheDocument();
+      expect(screen.queryByText(/1MA1\/1H/)).not.toBeInTheDocument();
+    } finally {
+      clearLandingExamContext();
+    }
+  });
+
+  test('shows attach-paper guidance when user types non-matching text in first-time mode', async () => {
+    const { trackFunnelEvent } = require('../../utils/funnelTracker');
+    sessionStorage.clear();
+
+    const { container } = renderInput();
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, { target: { value: 'mark my chemistry homework' } });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/To mark your work, attach your paper \(PDF or photos\) — no need to type first/i)
+      ).toBeInTheDocument();
+    });
+    expect(trackFunnelEvent).toHaveBeenCalledWith(
+      'composer_text_typed',
+      expect.objectContaining({ mode: 'first-time', hasFiles: false }),
+      'test-user'
+    );
+  });
 });
