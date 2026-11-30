@@ -59,7 +59,7 @@ export class ClassificationService {
     scopeLabel: string = ''
   ): string {
     const hash = crypto.createHash('sha256');
-    hash.update(`cls_v1:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:`);
+    hash.update(`cls_v2:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:`);
     for (let i = 0; i < images.length; i++) {
       const img = images[i]?.imageData || '';
       hash.update(`${i}:${img.length}:`);
@@ -252,8 +252,13 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
 
         // 🛡️ UNATTEMPTED QUESTION-ONLY PRUNING (Multi-Page Exam Guard):
         // Keep `map.questions` intact so `mapperHints` preserves Q15/Q16/Q17 for the Straightener!
+        // Only prune unattempted questionOnly pages when the student's questionAnswer pages actually have
+        // mapped question numbers (`answeredBaseQsInMapper.size > 0`). When the student's loose answer
+        // sheets are unnumbered (`answeredBaseQsInMapper.size === 0`), keep the Reference PDF's
+        // `questionOnly` pages so Stage-2 extracts their stems for SeparateAnswerMatcher.
         if (
           hasAnyQuestionAnswerPage &&
+          answeredBaseQsInMapper.size > 0 &&
           images.length > 3 &&
           map.category === 'questionOnly' &&
           Array.isArray(map.questions) &&

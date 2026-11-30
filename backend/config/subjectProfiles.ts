@@ -198,7 +198,7 @@ export interface SubjectResolutionHints {
  */
 export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): SubjectProfile {
   const MATHS_CODE_REGEX = /(?:^|[^a-z0-9])(1MA1|8300|9MA0|8MA0|J560|H240|H230|7357|7356|9709|0580|0606|4MA1|4MB1|WMA1[1-4]|WMA0[1-3]|WME0[1-3]|WST0[1-3]|WFM0[1-3]|WDM11|WDM01)(?:[^a-z0-9]|$)/i;
-  const EXPLICIT_NON_MATHS_CODE_REGEX = /(?:^|[^a-z0-9])(8700|8702|1EN0|1ET0|J351|J352|C700|C720|8461|8462|8463|8464|1BI0|1CH0|1PH0|1SC0)(?:[^a-z0-9]|$)/i;
+  const EXPLICIT_NON_MATHS_CODE_REGEX = /(?:^|[^a-z0-9])(8700|8702|1EN0|1ET0|4EA1|4EB1|4ET1|0500|0522|0990|J351|J352|C700|C720|8461|8462|8463|8464|1BI0|1CH0|1PH0|1SC0|4BI1|4CH1|4PH1)(?:[^a-z0-9]|$)/i;
 
   // 1. Content-verified paper code / title takes highest precedence over filenames
   const contentCodeSource = [hints.paperCode || '', hints.paperTitle || ''].filter(Boolean).join(' ');
@@ -245,18 +245,18 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     return SUBJECT_PROFILES.MATHS;
   }
 
-  // 1. Check explicit UK GCSE English Literature paper codes & titles (AQA 8702, Edexcel 1ET0, OCR J352, Eduqas C720)
+  // 1. Check explicit UK GCSE / IGCSE English Literature paper codes & titles (AQA 8702, Edexcel 1ET0 / 4ET1, OCR J352, Eduqas C720)
   if (
-    /\b(8702|1et0|j352|c720)\b/i.test(combined) ||
+    /\b(8702|1et0|4et1|j352|c720)\b/i.test(combined) ||
     /english\s+literature/i.test(combined) ||
     /\b(macbeth|romeo\s+and\s+juliet|the\s+tempest|merchant\s+of\s+venice|much\s+ado|julius\s+caesar|christmas\s+carol|jekyll\s+and\s+hyde|sign\s+of\s+four|great\s+expectations|jane\s+eyre|frankenstein|pride\s+and\s+prejudice|inspector\s+calls|blood\s+brothers|lord\s+of\s+the\s+flies|animal\s+farm|power\s+and\s+conflict|love\s+and\s+relationships|unseen\s+poetry)\b/i.test(combined)
   ) {
     return SUBJECT_PROFILES.ENGLISH_LITERATURE;
   }
 
-  // 2. Check explicit & generic UK GCSE English Language paper codes, titles, and task prompts
+  // 2. Check explicit & generic UK GCSE / IGCSE English Language paper codes, titles, and task prompts
   if (
-    /\b(8700|1en0|j351|c700)\b/i.test(combined) ||
+    /\b(8700|1en0|4ea1|4eb1|0500|0522|0990|j351|c700)\b/i.test(combined) ||
     /english\s+language/i.test(combined) ||
     /communicating\s+information\s+and\s+ideas/i.test(combined) ||
     /exploring\s+effects\s+and\s+impact/i.test(combined) ||
@@ -593,16 +593,21 @@ export function buildUniversalEnglishRubricFallback(params: {
   subjectKey?: SubjectKey;
   questionNumber?: string;
   questionText?: string;
+  studentWork?: string;
+  paperCode?: string;
   totalMarks?: number;
 }): string {
   const {
     subjectKey = 'ENGLISH_LANGUAGE',
     questionNumber = '1',
     questionText = '',
+    studentWork = '',
+    paperCode = '',
     totalMarks = 0
   } = params;
   const qNum = String(questionNumber).replace(/[^0-9]/g, '');
   const qLower = questionText.toLowerCase();
+  const studentHeadLower = studentWork.slice(0, 300).toLowerCase();
 
   if (subjectKey === 'ENGLISH_LITERATURE') {
     const maxM = totalMarks > 0 ? totalMarks : 30;
@@ -627,16 +632,35 @@ function computeLorBands(max: number) {
   };
 }
 
-  // 1. Detect Creative / Transactional Writing (Section B / Q5 / 24-40 marks)
+  // Extract printed total marks from questionText if totalMarks was not supplied (e.g. "(Total for Question 7 = 45 marks)")
+  const extractedMarksFromText = (() => {
+    const m =
+      questionText.match(/total\s+for\s+question\s+\d+\s*(?:=|is)\s*(\d{1,3})\s*marks?/i) ||
+      questionText.match(/[\[(]\s*(\d{1,3})\s*marks?\s*[\])]/i);
+    return m ? parseInt(m[1], 10) : 0;
+  })();
+  const resolvedTotalMarks = totalMarks > 0 ? totalMarks : extractedMarksFromText;
+
+  // 1. Detect Creative / Transactional Writing (Section B / Q5-Q7 / 24-45 marks)
+  const hasWritingStudentHeading =
+    /\b(transactional\s+writing|creative\s+writing|descriptive\s+writing|narrative\s+writing|guide\s+for\s+(?:teachers|staff|students|parents|teenagers)|speech\s+(?:to|for)|letter\s+to\s+the\s+editor|dear\s+(?:sir|madam|editor|headteacher))\b/i.test(
+      studentHeadLower
+    );
   const isWritingTask =
-    totalMarks >= 24 ||
+    resolvedTotalMarks >= 24 ||
     qNum === '5' ||
     qNum === '6' ||
-    /write\s+a\s+(description|story|narrative|speech|letter|article|leaflet|report|review)/i.test(qLower) ||
-    /content\s+and\s+organisation[\s\S]*technical\s+accuracy/i.test(qLower);
+    qNum === '7' ||
+    /write\s+a\s+(description|story|narrative|speech|letter|article|leaflet|report|review|guide)/i.test(qLower) ||
+    /transactional\s+writing/i.test(qLower) ||
+    /content\s+and\s+organisation[\s\S]*technical\s+accuracy/i.test(qLower) ||
+    /vocabulary,\s*spelling,\s*punctuation\s+and\s+grammar/i.test(qLower) ||
+    (resolvedTotalMarks === 0 && hasWritingStudentHeading);
 
   if (isWritingTask) {
-    const effectiveTotal = totalMarks >= 24 ? totalMarks : 40;
+    // Edexcel IGCSE English Language (4EA1/01 & 4EB1/01) Section B Transactional Writing is 45 marks (27 + 18)
+    const isEdexcelIgcse45MarkWriting = /^(4EA1|4EB1)\b/i.test(String(paperCode || '').trim());
+    const effectiveTotal = resolvedTotalMarks >= 24 ? resolvedTotalMarks : (isEdexcelIgcse45MarkWriting ? 45 : 40);
     const ao5Max = effectiveTotal === 40 ? 24 : Math.round(effectiveTotal * 0.6);
     const ao6Max = effectiveTotal - ao5Max;
     const ao5Bands = computeLorBands(ao5Max);

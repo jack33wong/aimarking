@@ -930,7 +930,9 @@ export class MarkingInstructionService {
       const subjectKey = 'ENGLISH_LANGUAGE';
       systemPrompt = englishPrompt.system(subjectKey);
 
-      schemeText = normalizedScheme ? this.formatMarkingSchemeForPrompt(normalizedScheme) : '';
+      schemeText = (normalizedScheme && !normalizedScheme.isGeneric)
+        ? this.formatMarkingSchemeForPrompt(normalizedScheme)
+        : '';
       liveQuestion = this.extractLiveQuestion(sanitizedBlocks, baseQNum);
 
       if (questionText) {
@@ -965,6 +967,7 @@ export class MarkingInstructionService {
         pageMap: filteredSubQuestionPageMap,
         generalGuidance: formattedGeneralGuidance,
         subjectKey,
+        paperCode: examInfo?.paperCode || examInfo?.examCode || anyScheme?.paperCode || anyScheme?.examDetails?.paperCode,
         totalMarks: normalizedScheme?.totalMarks
       });
     } else if (hasMarkingScheme && normalizedScheme && isUniversalByomsMode) {

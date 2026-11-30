@@ -1250,8 +1250,8 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         const code = String(paperCode || '').trim();
         if (/\b(math|maths|mathematics)\b/i.test(subj)) return true;
         if (/\benglish\s+language\b/i.test(subj)) return true;
-        if (/^(8300|1ma1|j560|c300)/i.test(code)) return true;
-        if (/^(8700|1en0|j351|c700)/i.test(code)) return true;
+        if (/^(8300|1ma1|4ma1|4mb1|j560|c300|0580|0606)/i.test(code)) return true;
+        if (/^(8700|1en0|4ea1|4eb1|j351|c700|0500|0522|0990)/i.test(code)) return true;
         return false;
     }
 

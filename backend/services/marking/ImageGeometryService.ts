@@ -21,6 +21,8 @@ export interface GeometryAnalysisResult {
     /** Official exam board if printed/identifiable on the page (e.g. "Pearson Edexcel", "AQA", "OCR", "WJEC", "Eduqas", "CIE"). */
     exam_board?: string;
     paper_code_hint?: string;
+    /** Exam sitting month and year if printed on the page (usually on the cover, e.g. "May 2025", "June 2024", "November 2023"). */
+    exam_series?: string;
     /** Total/maximum mark for the WHOLE paper if printed on this page (usually the cover). */
     paper_total_marks_hint?: number;
     /** True if this page is an exam booklet front cover / title page. */
@@ -140,6 +142,8 @@ interface RawGeometryAnalysisResult {
     unsupported_subject_name?: string;
     exam_board?: string;
     paper_code_hint?: string;
+    /** Exam sitting month and year if printed on the page (usually on the cover, e.g. "May 2025", "June 2024", "November 2023"). */
+    exam_series?: string;
     paper_total_marks_hint?: number | string | null;
     is_cover_page?: boolean;
     has_handwriting?: boolean;
@@ -238,7 +242,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 5. Subject Classification (\`is_supported_doc\`, \`detected_subject\`, \`unsupported_subject_name\`):
    - **BUILT-IN SUBJECTS (set \`is_supported_doc: true\`, \`unsupported_subject_name: ""\`)**:
      * \`"MATHS"\`: Mathematics, Further Maths, Pure Maths, Statistics, Numeracy, and **Applied Maths: Mechanics** (inclined planes, blocks/particles connected by light inextensible strings over smooth pegs/pulleys, forces, friction, tension, moments, projectiles, kinematics/suvat, momentum/impulse, GPE/KE work-energy calculations, vectors, graphs, geometry) at GCSE/IGCSE/A-Level/IAL/school level.
-     * \`"ENGLISH_LANGUAGE"\`: GCSE/IGCSE/A-Level English Language (AQA 8700, Edexcel 1EN0, OCR J351, reading inserts Source A/B, comprehension, language/structure analysis, transactional/creative writing).
+     * \`"ENGLISH_LANGUAGE"\`: GCSE/IGCSE/A-Level English Language (AQA 8700, Edexcel 1EN0, Edexcel IGCSE 4EA1/4EB1, OCR J351, Eduqas C700, CIE 0500, reading inserts/Source Booklet Text One/Two or Source A/B, comprehension, language/structure analysis, transactional/creative writing).
    - **OTHER ACADEMIC SUBJECTS — REQUIRE MARK SCHEME (set \`is_supported_doc: false\`)**:
      * \`"ENGLISH_LITERATURE"\`: Set \`unsupported_subject_name: "English Literature"\` (AQA 8702, Edexcel 1ET0, Macbeth, A Christmas Carol, An Inspector Calls, poetry).
      * \`"UNSUPPORTED_SUBJECT"\`: Any other academic subject (Biology, Chemistry, Physics, Combined Science: Trilogy, History, Geography, Computer Science, ICT, Economics, Business Studies, Accounting, Psychology, Sociology, Religious Education, Law, Engineering, Design and Technology, Art, Music, PE, French, Spanish, German, Arabic, etc.). Set \`unsupported_subject_name\` to the clean subject name WITHOUT "GCSE" or "A-Level" prefix.
@@ -249,6 +253,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
      * **Real-World / Science Contexts & Cover Pages**: Maths/Statistics word problems using science/real-world contexts (bacteria, density, medical trials, car-park fees) or mock invoices/receipts in Maths/Accounting/Business, and official exam cover pages/formula sheets/inserts are ALWAYS academic (classify by subject, NEVER \`"NON_ACADEMIC"\`).
 6. exam_board (string): Official board printed on the page ("Pearson Edexcel", "AQA", "OCR", "WJEC", "Eduqas", "CIE", "IB"), else "".
 7. paper_code_hint (string): Explicit paper component code printed on the page (e.g. "1MA1/1H", "8700/1", "8461/1H", or booklet code "P76925A"). Never guess "/1H" from a bare "1MA1". Else "".
+7b. exam_series (string): Exam sitting month and year if explicitly printed on the page (usually on the front cover, e.g. "Friday 23 May 2025" -> "May 2025", "June 2024" -> "June 2024", "November 2023" -> "November 2023", "May/June 2025" -> "May/June 2025"). Never guess from a copyright line alone (e.g. "©2025"). Else "".
 8. paper_total_marks_hint (integer | null): Total mark for the WHOLE paper ONLY if explicitly printed (usually on cover, e.g. "Total mark for this paper is 80" -> 80). Ignore per-question marks. Else null.
 9. is_cover_page (boolean): true ONLY for an official exam front cover / title page with candidate details and NO Question 1 content.
 10. has_handwriting (boolean): true if visible student handwritten/typed answers or working are present (excluding cover page name).
@@ -261,7 +266,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 17. evidence_text_snippet (string): First 15 words of text ONLY if \`is_supported_doc\` is false; otherwise return "".
 
 # Output Schema
-{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
+{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
     }
 
     /**
@@ -374,6 +379,15 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                 parsed.is_supported_doc = true;
                 parsed.unsupported_subject_name = '';
                 parsed.rejection_reason = '';
+            } else if (
+                parsed.paper_code_hint &&
+                /^(8700|1EN0|4EA1|4EB1|J351|C700|0500|0522|0990)\b/i.test(String(parsed.paper_code_hint).trim())
+            ) {
+                // Deterministic guard: Explicit English Language paper code (e.g. Edexcel IGCSE 4EA1/01)
+                parsed.detected_subject = 'ENGLISH_LANGUAGE';
+                parsed.is_supported_doc = true;
+                parsed.unsupported_subject_name = '';
+                parsed.rejection_reason = '';
             }
 
             // Double-guard: If the AI classified the subject as ENGLISH_LANGUAGE or MATHS, it is by definition supported!
@@ -430,6 +444,13 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                 unsupported_subject_name: cleanedUnsupportedSubject,
                 exam_board: parsed.exam_board ? String(parsed.exam_board).trim() : undefined,
                 paper_code_hint: parsed.paper_code_hint || undefined,
+                exam_series: (() => {
+                    const raw = String(parsed.exam_series || '').trim();
+                    if (!raw || !/\b20\d{2}\b/.test(raw)) return undefined;
+                    // Normalize full date like "Friday 23 May 2025" -> "May 2025"
+                    const monthYear = raw.match(/\b((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s*\/\s*(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?))?\s+20\d{2})\b/i);
+                    return monthYear ? monthYear[1].replace(/\s+/g, ' ').trim() : raw;
+                })(),
                 paper_total_marks_hint: (() => {
                     const n = Number(parsed.paper_total_marks_hint);
                     return Number.isInteger(n) && n >= 10 && n <= 400 ? n : undefined;

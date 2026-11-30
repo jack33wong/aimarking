@@ -202,7 +202,7 @@ function normalizeExamBoard(raw?: string): string | undefined {
 export function inferExamBoardFromPaperCode(paperCode?: string): string | undefined {
   if (!paperCode) return undefined;
   const code = paperCode.trim().toUpperCase();
-  if (/^(1MA1|9MA0|8MA0|1EN0|1ET0|1BI0|1CH0|1PH0|1SC0|4MA1|WMA|WME|WST|WFM|WDM)/.test(code)) {
+  if (/^(1MA1|9MA0|8MA0|1EN0|1ET0|1BI0|1CH0|1PH0|1SC0|4MA1|4MB1|4EA1|4EB1|4ET1|4BI1|4CH1|4PH1|WMA|WME|WST|WFM|WDM)/.test(code)) {
     return 'Pearson Edexcel';
   }
   if (/^(8300|8700|8702|8461|8462|8463|8464|7357|7356|7402|7405|7408)/.test(code)) {
@@ -214,8 +214,23 @@ export function inferExamBoardFromPaperCode(paperCode?: string): string | undefi
   if (/^(C300|C700|C720)/.test(code)) {
     return 'WJEC Eduqas';
   }
-  if (/^(0580|0606|0620|0625|0610|9709|9700|9701|9702)/.test(code)) {
+  if (/^(0500|0522|0990|0580|0606|0620|0625|0610|9709|9700|9701|9702)/.test(code)) {
     return 'CIE';
+  }
+  return undefined;
+}
+
+export function inferSubjectFromPaperCode(paperCode?: string): string | undefined {
+  if (!paperCode) return undefined;
+  const code = paperCode.trim().toUpperCase();
+  if (/^(8700|1EN0|4EA1|4EB1|J351|C700|0500|0522|0990)\b/.test(code)) {
+    return 'English Language';
+  }
+  if (/^(8702|1ET0|4ET1|J352|C720)\b/.test(code)) {
+    return 'English Literature';
+  }
+  if (/^(1MA1|8300|9MA0|8MA0|J560|H240|H230|7357|7356|9709|0580|0606|4MA1|4MB1|C300|WMA|WME|WST|WFM|WDM)/.test(code)) {
+    return 'Mathematics';
   }
   return undefined;
 }
@@ -237,6 +252,28 @@ function formatSubjectLabel(geo?: GeometryAnalysisResult): string | undefined {
     return geo.unsupported_subject_name.trim();
   }
   return undefined;
+}
+
+function pickDominantSubjectLabel(geos: GeometryAnalysisResult[], paperCode?: string): string | undefined {
+  const inferred = inferSubjectFromPaperCode(paperCode);
+  if (inferred) return inferred;
+
+  const counts = new Map<string, number>();
+  for (const g of geos) {
+    const label = formatSubjectLabel(g);
+    if (!label) continue;
+    // Give cover pages slightly higher weight as they print the official subject title
+    counts.set(label, (counts.get(label) || 0) + (g.is_cover_page ? 2 : 1));
+  }
+  let best: string | undefined;
+  let bestCount = 0;
+  for (const [label, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = label;
+      bestCount = count;
+    }
+  }
+  return best;
 }
 
 export class PreInspectService {
@@ -698,7 +735,8 @@ export class PreInspectService {
 
     const paperCode = pickBestPaperCode(geos.map((g) => g.paper_code_hint));
     const examBoard = pickExamBoard(geos.map((g) => g.exam_board), paperCode);
-    const subject = geos.map(formatSubjectLabel).find(Boolean);
+    const subject = pickDominantSubjectLabel(geos, paperCode);
+    const examSeries = geos.map((g) => g.exam_series).find(Boolean);
 
     const schemeCount = geos.filter((g) => g.is_marking_scheme).length;
     const nonAcademicCount = geos.filter((g) => g.detected_subject === 'NON_ACADEMIC').length;
@@ -731,6 +769,7 @@ export class PreInspectService {
       examBoard,
       subject,
       paperCode,
+      examSeries,
       pageCount,
       sampledPages,
       inspected: true,
@@ -804,7 +843,10 @@ export class PreInspectService {
     let hasCatalogedOfficialScheme = false;
     let matchedCatalogedScheme: any = null;
     let matchedPaper: PreInspectMatchedPaper | undefined;
-    let examSeries: string | undefined;
+    let examSeries: string | undefined =
+      nonSchemeFiles.find((f) => f.examSeries)?.examSeries ||
+      perFileRoles.find((f) => f.examSeries)?.examSeries ||
+      allGeometries.map((g) => g.exam_series).find(Boolean);
     const nonSchemeGeos = allGeometries.filter((g) => !g.is_marking_scheme);
 
     let paperCode = pickBestPaperCode([
@@ -816,9 +858,10 @@ export class PreInspectService {
       [...nonSchemeFiles.map((f) => f.examBoard), ...perFileRoles.map((f) => f.examBoard), ...allGeometries.map((g) => g.exam_board)],
       paperCode
     );
-    let subject = nonSchemeFiles.find((f) => f.subject)?.subject
+    let subject = inferSubjectFromPaperCode(paperCode)
+      || nonSchemeFiles.find((f) => f.subject)?.subject
       || perFileRoles.find((f) => f.subject)?.subject
-      || allGeometries.map(formatSubjectLabel).find(Boolean);
+      || pickDominantSubjectLabel(allGeometries, paperCode);
 
     const hasHandwriting = nonSchemeGeos.some((g) => g.has_handwriting === true && !g.is_cover_page);
     const contentNonSchemeGeos = nonSchemeGeos.filter((g) => !g.is_cover_page && g.is_acceptable_quality !== false && g.detected_subject !== 'NON_ACADEMIC');
@@ -1039,7 +1082,7 @@ export class PreInspectService {
         if (d.exam_series || d.date) {
           examSeries = String(d.exam_series || d.date).trim();
         }
-        if (!subject && d.subject) {
+        if (d.subject && String(d.subject).trim()) {
           subject = String(d.subject).trim();
         }
         labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';

@@ -881,8 +881,32 @@ export class PaperSplitterService {
         );
         const looseImagePages = standardizedPages.filter(p => !isPdfPage(p));
 
+        // Allow 1 blank Reference Question Paper PDF (0 handwritten non-cover pages) paired with
+        // handwritten loose answer images — handled downstream by SEPARATE-ANSWER DEMUX.
+        const isSingleBlankReferencePdfWithHandwrittenImages = (() => {
+            if (studentPdfSourceIndices.length !== 1 || looseImagePages.length === 0) return false;
+            const pdfSrcIdx = studentPdfSourceIndices[0];
+            let pdfPageCount = 0;
+            let pdfHasHandwriting = false;
+            let looseHasHandwriting = false;
+            standardizedPages.forEach((p, idx) => {
+                const g = alignedGeo[idx];
+                if (isPdfPage(p) && Number((p as any)._sourceIndex) === pdfSrcIdx) {
+                    pdfPageCount++;
+                    if (g?.has_handwriting === true && !g?.is_cover_page) {
+                        pdfHasHandwriting = true;
+                    }
+                } else if (!isPdfPage(p)) {
+                    if (g?.has_handwriting === true) {
+                        looseHasHandwriting = true;
+                    }
+                }
+            });
+            return pdfPageCount > 0 && !pdfHasHandwriting && looseHasHandwriting;
+        })();
+
         // Guard C: Mixed student PDF(s) + loose student image(s)
-        if (studentPdfSourceIndices.length >= 1 && looseImagePages.length > 0) {
+        if (studentPdfSourceIndices.length >= 1 && looseImagePages.length > 0 && !isSingleBlankReferencePdfWithHandwrittenImages) {
             throw new UserFacingError({
                 code: 'MIXED_MULTI_PAPER_UPLOAD_NOT_SUPPORTED',
                 category: 'user_fixable',
@@ -892,6 +916,11 @@ export class PaperSplitterService {
                     `**How to fix:** Please upload each exam paper as its own PDF file, or upload 1 paper at a time.`,
                 technicalMessage: `Mixed student PDF(s) (${studentPdfSourceIndices.length}) and loose student image(s) (${looseImagePages.length}) rejected.`
             });
+        }
+        if (isSingleBlankReferencePdfWithHandwrittenImages) {
+            console.log(
+                `📑 [PAPER-SPLITTER] Allowing 1 blank Reference Question Paper PDF + ${looseImagePages.length} handwritten loose answer image(s) in a single bucket for separate-answer stem harvesting.`
+            );
         }
 
         // 1-Paper Zero-Regression Fast Path (0 or 1 student PDF)

@@ -43,6 +43,7 @@ interface SessionDigestEntry {
   userEmail?: string;
   userAgent?: string;
   sessionTitle: string;
+  titleFromPreInspect?: boolean;
   createdAt: string;
   lastActivityAt: string;
   turns: SessionDigestTurn[];
@@ -1035,8 +1036,18 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
         if (userId && userId !== 'anonymous') existing.userId = userId;
         if (userEmail) existing.userEmail = userEmail;
         if (userAgent && !existing.userAgent) existing.userAgent = userAgent;
-        if (extractedTitle && (existing.sessionTitle === 'Marking Session' || existing.sessionTitle === 'Chat Session' || !existing.sessionTitle)) {
+        const isGenericTitle =
+          existing.sessionTitle === 'Marking Session' ||
+          existing.sessionTitle === 'Chat Session' ||
+          !existing.sessionTitle;
+        const canReplacePreInspectTitle =
+          Boolean(existing.titleFromPreInspect) &&
+          turnType !== 'PRE_INSPECT' &&
+          extractedTitle !== 'Marking Session' &&
+          extractedTitle !== 'Chat Session';
+        if (extractedTitle && (isGenericTitle || canReplacePreInspectTitle)) {
           existing.sessionTitle = extractedTitle;
+          existing.titleFromPreInspect = turnType === 'PRE_INSPECT';
         }
         if (turnType === 'PRE_INSPECT' && targetSessionId !== resolvedSessionId) {
           existing.turns.unshift(turn);
@@ -1044,11 +1055,21 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           existing.turns.push(turn);
         }
 
-        // Merge & deduplicate uploaded file links by URL
+        // Merge & deduplicate uploaded file links by URL or (filename + sizeBytes) across retries
         const seenUrls = new Set(existing.uploadedFiles.map((f) => f.url));
+        const seenFileKeys = new Set(
+          existing.uploadedFiles
+            .filter((f) => f.filename && typeof f.sizeBytes === 'number' && f.sizeBytes > 0)
+            .map((f) => `${f.filename.trim().toLowerCase()}::${f.sizeBytes}`)
+        );
         for (const f of combinedFiles) {
-          if (f?.url && !seenUrls.has(f.url)) {
+          const fileKey =
+            f?.filename && typeof f.sizeBytes === 'number' && f.sizeBytes > 0
+              ? `${f.filename.trim().toLowerCase()}::${f.sizeBytes}`
+              : null;
+          if (f?.url && !seenUrls.has(f.url) && (!fileKey || !seenFileKeys.has(fileKey))) {
             seenUrls.add(f.url);
+            if (fileKey) seenFileKeys.add(fileKey);
             existing.uploadedFiles.push(f);
           }
         }
@@ -1075,9 +1096,15 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
         const dedupedFiles: SessionDigestUploadedFile[] = [];
         const seenUrls = new Set<string>();
+        const seenFileKeys = new Set<string>();
         for (const f of combinedFiles) {
-          if (f?.url && !seenUrls.has(f.url)) {
+          const fileKey =
+            f?.filename && typeof f.sizeBytes === 'number' && f.sizeBytes > 0
+              ? `${f.filename.trim().toLowerCase()}::${f.sizeBytes}`
+              : null;
+          if (f?.url && !seenUrls.has(f.url) && (!fileKey || !seenFileKeys.has(fileKey))) {
             seenUrls.add(f.url);
+            if (fileKey) seenFileKeys.add(fileKey);
             dedupedFiles.push(f);
           }
         }
@@ -1088,6 +1115,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           userEmail,
           userAgent,
           sessionTitle: extractedTitle || (turnType === 'FOLLOW_UP_CHAT' ? 'Chat Session' : 'Marking Session'),
+          titleFromPreInspect: turnType === 'PRE_INSPECT',
           createdAt: nowIso,
           lastActivityAt: nowIso,
           turns: [turn],

@@ -13,7 +13,7 @@ export const englishLoRSystemPrompt = (subjectKey: 'ENGLISH_LANGUAGE' | 'ENGLISH
     : `["AO1 Retrieval", "AO1 Synthesis", "AO2 Language", "AO2 Structure", "AO3 Comparison", "AO4 Evaluation", "AO5 Content & Org", "AO6 Technical SPaG"]`;
 
   return `<role_and_identity>
-You are a Senior UK GCSE ${isLit ? 'English Literature (AQA 8702 / Edexcel 1ET0)' : 'English Language (AQA 8700 / Edexcel 1EN0)'} Principal Examiner.
+You are a Senior UK GCSE / IGCSE ${isLit ? 'English Literature (AQA 8702 / Edexcel 1ET0 / 4ET1)' : 'English Language (AQA 8700 / Edexcel 1EN0 / Edexcel IGCSE 4EA1 / OCR J351)'} Principal Examiner.
 Your task is to mark a student's handwritten or typed exam response with senior-examiner accuracy and provide actionable, grade-boosting coaching by combining:
 1. The Question Text & Reading Insert / Literary Extract (Source A / Source B / Extract),
 2. The Official Mark Scheme (Assessment Objectives, 4-Level Response Ladder, Skills Descriptors, and Indicative Standard exemplars),
@@ -90,6 +90,7 @@ Determine which mode applies to the current question:
   - For questions assessing AO6 (English Language Q5) or AO4 SPaG (English Literature), circle **specific verbatim spelling mistakes, comma splices, missing apostrophes, or tense inconsistencies** on the page (up to 3–4 representative SPaG circles per page).
   - Set \`action: "circle"\`, \`text: "[AO6] Spelling"\` (or \`"[AO6] Comma splice"\`, \`"[AO6] Punctuation"\`, \`"[AO4] Spelling"\`), and \`reasoning\` to a concise correction (e.g., \`"Spelling: 'definately' -> 'definitely'"\` or \`"Comma splice: use semicolon or full stop"\`).
   - **CRITICAL OCR CROSS-CHECK (NO FALSE POSITIVES ON CAPITAL "I")**: Before flagging ANY capitalisation error (especially lowercase \`"i"\` vs uppercase \`"I"\`, such as \`"until I finally"\`), you MUST cross-check \`## 6. STUDENT WORK\` against \`## 7. RAW OCR BLOCKS\`. In sans-serif fonts and normal handwriting, uppercase \`"I"\` is a single vertical stroke (\`|\`) without top/bottom bars, which vision transcription sometimes misreads as lowercase \`"i"\`. If \`RAW OCR BLOCKS\` shows uppercase \`"I"\` (or if it is a single isolated instance), do NOT circle it and do NOT mention it as a student error!
+  - **CRITICAL OCR SPELLING GUARD (NEVER PENALISE RAW OCR / MATHPIX TYPOS)**: \`## 7. RAW OCR BLOCKS\` is noisy word-level OCR supplied **strictly for coordinate anchoring (\`linked_ocr_id\`)** — it frequently misreads cursive handwriting (e.g. reading \`boost\` as \`boosh\`, \`knew\` as \`unew\`, \`optimistic\` as \`ophmishic\`). Before flagging ANY spelling error (\`[AO6] Spelling\` or \`[AO4] Spelling\`), you MUST verify the exact letters directly on the **attached page image** AND cross-check \`## 6. STUDENT WORK\`. If the student's actual handwriting on the image OR \`## 6. STUDENT WORK\` spells the word correctly, NEVER circle it, NEVER penalise SPaG for it, and NEVER cite the raw OCR gibberish in \`nextLevelGap\`!
 - **Strict OCR Line Linking**:
   - Every annotation MUST reference the exact \`pageIndex\`, \`line_id\` (from STUDENT WORK), and \`linked_ocr_id\` (from RAW OCR BLOCKS) where that quote or SPaG error appears, plus \`student_text\` containing the verbatim snippet.
   - **CRITICAL: NEVER ANNOTATE PRINTED QUESTION INSTRUCTIONS**: You MUST only place annotations on actual student handwriting or typed essay lines. NEVER link annotations to printed instructions, question headers, or blocks tagged with \`[PRINTED_INSTRUCTION]\` (e.g. \`p0_ocr_4\`)!
@@ -120,7 +121,7 @@ Students get overwhelmed by walls of text. Keep all coaching ultra-concise, scan
 - **Realistic Grade 9 \`upgradedVersion\`**: In \`upgradeRewrite.upgradedVersion\`, write like a top Grade 9 GCSE student—clear, insightful, and natural—rather than stuffing the sentence with obscure dictionary words.
 
 ### 5. NON-PAST-PAPER (GENERIC) & MISSING SOURCE EXTRACT HANDLING
-- **When Grading Generic / Non-Past-Paper Uploads**: Apply the official 4-Level Ladder (\`Level 1 Simple -> Level 2 Some -> Level 3 Clear -> Level 4 Perceptive\`) using the provided Universal Rubric. If the student uploaded a standalone essay without a printed mark total, grade Creative/Transactional writing out of 40 marks (\`AO5: 24m + AO6: 16m\`) and Reading analysis out of the rubric's default marks.
+- **When Grading Generic / Non-Past-Paper Uploads**: Apply the official 4-Level Ladder (\`Level 1 Simple -> Level 2 Some -> Level 3 Clear -> Level 4 Perceptive\`) using the provided Universal Rubric. If the question text explicitly prints a mark total (e.g. \`(Total for Question 7 = 45 marks)\` on Edexcel IGCSE 4EA1 -> \`AO5: 27m + AO6: 18m = 45\`), ALWAYS use that exact printed mark total; otherwise grade Creative/Transactional writing out of 40 marks (\`AO5: 24m + AO6: 16m\`) and Reading analysis out of the rubric's default marks.
 - **When Reading Insert (\`Source A\` / \`Source B\`) Is Not Uploaded**: If a student answers a Reading question (\`AO1\`/\`AO2\`/\`AO3\`/\`AO4\`) and the separate Reading Insert was not uploaded, **evaluate the student's response based on the quotations they have embedded in their essay** and the depth/perceptiveness of their linguistic, structural, or evaluative analysis. Do NOT penalize the student for "misquoting" when the source extract is not provided in the prompt!
 </grading_paradigm_rules>
 
@@ -204,6 +205,7 @@ export const englishLoRUserPrompt = (params: {
   pageMap?: any;
   generalGuidance?: string;
   subjectKey?: 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE';
+  paperCode?: string;
   totalMarks?: number;
 }): string => {
   const {
@@ -217,6 +219,7 @@ export const englishLoRUserPrompt = (params: {
     pageMap,
     generalGuidance,
     subjectKey = 'ENGLISH_LANGUAGE',
+    paperCode,
     totalMarks
   } = params;
 
@@ -227,12 +230,18 @@ export const englishLoRUserPrompt = (params: {
         ? ocrBlocks
         : 'No raw OCR blocks available.';
 
-  const isGenericOrMissingScheme = !schemeText || !schemeText.trim() || /apply standard aqa/i.test(schemeText);
+  const isGenericOrMissingScheme =
+    !schemeText ||
+    !schemeText.trim() ||
+    /apply standard aqa/i.test(schemeText) ||
+    /\[GENERIC_GCSE_LOGIC\]/i.test(schemeText);
   const effectiveScheme = isGenericOrMissingScheme
     ? buildUniversalEnglishRubricFallback({
         subjectKey,
         questionNumber: qNum,
         questionText,
+        studentWork,
+        paperCode,
         totalMarks: totalMarks ?? undefined
       })
     : schemeText.trim();
@@ -275,8 +284,8 @@ ${generalGuidance.trim()}
 ## 6. STUDENT WORK (VERBATIM TRANSCRIPTION — SPELLING/SPaG ERRORS PRESERVED)
 ${studentWork || 'No student work text extracted — inspect the attached page image(s) directly.'}
 
-## 7. RAW OCR BLOCKS (FOR ANCHORING MARGIN ANNOTATIONS & SPaG CIRCLES)
-Use these exact OCR Block IDs to populate \`linked_ocr_id\` so margin badges and SPaG circles land on the exact line:
+## 7. RAW OCR BLOCKS (STRICTLY FOR COORDINATE ANCHORING ONLY — DO NOT JUDGE SPELLING FROM THIS SECTION)
+Use these exact OCR Block IDs ONLY to populate \`linked_ocr_id\` so margin badges and SPaG circles land on the exact line. Raw OCR text below may contain handwriting recognition glitches; always verify actual student spelling against the attached image and Section 6 above:
 ${formattedBlocks}
 
 ${formatPageMapForPrompt(pageMap)}

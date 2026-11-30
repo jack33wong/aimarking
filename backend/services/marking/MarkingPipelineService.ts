@@ -80,11 +80,17 @@ import { QuestionModeHandlerService } from './QuestionModeHandlerService.js';
 import { ModeSplitService } from './ModeSplitService.js';
 import {
     parseMarkingScope,
+    extractPastedQuestionPromptFromCustomText,
     applyScopeAndBlankPageHandling,
     hasValidMappedQuestions,
     resolveUploadInstructionIntent,
     type UploadIntentGeometrySummary
 } from './MarkingScopeUtils.js';
+import {
+    hasExplicitWrittenQuestionNumber,
+    matchUnnumberedSeparateAnswerToReferencePdf,
+    type ReferenceQuestionCandidate
+} from './SeparateAnswerMatcher.js';
 import { SessionManagementService } from '../sessionManagementService.js';
 import { createUserMessage, createAIMessage } from '../../utils/messageUtils.js';
 import {
@@ -4167,11 +4173,16 @@ export class MarkingPipelineService {
                 const getSourceFileKey = (p: StandardizedPage) =>
                     `${(p as any)._sourceIndex ?? 'img'}_${p.originalFileName || 'default'}`;
 
-                const fileAnswerCounts = new Map<string, { total: number; answered: number; questionOnly: number; name: string }>();
+                const fileAnswerCounts = new Map<string, { total: number; answered: number; questionOnly: number; isPdf: boolean; hasHandwriting: boolean; name: string }>();
                 for (const page of standardizedPages) {
                     const key = getSourceFileKey(page);
-                    const stat = fileAnswerCounts.get(key) || { total: 0, answered: 0, questionOnly: 0, name: page.originalFileName || 'default' };
+                    const isPdfFile = /\.pdf$/i.test(page.originalFileName || '');
+                    const stat = fileAnswerCounts.get(key) || { total: 0, answered: 0, questionOnly: 0, isPdf: isPdfFile, hasHandwriting: false, name: page.originalFileName || 'default' };
                     stat.total++;
+                    const geo = geometryResults[page.pageIndex];
+                    if (geo?.has_handwriting === true && !geo?.is_cover_page) {
+                        stat.hasHandwriting = true;
+                    }
                     const cls = allClassificationResults.find(r => r.pageIndex === page.pageIndex);
                     if (cls?.result?.category === 'questionAnswer') {
                         stat.answered++;
@@ -4186,13 +4197,14 @@ export class MarkingPipelineService {
                 if (hasAnsweredFile && fileAnswerCounts.size >= 2) {
                     fileAnswerCounts.forEach((stat, key) => {
                         // Only eject genuine reference question papers (must have questionOnly pages, and when a
-                        // markingScope is active, must have actually donated stems so out-of-scope student-work
-                        // images skipped by markingScope are kept unmarked in the annotated output).
+                        // markingScope is active, either donated stems OR confirmed blank PDF with 0 handwriting
+                        // so out-of-scope student-work images skipped by markingScope are kept unmarked in output).
+                        const isPureBlankReferencePdf = stat.isPdf && !stat.hasHandwriting;
                         if (
                             stat.answered === 0 &&
                             stat.total >= 2 &&
                             stat.questionOnly > 0 &&
-                            (!markingScope || donatedStemsByQNum.size > 0)
+                            (!markingScope || donatedStemsByQNum.size > 0 || isPureBlankReferencePdf)
                         ) {
                             pureReferenceFileKeys.add(key);
                             console.log(
@@ -4203,6 +4215,201 @@ export class MarkingPipelineService {
                 }
 
                 if (pureReferenceFileKeys.size > 0) {
+                    // --- 🎯 TIER 1 & TIER 2: UNNUMBERED LOOSE ANSWER STEM DISAMBIGUATION ---
+                    // If the loose handwritten sheet(s) have NO printed question text and NO explicit written question number
+                    // (so Classification defaulted them to a single fallback Q# like "1"), never blindly hydrate Q1 from the PDF.
+                    // Instead, match student instruction + handwritten heading/opening lines against all Reference PDF questions;
+                    // if still ambiguous, pause (0 credits) and ask the student for the question number.
+                    if (answeredBaseQuestions.size === 1) {
+                        const soleBaseQNum = Array.from(answeredBaseQuestions)[0];
+
+                        // Harvest ALL questionOnly candidates from the pure Reference Question Paper file(s)
+                        const refCandidatesMap = new Map<string, ReferenceQuestionCandidate>();
+                        for (const item of allClassificationResults) {
+                            const donorPage = standardizedPages.find(p => p.pageIndex === item.pageIndex);
+                            if (!donorPage || !pureReferenceFileKeys.has(getSourceFileKey(donorPage))) continue;
+                            if (item.result?.category !== 'questionOnly' || !Array.isArray(item.result?.questions)) continue;
+
+                            for (const q of item.result.questions) {
+                                const baseNum = extractLeadingBaseQNum(q.questionNumber);
+                                if (!baseNum) continue;
+                                if (!refCandidatesMap.has(baseNum)) {
+                                    refCandidatesMap.set(baseNum, {
+                                        baseQNum: baseNum,
+                                        text: '',
+                                        subQuestionsMap: new Map<string, string>(),
+                                        donorImageData: donorPage.imageData
+                                    });
+                                }
+                                const entry = refCandidatesMap.get(baseNum)!;
+                                const qText = (q.text || (q as any).questionText || '').trim();
+                                if (qText && qText !== 'null' && qText.length > entry.text.length) {
+                                    entry.text = qText;
+                                }
+                            }
+                        }
+
+                        const refCandidates = Array.from(refCandidatesMap.values()).filter(c => c.text.trim().length > 0);
+                        if (refCandidates.length >= 2) {
+                            const looseStudentLines: string[] = [];
+                            let looseHasPrintedStem = false;
+                            for (const cls of allClassificationResults) {
+                                const page = standardizedPages.find(p => p.pageIndex === cls.pageIndex);
+                                if (!page || pureReferenceFileKeys.has(getSourceFileKey(page))) continue;
+                                if (cls.result?.category !== 'questionAnswer' || !Array.isArray(cls.result?.questions)) continue;
+                                for (const q of cls.result.questions) {
+                                    const qText = (q.text || (q as any).questionText || '').trim();
+                                    if (qText && qText !== 'null' && qText.length >= 15) {
+                                        looseHasPrintedStem = true;
+                                    }
+                                    if (Array.isArray(q.studentWorkLines)) {
+                                        for (const l of q.studentWorkLines) {
+                                            const txt = typeof l === 'string' ? l : (l?.text || '');
+                                            if (txt.trim()) looseStudentLines.push(txt.trim());
+                                        }
+                                    } else if (typeof (q as any).studentWork === 'string' && (q as any).studentWork.trim()) {
+                                        looseStudentLines.push(...(q as any).studentWork.split('\n').map((s: string) => s.trim()).filter(Boolean));
+                                    }
+                                }
+                            }
+
+                            const isUnnumberedLooseAnswer =
+                                !looseHasPrintedStem &&
+                                !hasExplicitWrittenQuestionNumber(looseStudentLines, soleBaseQNum);
+
+                            if (isUnnumberedLooseAnswer) {
+                                // Guard: prevent accidentally hydrating fallback Q1 from Page 2 onto an unnumbered essay
+                                donatedStemsByQNum.delete(soleBaseQNum);
+
+                                const matchRes = matchUnnumberedSeparateAnswerToReferencePdf({
+                                    candidates: refCandidates,
+                                    customText: options.customText || '',
+                                    markingScope,
+                                    studentLines: looseStudentLines,
+                                    paperLabel: geoPaperCodeHint
+                                });
+
+                                if (matchRes.status === 'matched' && matchRes.matchedBaseQNum && matchRes.matchedCandidate) {
+                                    const targetQNum = matchRes.matchedBaseQNum;
+                                    console.log(
+                                        `🎯 [SEPARATE-ANSWER MATCHER] Matched unnumbered loose answer -> Q${targetQNum} (confidence=${matchRes.confidence}, score=${matchRes.score} vs runnerUp=${matchRes.runnerUpScore})`
+                                    );
+                                    for (const cls of allClassificationResults) {
+                                        const page = standardizedPages.find(p => p.pageIndex === cls.pageIndex);
+                                        if (!page || pureReferenceFileKeys.has(getSourceFileKey(page))) continue;
+                                        if (cls.result?.category !== 'questionAnswer' || !Array.isArray(cls.result?.questions)) continue;
+                                        for (const q of cls.result.questions) {
+                                            q.questionNumber = targetQNum;
+                                        }
+                                    }
+                                    answeredBaseQuestions.delete(soleBaseQNum);
+                                    answeredBaseQuestions.add(targetQNum);
+                                    donatedStemsByQNum.set(targetQNum, {
+                                        text: matchRes.matchedCandidate.text,
+                                        subQuestionsMap: matchRes.matchedCandidate.subQuestionsMap,
+                                        donorImageData: matchRes.matchedCandidate.donorImageData
+                                    });
+                                } else if (matchRes.status === 'ambiguous' && matchRes.clarificationReply && !preFlightBucket) {
+                                    console.log(
+                                        `⏸️ [SEPARATE-ANSWER PAUSE] Unnumbered loose answer is ambiguous across ${refCandidates.length} PDF questions (top=${matchRes.score}, runnerUp=${matchRes.runnerUpScore}). Pausing with 0 credits charged to ask user for question number.`
+                                    );
+                                    progressCallback(createProgressData(3, 'Waiting for question number confirmation...', MULTI_IMAGE_STEPS));
+
+                                    const uploadResult = preUploadedOriginalFilesPromise
+                                        ? await preUploadedOriginalFilesPromise
+                                        : await SessionManagementService.uploadOriginalFiles(
+                                            files,
+                                            userId || 'anonymous',
+                                            submissionId,
+                                            !!userId,
+                                            pdfContext
+                                        );
+                                    const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
+                                        files,
+                                        isPdf,
+                                        isMultiplePdfs || isMixedUpload,
+                                        pdfContext
+                                    );
+                                    const userMessage = SessionManagementService.createUserMessageForDatabase(
+                                        {
+                                            content: options.customText || 'Uploaded exam paper and handwritten answer',
+                                            files,
+                                            isPdf,
+                                            isMultiplePdfs: isMultiplePdfs || isMixedUpload,
+                                            sessionId: options.sessionId || submissionId,
+                                            model: actualModel,
+                                            pdfContext
+                                        },
+                                        structuredImageDataArray,
+                                        structuredPdfContexts,
+                                        uploadResult.originalImageLinks
+                                    );
+
+                                    const aiMessage: any = createAIMessage({
+                                        content: matchRes.clarificationReply,
+                                        messageId: req.body?.aiMessageId
+                                    });
+                                    aiMessage.isPreCheckPause = true;
+                                    aiMessage.canStartMarkingFromPreCheck = true;
+                                    aiMessage.detectedSubjectName = subjectProfile.displayName;
+                                    if (geoPaperCodeHint) {
+                                        aiMessage.paperCodeHint = geoPaperCodeHint;
+                                    }
+
+                                    const markingContext: MarkingSessionContext = {
+                                        req,
+                                        submissionId,
+                                        startTime,
+                                        userMessage,
+                                        aiMessage,
+                                        questionDetection: options.markingScheme,
+                                        globalQuestionText: options.customText || (files && files[0] ? files[0].originalname : 'Question Clarification'),
+                                        mode: 'Question',
+                                        allQuestionResults: [],
+                                        files,
+                                        usageTokens: usageTracker.getTotalTokens(),
+                                        apiRequests: usageTracker.getTotalRequests(),
+                                        model: actualModel,
+                                        mathpixCallCount: 0,
+                                        totalCost: usageTracker.calculateCost(actualModel).total,
+                                        detectionResults: []
+                                    };
+
+                                    const sessionResult = await SessionManagementService.persistMarkingSession(markingContext);
+                                    const finalOutput = {
+                                        success: true,
+                                        submissionId,
+                                        mode: 'Question',
+                                        sessionId: sessionResult.sessionId,
+                                        sessionTitle: sessionResult.sessionTitle,
+                                        unifiedSession: sessionResult.unifiedSession,
+                                        aiMessage,
+                                        canStartMarkingFromPreCheck: true,
+                                        annotatedOutput: [],
+                                        results: [],
+                                        warning: 'CONTENT_REJECTED', // Exempts from credit deduction in MarkingController
+                                        processingStats: {
+                                            totalLLMTokens: usageTracker.getTotalTokens(),
+                                            mathpixCalls: 0
+                                        },
+                                        ...(pdfContext && {
+                                            originalFileType: pdfContext.originalFileType,
+                                            originalPdfLink: pdfContext.originalPdfLink,
+                                            originalPdfDataUrl: pdfContext.originalPdfDataUrl,
+                                            originalFileName: pdfContext.originalFileName,
+                                            ...(pdfContext.pdfContexts && {
+                                                pdfContexts: pdfContext.pdfContexts
+                                            })
+                                        })
+                                    };
+
+                                    progressCallback({ type: 'complete', result: finalOutput });
+                                    return finalOutput;
+                                }
+                            }
+                        }
+                    }
+
                     const keptPages: StandardizedPage[] = [];
                     const keptClassifications: typeof allClassificationResults = [];
                     const oldToCompactedIdx = new Map<number, number>();
@@ -4737,6 +4944,21 @@ export class MarkingPipelineService {
                 const numB = parseInt(b.questionNumber) || 0;
                 return numA - numB;
             });
+
+            // Hydrate single answers-only question with pasted question prompt from customText when no printed question was detected
+            if (allQuestions.length === 1) {
+                const soleQ = allQuestions[0];
+                const existingText = String(soleQ?.text || '').trim();
+                const hasSubQText = Array.isArray(soleQ?.subQuestions) && soleQ.subQuestions.some((sq: any) => String(sq?.text || '').trim().length > 0);
+                if (!existingText && !hasSubQText) {
+                    const pastedPrompt = extractPastedQuestionPromptFromCustomText(options.customText);
+                    if (pastedPrompt) {
+                        soleQ.text = pastedPrompt;
+                        soleQ.isSeparateAnswerSheet = true;
+                        console.log(`📝 [CUSTOM-TEXT QUESTION] Hydrated answers-only Q${soleQ.questionNumber} with pasted question prompt from Student Input (${pastedPrompt.length} chars).`);
+                    }
+                }
+            }
 
             // Create combined classification result with enhanced mixed content detection
             // TRUST stage-2 results (and overrides) over stage-1 mapper
@@ -5425,13 +5647,19 @@ export class MarkingPipelineService {
                 }
             }
 
-            // Attach resolved subjectProfile onto each scheme in markingSchemesMap so MarkingInstructionService & MarkingExecutor have direct access
+            // Attach resolved subjectProfile & detected paperCode onto each scheme in markingSchemesMap so MarkingInstructionService & MarkingExecutor have direct access
             if (markingSchemesMap && markingSchemesMap.size > 0) {
                 for (const schemeEntry of markingSchemesMap.values()) {
                     if (schemeEntry && typeof schemeEntry === 'object') {
                         schemeEntry.subjectProfile = subjectProfile;
+                        if (geoPaperCodeHint && !schemeEntry.paperCode) {
+                            schemeEntry.paperCode = geoPaperCodeHint;
+                        }
                         if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object') {
                             schemeEntry.questionMarks.subjectProfile = subjectProfile;
+                            if (geoPaperCodeHint && !schemeEntry.questionMarks.paperCode) {
+                                schemeEntry.questionMarks.paperCode = geoPaperCodeHint;
+                            }
                         }
                     }
                 }

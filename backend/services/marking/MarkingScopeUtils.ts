@@ -27,6 +27,53 @@ function extractBaseQuestionNum(raw: unknown): number | null {
 }
 
 /**
+ * Detects when a student pasted an actual exam question prompt into Student Input (`customText`)
+ * alongside answers-only handwritten images (e.g. Q7 transactional writing prompt + "(Total for Question 7 = 45 marks)").
+ * Returns the trimmed prompt text, or null if `customText` is empty, a system placeholder, or a short instruction.
+ */
+export function extractPastedQuestionPromptFromCustomText(customText?: string): string | null {
+  if (!customText || typeof customText !== 'string') return null;
+  const trimmed = customText.trim();
+  if (trimmed.length < 35) return null;
+
+  // Reject system-generated upload messages
+  if (
+    /^(?:attached\s+marking\s+scheme|marking\s+with\s+ai|grading\s+|retrying\s+upload|mark\s+paper\s+anyway|i\s+have\s+uploaded\s+\d+\s+file)/i.test(
+      trimmed
+    )
+  ) {
+    return null;
+  }
+
+  // Must carry at least one strong exam question / prompt signal
+  const hasMarkAllocation =
+    /total\s+for\s+question\s+\d+\s*(?:=|is)\s*\d{1,3}\s*marks?/i.test(trimmed) ||
+    /[\[(]\s*\d{1,3}\s*marks?\s*[\])]/i.test(trimmed);
+  const hasExamCommandVerb =
+    /\b(write\s+a\s+(?:guide|speech|letter|article|leaflet|report|review|story|description|narrative|essay)|explain\s+(?:how|why|what)|compare\s+how|evaluate|describe|discuss|analyse|analyze|calculate|solve|find\s+the|show\s+that|prove\s+that|suggest(?:ing)?\s+ways|your\s+(?:guide|speech|letter|article|essay|story|response)\s+(?:may|should|will)\s+(?:include|be\s+marked))\b/i.test(
+      trimmed
+    );
+  const hasNumberedQuoteStart = /^(?:question\s*)?\d{1,2}[a-z]?(?:[.)]|\s+['"‘“])/i.test(trimmed);
+  const hasQuestionMark = trimmed.includes('?');
+
+  if (!hasMarkAllocation && !hasExamCommandVerb && !hasNumberedQuoteStart && !hasQuestionMark) {
+    return null;
+  }
+
+  // Reject short pure meta-instructions (e.g. "Please can you mark my transactional writing guide?")
+  if (
+    trimmed.length < 90 &&
+    !hasMarkAllocation &&
+    !hasNumberedQuoteStart &&
+    /^(?:please\s+)?(?:only\s+)?(?:mark|grade|check|can\s+you|could\s+you|help\s+me)\b/i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  return trimmed;
+}
+
+/**
  * Parses explicit page or question marking limits from user input text.
  * Returns null if no explicit scope limit is requested.
  */
