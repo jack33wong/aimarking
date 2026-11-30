@@ -1115,13 +1115,25 @@ export class PreInspectService {
       if (isAnswersOnlyWithoutQuestions || !paperCode) {
         missingMsSuggestions.push({
           id: 'select-paper',
-          label: 'Select past paper from our official DB',
+          label: 'Select the past paper (loads official questions & mark scheme)',
           action: 'select_paper',
         });
       }
       missingMsSuggestions.push(
-        { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
-        { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
+        {
+          id: 'attach-ms',
+          label: isAnswersOnlyWithoutQuestions
+            ? 'Attach the question paper or mark scheme'
+            : 'Attach official mark scheme (recommended)',
+          action: 'attach_file',
+        },
+        {
+          id: 'generic-rubric',
+          label: isAnswersOnlyWithoutQuestions
+            ? 'Mark anyway with AI General Rubric'
+            : 'Mark now with AI General Rubric',
+          action: 'submit_generic_rubric',
+        },
       );
       return {
         decision: {
@@ -1135,7 +1147,9 @@ export class PreInspectService {
           hasMarkScheme: false,
           requiresMarkScheme: true,
           hasHandwriting,
-          bannerTitle: `${titleLead} — attach a mark scheme for official grading`,
+          bannerTitle: isAnswersOnlyWithoutQuestions
+            ? `${titleLead} · Answers only — tell us which paper this is from to mark accurately`
+            : `${titleLead} — attach a mark scheme for official grading`,
           bannerMessage: '',
           suggestions: missingMsSuggestions,
         },
@@ -1156,11 +1170,11 @@ export class PreInspectService {
           hasMarkScheme: false,
           requiresMarkScheme: false,
           hasHandwriting: true,
-          bannerTitle: `${labelPrefix} · Answers only (no questions detected) — generic mark scheme will be used`,
+          bannerTitle: `${labelPrefix} · Answers only — tell us which paper this is from to mark accurately`,
           bannerMessage: '',
           suggestions: [
-            { id: 'select-paper', label: 'Select past paper from our official DB', action: 'select_paper' },
-            { id: 'attach-q-or-ms', label: 'Attach question paper or mark scheme for official grading', action: 'attach_file' },
+            { id: 'select-paper', label: 'Select the past paper (loads official questions & mark scheme)', action: 'select_paper' },
+            { id: 'attach-q-or-ms', label: 'Attach the question paper or mark scheme', action: 'attach_file' },
           ],
         },
       };

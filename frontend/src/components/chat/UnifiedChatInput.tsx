@@ -2000,9 +2000,27 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     });
   }, []);
 
+  const handleOpenPastPapersGalleryFromPreInspect = useCallback(() => {
+    setIsPaperPickerOpen(false);
+    const detectedSubj = (preInspectResult?.subject || '').trim().toLowerCase();
+    if (detectedSubj && Array.isArray(metadata.subjects) && metadata.subjects.length > 0) {
+      const matchedSubject = metadata.subjects.find(
+        (s) => s.toLowerCase() === detectedSubj || s.toLowerCase().includes(detectedSubj) || detectedSubj.includes(s.toLowerCase())
+      );
+      if (matchedSubject) {
+        setSelectedSubject(matchedSubject);
+      }
+    }
+    setShowAutocomplete(true);
+  }, [preInspectResult?.subject, metadata.subjects]);
+
   const handlePreInspectAction = useCallback((suggestion: PreInspectSuggestionAction) => {
     if (suggestion.action === 'select_paper') {
-      handleOpenPaperPicker();
+      if (mode === 'first-time') {
+        handleOpenPastPapersGalleryFromPreInspect();
+      } else {
+        handleOpenPaperPicker();
+      }
       return;
     }
     if (suggestion.action === 'attach_file') {
@@ -2036,7 +2054,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (suggestion.action === 'submit') {
       void handleSendClick(typeof suggestion.prompt === 'string' ? suggestion.prompt : combinedInput);
     }
-  }, [handleOpenPaperPicker, removePreview, preInspectResult, handleSendClick, combinedInput]);
+  }, [mode, handleOpenPastPapersGalleryFromPreInspect, handleOpenPaperPicker, removePreview, preInspectResult, handleSendClick, combinedInput]);
 
   useEffect(() => {
     if (matchedPaper || showAutocomplete || unmatchedLandingExamLabel) {
@@ -2566,14 +2584,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     );
                     const isOfficialDbMs = !isWarn && effectiveMarkSchemeSource === 'db_official';
                     const isUserAttachedMs = !isWarn && effectiveMarkSchemeSource === 'user_attached';
+                    const hasSelectPaperSuggestion =
+                      !isOfficialDbMs &&
+                      Boolean(preInspectResult.suggestions?.some((s) => s.action === 'select_paper'));
                     const canChangePaper =
                       !isInvalidPreInspect &&
                       !isUserAttachedMs &&
+                      !hasSelectPaperSuggestion &&
                       (metadata.papers?.length || 0) > 0 &&
-                      (preInspectResult.overallStatus === 'ready' ||
-                        isOfficialDbMs ||
-                        preInspectResult.docType === 'missing_mark_scheme' ||
-                        preInspectResult.docType === 'answers_without_questions');
+                      (preInspectResult.overallStatus === 'ready' || isOfficialDbMs);
 
                     const officialLabel = effectiveMatchedPaper
                       ? [
