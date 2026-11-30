@@ -215,7 +215,8 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
           images as Array<{ imageData: string; fileName?: string; pageIndex: number }>,
           tracker,  // Pass tracker for auto-recording
           model,     // Pass user-selected model
-          debug
+          debug,
+          markingScope?.type === 'questions' ? markingScope.label : undefined
         );
       }
 

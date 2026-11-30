@@ -32,7 +32,7 @@ export type PreInspectFileRole =
 export interface PreInspectSuggestionAction {
   id: string;
   label: string;
-  action: 'submit' | 'prefill' | 'attach_file' | 'replace_file' | 'submit_generic_rubric';
+  action: 'submit' | 'prefill' | 'attach_file' | 'replace_file' | 'submit_generic_rubric' | 'select_paper';
   prompt?: string;
 }
 

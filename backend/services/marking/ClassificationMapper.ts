@@ -26,7 +26,8 @@ export class ClassificationMapper {
         images: Array<{ imageData: string; fileName?: string; pageIndex: number }>,
         tracker?: UsageTracker,  // UsageTracker (optional)
         model?: string,  // User-selected model (defaults to gemini-2.5-flash for backward compatibility)
-        debug: boolean = false
+        debug: boolean = false,
+        markingScopeLabel?: string  // Optional explicit user scope (e.g. "Questions 12e and 14") for handwriting disambiguation
     ): Promise<PageMap[]> {
         // Use user-selected model or default to Flash for cost optimization
         const MAPPING_MODEL = resolveModelTier(model || 'gemini-2.5-flash');
@@ -41,7 +42,11 @@ export class ClassificationMapper {
         // SINGLE BATCH HELPER: Process a subset of pages
         const processAllPages = async (imagesToProcess: typeof images, debugLog: boolean = false): Promise<PageMap[]> => {
             const systemPrompt = getPrompt('classification.mapper.system', imagesToProcess.length);
-            const userPrompt = getPrompt('classification.mapper.user', imagesToProcess.length);
+            const baseUserPrompt = getPrompt('classification.mapper.user', imagesToProcess.length);
+            const trimmedScope = typeof markingScopeLabel === 'string' ? markingScopeLabel.trim() : '';
+            const userPrompt = trimmedScope
+                ? `${baseUserPrompt}\n\n[STUDENT SCOPE HINT]: The student indicated they want to mark: ${trimmedScope}. Use this ONLY to disambiguate unclear/messy handwritten question numbers on loose answer pages (for example, handwritten "12e)" misread as "2e", or handwritten "14)" misread as "1e"). Do NOT invent questions that are not actually written on a page; if an unnumbered handwritten page continues the previous answer, keep the same question label.`
+                : baseUserPrompt;
 
             const isOpenAI = MAPPING_MODEL.startsWith('openai-');
             let content: string;
@@ -195,6 +200,10 @@ export class ClassificationMapper {
             // Wait for all chunks to finish concurrently
             const allBucketResults = await Promise.all(bucketPromises);
 
+            // Reconcile single-label handwriting misreads across bucket overlaps (e.g. Batch 4 read "12e"
+            // on Global[32..33] while Batch 5 read "2e" on Global[32..34]) before union-merging.
+            ClassificationMapper.reconcileBucketOverlaps(allBucketResults, markingScopeLabel);
+
             // Deterministic category priority for overlapping pages:
             // questionAnswer > questionOnly > metadata > frontPage
             // Note: For interior blank/continuation booklet pages (pageIndex > 0) with 0 questions,
@@ -318,5 +327,124 @@ export class ClassificationMapper {
             }
         }
         return sortedResults;
+    }
+
+    /**
+     * 🛡️ BUCKET-OVERLAP CONTINUATION RECONCILIATION:
+     * When adjacent 10-page Mapper buckets overlap on handwritten loose-answer pages and disagree on a
+     * single question label (e.g. Batch 4 reads "12e" on Global[32..33] while Batch 5 misreads the
+     * margin digit as "2e" on Global[32..34]), propagate the canonical label ("12e") to the losing
+     * bucket's overlap pages and its contiguous continuation pages so page 3 of an essay is never
+     * orphaned under a phantom label ("2e").
+     */
+    static reconcileBucketOverlaps(
+        allBucketResults: PageMap[][],
+        markingScopeLabel?: string
+    ): void {
+        if (!Array.isArray(allBucketResults) || allBucketResults.length < 2) return;
+
+        const scopeTokens = new Set<string>(
+            String(markingScopeLabel || '')
+                .toLowerCase()
+                .match(/\b\d+[a-z]*(?:\([a-z0-9]+\))?\b/gi) || []
+        );
+
+        const matchesScope = (label: string): boolean => {
+            if (scopeTokens.size === 0) return false;
+            const norm = label.trim().toLowerCase();
+            if (scopeTokens.has(norm)) return true;
+            const base = norm.replace(/[^0-9].*$/, '');
+            return Boolean(base && scopeTokens.has(base));
+        };
+
+        const toStructuredQuestion = (label: string): { questionNumber: string; subQuestions?: string[] } => {
+            const cleaned = label.trim().replace(/^0+(?=\d)/, '');
+            const m = cleaned.match(/^(\d+)([a-z]+.*)?$/i);
+            if (!m) return { questionNumber: cleaned };
+            return m[2] ? { questionNumber: m[1], subQuestions: [m[2]] } : { questionNumber: m[1] };
+        };
+
+        const remapPage = (page: PageMap, canonicalLabel: string) => {
+            page.flatQuestions = [canonicalLabel];
+            page.questions = [toStructuredQuestion(canonicalLabel)];
+        };
+
+        for (let b = 1; b < allBucketResults.length; b++) {
+            const prevBucket = allBucketResults[b - 1];
+            const currBucket = allBucketResults[b];
+            const prevByPage = new Map<number, PageMap>();
+            prevBucket.forEach(p => prevByPage.set(p.pageIndex, p));
+
+            for (let idx = 0; idx < currBucket.length; idx++) {
+                const currPage = currBucket[idx];
+                const prevPage = prevByPage.get(currPage.pageIndex);
+                if (!prevPage) continue;
+
+                const prevFlat = prevPage.flatQuestions || [];
+                const currFlat = currPage.flatQuestions || [];
+                if (prevFlat.length !== 1 || currFlat.length !== 1) continue;
+
+                const prevLabel = prevFlat[0];
+                const currLabel = currFlat[0];
+                if (!prevLabel || !currLabel || prevLabel.toLowerCase() === currLabel.toLowerCase()) continue;
+
+                // Only reconcile when at least one side is student work (questionAnswer)
+                if (prevPage.category !== 'questionAnswer' && currPage.category !== 'questionAnswer') continue;
+
+                const prevLower = prevLabel.toLowerCase();
+                const currLower = currLabel.toLowerCase();
+                const isDigitDropVariant =
+                    (prevLower.endsWith(currLower) && prevLower.length > currLower.length) ||
+                    (currLower.endsWith(prevLower) && currLower.length > prevLower.length);
+                const prevInScope = matchesScope(prevLabel);
+                const currInScope = matchesScope(currLabel);
+                const hasScopeDisambiguation = prevInScope !== currInScope;
+
+                if (!isDigitDropVariant && !hasScopeDisambiguation) continue;
+
+                let canonicalLabel: string;
+                let loserBucket: PageMap[];
+                let loserStartIdx: number;
+                let loserLabel: string;
+                let stepDir: 1 | -1;
+
+                if (hasScopeDisambiguation ? prevInScope : prevLabel.length >= currLabel.length) {
+                    canonicalLabel = prevLabel;
+                    loserBucket = currBucket;
+                    loserStartIdx = idx;
+                    loserLabel = currLabel;
+                    stepDir = 1;
+                } else {
+                    canonicalLabel = currLabel;
+                    loserBucket = prevBucket;
+                    loserStartIdx = prevBucket.findIndex(p => p.pageIndex === prevPage.pageIndex);
+                    loserLabel = prevLabel;
+                    stepDir = -1;
+                }
+
+                // Remap the overlap page + contiguous continuation pages carrying the exact same misread label
+                let remappedCount = 0;
+                for (
+                    let k = loserStartIdx;
+                    k >= 0 && k < loserBucket.length;
+                    k += stepDir
+                ) {
+                    const p = loserBucket[k];
+                    const pf = p.flatQuestions || [];
+                    if (pf.length === 1 && pf[0].toLowerCase() === loserLabel.toLowerCase()) {
+                        remapPage(p, canonicalLabel);
+                        remappedCount++;
+                    } else {
+                        break;
+                    }
+                }
+
+                if (remappedCount > 0) {
+                    console.log(
+                        `   🔗 [MAPPER OVERLAP-RECONCILE] Remapped "${loserLabel}" -> "${canonicalLabel}" across ${remappedCount} contiguous page(s) starting at Global[${currPage.pageIndex}]`
+                    );
+                }
+            }
+        }
     }
 }

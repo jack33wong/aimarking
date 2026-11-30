@@ -1848,9 +1848,33 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     user, preInspectResult, userConfirmedPaper, preInspectRejected
   ]);
 
+  const selectedPaperAsMatched = useMemo<PreInspectMatchedPaper | null>(() => {
+    if (!selectedPaper) return null;
+    const pm = metadata.paperMeta?.[selectedPaper];
+    const cardMeta = parsePaperCardMeta(selectedPaper);
+    return pm
+      ? {
+          board: pm.board,
+          qualification: pm.qualification,
+          subject: normalizeSubjectName(pm.subject || getPaperSubject(selectedPaper)),
+          paperCode: pm.code,
+          examSeries: pm.series,
+          displayLabel: [pm.board, pm.code, pm.series].filter(Boolean).join(' · ') || cardMeta.title,
+        }
+      : {
+          board: getPaperBoard(selectedPaper),
+          qualification: getPaperQualification(selectedPaper),
+          subject: getPaperSubject(selectedPaper),
+          paperCode: selectedPaper.split(' - ')[1]?.trim() || cardMeta.title,
+          examSeries: selectedPaper.split(' - ').slice(2).join(' - ').trim() || undefined,
+          displayLabel: cardMeta.title,
+        };
+  }, [selectedPaper, metadata.paperMeta, parsePaperCardMeta, normalizeSubjectName, getPaperSubject, getPaperBoard, getPaperQualification]);
+
   const effectiveMatchedPaper = useMemo<PreInspectMatchedPaper | null>(() => {
-    if (preInspectRejected) return null;
+    if (preInspectRejected && !selectedPaperAsMatched) return null;
     if (userConfirmedPaper) return userConfirmedPaper;
+    if (selectedPaperAsMatched) return selectedPaperAsMatched;
     if (preInspectResult?.matchedPaper) return preInspectResult.matchedPaper;
     if (preInspectResult?.markSchemeSource === 'db_official' && preInspectResult.paperCode) {
       return {
@@ -1864,14 +1888,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       };
     }
     return null;
-  }, [preInspectRejected, userConfirmedPaper, preInspectResult]);
+  }, [preInspectRejected, userConfirmedPaper, selectedPaperAsMatched, preInspectResult]);
 
   const effectiveMarkSchemeSource = useMemo<'db_official' | 'user_attached' | 'none'>(() => {
-    if (userConfirmedPaper) return 'db_official';
+    if (userConfirmedPaper || selectedPaperAsMatched) return 'db_official';
     if (preInspectResult?.markSchemeSource === 'user_attached') return 'user_attached';
     if (preInspectRejected) return 'none';
     return preInspectResult?.markSchemeSource || 'none';
-  }, [userConfirmedPaper, preInspectRejected, preInspectResult]);
+  }, [userConfirmedPaper, selectedPaperAsMatched, preInspectRejected, preInspectResult]);
 
   const preInspectPickerOptions = useMemo(() => {
     const allPapers = metadata.papers || [];
@@ -1977,6 +2001,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, []);
 
   const handlePreInspectAction = useCallback((suggestion: PreInspectSuggestionAction) => {
+    if (suggestion.action === 'select_paper') {
+      handleOpenPaperPicker();
+      return;
+    }
     if (suggestion.action === 'attach_file') {
       const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
       fileInput?.click();
@@ -2008,7 +2036,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (suggestion.action === 'submit') {
       void handleSendClick(typeof suggestion.prompt === 'string' ? suggestion.prompt : combinedInput);
     }
-  }, [removePreview, preInspectResult, handleSendClick, combinedInput]);
+  }, [handleOpenPaperPicker, removePreview, preInspectResult, handleSendClick, combinedInput]);
 
   useEffect(() => {
     if (matchedPaper || showAutocomplete || unmatchedLandingExamLabel) {
@@ -2532,14 +2560,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               ) : preInspectResult ? (
                 <>
                   {(() => {
-                    const isWarn = Boolean(preInspectResult.isWarning || isInvalidPreInspect);
+                    const isWarn = Boolean(
+                      (preInspectResult.isWarning && effectiveMarkSchemeSource !== 'db_official') ||
+                      isInvalidPreInspect
+                    );
                     const isOfficialDbMs = !isWarn && effectiveMarkSchemeSource === 'db_official';
                     const isUserAttachedMs = !isWarn && effectiveMarkSchemeSource === 'user_attached';
                     const canChangePaper =
-                      !isWarn &&
+                      !isInvalidPreInspect &&
                       !isUserAttachedMs &&
-                      preInspectResult.overallStatus === 'ready' &&
-                      (metadata.papers?.length || 0) > 0;
+                      (metadata.papers?.length || 0) > 0 &&
+                      (preInspectResult.overallStatus === 'ready' ||
+                        isOfficialDbMs ||
+                        preInspectResult.docType === 'missing_mark_scheme' ||
+                        preInspectResult.docType === 'answers_without_questions');
 
                     const officialLabel = effectiveMatchedPaper
                       ? [
@@ -2686,21 +2720,35 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     </div>
                   )}
 
-                  {!isPaperPickerOpen && preInspectResult.suggestions && preInspectResult.suggestions.length > 0 && (
-                    <div className="pre-inspect-list" onMouseDown={(e) => e.preventDefault()}>
-                      {preInspectResult.suggestions.map((suggestion) => (
-                        <button
-                          key={suggestion.id}
-                          type="button"
-                          className="pre-inspect-list-row"
-                          onClick={() => handlePreInspectAction(suggestion)}
-                        >
-                          <Lightbulb size={14} className="pre-inspect-row-icon" />
-                          <span>{suggestion.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  {(() => {
+                    const visibleSuggestions = (preInspectResult.suggestions || []).filter((suggestion) => {
+                      if (
+                        effectiveMarkSchemeSource === 'db_official' &&
+                        (suggestion.action === 'attach_file' ||
+                          suggestion.action === 'submit_generic_rubric' ||
+                          suggestion.action === 'select_paper')
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    });
+                    if (isPaperPickerOpen || visibleSuggestions.length === 0) return null;
+                    return (
+                      <div className="pre-inspect-list" onMouseDown={(e) => e.preventDefault()}>
+                        {visibleSuggestions.map((suggestion) => (
+                          <button
+                            key={suggestion.id}
+                            type="button"
+                            className="pre-inspect-list-row"
+                            onClick={() => handlePreInspectAction(suggestion)}
+                          >
+                            <Lightbulb size={14} className="pre-inspect-row-icon" />
+                            <span>{suggestion.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {isInvalidPreInspect && (
                     <div className="pre-inspect-invalid-override">
                       <button

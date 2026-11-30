@@ -841,6 +841,20 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
       if (!target || target.turns.length === 0) return false;
 
+      // When a guest converts at the auth wall (e.g. auth_wall_converted with an authenticated UID),
+      // promote this pre-inspect digest (and any sibling pre-inspect digests from the same guest IP)
+      // to the authenticated UID so the upcoming MARKING turn merges them cleanly.
+      const actorIsAuthenticated = Boolean(actor && actor !== 'anonymous' && !actor.startsWith('guest:'));
+      if (actorIsAuthenticated && target.userId && target.userId.startsWith('guest:')) {
+        const previousGuestId = target.userId;
+        target.userId = actor;
+        for (const candidate of this.sessionDigests.values()) {
+          if (candidate.sessionId.startsWith('pre-inspect-') && candidate.userId === previousGuestId) {
+            candidate.userId = actor;
+          }
+        }
+      }
+
       const lastTurn = target.turns[target.turns.length - 1];
       lastTurn.logsText = lastTurn.logsText ? `${lastTurn.logsText}\n${line}` : line;
       lastTurn.lineCount = (lastTurn.lineCount || 0) + 1;
@@ -861,6 +875,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     submissionId?: string;
     turnType: SessionTurnType;
     userId?: string;
+    guestUserId?: string;
     userEmail?: string;
     userAgent?: string;
     sessionTitle?: string;
@@ -885,6 +900,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
         submissionId,
         turnType,
         userId = 'anonymous',
+        guestUserId,
         userEmail,
         userAgent,
         model = 'default',
@@ -960,9 +976,11 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
       const nowIso = new Date(nowMs).toISOString();
       const errorMessage = error ? (error?.message || String(error)) : undefined;
 
-      // Auto-merge orphaned PRE_INSPECT digests for the same user (handles race when user clicks Send before pre-inspect returns a token)
+      // Auto-merge orphaned PRE_INSPECT digests for the same user (handles race when user clicks Send
+      // before pre-inspect returns a token, OR when a guest:<ip> converts to an authenticated UID at the auth wall)
       const isSameActor = (entry: SessionDigestEntry) =>
         (userId && userId !== 'anonymous' && entry.userId === userId) ||
+        (Boolean(guestUserId) && entry.userId === guestUserId) ||
         (Boolean(userEmail) && entry.userEmail === userEmail);
 
       if (
@@ -1403,6 +1421,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     submissionId: string;
     sessionId?: string;
     userId?: string;
+    guestUserId?: string;
     userEmail?: string;
     userAgent?: string;
     model?: string;
@@ -1417,6 +1436,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     lineCount: number;
     durationMs: number;
     truncated?: boolean;
+    flushImmediately?: boolean;
   }): Promise<void> {
     const inferredTurnType: SessionTurnType =
       params.turnType ||
@@ -1430,5 +1450,27 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
       ...params,
       turnType: inferredTurnType,
     });
+
+    // On Cloud Run, CPU is throttled once the HTTP response closes, so an in-memory 15-minute
+    // idle timer can be delayed indefinitely or lost on scale-to-zero. When the caller opts into
+    // flushImmediately (e.g. after SSE 'complete' is already sent, before res.end()), send the
+    // digest now while CPU is allocated. Subsequent follow-up/remark turns for the same sessionId
+    // still group into the same Gmail thread via constant Subject + In-Reply-To headers.
+    const shouldFlushNow =
+      Boolean(params.flushImmediately) &&
+      process.env.MARKING_LOG_FLUSH_IMMEDIATELY !== 'false';
+    if (shouldFlushNow) {
+      const resolvedSessionId =
+        params.sessionId ||
+        params.result?.sessionId ||
+        params.result?.unifiedSession?.id ||
+        params.submissionId;
+      if (resolvedSessionId) {
+        await Promise.race([
+          this.flushSessionDigest(resolvedSessionId),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+        ]);
+      }
+    }
   }
 }

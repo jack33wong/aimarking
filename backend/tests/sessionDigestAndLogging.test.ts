@@ -400,3 +400,89 @@ test('AdminAlertService preserves valid client timestamps within +/-5m and falls
     (AdminAlertService as any).persistTelemetryEvent = prevPersist;
   }
 });
+
+test('Guest-to-auth conversion promotes pre-inspect digests and flushImmediately sends marking digest right away', async () => {
+  const prevEmail = process.env.ADMIN_ALERT_EMAIL;
+  const prevSmtpUser = process.env.SMTP_USER;
+  const prevSmtpPass = process.env.SMTP_PASS;
+  const prevMode = process.env.MARKING_LOG_EMAIL_MODE;
+  const prevIdle = process.env.MARKING_LOG_IDLE_TIMEOUT_MS;
+
+  process.env.ADMIN_ALERT_EMAIL = 'admin@example.com';
+  process.env.SMTP_USER = 'bot@example.com';
+  process.env.SMTP_PASS = 'secret';
+  process.env.MARKING_LOG_EMAIL_MODE = 'all';
+  process.env.MARKING_LOG_IDLE_TIMEOUT_MS = '60000'; // 60s idle timer (must not wait for it)
+
+  const { transporter, sentEmails } = createMockTransporter();
+  AdminAlertService.setTransporterForTesting(transporter);
+
+  try {
+    // 1. Two guest pre-inspect turns from the same IP before signing in
+    AdminAlertService.recordSessionTurn({
+      sessionId: 'pre-inspect-1001-egpc5',
+      turnType: 'PRE_INSPECT',
+      userId: 'guest:116.49.168.200',
+      model: 'lite',
+      userInput: 'MS.pdf, QP.pdf',
+      logsText: 'pre-inspect-1 log',
+      lineCount: 1,
+      durationMs: 4700,
+    });
+    AdminAlertService.recordSessionTurn({
+      sessionId: 'pre-inspect-1002-cnubv',
+      turnType: 'PRE_INSPECT',
+      userId: 'guest:116.49.168.200',
+      model: 'lite',
+      userInput: 'MS.pdf, QP.pdf, IMG_0748.jpeg',
+      logsText: 'pre-inspect-2 log',
+      lineCount: 1,
+      durationMs: 2400,
+    });
+
+    // 2. Auth wall conversion telemetry arrives with authenticated UID
+    AdminAlertService.appendFunnelEventToPreInspectDigest({
+      actor: '8aIgGnMoFCY8qHV3XQRXKciwnm53',
+      preInspectSessionId: 'pre-inspect-1002-cnubv',
+      line: '📊 [FUNNEL] auth_wall_converted | 8aIgGnMoFCY8qHV3XQRXKciwnm53 | trigger=marking_submit | method=google',
+    });
+
+    // 3. Marking turn completes under authenticated UID with flushImmediately: true
+    await AdminAlertService.notifyMarkingLog({
+      submissionId: 'sub-econ-1',
+      sessionId: 'sess-econ-q12',
+      userId: '8aIgGnMoFCY8qHV3XQRXKciwnm53',
+      guestUserId: 'guest:116.49.168.200',
+      userEmail: 'reneecheunghiuchai@gmail.com',
+      model: 'fast',
+      result: {
+        sessionId: 'sess-econ-q12',
+        unifiedSession: { title: 'Edexcel Economics WEC11/01 · Summer 2022 Q12' },
+        studentScore: { awardedMarks: 14, totalMarks: 20, scoreText: '14/20' },
+      },
+      logsText: 'marking pipeline completed Q12',
+      lineCount: 1,
+      durationMs: 12000,
+      flushImmediately: true,
+    });
+
+    // Must have flushed immediately with both pre-inspect turns merged and zero orphaned digests
+    assert.equal(sentEmails.length, 1);
+    assert.equal(AdminAlertService.getPendingSessionDigestCount(), 0);
+    const mail = sentEmails[0];
+    assert.equal(mail.subject, '[SESSION DIGEST] reneecheunghiuchai@gmail.com | sess-econ-q12');
+    assert.match(mail.text, /Edexcel Economics WEC11\/01/);
+    assert.match(mail.attachments[0].content, /pre-inspect-1 log/);
+    assert.match(mail.attachments[0].content, /pre-inspect-2 log/);
+    assert.match(mail.attachments[0].content, /auth_wall_converted/);
+    assert.match(mail.attachments[0].content, /marking pipeline completed Q12/);
+  } finally {
+    await AdminAlertService.flushAllSessionDigests();
+    AdminAlertService.setTransporterForTesting(null);
+    process.env.ADMIN_ALERT_EMAIL = prevEmail;
+    process.env.SMTP_USER = prevSmtpUser;
+    process.env.SMTP_PASS = prevSmtpPass;
+    process.env.MARKING_LOG_EMAIL_MODE = prevMode;
+    process.env.MARKING_LOG_IDLE_TIMEOUT_MS = prevIdle;
+  }
+});

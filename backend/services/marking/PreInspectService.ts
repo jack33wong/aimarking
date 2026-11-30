@@ -52,7 +52,7 @@ export type PreInspectFileRole =
 export interface PreInspectSuggestionAction {
   id: string;
   label: string;
-  action: 'submit' | 'prefill' | 'attach_file' | 'replace_file' | 'submit_generic_rubric';
+  action: 'submit' | 'prefill' | 'attach_file' | 'replace_file' | 'submit_generic_rubric' | 'select_paper';
   prompt?: string;
 }
 
@@ -640,7 +640,11 @@ export class PreInspectService {
     this.sweepExpiredCache();
     const entry = this.cache.get(preInspectToken);
     if (!entry) return empty;
-    if (entry.userId && userId && entry.userId !== userId) return empty;
+    // Allow a guest:<ip> pre-inspect token to be consumed after the user signs in at the auth wall
+    // (the random pi-<ts>-<hex> token is already held exclusively by that client session).
+    const entryIsGuest =
+      !entry.userId || entry.userId === 'anonymous' || entry.userId.startsWith('guest:');
+    if (entry.userId && userId && entry.userId !== userId && !entryIsGuest) return empty;
 
     const hashToFileIndices = new Map<string, number[]>();
     const nameToImageFileIndices = new Map<string, number[]>();
@@ -1107,6 +1111,18 @@ export class PreInspectService {
     if (!hasMarkScheme && needsMarkSchemeGeos.length > 0) {
       const subjLabel = distinctUnsupportedSubjects[0] || formatSubjectLabel(needsMarkSchemeGeos[0]) || subject || 'This subject';
       const titleLead = [examBoard, paperCode, subjLabel].filter(Boolean).join(' · ');
+      const missingMsSuggestions: PreInspectSuggestionAction[] = [];
+      if (isAnswersOnlyWithoutQuestions || !paperCode) {
+        missingMsSuggestions.push({
+          id: 'select-paper',
+          label: 'Select past paper from our official DB',
+          action: 'select_paper',
+        });
+      }
+      missingMsSuggestions.push(
+        { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
+        { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
+      );
       return {
         decision: {
           overallStatus: 'action_needed',
@@ -1121,10 +1137,7 @@ export class PreInspectService {
           hasHandwriting,
           bannerTitle: `${titleLead} — attach a mark scheme for official grading`,
           bannerMessage: '',
-          suggestions: [
-            { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
-            { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
-          ],
+          suggestions: missingMsSuggestions,
         },
       };
     }
@@ -1146,6 +1159,7 @@ export class PreInspectService {
           bannerTitle: `${labelPrefix} · Answers only (no questions detected) — generic mark scheme will be used`,
           bannerMessage: '',
           suggestions: [
+            { id: 'select-paper', label: 'Select past paper from our official DB', action: 'select_paper' },
             { id: 'attach-q-or-ms', label: 'Attach question paper or mark scheme for official grading', action: 'attach_file' },
           ],
         },

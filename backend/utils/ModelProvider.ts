@@ -73,7 +73,7 @@ export class ModelProvider {
     forceJsonResponse: boolean = false,
     tracker?: any,
     phase: ModelPhase = 'other'
-  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
+  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
       const { resolveExecutionPlan } = await import('../config/aiModels.js');
       const plan = resolveExecutionPlan(model as string, phase);
@@ -169,7 +169,7 @@ export class ModelProvider {
         }
       }
 
-      return { content, usageTokens: totalTokens, inputTokens, outputTokens };
+      return { content, usageTokens: totalTokens, inputTokens, outputTokens, finishReason };
     }, 5, 2000);
   }
 
@@ -181,17 +181,19 @@ export class ModelProvider {
     forceJsonResponse: boolean = true,
     tracker?: any,
     phase: ModelPhase = 'other',
-    thinkingLevelOverride?: 'LOW' | 'MEDIUM' | 'HIGH'
-  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
+    thinkingLevelOverride?: 'LOW' | 'MEDIUM' | 'HIGH',
+    callOptions?: { maxOutputTokensOverride?: number; forceThinkingLevel?: boolean }
+  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
       const { resolveExecutionPlan } = await import('../config/aiModels.js');
       const plan = resolveExecutionPlan(model as string, phase);
       const modelName = plan.modelName;
 
-      // Never downgrade an already-higher thinking level (e.g. HIGH -> MEDIUM)
+      // Never downgrade an already-higher thinking level unless explicitly forced (e.g. MAX_TOKENS retry)
       const rank: Record<string, number> = { NONE: 0, LOW: 1, MEDIUM: 2, HIGH: 3 };
       const effectiveThinkingLevel =
-        thinkingLevelOverride && (rank[thinkingLevelOverride] ?? 0) > (rank[plan.thinkingLevel] ?? 0)
+        thinkingLevelOverride &&
+        (callOptions?.forceThinkingLevel || (rank[thinkingLevelOverride] ?? 0) > (rank[plan.thinkingLevel] ?? 0))
           ? thinkingLevelOverride
           : plan.thinkingLevel;
 
@@ -223,6 +225,12 @@ export class ModelProvider {
         thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
 
+      const defaultMaxOutputTokens = forceJsonResponse ? Math.min(65536, maxTokens * 2) : maxTokens;
+      const effectiveMaxOutputTokens =
+        typeof callOptions?.maxOutputTokensOverride === 'number' && callOptions.maxOutputTokensOverride > 0
+          ? Math.min(65536, callOptions.maxOutputTokensOverride)
+          : defaultMaxOutputTokens;
+
       const response = await ai.models.generateContent({
         model: modelName,
         contents: [
@@ -230,7 +238,7 @@ export class ModelProvider {
           { text: userPrompt }
         ] as any,
         config: {
-          maxOutputTokens: forceJsonResponse ? Math.min(65536, maxTokens * 2) : maxTokens,
+          maxOutputTokens: effectiveMaxOutputTokens,
           ...(forceJsonResponse && { responseMimeType: "application/json" }),
           systemInstruction: systemPrompt,
           ...(isLowTempPhase && supportsCustomTemp ? { temperature: 0, topP: 1, topK: 1, seed: 42 } : {}),
@@ -273,7 +281,7 @@ export class ModelProvider {
 
       const callCost = (inputTokens / 1_000_000) * plan.inputPricePer1M + (outputTokens / 1_000_000) * plan.outputPricePer1M;
       console.log(
-        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${plan.thinkingLevel}) | in=${inputTokens.toLocaleString()} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
+        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${effectiveThinkingLevel}) | in=${inputTokens.toLocaleString()} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
       );
 
       if (tracker) {
@@ -298,7 +306,7 @@ export class ModelProvider {
         }
       }
 
-      return { content, usageTokens: totalTokens, inputTokens, outputTokens };
+      return { content, usageTokens: totalTokens, inputTokens, outputTokens, finishReason };
     }, 5, 2000);
   }
 
@@ -318,7 +326,7 @@ export class ModelProvider {
     forceJsonResponse: boolean = false,
     tracker?: any,
     phase: ModelPhase = 'other'
-  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
+  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     const rawModelStr = String(model || '').toLowerCase();
     const isOpenAI = rawModelStr.startsWith('openai-') || rawModelStr === 'gpt-4o' || rawModelStr === 'gpt-4o-mini';
 
@@ -506,7 +514,7 @@ export class ModelProvider {
     forceJsonResponse: boolean = false,
     tracker?: any,
     phase: ModelPhase = 'other'
-  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
+  ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) {
       throw new Error('OpenAI API key not configured');

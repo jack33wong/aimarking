@@ -228,10 +228,12 @@ export class MarkingController {
                     remarkUploadedFiles = [...remarkUploadedFiles, ...schemeLogLinks];
                 }
 
+                const remarkGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
                     submissionId: `remark-${sessionId}`,
                     sessionId,
                     userId: resolvedRemarkUid,
+                    guestUserId: `guest:${remarkGuestIp}`,
                     userEmail: (req as any).user?.email,
                     userAgent: req.get('user-agent') || undefined,
                     model: requestedModel,
@@ -242,6 +244,7 @@ export class MarkingController {
                     userInput: schemeFileNames ? `Uploaded marking scheme: ${schemeFileNames}` : (paperTitle ? `Official paper: ${paperTitle}` : undefined),
                     aiResponse: typeof rawRemarkAiContent === 'string' ? rawRemarkAiContent : undefined,
                     uploadedFiles: remarkUploadedFiles,
+                    flushImmediately: true,
                     ...capturedRemarkLogs,
                 });
             }
@@ -373,10 +376,12 @@ export class MarkingController {
                     ]);
                 }
 
+                const remarkErrGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
                     submissionId: `remark-${sessionId}`,
                     sessionId,
                     userId: resolvedRemarkUid,
+                    guestUserId: `guest:${remarkErrGuestIp}`,
                     userEmail: (req as any).user?.email,
                     userAgent: req.get('user-agent') || undefined,
                     model: remarkModel || 'FAST',
@@ -386,6 +391,7 @@ export class MarkingController {
                     userInput: schemeFileNames ? `Uploaded marking scheme: ${schemeFileNames}` : (paperTitle ? `Official paper: ${paperTitle}` : undefined),
                     aiResponse: cleanErrorMessage,
                     uploadedFiles: remarkUploadedFiles,
+                    flushImmediately: true,
                     ...(capturedRemarkLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean }),
                 });
             }
@@ -787,10 +793,12 @@ export class MarkingController {
                     (result as any)?.submissionResult?.aiMessage?.content ||
                     undefined;
 
+                const markingGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
                     submissionId,
                     sessionId: result?.sessionId || finalSessionId,
                     userId: resolvedUid,
+                    guestUserId: `guest:${markingGuestIp}`,
                     userEmail: (req as any).user?.email,
                     userAgent: req.get('user-agent') || undefined,
                     model: options.model || 'auto',
@@ -800,6 +808,7 @@ export class MarkingController {
                     userInput: options.customText || undefined,
                     aiResponse: typeof rawAiContent === 'string' ? rawAiContent : undefined,
                     uploadedFiles,
+                    flushImmediately: true,
                     ...capturedMarkingLogs,
                 });
             }
@@ -846,10 +855,12 @@ export class MarkingController {
                 }
                 if (capturedMarkingLogs) {
                     const resolvedUid = finalUserId || (req as any).user?.uid || `guest:${req.ip || '0.0.0.0'}`;
+                    const creditErrGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                     await AdminAlertService.notifyMarkingLog({
                         submissionId,
                         sessionId: finalSessionId || sessionId,
                         userId: resolvedUid,
+                        guestUserId: `guest:${creditErrGuestIp}`,
                         userEmail: (req as any).user?.email,
                         userAgent: req.get('user-agent') || undefined,
                         model: finalModel || 'auto',
@@ -858,6 +869,7 @@ export class MarkingController {
                         error,
                         userInput: req.body?.customText || undefined,
                         uploadedFiles: [],
+                        flushImmediately: true,
                         ...(capturedMarkingLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean }),
                     });
                 }
@@ -1037,10 +1049,12 @@ export class MarkingController {
                         new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 10000)),
                     ]);
                 }
+                const errGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
                     submissionId,
                     sessionId: resolvedSessionId,
                     userId: resolvedUid,
+                    guestUserId: `guest:${errGuestIp}`,
                     userEmail: (req as any).user?.email,
                     userAgent: req.get('user-agent') || undefined,
                     model: finalModel || 'auto',
@@ -1049,6 +1063,7 @@ export class MarkingController {
                     error,
                     userInput: req.body?.customText || undefined,
                     uploadedFiles,
+                    flushImmediately: true,
                     ...(capturedMarkingLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean }),
                 });
             }

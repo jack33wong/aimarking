@@ -1088,7 +1088,7 @@ export class MarkingInstructionService {
         } else {
           const imageInput = (images && images.length > 0) ? images : imageData;
           const needsLoRThinking = isEnglishLoRMode || hasLevelOfResponseSubQuestion(normalizedScheme, 6);
-          const visionResult = await ModelProvider.callGeminiChat(
+          let visionResult = await ModelProvider.callGeminiChat(
             systemPrompt,
             userPrompt,
             imageInput,
@@ -1098,7 +1098,44 @@ export class MarkingInstructionService {
             'marking',
             needsLoRThinking ? 'MEDIUM' : undefined
           );
-          res = { content: visionResult.content, usageTokens: visionResult.usageTokens, inputTokens: visionResult.inputTokens, outputTokens: visionResult.outputTokens };
+
+          // Dynamic MAX_TOKENS recovery: if thinking tokens exhausted maxOutputTokens before the
+          // model emitted the `annotations` array, retry once with 32,768 maxOutputTokens and
+          // forced LOW thinking. Normal questions that finish with STOP pay $0 extra.
+          if (visionResult.finishReason === 'MAX_TOKENS') {
+            let hasAnnotationsInOutput = false;
+            try {
+              const probeJson = MarkingResultParser.extractJsonFromResponse(visionResult.content);
+              const probeParsed = MarkingResultParser.repairJson(probeJson, true);
+              hasAnnotationsInOutput = Array.isArray(probeParsed?.annotations) && probeParsed.annotations.length > 0;
+            } catch {
+              hasAnnotationsInOutput = false;
+            }
+            if (!hasAnnotationsInOutput) {
+              console.warn(
+                `🔄 [MARKING MAX_TOKENS RETRY] Q${currentQNum} hit MAX_TOKENS before emitting annotations — retrying once with maxOutputTokens=32768 and thinking=LOW...`
+              );
+              const retryResult = await ModelProvider.callGeminiChat(
+                systemPrompt,
+                userPrompt,
+                imageInput,
+                model,
+                true,
+                tracker,
+                'marking',
+                'LOW',
+                { maxOutputTokensOverride: 32768, forceThinkingLevel: true }
+              );
+              visionResult = {
+                ...retryResult,
+                usageTokens: (visionResult.usageTokens || 0) + (retryResult.usageTokens || 0),
+                inputTokens: (visionResult.inputTokens || 0) + (retryResult.inputTokens || 0),
+                outputTokens: (visionResult.outputTokens || 0) + (retryResult.outputTokens || 0),
+              };
+            }
+          }
+
+          res = { content: visionResult.content, usageTokens: visionResult.usageTokens, inputTokens: visionResult.inputTokens, outputTokens: visionResult.outputTokens, isTruncated: visionResult.finishReason === 'MAX_TOKENS' };
         }
       } catch (error: any) {
         if (error.message && error.message.includes('MAX_TOKENS_EXCEEDED')) {
