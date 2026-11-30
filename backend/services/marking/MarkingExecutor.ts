@@ -758,23 +758,58 @@ export function buildUnattemptedQuestionResult(
   const annotations: any[] = [];
   const targets = subKeys.length > 0 ? subKeys : [questionId];
 
-  for (const label of targets) {
+  // First pass: resolve each sub-question's physical page using zone -> subQuestionPageMap -> defaultPage
+  const resolvedTargets = targets.map((label) => {
     const suffix = label.replace(/^\d+/, '');
+    const dotStripped = suffix.replace(/^\./, '');
     const zoneList = semanticZones?.[label] || semanticZones?.[suffix] || semanticZones?.[questionId] || [];
     const zone = zoneList[0];
-    const pIdx = zone?.pageIndex ?? defaultPage;
+    const mappedPages =
+      task.subQuestionPageMap?.[label] ||
+      task.subQuestionPageMap?.[suffix] ||
+      task.subQuestionPageMap?.[dotStripped];
+    const pIdx =
+      zone?.pageIndex ??
+      (Array.isArray(mappedPages) && mappedPages.length > 0 ? mappedPages[0] : defaultPage);
+    return { label, zone, pIdx };
+  });
+
+  // Count zone-less pills per page so we can space them cleanly in the lower answer area instead of stacking
+  const zonelessCountPerPage = new Map<number, number>();
+  const zonelessCursorPerPage = new Map<number, number>();
+  for (const t of resolvedTargets) {
+    if (!t.zone) {
+      zonelessCountPerPage.set(t.pIdx, (zonelessCountPerPage.get(t.pIdx) || 0) + 1);
+    }
+  }
+
+  for (const { label, zone, pIdx } of resolvedTargets) {
     const dims = task.pageDimensions?.get(pIdx) || (task.pageDimensions ? Array.from(task.pageDimensions.values())[0] : undefined);
-    const bbox = computeAnswerAreaBboxForZone(zone, dims);
-    const subMax = subKeys.length > 0 ? Number(subMaxMap[label]) : totalMarks;
     const pw = dims?.width || 1650;
     const ph = dims?.height || 2339;
+    let bbox = computeAnswerAreaBboxForZone(zone, dims);
+
+    const samePageZonelessTotal = zonelessCountPerPage.get(pIdx) || 0;
+    if (!zone) {
+      const slotIdx = zonelessCursorPerPage.get(pIdx) || 0;
+      zonelessCursorPerPage.set(pIdx, slotIdx + 1);
+      // Place in lower answer-line area (y = 64%..84%) instead of 45% over printed question stems
+      const yFrac =
+        samePageZonelessTotal <= 1
+          ? 0.72
+          : Math.min(0.84, 0.64 + slotIdx * (0.18 / Math.max(1, samePageZonelessTotal - 1)));
+      bbox = [Math.round(pw * 0.16), Math.round(ph * yFrac), Math.round(pw * 0.18), Math.round(ph * 0.022)];
+    }
+
+    const subMax = subKeys.length > 0 ? Number(subMaxMap[label]) : totalMarks;
+    const badgePrefix = samePageZonelessTotal > 1 && label !== questionId ? `${label} · ` : '';
 
     annotations.push({
       action: 'not_attempted',
       text: 'Not attempted',
       reasoning: 'Not attempted',
       isUnattempted: true,
-      scoreBadgeText: subMax > 0 ? `0/${subMax}` : undefined,
+      scoreBadgeText: subMax > 0 ? `${badgePrefix}0/${subMax}` : undefined,
       subQuestion: label,
       pageIndex: pIdx,
       ocr_match_status: 'UNMATCHED',

@@ -452,8 +452,23 @@ export class PdfProcessingService {
 
           const convertFallback = fromPath(fallbackPdfPath, fallbackOptions);
 
-          if (knownPageCount > 0) {
-            const fallbackIndices = normalizedSelectedIndices ?? Array.from({ length: knownPageCount }, (_, i) => i);
+          const fallbackSelectedIndices: number[] | null =
+            normalizedSelectedIndices ??
+            (Array.isArray(selectedPageIndices) && selectedPageIndices.length > 0
+              ? Array.from(
+                  new Set(
+                    selectedPageIndices
+                      .map(Number)
+                      .filter((n) => Number.isInteger(n) && n >= 0)
+                  )
+                ).sort((a, b) => a - b)
+              : null);
+
+          if (knownPageCount > 0 || (fallbackSelectedIndices && fallbackSelectedIndices.length > 0)) {
+            const fallbackIndices = fallbackSelectedIndices ?? Array.from({ length: knownPageCount }, (_, i) => i);
+            if (fallbackSelectedIndices && knownPageCount === 0) {
+              console.log(`✂️ [PDF Processing] Direct fallback pre-rasterization filter: rasterizing ${fallbackIndices.length} selected page(s).`);
+            }
             for (let chunkStart = 0; chunkStart < fallbackIndices.length; chunkStart += CHUNK_SIZE) {
               const chunkZeroBased = fallbackIndices.slice(chunkStart, chunkStart + CHUNK_SIZE);
               const pageNumbers = chunkZeroBased.map((p) => p + 1);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ClassificationMapper, type PageMap } from '../services/marking/ClassificationMapper.js';
 import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
 import { MarkingInstructionService } from '../services/marking/MarkingInstructionService.js';
+import { buildUnattemptedQuestionResult } from '../services/marking/MarkingExecutor.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
 
 test('ClassificationMapper.reconcileBucketOverlaps propagates canonical 12e across overlap and continuation page 3', () => {
@@ -190,4 +191,49 @@ test('MarkingInstructionService.generateFromOCR retries once with maxOutputToken
   } finally {
     (ModelProvider as any).callGeminiChat = originalCallGeminiChat;
   }
+});
+
+test('buildUnattemptedQuestionResult places sub-questions on their mapped pages and spaces same-page pills without stacking', () => {
+  const pageDimensions = new Map<number, { width: number; height: number }>([
+    [22, { width: 1650, height: 2339 }],
+    [23, { width: 1650, height: 2339 }],
+    [24, { width: 1650, height: 2339 }],
+    [25, { width: 1650, height: 2339 }],
+  ]);
+  const res = buildUnattemptedQuestionResult(
+    {
+      questionNumber: '8',
+      sourcePages: [22, 23, 24, 25],
+      subQuestionPageMap: {
+        '8.1': [22],
+        '8.2': [22],
+        '8.3': [23],
+        '8.4': [24],
+        '8.5': [25],
+        '8.6': [25],
+      },
+      pageDimensions,
+      markingScheme: {
+        totalMarks: 13,
+        subQuestionMaxScores: { '8.1': 1, '8.2': 4, '8.3': 1, '8.4': 4, '8.5': 1, '8.6': 2 },
+      },
+    } as any,
+    {},
+    13
+  );
+
+  const bySub = new Map(res.annotations.map((a: any) => [a.subQuestion, a]));
+  assert.equal(bySub.get('8.1').pageIndex, 22);
+  assert.equal(bySub.get('8.2').pageIndex, 22);
+  assert.equal(bySub.get('8.3').pageIndex, 23);
+  assert.equal(bySub.get('8.4').pageIndex, 24);
+  assert.equal(bySub.get('8.5').pageIndex, 25);
+  assert.equal(bySub.get('8.6').pageIndex, 25);
+
+  // Same-page pills (8.1 and 8.2) must NOT stack at identical Y coordinates
+  assert.notEqual(bySub.get('8.1').bbox[1], bySub.get('8.2').bbox[1]);
+  assert.match(bySub.get('8.1').scoreBadgeText, /^8\.1 · 0\/1$/);
+  assert.match(bySub.get('8.2').scoreBadgeText, /^8\.2 · 0\/4$/);
+  // Single-pill page (8.3) sits cleanly in the lower answer area (> 60% height)
+  assert.ok(bySub.get('8.3').bbox[1] > 2339 * 0.6);
 });
