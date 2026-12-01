@@ -7083,12 +7083,13 @@ export class MarkingPipelineService {
                     const { HandwritingQualityService } = await import('./HandwritingQualityService.js');
                     const handwritingAnalysis = HandwritingQualityService.analyze(allQuestionResults);
                     if (handwritingAnalysis) {
+                        await HandwritingQualityService.attachCropThumbnails(handwritingAnalysis, standardizedPages);
                         const hw = handwritingAnalysis.summary;
                         console.log(
-                            `✏️ [HANDWRITING] rating=${hw.rating} | avgConf=${hw.confidenceRate} | isTyped=${Boolean(hw.isTyped)} | issues=${hw.issues.map(i => `Q${i.q}("${i.ocrText}"->"${i.intendedText || ''}")`).join(', ') || 'none'}`
+                            `✏️ [HANDWRITING] rating=${hw.rating} | source=${hw.source || 'vision_llm'} | isTyped=${Boolean(hw.isTyped)} | issues=${hw.issues.map(i => `Q${i.subQ || i.q}[${i.category || 'clarity'}${i.cropDataUrl ? ',crop' : ''}]("${i.ocrText}"${i.intendedText ? `->"${i.intendedText}"` : ''})`).join(', ') || 'none'}`
                         );
                     } else {
-                        console.log('✏️ [HANDWRITING] skipped (no LLM-linked OCR pairs)');
+                        console.log('✏️ [HANDWRITING] skipped (no student work signals)');
                     }
 
                     const summary = await SessionManagementService.generateMasterPerformanceSummary(

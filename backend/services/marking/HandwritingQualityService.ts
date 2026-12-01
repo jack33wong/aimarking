@@ -1,10 +1,73 @@
 /**
- * Handwriting Quality Service
- * Computes deterministic handwriting clarity metrics directly from Marking LLM's
- * explicit `line_id` <-> `linked_ocr_id` pairs (zero coordinate matching, zero extra API calls).
+ * Handwriting Quality Service (v2 — Zero-False-Positive Vision-LLM Architecture)
+ *
+ * Design principles:
+ * 1. Primary signal is the Marking Vision LLM (`handwritingRisks`), which already sees
+ *    every full-resolution page image like a human examiner ($0 extra API calls).
+ * 2. Raw OCR confidence and OCR-vs-Classification string diffs NEVER downgrade a script
+ *    or invent handwriting issues (eliminating dotted-line, printed-unit, and Cloud Vision
+ *    false positives on clean handwriting).
+ * 3. Single-source rating derived strictly from surviving verified exam-mark risks:
+ *    - 0 risks            -> Clear (0 notes)
+ *    - 1 minor warn risk  -> Clear (1 exam tip — badge stays green)
+ *    - >= 2 warn risks    -> Fair
+ *    - >= 1 critical OR >= 3 risks -> Needs Care
+ * 4. Optional `attachCropThumbnails` crops a tiny, crisp preview of each flagged stroke
+ *    directly from the student's uploaded page image using sharp.
  */
 
 export type HandwritingRating = 'clear' | 'fair' | 'needs_care';
+
+export type HandwritingRiskCategory =
+  | 'ambiguous_digit'
+  | 'ambiguous_term'
+  | 'overwritten_correction'
+  | 'illegible_word'
+  | 'faint_or_cramped';
+
+export const VALID_HANDWRITING_RISK_CATEGORIES = new Set<HandwritingRiskCategory>([
+  'ambiguous_digit',
+  'ambiguous_term',
+  'overwritten_correction',
+  'illegible_word',
+  'faint_or_cramped'
+]);
+
+/**
+ * Shared Vision-LLM system instruction injected centrally into all vision marking prompts.
+ * Designed for ultra-high precision (default [] on 90%+ of questions).
+ */
+export const HANDWRITING_RISK_SYSTEM_INSTRUCTION = `
+
+**HANDWRITING EXAM-SCAN LEGIBILITY CHECK (ZERO-FALSE-POSITIVE MODE)**:
+Include an optional top-level JSON field \`"handwritingRisks": []\` ONLY when a human GCSE/A-Level examiner reading a greyscale 200-DPI scan of THIS page would genuinely hesitate or risk misreading the student's handwriting in a way that could cost marks.
+- Default to \`"handwritingRisks": []\` on 90%+ of questions. Clean, neat, or slightly slanted handwriting that a human reads easily MUST return \`[]\`.
+- ONLY flag concrete visual risks belonging to one of these 5 categories:
+  1. \`"ambiguous_digit"\`: a digit or maths symbol genuinely looks like another (e.g. \`4\` looks like \`9\`, \`5\` looks like \`S\`, \`1\` looks like \`7\`, faint/missing decimal point).
+  2. \`"ambiguous_term"\`: messy letter formation makes a key technical word indistinguishable from another term (e.g. \`alkane\` vs \`alkene\`, \`mitosis\` vs \`meiosis\`).
+  3. \`"overwritten_correction"\`: new digits/letters written directly on top of an old answer instead of neatly crossing out and rewriting.
+  4. \`"illegible_word"\`: a word or expression is genuinely unreadable even with visual context.
+  5. \`"faint_or_cramped"\`: very faint pencil or cramped/tangled working likely to become unreadable on a greyscale exam scan.
+- NEVER flag: neat/readable handwriting, printed dotted answer lines under clear writing, printed units, crossed-out working, drawings/graphs (\`[DRAWING]\`), MCQ tick boxes, or spelling mistakes whose letters are clearly formed.
+- Format (max 2 items per question):
+  \`{ "line_id": "<exact student line ID>", "subQuestion": "<e.g. 2a>", "category": "<one of the 5 categories>", "writtenSnippet": "<what student intended>", "looksLike": "<what an examiner could misread it as; omit for faint_or_cramped>", "examinerRisk": "<6-12 word actionable real-exam tip>", "severity": "warn" | "critical" }\``;
+
+export interface VisionHandwritingRisk {
+  lineId: string;
+  subQuestion?: string;
+  pageIndex?: number;
+  category: HandwritingRiskCategory;
+  writtenSnippet: string;
+  looksLike?: string;
+  examinerRisk: string;
+  severity: 'warn' | 'critical';
+  bbox?: [number, number, number, number];
+  bboxUnit?: 'pixels' | 'percentage';
+  classificationText?: string;
+  isWrongStep?: boolean;
+  isPrinted?: boolean;
+  corroboratedByOcr?: boolean;
+}
 
 export interface HandwritingOcrLink {
   lineId: string;
@@ -28,15 +91,22 @@ export interface HandwritingIssue {
   intendedText?: string;
   note: string;
   confidenceRate?: number;
+  category?: HandwritingRiskCategory;
+  severity?: 'warn' | 'critical';
+  cropDataUrl?: string;
+  /** Internal positioning data used to generate cropDataUrl before stripping */
+  bbox?: [number, number, number, number];
+  bboxUnit?: 'pixels' | 'percentage';
 }
 
 export interface HandwritingSummaryPayload {
   rating: HandwritingRating;
   label: 'Clear' | 'Fair' | 'Needs Care';
-  confidenceRate: number; // 0-1 rounded to 3 decimals
+  confidenceRate: number; // 0-1 rounded to 3 decimals (telemetry only)
   tip: string;
   issues: HandwritingIssue[];
   isTyped?: boolean;
+  source?: 'vision_llm';
 }
 
 export interface PerQuestionHandwritingStats {
@@ -54,16 +124,7 @@ export interface PerQuestionHandwritingStats {
     subQ?: string;
     pageIndex?: number;
   }>;
-  lowestLine?: {
-    ocrText: string;
-    intendedText?: string;
-    confidenceRate: number;
-    subQ?: string;
-    pageIndex?: number;
-  };
-  unmatchedSample?: string;
-  unmatchedSubQ?: string;
-  unmatchedPageIndex?: number;
+  visionRiskCount?: number;
 }
 
 export interface HandwritingAnalysisResult {
@@ -72,7 +133,7 @@ export interface HandwritingAnalysisResult {
   isVisionVerbatim?: boolean;
 }
 
-// Tunable thresholds (Mathpix confidence_rate skews high; mismatches & unmatched lines catch garbled handwriting)
+// Preserved for telemetry & typed-document detection only (never used to downgrade handwritten scripts)
 export const HANDWRITING_THRESHOLDS = {
   CLEAR_AVG: 0.92,
   CLEAR_MIN_Q: 0.82,
@@ -83,8 +144,6 @@ export const HANDWRITING_THRESHOLDS = {
   TYPED_PRINTED_RATIO: 0.9
 } as const;
 
-// Google Cloud Vision (VISION_VERBATIM) outputs lower raw confidence (~0.80–0.88 on clean handwriting)
-// than Mathpix (~0.94–0.99). Apply Vision-calibrated thresholds when links come from vision_verbatim.
 export const VISION_HANDWRITING_THRESHOLDS = {
   CLEAR_AVG: 0.80,
   CLEAR_MIN_Q: 0.72,
@@ -115,162 +174,61 @@ const normalizeText = (s: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
+const compactSemanticCore = (s: string): string =>
+  normalizeText(s)
+    .replace(/\s*([-+=×x*/])\s*/g, '$1')
+    .replace(/\s+/g, '');
+
 const truncateSnippet = (s: string, maxLen = 90): string => {
   const cleaned = String(s || '').replace(/\s+/g, ' ').trim();
   if (cleaned.length <= maxLen) return cleaned;
   return cleaned.slice(0, maxLen - 1).trimEnd() + '…';
 };
 
-/**
- * Dice bigram similarity (0-1) for comparing Mathpix literal OCR vs Classification text
- */
-function textSimilarity(aRaw: string, bRaw: string): number {
-  const a = normalizeText(aRaw);
-  const b = normalizeText(bRaw);
-  if (!a && !b) return 1;
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.length < 2 || b.length < 2) return a === b ? 1 : 0;
-
-  const bigramsA = new Map<string, number>();
-  for (let i = 0; i < a.length - 1; i++) {
-    const bg = a.slice(i, i + 2);
-    bigramsA.set(bg, (bigramsA.get(bg) || 0) + 1);
-  }
-  let intersection = 0;
-  for (let i = 0; i < b.length - 1; i++) {
-    const bg = b.slice(i, i + 2);
-    const count = bigramsA.get(bg) || 0;
-    if (count > 0) {
-      intersection++;
-      bigramsA.set(bg, count - 1);
-    }
-  }
-  return (2 * intersection) / (a.length - 1 + (b.length - 1));
-}
-
 function isSkippableWorkText(text: string): boolean {
   const t = String(text || '').trim();
-  if (!t || t.length < 2) return true;
-  // Skip non-handwritten visual/MCQ selections (e.g. "[circled] C. 3.0 x 10^6 cm/s", "[DRAWING]", "[scribbled over]")
+  if (!t || t.length < 1) return true;
   if (/^\[(DRAWING|shaded\b|BLANK|DIAGRAM|crossed\s*out|circled\b|ticked\b|underlined\b|selected\b|scribbled\b)/i.test(t)) {
     return true;
   }
   return false;
 }
 
-/**
- * Normalizes away harmless formatting/spacing differences (e.g. "X - rays" vs "x-rays",
- * "3.0 × 10^5" vs "3.0 x 10^5") to prevent false-positive handwriting mismatches.
- */
-function compactSemanticCore(s: string): string {
-  return normalizeText(s)
-    .replace(/\s*([-+=×x*/])\s*/g, '$1')
-    .replace(/\s+/g, '');
-}
+const stripTrailingSubLabel = (raw?: string | null): string | undefined => {
+  const s = String(raw ?? '').replace(/^Q/i, '').trim();
+  return s || undefined;
+};
+
+const CATEGORY_PRIORITY: Record<HandwritingRiskCategory, number> = {
+  illegible_word: 50,
+  overwritten_correction: 45,
+  ambiguous_digit: 40,
+  ambiguous_term: 35,
+  faint_or_cramped: 20
+};
 
 /**
- * Returns true when a difference between Mathpix OCR and Classification text is NOT a
- * handwriting legibility problem (e.g., printed/typed block, punctuation/spacing difference
- * like "X - rays" vs "x-rays", or an OCR block split where the number matched cleanly and
- * the trailing unit sat in an adjacent block like "340" vs "340 /s").
+ * Parses `[ID: <lineId>] <text>` entries from the prompt student work string.
  */
-function isNonHandwritingDifference(ocrRaw: string, clsRaw: string, isPrinted?: boolean): boolean {
-  if (isPrinted === true) return true;
-
-  const coreOcr = compactSemanticCore(ocrRaw);
-  const coreCls = compactSemanticCore(clsRaw);
-  if (!coreOcr || !coreCls || coreOcr === coreCls) return true;
-
-  // Pure hyphen/punctuation/whitespace difference (e.g. "X - rays" vs "x-rays")
-  const alphaOcr = coreOcr.replace(/[^a-z0-9]/g, '');
-  const alphaCls = coreCls.replace(/[^a-z0-9]/g, '');
-  if (alphaOcr.length >= 2 && alphaOcr === alphaCls) return true;
-
-  // Multi-block OCR split: OCR cleanly read one word/line/half of an answer whose remaining
-  // tokens live in an adjacent OCR block (e.g. "Substitution" inside "Electrophilic Substitution",
-  // or "CF 3 CHBr Cl -> • CF3 CH CL" inside "CF3CHBrCl -> •CF3CHCl + •Br").
-  if (alphaOcr.length >= 4 && alphaCls.length > alphaOcr.length && alphaCls.includes(alphaOcr)) {
-    return true;
-  }
-
-  // Adjacent-block unit split: OCR block cleanly read the numeric value ("340", "20.5")
-  // while classification merged the trailing unit ("340 /s", "340 m/s", "20.5 cm")
-  if (/^-?\d+(?:\.\d+)?$/.test(coreOcr) && coreCls.startsWith(coreOcr)) {
-    const trailing = coreCls.slice(coreOcr.length);
-    if (/^[a-z/%°²³^0-9-]+$/i.test(trailing) && trailing.length <= 6 && !/^\d/.test(trailing)) {
-      return true;
+function parsePromptLineMap(ocrTextForPrompt: string): Map<string, string> {
+  const lineTextMap = new Map<string, string>();
+  if (typeof ocrTextForPrompt === 'string') {
+    const lineRegex = /\[ID:\s*([^\]]+)\]\s*(.+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = lineRegex.exec(ocrTextForPrompt)) !== null) {
+      const id = match[1].trim();
+      const text = match[2].trim();
+      if (id && text) {
+        lineTextMap.set(id, text);
+      }
     }
   }
-
-  return false;
+  return lineTextMap;
 }
 
 /**
- * Checks if `shorter` is an ordered subsequence of `longer` (i.e. only pure insertions/deletions).
- */
-function isOrderedSubsequence(shorter: string, longer: string): boolean {
-  let i = 0;
-  for (let j = 0; j < longer.length && i < shorter.length; j++) {
-    if (shorter[i] === longer[j]) i++;
-  }
-  return i === shorter.length;
-}
-
-/**
- * Filters out tiny 1-2 char Mathpix OCR artifacts (such as a stray `^2` picked up from a nearby
- * crossed-out squiggle on `= \frac{0.28}{1-0.54}` -> `=\frac{0.28^{2}}{1-0.54}`) when confidence
- * is otherwise high and the step wasn't marked wrong.
- */
-function isMinorOcrArtifact(
-  ocrRaw: string,
-  clsRaw: string,
-  confRate: number,
-  isWrongStep: boolean,
-  lowLineConf: number = HANDWRITING_THRESHOLDS.LOW_LINE_CONF
-): boolean {
-  if (isWrongStep || confRate < lowLineConf) return false;
-
-  const compactOcr = normalizeText(ocrRaw).replace(/\s+/g, '');
-  const compactCls = normalizeText(clsRaw).replace(/\s+/g, '');
-  if (compactOcr === compactCls) return true;
-
-  // Strip stray single superscripts (^2, ^1, ^', ^+, ^-) and compare
-  const stripStraySup = (s: string) => s.replace(/\^[0-9a-z'+-]/g, '');
-  if (stripStraySup(compactOcr) === stripStraySup(compactCls)) {
-    return true;
-  }
-
-  // OCR homoglyphs (O↔0, I/l↔1) on high-confidence correct steps (e.g. "C3H302" vs "C_3H_3O_2^+"
-  // or split-block "C - 1 bond weaker than" vs "C-I bond weaker than C-Br bond.")
-  const foldHomoglyphs = (s: string) =>
-    stripStraySup(s)
-      .replace(/[^a-z0-9]/g, '')
-      .replace(/0/g, 'o')
-      .replace(/[1l]/g, 'i');
-  const foldedOcr = foldHomoglyphs(compactOcr);
-  const foldedCls = foldHomoglyphs(compactCls);
-  if (foldedOcr.length >= 5 && (foldedOcr === foldedCls || foldedCls.includes(foldedOcr))) {
-    return true;
-  }
-
-  // Pure 1-2 char insertion/deletion on a high-confidence line (e.g. stray punctuation or digit)
-  const lenDiff = Math.abs(compactOcr.length - compactCls.length);
-  if (lenDiff > 0 && lenDiff <= 2) {
-    const [shorter, longer] = compactOcr.length < compactCls.length
-      ? [compactOcr, compactCls]
-      : [compactCls, compactOcr];
-    if (shorter.length >= 6 && isOrderedSubsequence(shorter, longer)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Helper used inside MarkingExecutor to build ID-linked Mathpix <-> Classification pairs
- * directly from the Marking LLM's `line_id` and `linked_ocr_id` annotations (zero spatial matching).
+ * Builds deterministic LLM-linked OCR pairs from raw AI annotations + prompt lines + OCR blocks.
+ * Retained for typed-document detection, OCR telemetry, and optional corroboration of Vision risks.
  */
 export function buildHandwritingOcrLinks(
   rawAnnotations: any[],
@@ -279,129 +237,279 @@ export function buildHandwritingOcrLinks(
 ): HandwritingOcrLink[] {
   if (!Array.isArray(rawAnnotations) || rawAnnotations.length === 0) return [];
 
-  // 1. Parse [ID: p0_q1_line_3] <text> lines from ocrTextForPrompt
-  const lineTextById = new Map<string, string>();
-  const lineTextBySuffix = new Map<string, string>();
-  for (const rawLine of String(ocrTextForPrompt || '').split('\n')) {
-    const m = rawLine.match(/^\s*\[ID:\s*([^\]]+)\]\s*(.+)$/);
-    if (!m) continue;
-    const id = m[1].trim();
-    const text = m[2].trim();
-    lineTextById.set(id, text);
-    const suffix = id.replace(/^p\d+_/, '');
-    if (!lineTextBySuffix.has(suffix)) {
-      lineTextBySuffix.set(suffix, text);
+  const lineTextMap = parsePromptLineMap(ocrTextForPrompt);
+
+  const ocrBlockMap = new Map<string, any>();
+  if (Array.isArray(rawOcrBlocks)) {
+    for (const block of rawOcrBlocks) {
+      const ids = [block?.id, block?.globalBlockId].filter(Boolean);
+      for (const id of ids) {
+        ocrBlockMap.set(String(id), block);
+      }
     }
   }
 
-  // 2. Index Mathpix rawOcrBlocks by exact id and p-stripped suffix
-  const ocrById = new Map<string, any>();
-  const ocrBySuffix = new Map<string, any>();
-  for (const b of Array.isArray(rawOcrBlocks) ? rawOcrBlocks : []) {
-    if (!b || !b.id) continue;
-    const id = String(b.id).trim();
-    ocrById.set(id, b);
-    const suffix = id.replace(/^p\d+_/, '');
-    if (!ocrBySuffix.has(suffix)) {
-      ocrBySuffix.set(suffix, b);
-    }
-  }
-
-  const seenLineKeys = new Set<string>();
+  const seenLineIds = new Set<string>();
   const links: HandwritingOcrLink[] = [];
 
   for (const anno of rawAnnotations) {
-    if (!anno || anno.action === 'not_attempted' || anno.isUnattempted) continue;
-    const statusRaw = String(anno.ocr_match_status || '').toUpperCase();
-    if (statusRaw === 'VISUAL') continue;
+    if (!anno) continue;
+    const status = String(anno.ocr_match_status || '').toUpperCase();
+    if (status === 'VISUAL') continue;
 
-    const lineId = String(anno.line_id || '').trim();
-    if (!lineId || /visual_drawing/i.test(lineId)) continue;
+    const lineId = String(anno.line_id || anno.step_id || '').trim();
+    if (!lineId || seenLineIds.has(lineId)) continue;
+    if (/visual_drawing/i.test(lineId)) continue;
 
-    const dedupeKey = `${lineId}::${anno.linked_ocr_id || ''}`;
-    if (seenLineKeys.has(dedupeKey)) continue;
-    seenLineKeys.add(dedupeKey);
-
-    const lineSuffix = lineId.replace(/^p\d+_/, '');
-    const classificationText = lineTextById.get(lineId) || lineTextBySuffix.get(lineSuffix) || '';
+    const classificationText = lineTextMap.get(lineId) || String(anno.student_text || '').trim();
     if (isSkippableWorkText(classificationText)) continue;
 
+    seenLineIds.add(lineId);
+
     const linkedOcrId = anno.linked_ocr_id ? String(anno.linked_ocr_id).trim() : null;
-    const ocrBlock = linkedOcrId
-      ? (ocrById.get(linkedOcrId) || ocrBySuffix.get(linkedOcrId.replace(/^p\d+_/, '')))
-      : undefined;
+    const block = linkedOcrId ? ocrBlockMap.get(linkedOcrId) : undefined;
+    const isWrongStep = anno.action === 'cross' || anno.action === 'circle' || anno.action === 'partial';
 
-    const ocrText = ocrBlock
-      ? String(ocrBlock.text || ocrBlock.mathpixLatex || ocrBlock.googleVisionText || '').trim()
-      : null;
+    if (block) {
+      const ocrText = String(block.text || block.mathpixLatex || '').trim();
+      const conf =
+        typeof block.mathpixConfidenceRate === 'number'
+          ? block.mathpixConfidenceRate
+          : typeof block.confidence === 'number'
+            ? block.confidence
+            : typeof block.mathpixConfidence === 'number'
+              ? block.mathpixConfidence
+              : undefined;
 
-    if (ocrText && /\[PRINTED_INSTRUCTION/i.test(ocrText)) continue;
-
-    const confRate =
-      typeof ocrBlock?.mathpixConfidenceRate === 'number'
-        ? ocrBlock.mathpixConfidenceRate
-        : (typeof ocrBlock?.mathpixConfidence === 'number'
-            ? ocrBlock.mathpixConfidence
-            : (typeof ocrBlock?.confidence === 'number' ? ocrBlock.confidence : undefined));
-
-    const ocrMatchStatus: 'MATCHED' | 'UNMATCHED' | 'VISUAL' =
-      linkedOcrId && ocrBlock ? 'MATCHED' : 'UNMATCHED';
-
-    const resolvedPageIndex =
-      typeof anno.pageIndex === 'number' && anno.pageIndex >= 0
-        ? anno.pageIndex
-        : (typeof ocrBlock?.pageIndex === 'number' && ocrBlock.pageIndex >= 0 ? ocrBlock.pageIndex : undefined);
-
-    links.push({
-      lineId,
-      classificationText,
-      linkedOcrId,
-      ocrText,
-      ocrMatchStatus,
-      ...(typeof confRate === 'number' ? { confidenceRate: confRate } : {}),
-      ...(typeof ocrBlock?.isPrinted === 'boolean' ? { isPrinted: ocrBlock.isPrinted } : {}),
-      isWrongStep: anno.action === 'cross',
-      ...(anno.subQuestion ? { subQuestion: String(anno.subQuestion).replace(/^Q/i, '').trim() } : {}),
-      ...(typeof resolvedPageIndex === 'number' ? { pageIndex: resolvedPageIndex } : {}),
-      ...(ocrBlock?.ocrSource ? { ocrSource: String(ocrBlock.ocrSource) } : {})
-    });
+      links.push({
+        lineId,
+        classificationText,
+        linkedOcrId,
+        ocrText: ocrText || null,
+        ocrMatchStatus: 'MATCHED',
+        confidenceRate: conf,
+        isPrinted: typeof block.isPrinted === 'boolean' ? block.isPrinted : undefined,
+        isWrongStep,
+        subQuestion: anno.subQuestion ? String(anno.subQuestion) : undefined,
+        pageIndex: typeof anno.pageIndex === 'number' ? anno.pageIndex : undefined,
+        ocrSource: typeof block.ocrSource === 'string' ? block.ocrSource : undefined
+      });
+    } else if (status === 'UNMATCHED' || !linkedOcrId) {
+      links.push({
+        lineId,
+        classificationText,
+        linkedOcrId: null,
+        ocrText: null,
+        ocrMatchStatus: 'UNMATCHED',
+        isWrongStep,
+        subQuestion: anno.subQuestion ? String(anno.subQuestion) : undefined,
+        pageIndex: typeof anno.pageIndex === 'number' ? anno.pageIndex : undefined
+      });
+    }
   }
 
   return links;
 }
 
+/**
+ * Resolves raw Vision-LLM `handwritingRisks` against physical step/annotation bounding boxes
+ * and OCR metadata so each confirmed risk has an exact pageIndex, crop bbox, and zero-FP metadata.
+ */
+export function buildVisionHandwritingRisks(
+  rawRisks: any[] | undefined,
+  enrichedAnnotations: any[],
+  stepsDataForMapping: any[],
+  ocrTextForPrompt: string,
+  rawOcrBlocks: any[]
+): VisionHandwritingRisk[] {
+  if (!Array.isArray(rawRisks) || rawRisks.length === 0) return [];
+
+  const lineTextMap = parsePromptLineMap(ocrTextForPrompt);
+
+  const stepById = new Map<string, any>();
+  if (Array.isArray(stepsDataForMapping)) {
+    for (const step of stepsDataForMapping) {
+      const ids = [step?.line_id, step?.lineId, step?.relative_line_id, step?.globalBlockId].filter(Boolean);
+      for (const id of ids) {
+        if (!stepById.has(String(id))) stepById.set(String(id), step);
+      }
+    }
+  }
+
+  const annoByLineId = new Map<string, any>();
+  if (Array.isArray(enrichedAnnotations)) {
+    for (const anno of enrichedAnnotations) {
+      const ids = [anno?.line_id, anno?.step_id, anno?.linked_ocr_id].filter(Boolean);
+      for (const id of ids) {
+        if (!annoByLineId.has(String(id))) annoByLineId.set(String(id), anno);
+      }
+    }
+  }
+
+  const ocrBlockById = new Map<string, any>();
+  if (Array.isArray(rawOcrBlocks)) {
+    for (const b of rawOcrBlocks) {
+      const ids = [b?.id, b?.globalBlockId].filter(Boolean);
+      for (const id of ids) ocrBlockById.set(String(id), b);
+    }
+  }
+
+  const resolved: VisionHandwritingRisk[] = [];
+
+  for (const raw of rawRisks.slice(0, 4)) {
+    if (!raw || typeof raw !== 'object') continue;
+
+    const categoryRaw = String(raw.category || '').trim().toLowerCase() as HandwritingRiskCategory;
+    if (!VALID_HANDWRITING_RISK_CATEGORIES.has(categoryRaw)) continue;
+
+    const lineId = String(raw.line_id || raw.lineId || raw.step_id || '').trim();
+    const writtenSnippet = truncateSnippet(raw.writtenSnippet || raw.intendedText || '', 80);
+    const looksLikeRaw = raw.looksLike ? truncateSnippet(raw.looksLike, 80) : undefined;
+    const examinerRisk = truncateSnippet(raw.examinerRisk || raw.note || '', 140);
+    const severity: 'warn' | 'critical' =
+      String(raw.severity || '').toLowerCase() === 'critical' || categoryRaw === 'illegible_word'
+        ? 'critical'
+        : 'warn';
+
+    if (!writtenSnippet || examinerRisk.length < 8) continue;
+
+    const matchedAnno = lineId ? annoByLineId.get(lineId) : undefined;
+    const matchedStep = lineId ? stepById.get(lineId) : undefined;
+    const linkedOcrId = matchedAnno?.linked_ocr_id ? String(matchedAnno.linked_ocr_id) : undefined;
+    const matchedOcr = linkedOcrId ? ocrBlockById.get(linkedOcrId) : undefined;
+
+    const classificationText =
+      (lineId ? lineTextMap.get(lineId) : undefined) ||
+      (matchedStep?.text ? String(matchedStep.text).trim() : undefined) ||
+      (matchedAnno?.student_text ? String(matchedAnno.student_text).trim() : undefined);
+
+    // Reject drawings, crossed-out lines, MCQ ticks, and printed-only OCR blocks
+    if (lineId && /visual_drawing/i.test(lineId)) continue;
+    if (classificationText && isSkippableWorkText(classificationText)) continue;
+    if (matchedOcr?.isPrinted === true) continue;
+
+    // Resolve best bounding box for crisp handwriting crop preview
+    let bbox: [number, number, number, number] | undefined;
+    let bboxUnit: 'pixels' | 'percentage' | undefined;
+
+    if (
+      matchedOcr?.coordinates &&
+      matchedOcr.coordinates.width > 0 &&
+      matchedOcr.coordinates.height > 0
+    ) {
+      bbox = [
+        Number(matchedOcr.coordinates.x),
+        Number(matchedOcr.coordinates.y),
+        Number(matchedOcr.coordinates.width),
+        Number(matchedOcr.coordinates.height)
+      ];
+      bboxUnit = 'pixels';
+    } else if (
+      Array.isArray(matchedAnno?.bbox) &&
+      matchedAnno.bbox.length === 4 &&
+      matchedAnno.bbox[2] > 0 &&
+      matchedAnno.bbox[3] > 0
+    ) {
+      bbox = [
+        Number(matchedAnno.bbox[0]),
+        Number(matchedAnno.bbox[1]),
+        Number(matchedAnno.bbox[2]),
+        Number(matchedAnno.bbox[3])
+      ];
+      bboxUnit = 'pixels';
+    } else if (
+      Array.isArray(matchedStep?.bbox) &&
+      matchedStep.bbox.length === 4 &&
+      matchedStep.bbox[2] > 0 &&
+      matchedStep.bbox[3] > 0
+    ) {
+      bbox = [
+        Number(matchedStep.bbox[0]),
+        Number(matchedStep.bbox[1]),
+        Number(matchedStep.bbox[2]),
+        Number(matchedStep.bbox[3])
+      ];
+      bboxUnit = matchedStep.unit === 'percentage' ? 'percentage' : 'pixels';
+    }
+
+    const pageIndex =
+      typeof raw.pageIndex === 'number'
+        ? raw.pageIndex
+        : typeof matchedAnno?.pageIndex === 'number'
+          ? matchedAnno.pageIndex
+          : typeof matchedStep?.pageIndex === 'number'
+            ? matchedStep.pageIndex
+            : undefined;
+
+    const subQuestion = stripTrailingSubLabel(
+      raw.subQuestion || matchedAnno?.subQuestion || matchedStep?.subQuestionLabel
+    );
+
+    const isWrongStep = Boolean(
+      matchedAnno &&
+      (matchedAnno.action === 'cross' || matchedAnno.action === 'circle' || matchedAnno.action === 'partial')
+    );
+
+    // Passive OCR corroboration (telemetry / tie-breaker only, never creates risks)
+    const ocrText = matchedOcr ? String(matchedOcr.text || matchedOcr.mathpixLatex || '').trim() : '';
+    const corroboratedByOcr = Boolean(
+      ocrText &&
+      compactSemanticCore(ocrText) !== compactSemanticCore(writtenSnippet) &&
+      !compactSemanticCore(ocrText).includes(compactSemanticCore(writtenSnippet))
+    );
+
+    resolved.push({
+      lineId: lineId || `risk_${resolved.length}`,
+      ...(subQuestion ? { subQuestion } : {}),
+      ...(typeof pageIndex === 'number' ? { pageIndex } : {}),
+      category: categoryRaw,
+      writtenSnippet,
+      ...(looksLikeRaw ? { looksLike: looksLikeRaw } : {}),
+      examinerRisk,
+      severity,
+      ...(bbox ? { bbox, bboxUnit } : {}),
+      ...(classificationText ? { classificationText } : {}),
+      isWrongStep,
+      isPrinted: matchedOcr?.isPrinted === true,
+      corroboratedByOcr
+    });
+  }
+
+  return resolved;
+}
+
 export class HandwritingQualityService {
   /**
-   * Analyze handwriting clarity across all attempted questions using the Marking LLM's
-   * explicit `line_id` <-> `linked_ocr_id` links attached to each question result.
+   * Computes zero-false-positive handwriting analysis strictly from Vision-LLM
+   * `visionHandwritingRisks` (never downgrading based on noisy OCR confidence or OCR diffs).
+   *
+   * Rating calibration:
+   * - 0 confirmed risks                 -> Clear (0 notes)
+   * - 1 confirmed warn risk (0 crit)    -> Clear (1 exam tip)
+   * - >= 2 confirmed warn risks         -> Fair
+   * - >= 1 critical OR >= 3 risks       -> Needs Care
    */
   public static analyze(allQuestionResults: any[]): HandwritingAnalysisResult | null {
     if (!Array.isArray(allQuestionResults) || allQuestionResults.length === 0) {
       return null;
     }
 
-    // Detect whether OCR confidence scores come predominantly from Google Cloud Vision (VISION_VERBATIM)
-    // rather than Mathpix, so we apply provider-calibrated thresholds.
-    let preMatchedCount = 0;
-    let preVisionCount = 0;
-    for (const qr of allQuestionResults) {
-      const links: HandwritingOcrLink[] = Array.isArray(qr?.handwritingOcrLinks) ? qr.handwritingOcrLinks : [];
-      for (const link of links) {
-        if (link.ocrMatchStatus === 'MATCHED' && link.ocrText) {
-          preMatchedCount++;
-          if (link.ocrSource === 'vision_verbatim') preVisionCount++;
-        }
-      }
-    }
-    const isVisionVerbatim = preMatchedCount > 0 && (preVisionCount / preMatchedCount) >= 0.5;
-    const activeThresholds = isVisionVerbatim ? VISION_HANDWRITING_THRESHOLDS : HANDWRITING_THRESHOLDS;
-
-    const perQuestion: PerQuestionHandwritingStats[] = [];
-    const allMatchedConfidences: number[] = [];
+    // 1. Collect passive OCR telemetry & typed-document check (NEVER triggers downgrades)
     let totalMatched = 0;
-    let totalUnmatched = 0;
     let totalPrinted = 0;
-    let totalWrongStepMismatches = 0;
+    let totalVisionOcr = 0;
+    let hasAnyStudentSignal = false;
+    const allMatchedConfidences: number[] = [];
+    const perQuestion: PerQuestionHandwritingStats[] = [];
+
+    const candidateRisks: Array<{
+      q: string;
+      risk: VisionHandwritingRisk;
+      isWrongAnswer: boolean;
+      _priority: number;
+    }> = [];
+
+    const seenRiskKeys = new Set<string>();
 
     for (const qr of allQuestionResults) {
       const qNum = cleanQNum(qr?.questionNumber ?? qr?.number ?? qr?.q);
@@ -410,225 +518,180 @@ export class HandwritingQualityService {
       const links: HandwritingOcrLink[] = Array.isArray(qr?.handwritingOcrLinks)
         ? qr.handwritingOcrLinks
         : [];
-      if (links.length === 0) continue;
+      const visionRisks: VisionHandwritingRisk[] = Array.isArray(qr?.visionHandwritingRisks)
+        ? qr.visionHandwritingRisks
+        : [];
 
-      const awarded = Number(qr?.score?.awardedMarks ?? qr?.marks ?? 0);
+      const hasWorkText = typeof qr?.studentWork === 'string' && qr.studentWork.trim().length > 0;
+      const hasAnnos = Array.isArray(qr?.annotations) && qr.annotations.length > 0;
+      if (links.length > 0 || visionRisks.length > 0 || hasWorkText || hasAnnos) {
+        hasAnyStudentSignal = true;
+      }
+
+      const awarded = Number(qr?.score?.awardedMarks ?? qr?.awardedMarks ?? 0);
       const total = Number(qr?.score?.totalMarks ?? qr?.totalMarks ?? 0);
       const isWrongAnswer = total > 0 && awarded < total;
 
       const qConfidences: number[] = [];
-      const qMismatches: Array<{
-        ocrText: string;
-        intendedText: string;
-        confidenceRate: number;
-        isWrongStep: boolean;
-        subQ?: string;
-        pageIndex?: number;
-      }> = [];
       let qMatched = 0;
       let qUnmatched = 0;
-      let lowestLine: { ocrText: string; intendedText?: string; confidenceRate: number; subQ?: string; pageIndex?: number } | undefined;
-      let unmatchedSample: string | undefined;
-      let unmatchedSubQ: string | undefined;
-      let unmatchedPageIndex: number | undefined;
 
       for (const link of links) {
         if (link.ocrMatchStatus === 'MATCHED' && link.ocrText) {
           qMatched++;
           totalMatched++;
           if (link.isPrinted === true) totalPrinted++;
-
+          if (link.ocrSource === 'vision_verbatim') totalVisionOcr++;
           const conf = typeof link.confidenceRate === 'number' ? link.confidenceRate : 0.95;
           qConfidences.push(conf);
           allMatchedConfidences.push(conf);
-
-          if (!lowestLine || conf < lowestLine.confidenceRate) {
-            lowestLine = {
-              ocrText: truncateSnippet(link.ocrText),
-              intendedText: truncateSnippet(link.classificationText),
-              confidenceRate: Number(conf.toFixed(3)),
-              ...(link.subQuestion ? { subQ: link.subQuestion } : {}),
-              ...(typeof link.pageIndex === 'number' ? { pageIndex: link.pageIndex } : {})
-            };
-          }
-
-          // Compare literal OCR vs Classification text on the exact LLM-linked pair
-          const normOcr = normalizeText(link.ocrText);
-          const normCls = normalizeText(link.classificationText);
-          const sim = textSimilarity(link.ocrText, link.classificationText);
-          const simThreshold = link.isWrongStep || conf < activeThresholds.LOW_LINE_CONF ? 0.78 : 0.68;
-
-          if (
-            normOcr.length >= 3 &&
-            normCls.length >= 3 &&
-            normOcr !== normCls &&
-            sim <= simThreshold &&
-            !isNonHandwritingDifference(link.ocrText, link.classificationText, link.isPrinted) &&
-            !isMinorOcrArtifact(link.ocrText, link.classificationText, conf, Boolean(link.isWrongStep), activeThresholds.LOW_LINE_CONF)
-          ) {
-            qMismatches.push({
-              ocrText: truncateSnippet(link.ocrText),
-              intendedText: truncateSnippet(link.classificationText),
-              confidenceRate: Number(conf.toFixed(3)),
-              isWrongStep: Boolean(link.isWrongStep),
-              ...(link.subQuestion ? { subQ: link.subQuestion } : {}),
-              ...(typeof link.pageIndex === 'number' ? { pageIndex: link.pageIndex } : {})
-            });
-            if (link.isWrongStep || isWrongAnswer) {
-              totalWrongStepMismatches++;
-            }
-          }
         } else if (link.ocrMatchStatus === 'UNMATCHED') {
           qUnmatched++;
-          totalUnmatched++;
-          if (!unmatchedSample && link.classificationText) {
-            unmatchedSample = truncateSnippet(link.classificationText);
-            unmatchedSubQ = link.subQuestion;
-            unmatchedPageIndex = link.pageIndex;
-          }
         }
       }
 
-      if (qMatched === 0 && qUnmatched === 0) continue;
+      // 2. Precision Gate on Vision-LLM risks (filters OUT false positives)
+      let validRisksForQ = 0;
+      for (const risk of visionRisks) {
+        if (!risk || !VALID_HANDWRITING_RISK_CATEGORIES.has(risk.category)) continue;
+        if (risk.isPrinted === true) continue;
+        if (risk.classificationText && isSkippableWorkText(risk.classificationText)) continue;
 
-      const avg = qConfidences.length > 0
-        ? qConfidences.reduce((s, c) => s + c, 0) / qConfidences.length
-        : 0.75; // All lines unmatched by Mathpix -> treat as low clarity
-      const min = qConfidences.length > 0 ? Math.min(...qConfidences) : 0.70;
+        const written = truncateSnippet(risk.writtenSnippet || '', 80);
+        const looksLike = risk.looksLike ? truncateSnippet(risk.looksLike, 80) : undefined;
+        const note = truncateSnippet(risk.examinerRisk || '', 140);
+        if (!written || note.length < 8) continue;
 
-      // Prioritize wrong-step mismatches then lowest confidence
-      qMismatches.sort((a, b) => {
-        if (a.isWrongStep !== b.isWrongStep) return a.isWrongStep ? -1 : 1;
-        return a.confidenceRate - b.confidenceRate;
-      });
+        // Ambiguous digit/term MUST demonstrate an actual visual difference
+        if (risk.category === 'ambiguous_digit' || risk.category === 'ambiguous_term') {
+          if (!looksLike) continue;
+          const coreWritten = compactSemanticCore(written);
+          const coreLooks = compactSemanticCore(looksLike);
+          if (!coreWritten || !coreLooks || coreWritten === coreLooks) continue;
+        }
 
-      perQuestion.push({
-        q: qNum,
-        avgConfidenceRate: Number(avg.toFixed(3)),
-        minConfidenceRate: Number(min.toFixed(3)),
-        matchedCount: qMatched,
-        unmatchedCount: qUnmatched,
-        isWrongAnswer,
-        mismatches: qMismatches.slice(0, 2),
-        lowestLine,
-        unmatchedSample,
-        ...(unmatchedSubQ ? { unmatchedSubQ } : {}),
-        ...(typeof unmatchedPageIndex === 'number' ? { unmatchedPageIndex } : {})
-      });
+        // If looksLike was supplied on another category and matches written identically, drop looksLike
+        const cleanLooksLike =
+          looksLike && compactSemanticCore(looksLike) !== compactSemanticCore(written)
+            ? looksLike
+            : undefined;
+
+        const dedupeLineKey = `${qNum}::${risk.lineId}`;
+        const dedupeTextKey = `${qNum}::${compactSemanticCore(written)}`;
+        if (seenRiskKeys.has(dedupeLineKey) || seenRiskKeys.has(dedupeTextKey)) continue;
+        seenRiskKeys.add(dedupeLineKey);
+        seenRiskKeys.add(dedupeTextKey);
+
+        validRisksForQ++;
+
+        const priority =
+          (risk.severity === 'critical' ? 200 : 0) +
+          (risk.isWrongStep ? 80 : isWrongAnswer ? 40 : 0) +
+          (risk.corroboratedByOcr ? 25 : 0) +
+          (CATEGORY_PRIORITY[risk.category] || 20);
+
+        candidateRisks.push({
+          q: qNum,
+          risk: {
+            ...risk,
+            writtenSnippet: written,
+            looksLike: cleanLooksLike,
+            examinerRisk: note
+          },
+          isWrongAnswer,
+          _priority: priority
+        });
+      }
+
+      if (qMatched > 0 || qUnmatched > 0 || validRisksForQ > 0) {
+        const avg = qConfidences.length > 0
+          ? qConfidences.reduce((s, c) => s + c, 0) / qConfidences.length
+          : 1;
+        const min = qConfidences.length > 0 ? Math.min(...qConfidences) : 1;
+        perQuestion.push({
+          q: qNum,
+          avgConfidenceRate: Number(avg.toFixed(3)),
+          minConfidenceRate: Number(min.toFixed(3)),
+          matchedCount: qMatched,
+          unmatchedCount: qUnmatched,
+          isWrongAnswer,
+          mismatches: [],
+          visionRiskCount: validRisksForQ
+        });
+      }
     }
 
-    // Require at least one actual OCR-matched line before rating handwriting quality.
-    // When 0 lines matched (e.g. Mathpix missed dark handwriting written on printed ruled lines),
-    // there is no measured OCR confidence signal — fabricating 0.75 causes false-positive "Needs Care" warnings.
-    if (perQuestion.length === 0 || totalMatched === 0) {
+    if (!hasAnyStudentSignal) {
       return null;
     }
 
-    const totalLines = totalMatched + totalUnmatched;
-    const unmatchedRatio = totalLines > 0 ? totalUnmatched / totalLines : 0;
     const overallAvg = allMatchedConfidences.length > 0
       ? allMatchedConfidences.reduce((s, c) => s + c, 0) / allMatchedConfidences.length
-      : 0.75;
-    const worstQuestionAvg = Math.min(...perQuestion.map(q => q.avgConfidenceRate));
+      : 1;
     const printedRatio = totalMatched > 0 ? totalPrinted / totalMatched : 0;
-    const totalMismatches = perQuestion.reduce((s, q) => s + q.mismatches.length, 0);
-    const mismatchRatio = totalMatched > 0 ? totalMismatches / totalMatched : 0;
+    const isVisionVerbatim = totalMatched > 0 && (totalVisionOcr / totalMatched) >= 0.5;
 
     const isTyped =
       totalMatched > 0 &&
       printedRatio >= HANDWRITING_THRESHOLDS.TYPED_PRINTED_RATIO &&
       overallAvg >= HANDWRITING_THRESHOLDS.TYPED_CONF &&
-      totalMismatches === 0 &&
-      unmatchedRatio < 0.1;
+      candidateRisks.length === 0;
 
-    // Deterministic rating (OCR confidence + LLM-linked mismatches + unmatched rate)
-    // Guard: when overall matched confidence is already very high (>= CLEAR_AVG, e.g. 0.986 on a
-    // legible multi-question script), do not let LLM UNMATCHED links or a single prose-heavy question
-    // dip falsely downgrade the entire paper to 'needs_care' — cap those cases at 'fair'.
-    const highOverallConf = allMatchedConfidences.length > 0 && overallAvg >= activeThresholds.CLEAR_AVG;
-    const singleQuestionDipOnly = perQuestion.length >= 2 && highOverallConf;
+    if (isTyped) {
+      return {
+        summary: {
+          rating: 'clear',
+          label: 'Clear',
+          confidenceRate: Number(overallAvg.toFixed(3)),
+          tip: 'Clean, legible working that is easy for examiners to follow.',
+          issues: [],
+          isTyped: true,
+          source: 'vision_llm'
+        },
+        perQuestion,
+        isVisionVerbatim
+      };
+    }
+
+    // 3. Rank surviving risks and derive single-source rating (zero split-brain)
+    candidateRisks.sort((a, b) => b._priority - a._priority);
+    const selected = candidateRisks.slice(0, 3);
+    const criticalCount = selected.filter(c => c.risk.severity === 'critical').length;
+    const totalRisks = selected.length;
 
     let rating: HandwritingRating = 'clear';
-    if (
-      overallAvg < activeThresholds.FAIR_AVG ||
-      (!singleQuestionDipOnly && worstQuestionAvg < activeThresholds.FAIR_MIN_Q) ||
-      (totalMismatches >= 3 && mismatchRatio >= 0.35) ||
-      (!highOverallConf && totalUnmatched >= 4 && unmatchedRatio >= 0.5)
-    ) {
+    if (criticalCount >= 1 || totalRisks >= 3) {
       rating = 'needs_care';
-    } else if (
-      overallAvg < activeThresholds.CLEAR_AVG ||
-      worstQuestionAvg < activeThresholds.CLEAR_MIN_Q ||
-      totalWrongStepMismatches >= 1 ||
-      totalMismatches >= 2 ||
-      (totalUnmatched >= 3 && unmatchedRatio >= 0.3)
-    ) {
+    } else if (totalRisks >= 2) {
       rating = 'fair';
+    } else {
+      // 0 risks OR 1 minor warn risk -> badge stays Clear!
+      rating = 'clear';
     }
 
     const label: 'Clear' | 'Fair' | 'Needs Care' =
       rating === 'clear' ? 'Clear' : rating === 'fair' ? 'Fair' : 'Needs Care';
 
-    // Build deterministic fallback issues (max 3), prioritizing wrong-answer mismatches -> other mismatches -> unmatched/low-conf
-    const candidateIssues: Array<HandwritingIssue & { _priority: number }> = [];
-    for (const pq of perQuestion) {
-      if (pq.mismatches.length > 0) {
-        const top = pq.mismatches[0];
-        candidateIssues.push({
-          q: pq.q,
-          ...(top.subQ ? { subQ: top.subQ } : {}),
-          ...(typeof top.pageIndex === 'number' ? { pageIndex: top.pageIndex } : {}),
-          ocrText: top.ocrText,
-          intendedText: top.intendedText,
-          confidenceRate: top.confidenceRate,
-          note: top.isWrongStep || pq.isWrongAnswer
-            ? 'Unclear letters/symbols here — write key terms & digits distinctly so examiners read them accurately.'
-            : 'Slightly ambiguous strokes — form letters and digits clearly so examiners never misread them.',
-          _priority: (top.isWrongStep ? 120 : pq.isWrongAnswer ? 100 : 70) + (1 - top.confidenceRate) * 40
-        });
-      } else if (
-        pq.unmatchedCount >= 2 &&
-        pq.unmatchedCount / Math.max(1, pq.matchedCount + pq.unmatchedCount) >= 0.4
-      ) {
-        candidateIssues.push({
-          q: pq.q,
-          ...(pq.unmatchedSubQ ? { subQ: pq.unmatchedSubQ } : {}),
-          ...(typeof pq.unmatchedPageIndex === 'number' ? { pageIndex: pq.unmatchedPageIndex } : {}),
-          ocrText: pq.unmatchedSample || 'Hard-to-read handwritten working',
-          note: 'Some steps were difficult to read clearly — write slightly darker and leave clear spacing between lines.',
-          _priority: (pq.isWrongAnswer ? 65 : 40) + pq.unmatchedCount * 5
-        });
-      } else if (
-        pq.avgConfidenceRate < activeThresholds.CLEAR_MIN_Q ||
-        pq.minConfidenceRate < activeThresholds.FAIR_MIN_Q
-      ) {
-        candidateIssues.push({
-          q: pq.q,
-          ...(pq.lowestLine?.subQ ? { subQ: pq.lowestLine.subQ } : {}),
-          ...(typeof pq.lowestLine?.pageIndex === 'number' ? { pageIndex: pq.lowestLine.pageIndex } : {}),
-          ocrText: pq.lowestLine?.ocrText || 'Low-clarity handwritten working',
-          ...(pq.lowestLine?.intendedText && pq.lowestLine.intendedText !== pq.lowestLine.ocrText
-            ? { intendedText: pq.lowestLine.intendedText }
-            : {}),
-          confidenceRate: pq.lowestLine?.confidenceRate ?? pq.minConfidenceRate,
-          note: 'Faint or cramped handwriting — write darker and leave space between steps.',
-          _priority: (pq.isWrongAnswer ? 55 : 30) + (1 - pq.minConfidenceRate) * 40
-        });
-      }
-    }
+    const issues: HandwritingIssue[] = selected.map(({ q, risk }) => ({
+      q,
+      ...(risk.subQuestion ? { subQ: risk.subQuestion } : {}),
+      ...(typeof risk.pageIndex === 'number' ? { pageIndex: risk.pageIndex } : {}),
+      ocrText: risk.looksLike || risk.writtenSnippet,
+      ...(risk.looksLike ? { intendedText: risk.writtenSnippet } : {}),
+      note: risk.examinerRisk,
+      category: risk.category,
+      severity: risk.severity,
+      ...(risk.bbox ? { bbox: risk.bbox, bboxUnit: risk.bboxUnit } : {})
+    }));
 
-    candidateIssues.sort((a, b) => b._priority - a._priority);
-    const issues: HandwritingIssue[] = rating === 'clear'
-      ? []
-      : candidateIssues.slice(0, 3).map(({ _priority, ...rest }) => rest);
-
-    const flaggedQLabels = issues.map(i => `Q${i.subQ || i.q}`);
     const tip =
-      rating === 'clear'
-        ? 'Clean, legible working that is easy for examiners to follow.'
-        : flaggedQLabels.length > 0
-          ? `Write symbols and key terms more clearly in ${flaggedQLabels.slice(0, 2).join(' & ')}.`
-          : 'Write darker and leave a little more space between steps.';
+      totalRisks === 0
+        ? 'Clean, exam-ready handwriting that is easy for examiners to read.'
+        : rating === 'clear'
+          ? 'Clear overall — 1 small clarity tip to protect marks on real exam scans.'
+          : rating === 'fair'
+            ? 'Mostly clear — tidy up these spots so examiners never misread them on greyscale scans.'
+            : 'Some handwritten answers risk losing marks on greyscale exam scans — review the flagged spots below.';
 
     return {
       summary: {
@@ -637,7 +700,7 @@ export class HandwritingQualityService {
         confidenceRate: Number(overallAvg.toFixed(3)),
         tip,
         issues,
-        ...(isTyped ? { isTyped: true } : {})
+        source: 'vision_llm'
       },
       perQuestion,
       isVisionVerbatim
@@ -645,51 +708,118 @@ export class HandwritingQualityService {
   }
 
   /**
-   * Formats compact handwriting signals to append to the existing masterSummary LLM prompt.
+   * Crops a tight, readable JPEG thumbnail (`cropDataUrl`) for each surviving handwriting
+   * issue directly from the student's standardized page images using sharp, then strips
+   * internal bbox metadata before persistence.
+   */
+  public static async attachCropThumbnails(
+    analysis: HandwritingAnalysisResult | null,
+    standardizedPages: Array<{ imageData?: string; width?: number; height?: number }>
+  ): Promise<void> {
+    if (!analysis || !Array.isArray(analysis.summary.issues) || analysis.summary.issues.length === 0) {
+      return;
+    }
+
+    let sharpFn: any = null;
+    try {
+      const sharpMod = await import('sharp');
+      sharpFn = sharpMod.default || sharpMod;
+    } catch {
+      sharpFn = null;
+    }
+
+    for (const issue of analysis.summary.issues) {
+      const bbox = issue.bbox;
+      const bboxUnit = issue.bboxUnit;
+      const pageIdx = issue.pageIndex;
+
+      // Always strip internal bbox fields from persisted payload
+      delete issue.bbox;
+      delete issue.bboxUnit;
+
+      if (!sharpFn || !bbox || typeof pageIdx !== 'number' || pageIdx < 0) continue;
+      const page = standardizedPages[pageIdx];
+      if (!page?.imageData) continue;
+
+      try {
+        const base64Body = page.imageData.includes('base64,')
+          ? page.imageData.split('base64,')[1]
+          : page.imageData;
+        const imgBuf = Buffer.from(base64Body, 'base64');
+        const meta = await sharpFn(imgBuf).metadata();
+        const imgW = meta.width || page.width || 0;
+        const imgH = meta.height || page.height || 0;
+        if (imgW <= 0 || imgH <= 0) continue;
+
+        let rawX = bbox[0];
+        let rawY = bbox[1];
+        let rawW = bbox[2];
+        let rawH = bbox[3];
+
+        if (bboxUnit === 'percentage') {
+          rawX = (rawX / 100) * imgW;
+          rawY = (rawY / 100) * imgH;
+          rawW = (rawW / 100) * imgW;
+          rawH = (rawH / 100) * imgH;
+        }
+
+        // Pad around the flagged line so the student immediately recognizes the surrounding strokes
+        const padX = Math.max(24, Math.round(rawW * 0.18));
+        const padY = Math.max(18, Math.round(rawH * 0.45));
+        const minW = Math.min(imgW, 180);
+        const minH = Math.min(imgH, 60);
+
+        let left = Math.max(0, Math.round(rawX - padX));
+        let top = Math.max(0, Math.round(rawY - padY));
+        let width = Math.max(minW, Math.round(rawW + padX * 2));
+        let height = Math.max(minH, Math.round(rawH + padY * 2));
+
+        // Clamp within image bounds
+        if (left + width > imgW) {
+          left = Math.max(0, imgW - width);
+          width = Math.min(width, imgW - left);
+        }
+        if (top + height > imgH) {
+          top = Math.max(0, imgH - height);
+          height = Math.min(height, imgH - top);
+        }
+
+        if (width < 16 || height < 16) continue;
+
+        const cropBuf = await sharpFn(imgBuf)
+          .extract({ left, top, width, height })
+          .resize({ width: 360, height: 140, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 78 })
+          .toBuffer();
+
+        issue.cropDataUrl = `data:image/jpeg;base64,${cropBuf.toString('base64')}`;
+      } catch (err) {
+        console.warn(`⚠️ [HANDWRITING-CROP] Failed to crop Q${issue.q} on page ${pageIdx}:`, err);
+      }
+    }
+  }
+
+  /**
+   * Formats compact handwriting signals (for backwards compatibility with any caller/test).
+   * In v2, Vision-LLM issues are already exam-ready and do not require summary-LLM rewriting.
    */
   public static formatForSummaryPrompt(analysis: HandwritingAnalysisResult | null): string {
     if (!analysis || analysis.summary.isTyped) return '';
-    const { summary, perQuestion } = analysis;
-    const activeThresholds = analysis.isVisionVerbatim ? VISION_HANDWRITING_THRESHOLDS : HANDWRITING_THRESHOLDS;
-    const ocrLabel = analysis.isVisionVerbatim ? 'OCR' : 'Mathpix';
+    const { summary } = analysis;
 
     const lines: string[] = [
-      `HANDWRITING OCR SIGNALS (Deterministic rating: ${summary.label}, avg confidence_rate: ${summary.confidenceRate}):`
+      `HANDWRITING EXAM-SCAN SIGNALS (Verified rating: ${summary.label}):`
     ];
 
-    const notable = perQuestion
-      .filter(
-        pq =>
-          pq.mismatches.length > 0 ||
-          pq.unmatchedCount >= 2 ||
-          pq.avgConfidenceRate < activeThresholds.LOW_LINE_CONF ||
-          pq.minConfidenceRate < activeThresholds.FAIR_MIN_Q
-      )
-      .sort((a, b) => (b.mismatches.length - a.mismatches.length) || (a.avgConfidenceRate - b.avgConfidenceRate))
-      .slice(0, 4);
-
-    if (notable.length === 0) {
-      lines.push('- All attempted questions had high OCR confidence with no major stroke ambiguity.');
+    if (!summary.issues || summary.issues.length === 0) {
+      lines.push('- All attempted questions had clear, exam-ready handwriting with no major stroke ambiguity.');
     } else {
-      for (const pq of notable) {
-        const status = pq.isWrongAnswer ? 'lost marks' : 'full marks';
-        if (pq.mismatches.length > 0) {
-          const m = pq.mismatches[0];
-          const label = m.subQ ? `Q${m.subQ}` : `Q${pq.q}`;
-          lines.push(
-            `- ${label} (${status}, conf ${pq.avgConfidenceRate}): ${ocrLabel} literally read "${m.ocrText}" vs student line "${m.intendedText}"`
-          );
-        } else if (pq.unmatchedCount >= 2) {
-          const label = pq.unmatchedSubQ ? `Q${pq.unmatchedSubQ}` : `Q${pq.q}`;
-          lines.push(
-            `- ${label} (${status}): ${pq.unmatchedCount}/${pq.matchedCount + pq.unmatchedCount} handwritten steps could not be read cleanly by OCR (e.g. "${pq.unmatchedSample || ''}")`
-          );
-        } else {
-          const label = pq.lowestLine?.subQ ? `Q${pq.lowestLine.subQ}` : `Q${pq.q}`;
-          lines.push(
-            `- ${label} (${status}, avg conf ${pq.avgConfidenceRate}, min ${pq.minConfidenceRate}): low-clarity line "${pq.lowestLine?.ocrText || ''}"`
-          );
-        }
+      for (const issue of summary.issues) {
+        const label = issue.subQ ? `Q${issue.subQ}` : `Q${issue.q}`;
+        const detail = issue.intendedText
+          ? `could be misread as "${issue.ocrText}" vs intended "${issue.intendedText}"`
+          : `"${issue.ocrText}"`;
+        lines.push(`- ${label} [${issue.category || 'clarity'}]: ${detail} — ${issue.note}`);
       }
     }
 
@@ -697,10 +827,9 @@ export class HandwritingQualityService {
   }
 
   /**
-   * Merges deterministic handwriting analysis with LLM-refined tip & issue notes,
-   * strictly grounding `ocrText` and `intendedText` to the deterministic OCR/Classification
-   * pairs so the summary LLM can never fabricate unrelated text (e.g. substituting a different
-   * poem title for an accurately read word).
+   * Merges deterministic handwriting analysis with optional LLM-refined tip & issue notes
+   * while strictly grounding text against the verified base issues (prevents hallucination
+   * and preserves cropDataUrl, category, and severity).
    */
   public static mergeSummaryHandwritingFeedback(
     base: HandwritingSummaryPayload,
@@ -708,6 +837,12 @@ export class HandwritingQualityService {
     aiIssuesRaw: unknown
   ): HandwritingSummaryPayload {
     if (base.isTyped) return base;
+
+    // For Vision-LLM v2 payloads, issues & tip are already directly produced by the Vision
+    // examiner and grounded to exact cropped strokes — return directly without split-brain rewriting!
+    if (base.source === 'vision_llm') {
+      return base;
+    }
 
     const aiTip = typeof aiTipRaw === 'string' && aiTipRaw.trim()
       ? aiTipRaw.trim()
@@ -717,7 +852,7 @@ export class HandwritingQualityService {
       return {
         ...base,
         tip: aiTip,
-        issues: base.rating === 'clear' ? [] : base.issues
+        issues: base.rating === 'clear' && base.issues.length === 0 ? [] : base.issues
       };
     }
 
@@ -785,8 +920,11 @@ export class HandwritingQualityService {
         ...(typeof pageIndex === 'number' ? { pageIndex } : {}),
         ocrText: groundedOcr,
         ...(groundedIntended ? { intendedText: groundedIntended } : {}),
-        ...(typeof matchedBase.confidenceRate === 'number' ? { confidenceRate: matchedBase.confidenceRate } : {}),
-        note: String(it.note || matchedBase.note || 'Write symbols and key terms clearly here.').trim()
+        note: String(it.note || matchedBase.note).trim(),
+        ...(matchedBase.confidenceRate !== undefined ? { confidenceRate: matchedBase.confidenceRate } : {}),
+        ...(matchedBase.category ? { category: matchedBase.category } : {}),
+        ...(matchedBase.severity ? { severity: matchedBase.severity } : {}),
+        ...(matchedBase.cropDataUrl ? { cropDataUrl: matchedBase.cropDataUrl } : {})
       });
     }
 

@@ -1,11 +1,13 @@
+import sharp from 'sharp';
 import {
   HandwritingQualityService,
-  buildHandwritingOcrLinks
+  buildHandwritingOcrLinks,
+  buildVisionHandwritingRisks
 } from '../services/marking/HandwritingQualityService.js';
 import { SessionManagementService } from '../services/sessionManagementService.js';
 
-describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () => {
-  it('builds ID-linked pairs directly from Marking LLM line_id and linked_ocr_id', () => {
+describe('HandwritingQualityService v2 (Zero-False-Positive Vision-LLM Architecture)', () => {
+  it('builds ID-linked OCR pairs for typed-detection and passive corroboration', () => {
     const ocrTextForPrompt = [
       '[SUB-QUESTION 1b]',
       '[ID: p0_q1_line_2] - each casts are independent',
@@ -35,28 +37,69 @@ describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () 
       subQuestion: '1b',
       pageIndex: 2
     });
-    expect(links[1]).toMatchObject({
-      lineId: 'p0_q1_line_3',
-      linkedOcrId: 'p0_ocr_29',
-      ocrText: 'IPl castching a tigh) is con itant',
-      ocrMatchStatus: 'MATCHED',
-      confidenceRate: 0.74
-    });
-    expect(links[2]).toMatchObject({
-      lineId: 'p0_q1_line_4',
-      ocrMatchStatus: 'UNMATCHED'
-    });
   });
 
-  it('rates clean matched handwriting as Clear with no issues', () => {
+  it('produces ZERO false positives when OCR struggles on dotted lines or low Vision confidence with no Vision-LLM risks', () => {
     const analysis = HandwritingQualityService.analyze([
       {
-        questionNumber: '1',
-        score: { awardedMarks: 4, totalMarks: 4 },
+        questionNumber: '2',
+        score: { awardedMarks: 5, totalMarks: 7 },
         handwritingOcrLinks: [
-          { lineId: 'p0_q1_line_1', classificationText: 'x = 5', linkedOcrId: 'p0_ocr_1', ocrText: 'x = 5', ocrMatchStatus: 'MATCHED', confidenceRate: 0.97, isPrinted: false },
-          { lineId: 'p0_q1_line_2', classificationText: 'y = 12', linkedOcrId: 'p0_ocr_2', ocrText: 'y = 12', ocrMatchStatus: 'MATCHED', confidenceRate: 0.95, isPrinted: false }
-        ]
+          {
+            lineId: 'p1_q2_line_11',
+            classificationText: '0.00325',
+            linkedOcrId: 'p1_ocr_15',
+            ocrText: '0.00325 ............. m / s',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.72,
+            isPrinted: false,
+            isWrongStep: true,
+            subQuestion: '2c',
+            pageIndex: 2,
+            ocrSource: 'vision_verbatim'
+          }
+        ],
+        visionHandwritingRisks: []
+      },
+      {
+        questionNumber: '8',
+        score: { awardedMarks: 7, totalMarks: 12 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p1_q8_line_14',
+            classificationText: 'charge',
+            linkedOcrId: 'p1_ocr_0',
+            ocrText: '.. ( maveje',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.65,
+            isPrinted: false,
+            isWrongStep: true,
+            subQuestion: '8ci',
+            pageIndex: 11,
+            ocrSource: 'vision_verbatim'
+          }
+        ],
+        visionHandwritingRisks: []
+      },
+      {
+        questionNumber: '11',
+        score: { awardedMarks: 4, totalMarks: 11 },
+        handwritingOcrLinks: [
+          {
+            lineId: 'p1_q11_line_12',
+            classificationText: '5.75',
+            linkedOcrId: 'p1_ocr_12',
+            ocrText: 'S.7.S.',
+            ocrMatchStatus: 'MATCHED',
+            confidenceRate: 0.70,
+            isPrinted: false,
+            isWrongStep: true,
+            subQuestion: '11b',
+            pageIndex: 16,
+            ocrSource: 'vision_verbatim'
+          }
+        ],
+        visionHandwritingRisks: []
       }
     ]);
 
@@ -64,72 +107,107 @@ describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () 
     expect(analysis!.summary.rating).toBe('clear');
     expect(analysis!.summary.label).toBe('Clear');
     expect(analysis!.summary.issues).toEqual([]);
-    expect(analysis!.summary.isTyped).toBeUndefined();
+    expect(analysis!.summary.source).toBe('vision_llm');
   });
 
-  it('detects Fair/Needs Care and surfaces Mathpix vs Classification mismatches on LLM-linked pairs', () => {
-    const analysis = HandwritingQualityService.analyze([
+  it('keeps badge Clear (with 1 exam tip) when only 1 minor warn risk exists, and escalates to Fair at >= 2 warn risks', () => {
+    const singleWarn = HandwritingQualityService.analyze([
       {
-        questionNumber: '1',
-        score: { awardedMarks: 4, totalMarks: 4 },
-        handwritingOcrLinks: [
-          { lineId: 'p0_q1_line_1', classificationText: 'x = 5', linkedOcrId: 'p0_ocr_1', ocrText: 'x = 5', ocrMatchStatus: 'MATCHED', confidenceRate: 0.96, isPrinted: false }
+        questionNumber: '2',
+        score: { awardedMarks: 5, totalMarks: 7 },
+        visionHandwritingRisks: [
+          {
+            lineId: 'p1_q2_line_3',
+            subQuestion: '2a',
+            pageIndex: 1,
+            category: 'ambiguous_digit',
+            writtenSnippet: '0.016',
+            looksLike: '0.010',
+            examinerRisk: 'Close the loop on 6 clearly so examiners do not read 0.',
+            severity: 'warn'
+          }
+        ]
+      }
+    ]);
+
+    expect(singleWarn).not.toBeNull();
+    expect(singleWarn!.summary.rating).toBe('clear');
+    expect(singleWarn!.summary.label).toBe('Clear');
+    expect(singleWarn!.summary.issues).toHaveLength(1);
+    expect(singleWarn!.summary.issues[0]).toMatchObject({
+      q: '2',
+      subQ: '2a',
+      category: 'ambiguous_digit',
+      ocrText: '0.010',
+      intendedText: '0.016'
+    });
+
+    const twoWarns = HandwritingQualityService.analyze([
+      {
+        questionNumber: '2',
+        score: { awardedMarks: 5, totalMarks: 7 },
+        visionHandwritingRisks: [
+          {
+            lineId: 'p1_q2_line_3',
+            subQuestion: '2a',
+            pageIndex: 1,
+            category: 'ambiguous_digit',
+            writtenSnippet: '0.016',
+            looksLike: '0.010',
+            examinerRisk: 'Close the loop on 6 clearly so examiners do not read 0.',
+            severity: 'warn'
+          }
         ]
       },
       {
         questionNumber: '6',
         score: { awardedMarks: 2, totalMarks: 8 },
-        handwritingOcrLinks: [
-          { lineId: 'p0_q6_line_1', classificationText: 'alkene', linkedOcrId: 'p0_ocr_7', ocrText: 'alkane', ocrMatchStatus: 'MATCHED', confidenceRate: 0.74, isPrinted: false, isWrongStep: true, subQuestion: '6c', pageIndex: 6 }
+        visionHandwritingRisks: [
+          {
+            lineId: 'p6_q6_line_1',
+            subQuestion: '6c',
+            pageIndex: 6,
+            category: 'ambiguous_term',
+            writtenSnippet: 'alkene',
+            looksLike: 'alkane',
+            examinerRisk: 'Form the "e" distinctly so alkene is not read as alkane.',
+            severity: 'warn',
+            isWrongStep: true
+          }
         ]
       }
     ]);
 
-    expect(analysis).not.toBeNull();
-    expect(analysis!.summary.rating).toBe('fair');
-    expect(analysis!.summary.label).toBe('Fair');
-    expect(analysis!.summary.issues).toHaveLength(1);
-    expect(analysis!.summary.issues[0]).toMatchObject({
-      q: '6',
-      subQ: '6c',
-      pageIndex: 6,
-      ocrText: 'alkane',
-      intendedText: 'alkene'
-    });
-
-    const promptBlock = HandwritingQualityService.formatForSummaryPrompt(analysis);
-    expect(promptBlock).toContain('HANDWRITING OCR SIGNALS');
-    expect(promptBlock).toContain('Q6c');
-    expect(promptBlock).toContain('alkane');
-    expect(promptBlock).toContain('alkene');
+    expect(twoWarns).not.toBeNull();
+    expect(twoWarns!.summary.rating).toBe('fair');
+    expect(twoWarns!.summary.label).toBe('Fair');
+    expect(twoWarns!.summary.issues).toHaveLength(2);
+    // Lost-mark step Q6c prioritized first
+    expect(twoWarns!.summary.issues[0].q).toBe('6');
   });
 
-  it('marks uniformly printed high-confidence submissions as isTyped', () => {
-    const analysis = HandwritingQualityService.analyze([
-      {
-        questionNumber: '1',
-        score: { awardedMarks: 3, totalMarks: 3 },
-        handwritingOcrLinks: [
-          { lineId: 'p0_q1_line_1', classificationText: '2x + 1 = 7', linkedOcrId: 'p0_ocr_1', ocrText: '2x + 1 = 7', ocrMatchStatus: 'MATCHED', confidenceRate: 0.999, isPrinted: true }
-        ]
-      }
-    ]);
-
-    expect(analysis).not.toBeNull();
-    expect(analysis!.summary.isTyped).toBe(true);
-    expect(HandwritingQualityService.formatForSummaryPrompt(analysis)).toBe('');
-  });
-
-  it('attaches handwriting summary on the fast deterministic 1-question summary path', async () => {
+  it('escalates to Needs Care on a critical illegible/overwritten risk and attaches summary on 1-question fast path', async () => {
     const analysis = HandwritingQualityService.analyze([
       {
         questionNumber: '1',
         score: { awardedMarks: 1, totalMarks: 3 },
-        handwritingOcrLinks: [
-          { lineId: 'p0_q1_line_1', classificationText: '5x + 2', linkedOcrId: 'p0_ocr_1', ocrText: 'Sx + z', ocrMatchStatus: 'MATCHED', confidenceRate: 0.65, isPrinted: false, isWrongStep: true }
+        visionHandwritingRisks: [
+          {
+            lineId: 'p0_q1_line_1',
+            subQuestion: '1a',
+            pageIndex: 0,
+            category: 'overwritten_correction',
+            writtenSnippet: '5x + 2',
+            looksLike: '8x + 2',
+            examinerRisk: 'Cross out old digits cleanly instead of writing 5 over 8.',
+            severity: 'critical',
+            isWrongStep: true
+          }
         ]
       }
     ]);
+
+    expect(analysis!.summary.rating).toBe('needs_care');
 
     const raw = await SessionManagementService.generateMasterPerformanceSummary(
       [{ questionNumber: '1', score: { awardedMarks: 1, totalMarks: 3 }, annotations: [] }],
@@ -147,28 +225,53 @@ describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () 
     const parsed = JSON.parse(raw!);
     expect(parsed.handwriting).toBeDefined();
     expect(parsed.handwriting.rating).toBe('needs_care');
-    expect(parsed.handwriting.issues[0]).toMatchObject({ q: '1', ocrText: 'Sx + z', intendedText: '5x + 2' });
+    expect(parsed.handwriting.issues[0]).toMatchObject({
+      q: '1',
+      category: 'overwritten_correction',
+      ocrText: '8x + 2',
+      intendedText: '5x + 2'
+    });
   });
 
-  it('ignores stray single-superscript OCR artifacts like 0.28^2 vs 0.28 on high-confidence correct steps', () => {
+  it('filters out invalid, drawing, crossed-out, printed, and identical-snippet Vision risks in precision gate', () => {
+    const resolved = buildVisionHandwritingRisks(
+      [
+        {
+          line_id: 'p0_visual_drawing_1_2',
+          category: 'faint_or_cramped',
+          writtenSnippet: 'matching line',
+          examinerRisk: 'Should be dropped because drawing.',
+          severity: 'warn'
+        },
+        {
+          line_id: 'p0_q1_line_1',
+          category: 'ambiguous_digit',
+          writtenSnippet: '45',
+          looksLike: '45',
+          examinerRisk: 'Identical snippet must be dropped.',
+          severity: 'warn'
+        },
+        {
+          line_id: 'p0_q1_line_2',
+          category: 'ambiguous_digit',
+          writtenSnippet: '16',
+          looksLike: '10',
+          examinerRisk: 'Crossed out line must be dropped.',
+          severity: 'warn'
+        }
+      ],
+      [],
+      [],
+      '[ID: p0_q1_line_1] 45\n[ID: p0_q1_line_2] [crossed out] 16',
+      []
+    );
+
     const analysis = HandwritingQualityService.analyze([
       {
-        questionNumber: '3',
-        score: { awardedMarks: 15, totalMarks: 15 },
-        handwritingOcrLinks: [
-          {
-            lineId: 'p3_q3_line_31',
-            classificationText: '= \\frac{0.28}{1 - 0.54}',
-            linkedOcrId: 'p3_ocr_8',
-            ocrText: '=\\frac{0.28^{2}}{1-0.54}',
-            ocrMatchStatus: 'MATCHED',
-            confidenceRate: 0.94,
-            isPrinted: false,
-            isWrongStep: false,
-            subQuestion: '3iva',
-            pageIndex: 8
-          }
-        ]
+        questionNumber: '1',
+        score: { awardedMarks: 4, totalMarks: 4 },
+        studentWork: '45',
+        visionHandwritingRisks: resolved
       }
     ]);
 
@@ -177,58 +280,62 @@ describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () 
     expect(analysis!.summary.issues).toEqual([]);
   });
 
-  it('caps high-confidence multi-question scripts at Fair instead of Needs Care when UNMATCHED links or one prose question dips', () => {
+  it('marks uniformly printed high-confidence submissions as isTyped', () => {
     const analysis = HandwritingQualityService.analyze([
       {
         questionNumber: '1',
-        score: { awardedMarks: 6, totalMarks: 6 },
+        score: { awardedMarks: 3, totalMarks: 3 },
         handwritingOcrLinks: [
-          { lineId: 'p1_q1_line_1', classificationText: 'det(M) = -18', linkedOcrId: 'p1_ocr_1', ocrText: 'det(M) = -18', ocrMatchStatus: 'MATCHED', confidenceRate: 0.99, isPrinted: false },
-          { lineId: 'p1_q1_line_5', classificationText: '|63/-18| = 3.5', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' },
-          { lineId: 'p1_q1_line_6', classificationText: 'M(x, mx) = (X, mX)', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' },
-          { lineId: 'p1_q1_line_15', classificationText: 'y = 2x is invariant', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' }
-        ]
-      },
-      {
-        questionNumber: '2',
-        score: { awardedMarks: 5, totalMarks: 5 },
-        handwritingOcrLinks: [
-          { lineId: 'p3_q2_line_1', classificationText: '2W^3 - 12W^2 + 15W + 21 = 0', linkedOcrId: 'p3_ocr_1', ocrText: '2W^3 - 12W^2 + 15W + 21 = 0', ocrMatchStatus: 'MATCHED', confidenceRate: 0.99, isPrinted: false },
-          { lineId: 'p3_q2_line_2', classificationText: 'p = 2, q = -12', linkedOcrId: 'p3_ocr_2', ocrText: 'p = 2, q = -12', ocrMatchStatus: 'MATCHED', confidenceRate: 0.98, isPrinted: false },
-          { lineId: 'p3_q2_line_3', classificationText: 'r = 15, s = 21', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' },
-          { lineId: 'p3_q2_line_4', classificationText: 'W = x + 3', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED' }
-        ]
-      },
-      {
-        questionNumber: '4',
-        score: { awardedMarks: 4, totalMarks: 5 },
-        handwritingOcrLinks: [
-          { lineId: 'p7_q4_line_6', classificationText: '-8 = -7', linkedOcrId: 'p7_ocr_6', ocrText: '-8 = -7', ocrMatchStatus: 'MATCHED', confidenceRate: 0.99, isPrinted: false },
-          { lineId: 'p7_q4_line_11', classificationText: '\\therefore \\text{Not parallel.}', linkedOcrId: 'p7_ocr_11', ocrText: ': Mot peodlel.', ocrMatchStatus: 'MATCHED', confidenceRate: 0.95, isPrinted: false, isWrongStep: true, subQuestion: '4', pageIndex: 7 }
-        ]
+          { lineId: 'p0_q1_line_1', classificationText: '2x + 1 = 7', linkedOcrId: 'p0_ocr_1', ocrText: '2x + 1 = 7', ocrMatchStatus: 'MATCHED', confidenceRate: 0.999, isPrinted: true }
+        ],
+        visionHandwritingRisks: []
       }
     ]);
 
     expect(analysis).not.toBeNull();
-    expect(analysis!.summary.confidenceRate).toBeGreaterThanOrEqual(0.95);
-    expect(analysis!.summary.rating).toBe('fair');
-    expect(analysis!.summary.label).toBe('Fair');
+    expect(analysis!.summary.isTyped).toBe(true);
+    expect(HandwritingQualityService.formatForSummaryPrompt(analysis)).toBe('');
   });
 
-  it('returns null instead of a false-positive Needs Care warning when 0 lines matched OCR', () => {
+  it('crops a crisp JPEG thumbnail via sharp and strips internal bbox fields', async () => {
+    const testPng = await sharp({
+      create: {
+        width: 400,
+        height: 300,
+        channels: 3,
+        background: { r: 255, g: 255, b: 255 }
+      }
+    }).png().toBuffer();
+
     const analysis = HandwritingQualityService.analyze([
       {
-        questionNumber: '1',
-        score: { awardedMarks: 4, totalMarks: 4 },
-        handwritingOcrLinks: [
-          { lineId: 'p0_q1_line_1', classificationText: 'F = mg \\sin\\theta \\quad R, F_R = \\frac{\\sqrt{3}}{2} mg \\times \\frac{13}{40}', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 },
-          { lineId: 'p0_q1_line_6', classificationText: 'F_T = \\frac{mg}{2} - \\frac{13\\sqrt{3} mg}{80}', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 },
-          { lineId: 'p0_q1_line_9', classificationText: 'F_T = ma', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 },
-          { lineId: 'p0_q1_line_12', classificationText: 'a = \\frac{(40 - 13\\sqrt{3})g}{80}\\text{ ms}^{-1}', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 }
+        questionNumber: '4',
+        score: { awardedMarks: 2, totalMarks: 5 },
+        visionHandwritingRisks: [
+          {
+            lineId: 'p0_q4_line_2',
+            subQuestion: '4b',
+            pageIndex: 0,
+            category: 'ambiguous_digit',
+            writtenSnippet: '4.9',
+            looksLike: '9.9',
+            examinerRisk: 'Keep the top of 4 open so it cannot be misread as 9.',
+            severity: 'warn',
+            bbox: [60, 100, 120, 32],
+            bboxUnit: 'pixels'
+          }
         ]
       }
     ]);
 
-    expect(analysis).toBeNull();
+    await HandwritingQualityService.attachCropThumbnails(analysis, [
+      { imageData: `data:image/png;base64,${testPng.toString('base64')}`, width: 400, height: 300 }
+    ]);
+
+    expect(analysis!.summary.issues).toHaveLength(1);
+    const issue = analysis!.summary.issues[0];
+    expect(issue.cropDataUrl).toMatch(/^data:image\/jpeg;base64,/);
+    expect(issue.bbox).toBeUndefined();
+    expect(issue.bboxUnit).toBeUndefined();
   });
 });

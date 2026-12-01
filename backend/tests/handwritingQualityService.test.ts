@@ -76,8 +76,8 @@ describe('HandwritingQualityService — false-positive filtering', () => {
     expect(result!.summary.issues).toHaveLength(0);
   });
 
-  it('still flags genuine handwritten digit/symbol misreads (e.g. "807" vs "800")', () => {
-    const result = HandwritingQualityService.analyze([
+  it('flags genuine Vision-LLM digit/symbol ambiguities (e.g. "807" vs "800") while staying Clear on OCR-only mismatches', () => {
+    const ocrOnly = HandwritingQualityService.analyze([
       {
         questionNumber: '8',
         score: { awardedMarks: 1, totalMarks: 3 },
@@ -92,14 +92,37 @@ describe('HandwritingQualityService — false-positive filtering', () => {
             isWrongStep: true,
             subQuestion: '8bii'
           }
+        ],
+        visionHandwritingRisks: []
+      }
+    ]);
+    expect(ocrOnly!.summary.rating).toBe('clear');
+    expect(ocrOnly!.summary.issues).toHaveLength(0);
+
+    const visionFlagged = HandwritingQualityService.analyze([
+      {
+        questionNumber: '8',
+        score: { awardedMarks: 1, totalMarks: 3 },
+        visionHandwritingRisks: [
+          {
+            lineId: 'p0_q8_line_6',
+            subQuestion: '8bii',
+            pageIndex: 0,
+            category: 'ambiguous_digit',
+            writtenSnippet: '800',
+            looksLike: '807',
+            examinerRisk: 'Close the final 0 clearly so examiners do not read 807.',
+            severity: 'critical',
+            isWrongStep: true
+          }
         ]
       }
     ]);
 
-    expect(result).not.toBeNull();
-    expect(result!.summary.rating).not.toBe('clear');
-    expect(result!.summary.issues.length).toBeGreaterThan(0);
-    expect(result!.summary.issues[0].q).toBe('8');
+    expect(visionFlagged).not.toBeNull();
+    expect(visionFlagged!.summary.rating).toBe('needs_care');
+    expect(visionFlagged!.summary.issues.length).toBeGreaterThan(0);
+    expect(visionFlagged!.summary.issues[0].q).toBe('8');
   });
 
   it('ignores chemistry LaTeX arrows/subscripts (\\longrightarrow, _, Unicode →/₂) and calibrates Google Vision (vision_verbatim) confidence cleanly', () => {

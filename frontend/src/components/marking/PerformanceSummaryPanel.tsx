@@ -77,7 +77,18 @@ interface HandwritingIssue {
   intendedText?: string;
   note: string;
   confidenceRate?: number;
+  category?: 'ambiguous_digit' | 'ambiguous_term' | 'overwritten_correction' | 'illegible_word' | 'faint_or_cramped';
+  severity?: 'warn' | 'critical';
+  cropDataUrl?: string;
 }
+
+const HANDWRITING_CATEGORY_LABELS: Record<string, string> = {
+  ambiguous_digit: 'Ambiguous digit',
+  ambiguous_term: 'Ambiguous term',
+  overwritten_correction: 'Overwritten',
+  illegible_word: 'Hard to read',
+  faint_or_cramped: 'Faint / cramped'
+};
 
 interface HandwritingSummary {
   rating: 'clear' | 'fair' | 'needs_care';
@@ -86,6 +97,7 @@ interface HandwritingSummary {
   tip: string;
   issues: HandwritingIssue[];
   isTyped?: boolean;
+  source?: 'vision_llm';
 }
 
 interface SummaryV2Payload {
@@ -813,8 +825,7 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
   const hasHandwritingDetails = Boolean(
     showHandwritingCard &&
     handwriting &&
-    handwriting.rating !== 'clear' &&
-    (handwritingIssues.length > 0 || handwriting.tip)
+    (handwritingIssues.length > 0 || (handwriting.rating !== 'clear' && handwriting.tip))
   );
 
   const toggleHandwritingPanel = () => {
@@ -1294,7 +1305,9 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                     <div className="tmua-stat-action-cue">
                       <span>
                         {handwritingIssues.length > 0
-                          ? `${handwritingIssues.length} ${handwritingIssues.length === 1 ? 'note' : 'notes'}`
+                          ? handwriting.rating === 'clear'
+                            ? `${handwritingIssues.length} exam ${handwritingIssues.length === 1 ? 'tip' : 'tips'}`
+                            : `${handwritingIssues.length} ${handwritingIssues.length === 1 ? 'note' : 'notes'}`
                           : 'View tip'}
                       </span>
                       {isHandwritingExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
@@ -1359,6 +1372,11 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                 {handwriting.tip && (
                   <p className="tmua-hw-drawer-tip">{handwriting.tip}</p>
                 )}
+                {handwritingIssues.length > 0 && (
+                  <p className="tmua-hw-drawer-subnote">
+                    Real exam papers are scanned in greyscale before marking — fixing these prevents losing marks you earned.
+                  </p>
+                )}
               </div>
 
               {handwritingIssues.length > 0 && (
@@ -1366,6 +1384,7 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                   {handwritingIssues.map((issue, idx) => {
                     const cleanMainQ = String(issue.q).replace(/^Q/i, '').trim();
                     const displayQ = String(issue.subQ || issue.q).replace(/^Q/i, '').trim();
+                    const categoryLabel = issue.category ? HANDWRITING_CATEGORY_LABELS[issue.category] : undefined;
                     const hasMismatch = Boolean(
                       issue.intendedText &&
                       issue.ocrText &&
@@ -1374,7 +1393,14 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                     return (
                       <div key={idx} className="tmua-hw-issue-item">
                         <div className="tmua-hw-issue-top">
-                          <span className="tmua-hw-issue-q">{formatSummaryQuestionChip(displayQ)}</span>
+                          <div className="tmua-hw-issue-left">
+                            <span className="tmua-hw-issue-q">{formatSummaryQuestionChip(displayQ)}</span>
+                            {categoryLabel && (
+                              <span className={`tmua-hw-category-pill severity-${issue.severity || 'warn'}`}>
+                                {categoryLabel}
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
                             className="tmua-insight-chip mastered tmua-hw-jump-btn"
@@ -1389,6 +1415,17 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                             <ArrowRight size={11} />
                           </button>
                         </div>
+
+                        {issue.cropDataUrl && (
+                          <div className="tmua-hw-crop-preview">
+                            <img
+                              src={issue.cropDataUrl}
+                              alt={`Handwriting excerpt from ${formatSummaryQuestionChip(displayQ)}`}
+                              className="tmua-hw-crop-img"
+                              loading="lazy"
+                            />
+                          </div>
+                        )}
 
                         {hasMismatch ? (
                           <div className="tmua-hw-mismatch-row">
@@ -1426,7 +1463,9 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                           </div>
                         ) : issue.ocrText ? (
                           <div className="tmua-hw-mismatch-row">
-                            <span className="tmua-hw-ocr-label">Hard to read</span>
+                            <span className="tmua-hw-ocr-label">
+                              {issue.category === 'faint_or_cramped' ? 'Excerpt' : 'Hard to read'}
+                            </span>
                             {(() => {
                               const mathText = formatHandwritingSnippetForMath(issue.ocrText);
                               return mathText ? (
@@ -1811,7 +1850,11 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                           <ul className="coaching-bullet-list">
                             {parseCoachingBullets(qc.coaching.rationale).map((bullet, bIdx) => (
                               <li key={bIdx}>
-                                {renderBoldText(bullet)}
+                                <MarkdownMathRenderer
+                                  content={bullet}
+                                  className="coaching-bullet-math"
+                                  options={{ throwOnError: false, errorColor: '#cc0000' }}
+                                />
                               </li>
                             ))}
                           </ul>
@@ -1830,7 +1873,11 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                           <ul className="coaching-bullet-list">
                             {parseCoachingBullets(qc.coaching.nextLevelGap).map((bullet, bIdx) => (
                               <li key={bIdx}>
-                                {renderBoldText(bullet)}
+                                <MarkdownMathRenderer
+                                  content={bullet}
+                                  className="coaching-bullet-math"
+                                  options={{ throwOnError: false, errorColor: '#cc0000' }}
+                                />
                               </li>
                             ))}
                           </ul>
@@ -1861,7 +1908,11 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                           {qc.coaching.upgradeRewrite.explanation && (
                             <div className="coaching-rewrite-explanation">
                               💡 <strong>Why this scores higher: </strong>
-                              <span>{qc.coaching.upgradeRewrite.explanation}</span>
+                              <MarkdownMathRenderer
+                                content={qc.coaching.upgradeRewrite.explanation}
+                                className="coaching-inline-math"
+                                options={{ throwOnError: false, errorColor: '#cc0000' }}
+                              />
                             </div>
                           )}
                         </div>

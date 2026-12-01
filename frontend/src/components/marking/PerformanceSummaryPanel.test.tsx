@@ -428,4 +428,63 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
       screen.getByText('$F = mg \\sin\\theta \\quad R, F_R = \\frac{\\sqrt{3}}{2} mg \\times \\frac{13}{40}$')
     ).toBeInTheDocument();
   });
+
+  it('keeps Clear badge with 1 exam tip, category pill, exam-scan note, and cropped thumbnail preview', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Solid physics foundations across the paper.',
+      score: {
+        awardedMarks: 56,
+        totalMarks: 84,
+        percentage: 67,
+        questionsTotal: 11,
+        questionsFullMarks: 1,
+        questionsAttempted: 11,
+      },
+      radar: [
+        { axis: 'Waves', score: 80, awarded: 8, total: 10, assessed: true },
+        { axis: 'Forces', score: 65, awarded: 13, total: 20, assessed: true },
+        { axis: 'Electricity', score: 58, awarded: 7, total: 12, assessed: true },
+      ],
+      mastered: [{ q: 'Q1', text: 'Wave behaviour matching' }],
+      focusNext: [{ q: 'Q11', marksLost: 7, text: 'Convert grams to kilograms' }],
+      handwriting: {
+        rating: 'clear',
+        label: 'Clear',
+        tip: 'Clear overall — 1 small clarity tip to protect marks on real exam scans.',
+        source: 'vision_llm',
+        issues: [
+          {
+            q: '2',
+            subQ: '2a',
+            pageIndex: 1,
+            ocrText: '0.010',
+            intendedText: '0.016',
+            note: 'Close the loop on 6 clearly so examiners do not read 0.',
+            category: 'ambiguous_digit',
+            severity: 'warn',
+            cropDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+          }
+        ]
+      }
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    expect(screen.getByText('Clear')).toBeInTheDocument();
+    expect(screen.getByText('1 exam tip')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Handwriting clarity').closest('button')!);
+    expect(screen.getByText('Ambiguous digit')).toBeInTheDocument();
+    expect(screen.getByText(/Real exam papers are scanned in greyscale/i)).toBeInTheDocument();
+    const cropImg = screen.getByAltText('Handwriting excerpt from Q2a') as HTMLImageElement;
+    expect(cropImg).toBeInTheDocument();
+    expect(cropImg.src).toContain('data:image/jpeg;base64,');
+  });
 });

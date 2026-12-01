@@ -1570,7 +1570,7 @@ export class SessionManagementService {
     if (!hasDbBoundaries && preTotalMarks > 0) {
       promptData += `DB_GRADE_BOUNDARIES: MISSING (Estimate realistic official raw-mark grade boundaries out of ${preTotalMarks} marks for this paper and populate "estimatedGrading.boundaries")\n`;
     }
-    if (handwritingAnalysis && !handwritingAnalysis.summary.isTyped) {
+    if (handwritingAnalysis && !handwritingAnalysis.summary.isTyped && handwritingAnalysis.summary.source !== 'vision_llm') {
       const { HandwritingQualityService } = await import('./marking/HandwritingQualityService.js');
       promptData += '\n' + HandwritingQualityService.formatForSummaryPrompt(handwritingAnalysis);
     } else {

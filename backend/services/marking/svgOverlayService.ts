@@ -599,7 +599,7 @@ export class SVGOverlayService {
         studentWorkRects
       );
     } else if (action === 'circle') {
-      svg += this.createCircleAnnotation(scaledX, scaledY, scaledWidth, scaledHeight);
+      svg += this.createCircleAnnotation(scaledX, scaledY, scaledWidth, scaledHeight, actualWidth, actualHeight);
       const reasoning = (annotation as any).reasoning;
       if ((text && text.trim()) || (reasoning && reasoning.trim())) {
         svg += this.createSymbolAnnotation(
@@ -1573,12 +1573,41 @@ export class SVGOverlayService {
     });
   }
 
-  private static createCircleAnnotation(x: number, y: number, width: number, height: number): string {
+  private static createCircleAnnotation(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    actualWidth?: number,
+    actualHeight?: number
+  ): string {
+    const scaleFactor = actualWidth && actualHeight
+      ? Math.min(actualHeight / this.CONFIG.baseReferenceHeight, actualWidth / 1650)
+      : 1;
+    const strokeWidth = Math.max(3, Math.min(8, Math.round(5 * scaleFactor)));
+
+    // Large diagram / multi-line visual region: draw a light dashed amber frame instead of a giant donut
+    if (width > 160 && height > 120) {
+      const pad = Math.max(4, Math.round(6 * scaleFactor));
+      const rx = Math.max(8, Math.round(12 * scaleFactor));
+      const dash = `${Math.max(8, Math.round(12 * scaleFactor))},${Math.max(5, Math.round(8 * scaleFactor))}`;
+      return `<rect x="${x - pad}" y="${y - pad}" width="${width + pad * 2}" height="${height + pad * 2}" rx="${rx}" fill="none" stroke="#f59e0b" stroke-width="${strokeWidth}" stroke-dasharray="${dash}" opacity="0.8"/>`;
+    }
+
+    // Wide text line / phrase: outline the full line cleanly rather than putting a tiny circle on one letter
+    if (width > height * 2.2) {
+      const padX = Math.max(4, Math.round(6 * scaleFactor));
+      const padY = Math.max(2, Math.round(3 * scaleFactor));
+      const rx = Math.max(4, Math.min(12, Math.round(height * 0.25)));
+      return `<rect x="${x - padX}" y="${y - padY}" width="${width + padX * 2}" height="${height + padY * 2}" rx="${rx}" fill="rgba(245, 158, 11, 0.08)" stroke="#f59e0b" stroke-width="${strokeWidth}" opacity="0.85"/>`;
+    }
+
+    // Compact word / symbol / number: draw a crisp ellipse with capped stroke width
     const centerX = x + width / 2;
     const centerY = y + height / 2;
-    const radius = Math.min(width, height) * 0.4;
-    const strokeWidth = Math.max(6, Math.min(width, height) * 0.2);
-    return `<circle cx="${centerX}" cy="${centerY}" r="${radius}" fill="none" stroke="#ffaa00" stroke-width="${strokeWidth}" opacity="0.8"/>`;
+    const rx = Math.max(10, width * 0.55);
+    const ry = Math.max(10, height * 0.55);
+    return `<ellipse cx="${centerX}" cy="${centerY}" rx="${rx}" ry="${ry}" fill="none" stroke="#f59e0b" stroke-width="${strokeWidth}" opacity="0.85"/>`;
   }
 
   private static createUnderlineAnnotation(x: number, y: number, width: number, height: number): string {

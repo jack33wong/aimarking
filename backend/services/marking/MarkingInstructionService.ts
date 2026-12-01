@@ -1051,6 +1051,12 @@ export class MarkingInstructionService {
       userPrompt = basicPrompt.user(formattedOcrText, classificationStudentWork || 'No student work provided');
     }
 
+    // Append Zero-False-Positive Vision Handwriting Risk instruction on all image-based marking calls
+    if (imageData && imageData.trim() !== '') {
+      const { HANDWRITING_RISK_SYSTEM_INSTRUCTION } = await import('./HandwritingQualityService.js');
+      systemPrompt += HANDWRITING_RISK_SYSTEM_INSTRUCTION;
+    }
+
     const logUserPrompt = process.env.LOG_AI_MARKING_USER_PROMPT === 'true';
     const logSystemPrompt = process.env.LOG_AI_MARKING_SYSTEM_PROMPT === 'true';
     const logResponse = process.env.LOG_AI_MARKING_RESPONSE === 'true';
@@ -1088,6 +1094,10 @@ export class MarkingInstructionService {
         } else {
           const imageInput = (images && images.length > 0) ? images : imageData;
           const needsLoRThinking = isEnglishLoRMode || hasLevelOfResponseSubQuestion(normalizedScheme, 6);
+          const needsVisualDiagramThinking =
+            userPrompt.includes('[DRAWING]') ||
+            /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(userPrompt) ||
+            /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(userPrompt);
           let visionResult = await ModelProvider.callGeminiChat(
             systemPrompt,
             userPrompt,
@@ -1096,7 +1106,7 @@ export class MarkingInstructionService {
             true,
             tracker,
             'marking',
-            needsLoRThinking ? 'MEDIUM' : undefined
+            (needsLoRThinking || needsVisualDiagramThinking) ? 'MEDIUM' : undefined
           );
 
           // Dynamic MAX_TOKENS recovery: if thinking tokens exhausted maxOutputTokens before the
@@ -1202,6 +1212,9 @@ export class MarkingInstructionService {
     // so postProcessMarkingResponse compares physical anno.pageIndex against physical subQuestionPageMap.
     if (parsedResponse?.annotations && sourceImageIndices) {
       MarkingPromptAdapter.restorePhysicalTruth(parsedResponse.annotations, sourceImageIndices);
+      if (Array.isArray(parsedResponse.handwritingRisks) && parsedResponse.handwritingRisks.length > 0) {
+        MarkingPromptAdapter.restorePhysicalTruth(parsedResponse.handwritingRisks, sourceImageIndices);
+      }
       const isQ23 = String(inputQuestionNumber).includes('23');
       if (isQ23) {
         console.log(`🕵️ [ADAPTER-TRACE] Restored IDs for Q${inputQuestionNumber}:`, parsedResponse.annotations.map((a: any) => ({ line_id: a.line_id, ocr: a.linked_ocr_id, p: a.pageIndex })));
@@ -1254,6 +1267,7 @@ export class MarkingInstructionService {
       taggedOcrBlocks: sanitizedBlocks, // [FIX] Propagate tagged blocks upstream
       rubricEvaluation: parsedResponse.rubricEvaluation,
       subQuestionRubrics: parsedResponse.subQuestionRubrics || undefined,
+      handwritingRisks: Array.isArray(parsedResponse.handwritingRisks) ? parsedResponse.handwritingRisks : [],
       overallPerformanceSummary: parsedResponse.overallFeedback || parsedResponse.overallPerformanceSummary || undefined
     };
 
