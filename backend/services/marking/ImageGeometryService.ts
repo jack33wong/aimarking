@@ -27,6 +27,8 @@ export interface GeometryAnalysisResult {
     paper_total_marks_hint?: number;
     /** True if this page is an exam booklet front cover / title page. */
     is_cover_page?: boolean;
+    /** True if this page is a standalone exam formulae sheet, data booklet, periodic table, or reference insert with NO exam questions and NO student answers. */
+    is_reference_insert?: boolean;
     /** True if visible handwritten or typed student answers/working are present on this page. */
     has_handwriting?: boolean;
     /** True if printed exam question text/prompts are visible on this page (false for lined-paper answers-only sheets with just Q numbers & student essays/answers). */
@@ -146,6 +148,7 @@ interface RawGeometryAnalysisResult {
     exam_series?: string;
     paper_total_marks_hint?: number | string | null;
     is_cover_page?: boolean;
+    is_reference_insert?: boolean;
     has_handwriting?: boolean;
     has_printed_questions?: boolean;
     booklet_page_number?: number | string | null;
@@ -256,8 +259,9 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 7b. exam_series (string): Exam sitting month and year if explicitly printed on the page (usually on the front cover, e.g. "Friday 23 May 2025" -> "May 2025", "June 2024" -> "June 2024", "November 2023" -> "November 2023", "May/June 2025" -> "May/June 2025"). Never guess from a copyright line alone (e.g. "©2025"). Else "".
 8. paper_total_marks_hint (integer | null): Total mark for the WHOLE paper ONLY if explicitly printed (usually on cover, e.g. "Total mark for this paper is 80" -> 80). Ignore per-question marks. Else null.
 9. is_cover_page (boolean): true ONLY for an official exam front cover / title page with candidate details and NO Question 1 content.
+9b. is_reference_insert (boolean): true ONLY for standalone exam formulae sheets, data booklets, periodic tables, or reading/reference inserts with NO exam questions and NO student answers.
 10. has_handwriting (boolean): true if visible student handwritten/typed answers or working are present (excluding cover page name).
-11. has_printed_questions (boolean): true if printed exam question text/prompts are visible; false for cover/blank pages or lined-paper answers-only sheets.
+11. has_printed_questions (boolean): true if printed exam question text/prompts are visible; false for cover/blank pages, formulae sheets/data booklets/reference inserts, or lined-paper answers-only sheets.
 12. booklet_page_number (integer | null): Printed booklet page number (1–60) in margin/footer/barcode, else null.
 13. first_question_number (integer | null): Lowest main printed question number (1–60) visible on this page, else null.
 14. is_unofficial_or_practice_paper (boolean): true ONLY if the document is a synthetic/practice/mock/predicted/rewritten paper ("Practice Paper", "Mock Paper", "Predicted Paper", "Guess Paper", "Not produced or endorsed by AQA", "MarkMe", "SaveMyExams", "CorbettMaths", "OnMaths"). Return **false** for genuine official exam board past papers (AQA, Edexcel, OCR, CIE/Cambridge, WJEC, Eduqas, CCEA) EVEN IF they have third-party archive distribution watermarks or footers (such as "PapaCambridge", "papacambridge.com", "GCE Guide", "Dynamic Papers", "XtremePapers", "Physics & Maths Tutor / PMT").
@@ -266,7 +270,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 17. evidence_text_snippet (string): First 15 words of text ONLY if \`is_supported_doc\` is false; otherwise return "".
 
 # Output Schema
-{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
+{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
     }
 
     /**
@@ -456,6 +460,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                     return Number.isInteger(n) && n >= 10 && n <= 400 ? n : undefined;
                 })(),
                 is_cover_page: Boolean(parsed.is_cover_page),
+                is_reference_insert: Boolean(parsed.is_reference_insert),
                 has_handwriting: Boolean(parsed.has_handwriting),
                 has_printed_questions: parsed.has_printed_questions === undefined ? undefined : Boolean(parsed.has_printed_questions),
                 booklet_page_number: (() => {

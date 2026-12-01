@@ -10,6 +10,7 @@ export type PreInspectDocType =
   | 'question_paper'
   | 'mark_scheme_only'
   | 'cover_only'
+  | 'reference_only'
   | 'missing_mark_scheme'
   | 'answers_without_questions'
   | 'paper_mismatch'
@@ -26,6 +27,7 @@ export type PreInspectFileRole =
   | 'question_paper'
   | 'mark_scheme'
   | 'cover_only'
+  | 'reference_only'
   | 'non_academic'
   | 'unreadable';
 
@@ -345,7 +347,7 @@ export function recomputePreInspectFromSummaries(
   const examSeries = nonSchemeFiles.find((f) => f.examSeries)?.examSeries || perFileRoles.find((f) => f.examSeries)?.examSeries;
   const attachedMarkSchemeFileName = schemeFiles[0]?.fileName;
   const hasHandwriting = nonSchemeFiles.some((f) => f.hasHandwriting === true || f.role === 'student_paper');
-  const contentFiles = nonSchemeFiles.filter((f) => f.role !== 'cover_only' && f.role !== 'non_academic' && f.role !== 'unreadable');
+  const contentFiles = nonSchemeFiles.filter((f) => f.role !== 'cover_only' && f.role !== 'reference_only' && f.role !== 'non_academic' && f.role !== 'unreadable');
   const hasPrintedQuestions = contentFiles.length === 0 ? true : contentFiles.some((f) => f.hasPrintedQuestions !== false);
   const isUnofficialPaper = nonSchemeFiles.some((f) => f.isUnofficialPaper === true);
   const labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
@@ -422,6 +424,21 @@ export function recomputePreInspectFromSummaries(
       isWarning: true,
       bannerTitle: `${labelPrefix} · Cover page only (no questions found)`,
       suggestions: [{ id: 'replace-cover', label: 'Replace with question or answer pages', action: 'replace_file' }],
+    };
+  }
+
+  if (
+    nonSchemeFiles.length > 0 &&
+    nonSchemeFiles.every((f) => f.role === 'reference_only' || f.role === 'cover_only') &&
+    nonSchemeFiles.some((f) => f.role === 'reference_only')
+  ) {
+    return {
+      ...base,
+      overallStatus: 'action_needed',
+      docType: 'reference_only',
+      isWarning: true,
+      bannerTitle: `${labelPrefix} · Formulae sheet / insert only (no questions found)`,
+      suggestions: [{ id: 'replace-reference', label: 'Replace with question paper or student answers', action: 'replace_file' }],
     };
   }
 

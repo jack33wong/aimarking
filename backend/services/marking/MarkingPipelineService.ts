@@ -5294,9 +5294,10 @@ export class MarkingPipelineService {
                         uploadResult.originalImageLinks
                     );
 
+                    const uploadNoun = isPdf ? 'PDF' : 'image';
                     const earlyExitText = isCoverPage
                         ? "I see you've uploaded an exam cover page. To generate a grade, please upload the pages containing the student's handwritten answers. If you want to see how to solve a problem, just upload the question page!"
-                        : "No academic questions or student work were detected on the uploaded image. Please upload an exam question paper or student homework image.";
+                        : `No academic questions or student work were detected in the uploaded ${uploadNoun}. Please upload an exam question paper or student homework.`;
 
                     const aiMessage = createAIMessage({
                         content: earlyExitText,
@@ -6603,7 +6604,7 @@ export class MarkingPipelineService {
                         const aiMessage = createAIMessage({
                             content: hasDetectedQuestions
                                 ? 'No student work was detected on the uploaded pages.'
-                                : 'No academic questions or student work were detected on the uploaded image. Please upload an exam question paper or student homework image.',
+                                : `No academic questions or student work were detected in the uploaded ${isPdf ? 'PDF' : 'image'}. Please upload an exam question paper or student homework.`,
                             messageId: req.body?.aiMessageId
                         });
                         fallbackAiMessage = aiMessage;

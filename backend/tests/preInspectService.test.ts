@@ -490,4 +490,42 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(bad.matchedCount).toBe(0);
     expect(bad.probedCount).toBe(2);
   });
+
+  it('flags standalone formulae sheets / inserts as reference_only instead of a ready question paper', async () => {
+    const insertImg = {
+      fieldname: 'files',
+      originalname: 'Insert (Foundation)_ Paper 1 Non-calculator - June 2025.jpg',
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('fake-insert-page'),
+      size: 16,
+    } as Express.Multer.File;
+
+    jest.spyOn(ImageGeometryService, 'analyze').mockResolvedValue({
+      is_acceptable_quality: true,
+      needs_rotation: 0,
+      is_two_page_spread: false,
+      is_marking_scheme: false,
+      is_supported_doc: true,
+      detected_subject: 'MATHS',
+      exam_board: 'AQA',
+      paper_code_hint: 'IB/M/Insert to GCSE Mathematics Foundation Tier',
+      is_cover_page: false,
+      is_reference_insert: true,
+      has_handwriting: false,
+      has_printed_questions: false,
+    });
+
+    const res = await PreInspectService.inspectFiles({
+      files: [insertImg],
+      userId: 'user-insert-test',
+      digestSessionId: 'pre-inspect-insert-test',
+      usageTracker: new UsageTracker(),
+    });
+
+    expect(res.overallStatus).toBe('action_needed');
+    expect(res.docType).toBe('reference_only');
+    expect(res.isWarning).toBe(true);
+    expect(res.bannerTitle).toContain('Formulae sheet / insert only');
+  });
 });

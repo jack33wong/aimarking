@@ -30,6 +30,7 @@ export type PreInspectDocType =
   | 'question_paper'
   | 'mark_scheme_only'
   | 'cover_only'
+  | 'reference_only'
   | 'missing_mark_scheme'
   | 'answers_without_questions'
   | 'paper_mismatch'
@@ -46,6 +47,7 @@ export type PreInspectFileRole =
   | 'question_paper'
   | 'mark_scheme'
   | 'cover_only'
+  | 'reference_only'
   | 'non_academic'
   | 'unreadable';
 
@@ -746,11 +748,26 @@ export class PreInspectService {
     const nonAcademicCount = geos.filter((g) => g.detected_subject === 'NON_ACADEMIC').length;
     const unreadableCount = geos.filter((g) => g.is_acceptable_quality === false).length;
     const coverCount = geos.filter((g) => g.is_cover_page).length;
+    const referenceInsertCount = geos.filter((g) => g.is_reference_insert).length;
+    const acceptableGeos = geos.filter((g) => g.is_acceptable_quality !== false);
     const hasHandwriting = geos.some((g) => g.has_handwriting === true && !g.is_cover_page && !g.is_marking_scheme);
     const contentGeos = geos.filter((g) => !g.is_cover_page && !g.is_marking_scheme && g.is_acceptable_quality !== false && g.detected_subject !== 'NON_ACADEMIC');
     const hasPrintedQuestions = contentGeos.length === 0 ? true : contentGeos.some((g) => g.has_printed_questions !== false);
     const requiresMarkScheme = filterAcademicUnsupportedPages(geos).length > 0;
     const isUnofficialPaper = hasVerifiedUnofficialGeometryFlag(geos);
+
+    const REFERENCE_INSERT_PATTERN = /\b(?:formulae?|formulas?)\s*sheet\b|\bdata\s*(?:sheet|booklet)\b|\bperiodic\s*table\b|\binsert\b/i;
+    const hasReferenceInsertNameHint =
+      REFERENCE_INSERT_PATTERN.test(fileName) ||
+      (paperCode ? REFERENCE_INSERT_PATTERN.test(paperCode) : false);
+    const hasNoDetectedQuestionNumbers = contentGeos.every((g) => g.first_question_number == null);
+    const isReferenceInsertOnly =
+      !hasHandwriting &&
+      acceptableGeos.length > 0 &&
+      (
+        (referenceInsertCount > 0 && acceptableGeos.every((g) => g.is_cover_page || g.is_reference_insert)) ||
+        (pageCount <= 6 && hasReferenceInsertNameHint && hasNoDetectedQuestionNumbers)
+      );
 
     let role: PreInspectFileRole = 'question_paper';
     if (schemeCount > 0 && schemeCount >= Math.ceil(geos.length / 2)) {
@@ -759,7 +776,9 @@ export class PreInspectService {
       role = 'unreadable';
     } else if (nonAcademicCount === geos.length) {
       role = 'non_academic';
-    } else if (coverCount > 0 && coverCount === geos.filter((g) => g.is_acceptable_quality !== false).length && pageCount <= 3) {
+    } else if (isReferenceInsertOnly) {
+      role = 'reference_only';
+    } else if (coverCount > 0 && coverCount === acceptableGeos.length && pageCount <= 3) {
       role = 'cover_only';
     } else if (hasHandwriting) {
       role = 'student_paper';
@@ -960,6 +979,33 @@ export class PreInspectService {
           bannerMessage: '',
           suggestions: [
             { id: 'replace-cover', label: 'Replace with question or answer pages', action: 'replace_file' },
+          ],
+        },
+      };
+    }
+
+    // 4b. Formulae sheet / data booklet / reference insert only (no questions or student work)
+    if (
+      nonSchemeFiles.length > 0 &&
+      nonSchemeFiles.every((f) => f.role === 'reference_only' || f.role === 'cover_only') &&
+      nonSchemeFiles.some((f) => f.role === 'reference_only')
+    ) {
+      return {
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'reference_only',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: `${labelPrefix} · Formulae sheet / insert only (no questions found)`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'replace-reference', label: 'Replace with question paper or student answers', action: 'replace_file' },
           ],
         },
       };
