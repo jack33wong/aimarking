@@ -517,7 +517,10 @@ export class HandwritingQualityService {
       });
     }
 
-    if (perQuestion.length === 0 || (totalMatched === 0 && totalUnmatched === 0)) {
+    // Require at least one actual OCR-matched line before rating handwriting quality.
+    // When 0 lines matched (e.g. Mathpix missed dark handwriting written on printed ruled lines),
+    // there is no measured OCR confidence signal — fabricating 0.75 causes false-positive "Needs Care" warnings.
+    if (perQuestion.length === 0 || totalMatched === 0) {
       return null;
     }
 
@@ -592,7 +595,7 @@ export class HandwritingQualityService {
           ...(pq.unmatchedSubQ ? { subQ: pq.unmatchedSubQ } : {}),
           ...(typeof pq.unmatchedPageIndex === 'number' ? { pageIndex: pq.unmatchedPageIndex } : {}),
           ocrText: pq.unmatchedSample || 'Hard-to-read handwritten working',
-          note: 'Several steps were hard for OCR to pick up — write darker and leave clearer spacing between lines.',
+          note: 'Some steps were difficult to read clearly — write slightly darker and leave clear spacing between lines.',
           _priority: (pq.isWrongAnswer ? 65 : 40) + pq.unmatchedCount * 5
         });
       } else if (

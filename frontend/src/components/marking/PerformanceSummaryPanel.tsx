@@ -18,6 +18,23 @@ import { useMarkingPage } from '../../contexts/MarkingPageContext';
 import { engagementTracker } from '../../utils/engagementTracker';
 import './css/PerformanceSummaryPanel.css';
 
+const LATEX_SNIPPET_REGEX = /\\(?:frac|sqrt|sin|cos|tan|theta|alpha|beta|gamma|pi|quad|qquad|times|cdot|pm|mp|leq|geq|neq|approx|therefore|text|mathrm|mathbf|mathbb|left|right|vec|hat|bar|sum|int|lim|infty|circ|degree|div|to|rightarrow|Rightarrow)\b|\$[^$]+\$|\\\(.+?\\\)/;
+
+function formatHandwritingSnippetForMath(raw: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || !LATEX_SNIPPET_REGEX.test(trimmed)) return null;
+  if (trimmed.includes('$') || trimmed.includes('\\(')) return trimmed;
+  const hasEllipsis = trimmed.endsWith('…') || trimmed.endsWith('...');
+  const core = hasEllipsis ? trimmed.replace(/(?:…|\.\.\.)$/, '').trim() : trimmed;
+  let depth = 0;
+  for (const ch of core) {
+    if (ch === '{') depth++;
+    else if (ch === '}' && depth > 0) depth--;
+  }
+  const balanced = depth > 0 ? core + '}'.repeat(depth) : core;
+  return `$${balanced}$${hasEllipsis ? '…' : ''}`;
+}
+
 interface RadarPoint {
   axis: string;
   score: number; // 0 - 100
@@ -1376,15 +1393,54 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                         {hasMismatch ? (
                           <div className="tmua-hw-mismatch-row">
                             <span className="tmua-hw-ocr-label">Looked like</span>
-                            <code className="tmua-hw-code ocr">{issue.ocrText}</code>
+                            {(() => {
+                              const mathText = formatHandwritingSnippetForMath(issue.ocrText);
+                              return mathText ? (
+                                <span className="tmua-hw-code tmua-hw-code-math ocr">
+                                  <MarkdownMathRenderer
+                                    content={mathText}
+                                    className="tmua-hw-math-renderer"
+                                    options={{ throwOnError: false, errorColor: '#cc0000' }}
+                                  />
+                                </span>
+                              ) : (
+                                <code className="tmua-hw-code ocr">{issue.ocrText}</code>
+                              );
+                            })()}
                             <span className="tmua-hw-arrow">→</span>
                             <span className="tmua-hw-ocr-label">Intended</span>
-                            <code className="tmua-hw-code intended">{issue.intendedText}</code>
+                            {(() => {
+                              const mathText = formatHandwritingSnippetForMath(issue.intendedText || '');
+                              return mathText ? (
+                                <span className="tmua-hw-code tmua-hw-code-math intended">
+                                  <MarkdownMathRenderer
+                                    content={mathText}
+                                    className="tmua-hw-math-renderer"
+                                    options={{ throwOnError: false, errorColor: '#cc0000' }}
+                                  />
+                                </span>
+                              ) : (
+                                <code className="tmua-hw-code intended">{issue.intendedText}</code>
+                              );
+                            })()}
                           </div>
                         ) : issue.ocrText ? (
                           <div className="tmua-hw-mismatch-row">
                             <span className="tmua-hw-ocr-label">Hard to read</span>
-                            <code className="tmua-hw-code ocr">{issue.ocrText}</code>
+                            {(() => {
+                              const mathText = formatHandwritingSnippetForMath(issue.ocrText);
+                              return mathText ? (
+                                <span className="tmua-hw-code tmua-hw-code-math ocr">
+                                  <MarkdownMathRenderer
+                                    content={mathText}
+                                    className="tmua-hw-math-renderer"
+                                    options={{ throwOnError: false, errorColor: '#cc0000' }}
+                                  />
+                                </span>
+                              ) : (
+                                <code className="tmua-hw-code ocr">{issue.ocrText}</code>
+                              );
+                            })()}
                           </div>
                         ) : null}
 

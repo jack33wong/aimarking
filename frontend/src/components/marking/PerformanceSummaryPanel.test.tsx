@@ -382,4 +382,50 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(screen.getByText('Top')).toBeInTheDocument();
     expect(screen.getByText('Highest grade band')).toBeInTheDocument();
   });
+
+  it('renders LaTeX snippets in Handwriting Review via MarkdownMathRenderer instead of raw code text', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'ALEVEL',
+      headline: 'Full marks achieved — all required working shown.',
+      score: {
+        awardedMarks: 4,
+        totalMarks: 4,
+        percentage: 100,
+        questionsTotal: 1,
+        questionsFullMarks: 1,
+        questionsAttempted: 1,
+      },
+      radar: [],
+      mastered: [],
+      focusNext: [],
+      handwriting: {
+        rating: 'fair',
+        label: 'Fair',
+        tip: 'Write symbols clearly in Q1bii.',
+        issues: [
+          {
+            q: '1',
+            subQ: '1bii',
+            pageIndex: 0,
+            ocrText: 'F = mg \\sin\\theta \\quad R, F_R = \\frac{\\sqrt{3}}{2} mg \\times \\frac{13}{40}',
+            note: 'Some steps were difficult to read clearly.'
+          }
+        ]
+      }
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    fireEvent.click(screen.getByText(/Handwriting: Fair/i).closest('button')!);
+    expect(screen.getByText('Handwriting Review')).toBeInTheDocument();
+    expect(
+      screen.getByText('$F = mg \\sin\\theta \\quad R, F_R = \\frac{\\sqrt{3}}{2} mg \\times \\frac{13}{40}$')
+    ).toBeInTheDocument();
+  });
 });

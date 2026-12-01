@@ -714,6 +714,24 @@
   color: var(--function-success);
 }
 
+.tmua-hw-code-math {
+  font-family: inherit;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tmua-hw-code-math .markdown-math-renderer,
+.tmua-hw-code-math p {
+  margin: 0;
+  display: inline;
+}
+
+.tmua-hw-code-math .katex {
+  font-size: 1.02em;
+  color: inherit;
+}
+
 .tmua-hw-arrow {
   color: var(--text-tertiary);
 }

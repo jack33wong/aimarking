@@ -214,4 +214,21 @@ describe('HandwritingQualityService (LLM ID-linked, zero spatial matching)', () 
     expect(analysis!.summary.rating).toBe('fair');
     expect(analysis!.summary.label).toBe('Fair');
   });
+
+  it('returns null instead of a false-positive Needs Care warning when 0 lines matched OCR', () => {
+    const analysis = HandwritingQualityService.analyze([
+      {
+        questionNumber: '1',
+        score: { awardedMarks: 4, totalMarks: 4 },
+        handwritingOcrLinks: [
+          { lineId: 'p0_q1_line_1', classificationText: 'F = mg \\sin\\theta \\quad R, F_R = \\frac{\\sqrt{3}}{2} mg \\times \\frac{13}{40}', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 },
+          { lineId: 'p0_q1_line_6', classificationText: 'F_T = \\frac{mg}{2} - \\frac{13\\sqrt{3} mg}{80}', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 },
+          { lineId: 'p0_q1_line_9', classificationText: 'F_T = ma', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 },
+          { lineId: 'p0_q1_line_12', classificationText: 'a = \\frac{(40 - 13\\sqrt{3})g}{80}\\text{ ms}^{-1}', linkedOcrId: null, ocrText: null, ocrMatchStatus: 'UNMATCHED', subQuestion: '1bii', pageIndex: 0 }
+        ]
+      }
+    ]);
+
+    expect(analysis).toBeNull();
+  });
 });
