@@ -433,11 +433,51 @@ export interface UploadInstructionIntentResult {
   action: 'PAUSE_FOR_CHECK' | 'MARK_NOW';
   checkType?: 'HANDWRITING_READABILITY' | 'FILE_CONFIRMATION' | 'GENERAL_QUESTION' | null;
   checkReply?: string;
+  containsTypedAnswer?: boolean;
   scope: MarkingScope | null;
 }
 
 const SYSTEM_GENERATED_CUSTOM_TEXT_REGEX =
   /^(?:Attached Marking Scheme\b|Marking with AI using General Rubric\b|Mark Paper Anyway\b|Retrying upload\b|Grading\s+.*\(\d+\s*pages\)|Start Marking\b|Mark Attempted Questions Only\b|Mark Full Paper\b)/i;
+
+/**
+ * Deterministic check for whether the student typed their own answer directly in `customText`
+ * (e.g. uploading a printed question sheet and typing "my answer: ... mark /6").
+ */
+export function hasTypedStudentAnswerInText(customText?: string): boolean {
+  if (!customText || typeof customText !== 'string') return false;
+  const text = customText.trim();
+  if (text.length < 25 || SYSTEM_GENERATED_CUSTOM_TEXT_REGEX.test(text)) return false;
+
+  // Explicit answer marker followed by substantive student response (>= 15 chars)
+  const hasExplicitAnswerMarker =
+    /\b(?:my\s+an(?:swer|wser|ser)|here(?:'s|\s+is)\s+my\s+an(?:swer|wser|ser)|student\s+answer|my\s+response|my\s+attempt|answer\s*:)\s*[:\-]?\s*\S.{14,}/is.test(text);
+  if (hasExplicitAnswerMarker) return true;
+
+  // Substantive typed response (>= 60 chars / >= 12 words) asking to mark/check if points are right,
+  // without asking about handwriting/scan readability.
+  const wordCount = text.split(/\s+/).filter(Boolean).length;
+  const asksToGradeOrCheckCorrectness =
+    /\b(?:mark\s*(?:\/\s*\d+|out\s+of\s+\d+|this|my|it)|grade\s*(?:this|my|it)|out\s+of\s+\d+|\/\s*\d+|(?:see|check|tell\s+me)\s+if\s+(?:they(?:'?re)?|it(?:'?s)?|this|these|my\s+points?)\s+(?:are|is)\s+(?:right|correct)|how\s+many\s+marks)\b/i.test(text);
+  const mentionsHandwritingOrReadability =
+    /\b(?:hand\s*writing|hand\s*written|blurry|readable|legible|can\s+(?:you|u)\s+(?:see|read))\b/i.test(text);
+
+  return text.length >= 60 && wordCount >= 12 && asksToGradeOrCheckCorrectness && !mentionsHandwritingOrReadability;
+}
+
+/**
+ * Deterministic cue guard required before allowing LLM `PAUSE_FOR_CHECK` to halt marking.
+ * Prevents false positives when a student asks to mark their work ("mark /6 i just wanna see if theyre right")
+ * without ever asking about handwriting visibility, file clarity, or waiting before marking.
+ */
+export function hasExplicitPreCheckCue(customText?: string): boolean {
+  if (!customText || typeof customText !== 'string') return false;
+  const text = customText.trim();
+  if (text.length < 3 || SYSTEM_GENERATED_CUSTOM_TEXT_REGEX.test(text)) return false;
+  if (isDeterministicPreCheckPauseIntent(text)) return true;
+
+  return /\b(?:hand\s*writing|hand\s*written|readable|legible|blurry|clear\s+enough|can\s+(?:you|u)\s+(?:see|read)|confirm\s+(?:if|that|whether)\s+(?:you|u)|wait\s+before|don'?t\s+(?:mark|grade)|do\s+not\s+(?:mark|grade)|not\s+(?:mark|grade)\s+yet|pause\s+marking|before\s+(?:you\s+)?(?:mark|grade)|first\s+(?:confirm|check|let\s+me\s+know|tell\s+me)|(?:will|gonna|going\s+to)\s+(?:send|upload|attach)\s+(?:the\s+)?(?:mark(?:ing)?\s*scheme|ms))\b/i.test(text);
+}
 
 /**
  * Deterministic check for whether a student's upload instruction is asking to
@@ -521,18 +561,22 @@ export async function resolveUploadInstructionIntent(params: {
   }
 
   const deterministicScope = parseMarkingScope(trimmed);
-  const deterministicPreCheck = !bypassPreCheckPause && isDeterministicPreCheckPauseIntent(trimmed);
+  const deterministicTypedAnswer = hasTypedStudentAnswerInText(trimmed);
+  const deterministicPreCheck = !bypassPreCheckPause && !deterministicTypedAnswer && isDeterministicPreCheckPauseIntent(trimmed);
+  const hasPreCheckCue = !deterministicTypedAnswer && hasExplicitPreCheckCue(trimmed);
 
   // If deterministic regex already matched a pure numeric scope (e.g. "only mark pages 1-8", "mark Q1-Q5")
-  // and there is no conversational pre-check cue, return immediately in 0ms!
+  // and there is no conversational pre-check cue or typed student answer, return immediately in 0ms!
   if (
     deterministicScope &&
     !deterministicPreCheck &&
+    !deterministicTypedAnswer &&
     trimmed.split(/\s+/).length <= 8 &&
     !/\b(?:hand\s*writing|hand\s*written|confirm|see|read|skip|except|haven'?t\s+learnt|wait)\b/i.test(trimmed)
   ) {
     return {
       action: 'MARK_NOW',
+      containsTypedAnswer: false,
       scope: deterministicScope
     };
   }
@@ -546,6 +590,7 @@ export async function resolveUploadInstructionIntent(params: {
       `  "action": "PAUSE_FOR_CHECK" | "MARK_NOW",\n` +
       `  "checkType": "HANDWRITING_READABILITY" | "FILE_CONFIRMATION" | "GENERAL_QUESTION" | null,\n` +
       `  "checkReply": "string (only when action is PAUSE_FOR_CHECK)",\n` +
+      `  "containsTypedAnswer": true | false,\n` +
       `  "scopeMode": "FULL_PAPER" | "ATTEMPTED_ONLY" | "SPECIFIC_PAGES" | "SPECIFIC_QUESTIONS",\n` +
       `  "includePages": [number],\n` +
       `  "includeQuestions": [number],\n` +
@@ -553,16 +598,18 @@ export async function resolveUploadInstructionIntent(params: {
       `  "scopeLabel": "string"\n` +
       `}\n\n` +
       `RULES:\n` +
-      `1. Set "action": "PAUSE_FOR_CHECK" if the student is asking to:\n` +
+      `1. Set "containsTypedAnswer": true if the student typed their own answer/explanation/working directly in the Student Instruction text (e.g. "my answer: ...", or a typed response they want graded), rather than only giving instructions about an uploaded handwritten script.\n` +
+      `2. Set "action": "PAUSE_FOR_CHECK" ONLY if the student explicitly asks to:\n` +
       `   - check or confirm if their handwriting is readable/visible (e.g. "check hand written only", "confirm if u can see the handwriting", "is my writing clear?"), OR\n` +
       `   - wait before marking because they will send the mark scheme next, OR\n` +
       `   - explicitly tells you NOT to mark/grade yet.\n` +
-      `2. Set "action": "MARK_NOW" if the student wants you to mark/grade their work now.\n` +
+      `   NEVER set "action": "PAUSE_FOR_CHECK" if the student typed their own answer in the text, or explicitly asks to mark/grade their work (e.g. "mark /6", "grade this", "see if they're right"), or did NOT ask about handwriting readability/visibility/waiting — even when 0 handwritten pages were detected on the uploaded image.\n` +
+      `3. Set "action": "MARK_NOW" if the student wants you to mark/grade their work now.\n` +
       `   - If they ask to mark ONLY the questions/parts they attempted/answered/handwrote, OR say they skipped part of a question (e.g. "only mark the questions I answered", "grade attempted questions only", "skip blank questions", "I skipped question 5 except for the first part"), set "scopeMode": "ATTEMPTED_ONLY" (do NOT put Q5 in "excludeQuestions" if they answered part of Q5 — ATTEMPTED_ONLY will grade the attempted part and automatically exclude the skipped parts!).\n` +
       `   - If they ask to mark specific questions or skip/exclude an ENTIRE question (e.g. "mark Q1 to Q4", "skip all of question 5"), set "scopeMode": "SPECIFIC_QUESTIONS" and populate "includeQuestions" or "excludeQuestions".\n` +
       `   - If they ask to mark specific pages (e.g. "mark pages 1-8"), set "scopeMode": "SPECIFIC_PAGES" and populate "includePages".\n` +
       `   - Otherwise set "scopeMode": "FULL_PAPER".\n` +
-      `3. When "action" is "PAUSE_FOR_CHECK", write a warm, concise "checkReply" in Markdown that directly answers their question using the provided Document Pre-Flight Facts (confirming the exact number of pages with readable handwriting, the detected subject/paper code, that marking is paused with 0 credits used, and inviting them to click the button below when ready).`;
+      `4. When "action" is "PAUSE_FOR_CHECK", write a warm, concise "checkReply" in Markdown that directly answers their question using the provided Document Pre-Flight Facts (confirming the exact number of pages with readable handwriting, the detected subject/paper code, that marking is paused with 0 credits used, and inviting them to click the button below when ready).`;
 
     const userPrompt =
       `Student Instruction: "${trimmed}"\n\n` +
@@ -585,8 +632,13 @@ export async function resolveUploadInstructionIntent(params: {
 
     const cleanJson = (llmRes.content || '').trim().replace(/^```json\s*/i, '').replace(/\s*```$/, '');
     const parsed = JSON.parse(cleanJson);
+    const containsTypedAnswer = deterministicTypedAnswer || parsed?.containsTypedAnswer === true;
 
-    if (!bypassPreCheckPause && (parsed?.action === 'PAUSE_FOR_CHECK' || deterministicPreCheck)) {
+    if (
+      !bypassPreCheckPause &&
+      !containsTypedAnswer &&
+      (deterministicPreCheck || (parsed?.action === 'PAUSE_FOR_CHECK' && hasPreCheckCue))
+    ) {
       const reply = (typeof parsed?.checkReply === 'string' && parsed.checkReply.trim().length >= 20)
         ? parsed.checkReply.trim()
         : buildDeterministicPreCheckReply(geometrySummary);
@@ -594,6 +646,7 @@ export async function resolveUploadInstructionIntent(params: {
         action: 'PAUSE_FOR_CHECK',
         checkType: parsed?.checkType || 'HANDWRITING_READABILITY',
         checkReply: reply,
+        containsTypedAnswer: false,
         scope: deterministicScope
       };
     }
@@ -644,6 +697,7 @@ export async function resolveUploadInstructionIntent(params: {
 
     return {
       action: 'MARK_NOW',
+      containsTypedAnswer,
       scope: llmScope || deterministicScope
     };
   } catch (err) {
@@ -652,11 +706,13 @@ export async function resolveUploadInstructionIntent(params: {
         action: 'PAUSE_FOR_CHECK',
         checkType: 'HANDWRITING_READABILITY',
         checkReply: buildDeterministicPreCheckReply(geometrySummary),
+        containsTypedAnswer: false,
         scope: deterministicScope
       };
     }
     return {
       action: 'MARK_NOW',
+      containsTypedAnswer: deterministicTypedAnswer,
       scope: deterministicScope
     };
   }

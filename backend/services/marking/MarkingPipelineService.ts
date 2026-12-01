@@ -3243,6 +3243,155 @@ export class MarkingPipelineService {
                     progressCallback({ type: 'complete', result: finalOutput });
                     return finalOutput;
                 }
+
+                // 📝 [TYPED ANSWER + PRINTED QUESTION IMAGE]:
+                // When the uploaded image(s) are printed question sheet(s) with 0 handwritten pages AND the student
+                // typed their own answer directly in `customText` (e.g. "my answer: ... mark /6"), grade their typed
+                // answer directly using the uploaded image(s) as visual question context instead of running OCR on a
+                // blank worksheet or rejecting for a missing mark scheme.
+                if (
+                    intentResult.containsTypedAnswer &&
+                    handwrittenPages.length === 0 &&
+                    nonSchemeGeoEntries.some(({ g }) => g?.detected_subject !== 'NON_ACADEMIC')
+                ) {
+                    console.log(
+                        `📝 [TYPED ANSWER + QUESTION IMAGE] Detected typed student answer in customText alongside ${nonSchemeGeoEntries.length} printed question page(s) (0 handwritten pages). Grading typed answer directly with visual question context.`
+                    );
+                    progressCallback(createProgressData(6, 'Grading your typed answer...', MULTI_IMAGE_STEPS));
+
+                    const referenceImages = nonSchemeGeoEntries
+                        .slice(0, 4)
+                        .map(({ oneBasedPage }) => {
+                            const idx = oneBasedPage - 1;
+                            return lightweightPages[idx]?.imageData || standardizedPages[idx]?.imageData;
+                        })
+                        .filter((img): img is string => typeof img === 'string' && img.length > 0);
+
+                    const { ModelProvider } = await import('../../utils/ModelProvider.js');
+                    const typedMarkingSystemPrompt =
+                        `You are an expert exam marker and tutor. The student has uploaded a printed question sheet/source image (with no handwritten work on the image) and typed their own answer in the message.\n\n` +
+                        `YOUR TASK:\n` +
+                        `1. Identify the exact question the student is answering from their message and the attached question image(s).\n` +
+                        `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board rubric (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n` +
+                        `3. Clearly evaluate **each point/reason** the student wrote (indicating clearly which points earn a mark ✅ and which are too vague, repetitive, or incorrect ❌).\n` +
+                        `4. State the **final score** prominently (e.g. **Score: 3 / 6**), acknowledging if the student intentionally only wrote partial points.\n` +
+                        `5. Give concise, actionable advice and concrete examples of additional valid points needed to reach full marks.\n` +
+                        `6. Format your response in clean, scannable Markdown. Do NOT ask the student about handwriting readability or complain that the uploaded image has no handwriting.`;
+
+                    const subjectContextLine = [
+                        detectedBoardHint ? `Exam Board: ${detectedBoardHint}` : '',
+                        detectedSubjLabel ? `Subject: ${detectedSubjLabel}` : '',
+                        detectedCodeHint ? `Paper: ${detectedCodeHint}` : ''
+                    ].filter(Boolean).join(' | ');
+
+                    const typedMarkingUserPrompt =
+                        (subjectContextLine ? `Detected Context: ${subjectContextLine}\n\n` : '') +
+                        `Student Message (Question & Typed Answer):\n${effectiveIntentCustomText}`;
+
+                    const gradedRes = referenceImages.length > 0
+                        ? await ModelProvider.callGeminiChat(
+                            typedMarkingSystemPrompt,
+                            typedMarkingUserPrompt,
+                            referenceImages,
+                            actualModel as any,
+                            false,
+                            usageTracker,
+                            'marking'
+                        )
+                        : await ModelProvider.callGeminiText(
+                            typedMarkingSystemPrompt,
+                            typedMarkingUserPrompt,
+                            actualModel as any,
+                            false,
+                            usageTracker,
+                            'marking'
+                        );
+
+                    const gradedMarkdown = (gradedRes.content || '').trim();
+                    if (gradedMarkdown.length > 0) {
+                        const uploadResult = await SessionManagementService.uploadOriginalFiles(
+                            files,
+                            userId || 'anonymous',
+                            submissionId,
+                            !!userId,
+                            pdfContext
+                        );
+                        const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
+                            files,
+                            isPdf,
+                            isMultiplePdfs || isMixedUpload,
+                            pdfContext
+                        );
+                        const userMessage = SessionManagementService.createUserMessageForDatabase(
+                            {
+                                content: options.customText,
+                                files,
+                                isPdf,
+                                isMultiplePdfs: isMultiplePdfs || isMixedUpload,
+                                sessionId: options.sessionId || submissionId,
+                                model: actualModel,
+                                pdfContext
+                            },
+                            structuredImageDataArray,
+                            structuredPdfContexts,
+                            uploadResult.originalImageLinks
+                        );
+
+                        const aiMessage: any = createAIMessage({
+                            content: gradedMarkdown,
+                            messageId: req.body?.aiMessageId
+                        });
+                        aiMessage.detectedSubjectName = detectedSubjLabel;
+
+                        const markingContext: MarkingSessionContext = {
+                            req,
+                            submissionId,
+                            startTime,
+                            userMessage,
+                            aiMessage,
+                            questionDetection: options.markingScheme,
+                            globalQuestionText: options.customText || (files && files[0] ? files[0].originalname : 'Typed Answer Marking'),
+                            mode: 'Question',
+                            allQuestionResults: [],
+                            files,
+                            usageTokens: usageTracker.getTotalTokens(),
+                            apiRequests: usageTracker.getTotalRequests(),
+                            model: actualModel,
+                            mathpixCallCount: 0,
+                            totalCost: usageTracker.calculateCost(actualModel).total,
+                            detectionResults: []
+                        };
+
+                        const sessionResult = await SessionManagementService.persistMarkingSession(markingContext);
+                        const finalOutput = {
+                            success: true,
+                            submissionId,
+                            mode: 'Question',
+                            sessionId: sessionResult.sessionId,
+                            sessionTitle: sessionResult.sessionTitle,
+                            unifiedSession: sessionResult.unifiedSession,
+                            aiMessage,
+                            annotatedOutput: [],
+                            results: [],
+                            processingStats: {
+                                totalLLMTokens: usageTracker.getTotalTokens(),
+                                mathpixCalls: 0
+                            },
+                            ...(pdfContext && {
+                                originalFileType: pdfContext.originalFileType,
+                                originalPdfLink: pdfContext.originalPdfLink,
+                                originalPdfDataUrl: pdfContext.originalPdfDataUrl,
+                                originalFileName: pdfContext.originalFileName,
+                                ...(pdfContext.pdfContexts && {
+                                    pdfContexts: pdfContext.pdfContexts
+                                })
+                            })
+                        };
+
+                        progressCallback({ type: 'complete', result: finalOutput });
+                        return finalOutput;
+                    }
+                }
             }
 
             if (!hasUploadedMarkingScheme && !allowGenericSubject && isMultiPageUpload && (unsupportedPageResults.length >= 2 || unsupportedRatio >= 0.4)) {

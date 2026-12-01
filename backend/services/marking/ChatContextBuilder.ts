@@ -822,7 +822,10 @@ export class ChatContextBuilder {
             }
         }
 
-        const pendingPreMarkingState = !hasCompletedMarking && latestPendingState
+        // Do not nag the student with pre-marking footers / "Mark with AI" buttons on every follow-up chat
+        // when the uploaded file has 0 handwritten pages (e.g. a printed question sheet).
+        const hasZeroHandwritingOnPendingUpload = latestPendingState?.handwrittenPageCount === 0;
+        const pendingPreMarkingState = !hasCompletedMarking && latestPendingState && !hasZeroHandwritingOnPendingUpload
             ? {
                 ...latestPendingState,
                 hasCustomUserInstructions: userInstructionFragments.length > 0,

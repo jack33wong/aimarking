@@ -63,10 +63,9 @@ ul,
 
 /* --- Math and Variable Styling --- */
 
-/* Style ONLY the simple variables */
+/* Standard Markdown italics inherit prose color/size (only KaTeX uses --text-katex) */
 .markdown-math-renderer .markdown-em {
-  color: var(--text-katex);
-  font-size: 1.1em;
+  font-style: italic;
 }
 
 /* Style ONLY the KaTeX blocks */

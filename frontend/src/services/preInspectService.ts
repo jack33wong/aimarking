@@ -96,11 +96,59 @@ export interface PreInspectResult {
 
 const MAX_PREINSPECT_FILE_BYTES = 20 * 1024 * 1024; // 20 MB ceiling for fast pre-inspect
 
+const PENDING_PREINSPECT_STORAGE_KEY = 'aimarking_pending_preinspect_ctx';
+const PENDING_PREINSPECT_TTL_MS = 15 * 60 * 1000; // Matches backend 15-min pre-inspect cache TTL
+
 // Shared pending pre-inspect state consumed automatically by markingApiService on Send
 let pendingPreInspectToken: string | null = null;
 let pendingAllowGenericSubjectMarking = false;
 let pendingUserConfirmedPaper: PreInspectMatchedPaper | null = null;
 let pendingPreInspectRejected = false;
+
+function persistPendingPreInspectToSessionStorage() {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (pendingPreInspectToken) {
+      sessionStorage.setItem(
+        PENDING_PREINSPECT_STORAGE_KEY,
+        JSON.stringify({
+          preInspectToken: pendingPreInspectToken,
+          allowGenericSubjectMarking: pendingAllowGenericSubjectMarking,
+          userConfirmedPaper: pendingUserConfirmedPaper,
+          preInspectRejected: pendingPreInspectRejected,
+          expiresAt: Date.now() + PENDING_PREINSPECT_TTL_MS,
+        })
+      );
+    }
+  } catch {
+    // Non-fatal: sessionStorage may be unavailable in restricted contexts
+  }
+}
+
+function readAndClearPendingPreInspectFromSessionStorage(): {
+  preInspectToken: string | null;
+  allowGenericSubjectMarking: boolean;
+  userConfirmedPaper: PreInspectMatchedPaper | null;
+  preInspectRejected: boolean;
+} | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(PENDING_PREINSPECT_STORAGE_KEY);
+    sessionStorage.removeItem(PENDING_PREINSPECT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.preInspectToken !== 'string' || !parsed.preInspectToken) return null;
+    if (typeof parsed.expiresAt === 'number' && Date.now() > parsed.expiresAt) return null;
+    return {
+      preInspectToken: parsed.preInspectToken,
+      allowGenericSubjectMarking: Boolean(parsed.allowGenericSubjectMarking),
+      userConfirmedPaper: parsed.userConfirmedPaper || null,
+      preInspectRejected: Boolean(parsed.preInspectRejected),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function setPendingPreInspectContext(opts: {
   preInspectToken?: string | null;
@@ -120,6 +168,11 @@ export function setPendingPreInspectContext(opts: {
   if ('preInspectRejected' in opts) {
     pendingPreInspectRejected = Boolean(opts.preInspectRejected);
   }
+  // Persist non-null token to sessionStorage so guest -> auth-wall redirects/reloads
+  // still reuse the cached pre-inspect geometry without running a duplicate preFlight LLM call.
+  if (pendingPreInspectToken) {
+    persistPendingPreInspectToSessionStorage();
+  }
 }
 
 export function consumePendingPreInspectContext(): {
@@ -128,7 +181,7 @@ export function consumePendingPreInspectContext(): {
   userConfirmedPaper: PreInspectMatchedPaper | null;
   preInspectRejected: boolean;
 } {
-  const snapshot = {
+  let snapshot = {
     preInspectToken: pendingPreInspectToken,
     allowGenericSubjectMarking: pendingAllowGenericSubjectMarking,
     userConfirmedPaper: pendingUserConfirmedPaper,
@@ -138,6 +191,11 @@ export function consumePendingPreInspectContext(): {
   pendingAllowGenericSubjectMarking = false;
   pendingUserConfirmedPaper = null;
   pendingPreInspectRejected = false;
+
+  const stored = readAndClearPendingPreInspectFromSessionStorage();
+  if (!snapshot.preInspectToken && stored) {
+    snapshot = stored;
+  }
   return snapshot;
 }
 

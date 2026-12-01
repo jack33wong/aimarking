@@ -2,6 +2,8 @@ import {
   parseMarkingScope,
   applyScopeAndBlankPageHandling,
   isDeterministicPreCheckPauseIntent,
+  hasTypedStudentAnswerInText,
+  hasExplicitPreCheckCue,
   resolveUploadInstructionIntent
 } from '../services/marking/MarkingScopeUtils.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
@@ -216,6 +218,53 @@ describe('1. Scope-Aware Blank Question Page Handling', () => {
     expect(res.checkReply).toContain('14 of 20 pages');
 
     // When bypassPreCheckPause is true (user clicked CTA button), it proceeds with MARK_NOW
+    spy.mockRestore();
+  });
+
+  it('never false-triggers HANDWRITING_READABILITY pause when student uploads a printed question sheet (0 handwriting) and types their own answer ("my anwser: ... mark /6")', async () => {
+    const nat5HistoryPrompt =
+      'nat 5 history Explain the reasons why there was a decline in heavy industry in Scotland after the Great War. ' +
+      'my anwser: there was a lack of demand becuase the war had ended therefore no one needed or wanted things they previously needed for the war like ships and munitions. ' +
+      'it was often cheaper to producde things like ships steel and munitions elsewhere this meant that scottish heavy industry suffered becuase of this. ' +
+      'the lack of modernisation in scottish industry made them decline becuase they were old and slow and expensive at making coal munitons and ships mark /6 i know i did 3 i just wanna see if theyre right';
+
+    expect(hasTypedStudentAnswerInText(nat5HistoryPrompt)).toBe(true);
+    expect(hasExplicitPreCheckCue(nat5HistoryPrompt)).toBe(false);
+    expect(isDeterministicPreCheckPauseIntent(nat5HistoryPrompt)).toBe(false);
+
+    // Even if the LLM erroneously returns PAUSE_FOR_CHECK (HANDWRITING_READABILITY), the guardrail overrides it to MARK_NOW + containsTypedAnswer: true
+    const spy = jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+      content: JSON.stringify({
+        action: 'PAUSE_FOR_CHECK',
+        checkType: 'HANDWRITING_READABILITY',
+        checkReply: 'I noticed 0 of 1 pages with readable handwriting detected. Could you confirm if the image is clear?',
+        containsTypedAnswer: false,
+        scopeMode: 'FULL_PAPER',
+        includePages: [],
+        includeQuestions: [],
+        excludeQuestions: [],
+        scopeLabel: ''
+      }),
+      usageTokens: 175
+    } as any);
+
+    const res = await resolveUploadInstructionIntent({
+      customText: nat5HistoryPrompt,
+      geometrySummary: {
+        totalPages: 1,
+        handwrittenPageCount: 0,
+        handwrittenOneBasedPages: [],
+        acceptableQualityPageCount: 1,
+        detectedSubjectName: 'History',
+        fileNames: ['images (22).jpg'],
+        hasUploadedMarkingScheme: false,
+        requiresExternalMarkingScheme: true
+      }
+    });
+
+    expect(res.action).toBe('MARK_NOW');
+    expect(res.containsTypedAnswer).toBe(true);
+
     spy.mockRestore();
   });
 });

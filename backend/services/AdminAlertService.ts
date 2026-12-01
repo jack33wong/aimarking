@@ -1169,8 +1169,13 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     const existing = this.sessionDigests.get(targetSessionId);
     const idleMs = this.getSessionDigestIdleMs();
     if (existing) {
-      // Prepend pre-inspect turns chronologically before the marking turn
-      existing.turns = [...preEntry.turns, ...existing.turns];
+      // Merge pre-inspect turns chronologically with existing turns (handles multiple orphaned pre-inspects)
+      existing.turns = [...preEntry.turns, ...existing.turns].sort((a, b) => {
+        const ta = Date.parse(a.timestamp || '');
+        const tb = Date.parse(b.timestamp || '');
+        if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+        return 0;
+      });
       if (preEntry.createdAt < existing.createdAt) {
         existing.createdAt = preEntry.createdAt;
       }
