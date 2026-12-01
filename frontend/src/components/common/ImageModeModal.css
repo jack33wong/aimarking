@@ -932,3 +932,12 @@
   height: 16px;
   border-width: 2px;
 }
+
+@keyframes pdfToolbarSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.download-pdf-btn .pdf-spin-icon {
+  animation: pdfToolbarSpin 0.9s linear infinite;
+}

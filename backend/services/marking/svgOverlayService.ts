@@ -347,7 +347,8 @@ export class SVGOverlayService {
             deferredReasonings,
             allSymbolRects,
             lineIdLastRightX,
-            studentWorkRects
+            studentWorkRects,
+            inkMap
           );
         } catch (error) {
           console.error(`SVG Generation Error [Idx: ${index}]:`, error);
@@ -485,7 +486,8 @@ export class SVGOverlayService {
     deferredReasonings: DeferredReasoningItem[],
     allSymbolRects?: Rect2D[],
     lineIdLastRightX?: Map<string, number>,
-    studentWorkRects?: Rect2D[]
+    studentWorkRects?: Rect2D[],
+    inkMap?: InkDensityMap
   ): string {
     // Priority: snappedBbox (Rescued/Authoritative) -> bbox (Original/Hallucinated)
     const [x, y, width, height] = (annotation as any).snappedBbox || annotation.bbox || [0, 0, 0, 0];
@@ -566,7 +568,8 @@ export class SVGOverlayService {
         scaledHeight,
         actualWidth,
         actualHeight,
-        occupiedRects
+        occupiedRects,
+        inkMap
       );
     } else if (action === 'tick' || action === 'cross' || action === 'write' || (action as string) === 'partial') {
       let symbol = action === 'tick'
@@ -637,7 +640,8 @@ export class SVGOverlayService {
     height: number,
     actualWidth: number,
     actualHeight: number,
-    occupiedRects: Rect2D[]
+    occupiedRects: Rect2D[],
+    inkMap?: InkDensityMap
   ): string {
     const fontScaleFactor = Math.min(
       actualHeight / this.CONFIG.baseReferenceHeight,
@@ -658,12 +662,48 @@ export class SVGOverlayService {
 
     const maxX = Math.max(edgeMargin, printableRightLimit - pillW);
     const maxY = Math.max(edgeMargin, actualHeight - edgeMargin - pillH);
+    const collisionGap = Math.max(2, Math.round(6 * fontScaleFactor));
 
     let pillX = Math.max(edgeMargin, Math.min(Math.round(x), maxX));
     let pillY = Math.max(edgeMargin, Math.min(Math.round(y), maxY));
+
+    // When anchored to a printed question prompt bbox (height > 2), avoid covering the prompt text:
+    // 1) Try to the right of the prompt line if it fits cleanly without ink/rect overlap.
+    // 2) Otherwise step below the prompt line into the blank answer space.
+    if (height > 2) {
+      const rightCandX = Math.round(x + width + padX);
+      const rightCandY = Math.max(edgeMargin, Math.min(Math.round(y + (height - pillH) / 2), maxY));
+      const rightCand: Rect2D = { x: rightCandX, y: rightCandY, w: pillW, h: pillH };
+      const rightFits =
+        rightCandX + pillW <= printableRightLimit &&
+        !occupiedRects.some(r => this.rectsOverlap(rightCand, r, collisionGap)) &&
+        (!inkMap || inkMap.getInkDensity(rightCand.x, rightCand.y, rightCand.w, rightCand.h) < 0.025);
+
+      if (rightFits) {
+        pillX = rightCand.x;
+        pillY = rightCand.y;
+      } else {
+        const belowStartY = Math.min(maxY, Math.round(y + height + Math.max(8, Math.round(14 * fontScaleFactor))));
+        const stepY = Math.max(12, Math.round(pillH * 0.85));
+        let chosenY = belowStartY;
+        let bestInk = Infinity;
+        for (let step = 0; step < 6; step++) {
+          const candY = Math.min(maxY, belowStartY + step * stepY);
+          const candRect: Rect2D = { x: pillX, y: candY, w: pillW, h: pillH };
+          if (occupiedRects.some(r => this.rectsOverlap(candRect, r, collisionGap))) continue;
+          const ink = inkMap ? inkMap.getInkDensity(candRect.x, candRect.y, candRect.w, candRect.h) : 0;
+          if (ink < bestInk) {
+            bestInk = ink;
+            chosenY = candY;
+          }
+          if (ink < 0.03) break;
+        }
+        pillY = chosenY;
+      }
+    }
+
     const pillRect: Rect2D = { x: pillX, y: pillY, w: pillW, h: pillH };
 
-    const collisionGap = Math.max(2, Math.round(6 * fontScaleFactor));
     let attempts = 0;
     while (attempts < 10 && occupiedRects.some(r => this.rectsOverlap(pillRect, r, collisionGap))) {
       pillRect.y = Math.min(maxY, pillRect.y + Math.round(pillH + collisionGap));
@@ -790,12 +830,30 @@ export class SVGOverlayService {
 
     // --- PLACE THE SYMBOL LINE (LINE 1) ON THE RIGHT-HAND SIDE ---
     let rightEdgeOfStudentWork = x + width;
+    let clampedMergedTableBlock = false;
+
+    // 📐 [TABLE-COLUMN BLEED GUARD]: When Mathpix merges a short left-column table answer
+    // (e.g. "Persistant cookies") with a printed right-column description into one wide OCR block,
+    // clamp the anchor width back to the student's text width so the tick/cross stays in the left cell.
+    if (!isDrawingBox && !isEnglishAoBadge && width > actualWidth * 0.42 && height > 2) {
+      const rawStudentText = String(annotation.studentText || (annotation as any).student_text || '').trim();
+      if (rawStudentText.length > 0 && rawStudentText.length <= 32) {
+        const estStudentWidth = this.estimateTextWidth(rawStudentText, Math.max(16, Math.round(28 * fontScaleFactor)));
+        if (width > estStudentWidth * 2.0) {
+          rightEdgeOfStudentWork = x + Math.min(
+            width,
+            Math.max(Math.round(estStudentWidth * 1.35), Math.round(actualWidth * 0.22))
+          );
+          clampedMergedTableBlock = true;
+        }
+      }
+    }
 
     // 📐 [ROW-END ANCHORING]: When a matched OCR block shares a horizontal y-band with other
     // student work blocks on the same line, anchor the tick/cross to the rightmost contiguous block
     // on that y-band — stopping at multi-column gaps (> 8% of page width) so left-column marks
     // never jump across a column divider onto right-column working.
-    if (!isDrawingBox && !isEnglishAoBadge && Array.isArray(studentWorkRects) && studentWorkRects.length > 0 && height > 2) {
+    if (!clampedMergedTableBlock && !isDrawingBox && !isEnglishAoBadge && Array.isArray(studentWorkRects) && studentWorkRects.length > 0 && height > 2) {
       const centerY = y + height / 2;
       const maxContiguousGap = Math.max(40, Math.round(actualWidth * 0.08));
       const sameBandRects = studentWorkRects

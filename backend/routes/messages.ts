@@ -551,28 +551,58 @@ router.post('/chat', optionalAuth, async (req, res) => {
           }
         }
 
-        // Complete AI thinking step and start generating response step
-        progressTracker.completeCurrentStep();
-        progressTracker.startStep('generating_response');
+        // Short-circuit PDF export requests on sessions that have annotated pages ($0 LLM cost, instant download card)
+        let handledAsPdfExport = false;
+        if (currentSessionId && message) {
+          const { isPdfExportIntent, collectAnnotatedImageSourcesFromSession } = await import('../services/pdf/MarkedPdfExportService.js');
+          if (isPdfExportIntent(message)) {
+            try {
+              const pdfSession = await FirestoreService.getUnifiedSession(currentSessionId);
+              const annotatedSources = pdfSession ? collectAnnotatedImageSourcesFromSession(pdfSession) : [];
+              if (annotatedSources.length > 0) {
+                aiResponse = `Your marked paper (${annotatedSources.length} ${annotatedSources.length === 1 ? 'page' : 'pages'}) is ready to download as a PDF.\n\n[DOWNLOAD_MARKED_PDF:${currentSessionId}]\n\nYou can also tap the **Download PDF** icon in the paper viewer toolbar anytime.`;
+                apiUsed = 'pdf-export-shortcut';
+                contextualResult = {
+                  response: aiResponse,
+                  apiUsed,
+                  usageTokens: 0,
+                  inputTokens: 0,
+                  outputTokens: 0
+                };
+                progressTracker.completeCurrentStep();
+                progressTracker.finish();
+                handledAsPdfExport = true;
+              }
+            } catch (pdfCheckErr) {
+              console.warn('⚠️ [PDF-EXPORT-INTENT] Failed to inspect session for PDF export:', pdfCheckErr);
+            }
+          }
+        }
 
-        // Simulate processing time for "Generating response..." step
-        await new Promise(resolve => setTimeout(resolve, 1500)); // 1.5 seconds
+        if (!handledAsPdfExport) {
+          // Complete AI thinking step and start generating response step
+          progressTracker.completeCurrentStep();
+          progressTracker.startStep('generating_response');
 
-        contextualResult = await MarkingServiceLocator.generateContextualResponse(
-          message,  // user's message text
-          chatHistory,  // chat history for context (fallback if contextSummary used, or ignored)
-          resolvedModel,
-          contextSummary, // Pass the rich context summary
-          usageTracker,    // Pass usage tracker
-          mode || 'chat', // Pass mode for persona weighting
-          resolvedSubjectProfile // Pass resolved SubjectProfile for subject-aware follow-up prompt
-        );
-        aiResponse = contextualResult.response;
-        apiUsed = contextualResult.apiUsed;
+          // Simulate processing time for "Generating response..." step
+          await new Promise(resolve => setTimeout(resolve, 1500)); // 1.5 seconds
 
-        // Complete generating response step
-        progressTracker.completeCurrentStep();
-        progressTracker.finish();
+          contextualResult = await MarkingServiceLocator.generateContextualResponse(
+            message,  // user's message text
+            chatHistory,  // chat history for context (fallback if contextSummary used, or ignored)
+            resolvedModel,
+            contextSummary, // Pass the rich context summary
+            usageTracker,    // Pass usage tracker
+            mode || 'chat', // Pass mode for persona weighting
+            resolvedSubjectProfile // Pass resolved SubjectProfile for subject-aware follow-up prompt
+          );
+          aiResponse = contextualResult.response;
+          apiUsed = contextualResult.apiUsed;
+
+          // Complete generating response step
+          progressTracker.completeCurrentStep();
+          progressTracker.finish();
+        }
       }
         },
         (captured) => {
@@ -1122,6 +1152,67 @@ router.get('/session/:sessionId', optionalAuth, async (req, res) => {
     return res.status(500).json({
       success: false,
       error: 'Failed to retrieve session',
+      details: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
+});
+
+/**
+ * GET /messages/session/:sessionId/export-pdf
+ * Compiles the session's annotated pages into a downloadable multi-page PDF.
+ */
+router.get('/session/:sessionId/export-pdf', optionalAuth, async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    const session = await FirestoreService.getUnifiedSession(sessionId);
+
+    if (!session) {
+      return res.status(404).json({
+        success: false,
+        error: 'Session not found'
+      });
+    }
+
+    const requesterId = req.user?.uid || null;
+    const isAdmin = req.user?.role === 'admin';
+    const hasOwnedId = Boolean(
+      session.userId && session.userId !== 'guest' && session.userId !== 'anonymous'
+    );
+
+    if (hasOwnedId && !isAdmin && (!requesterId || requesterId !== session.userId)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied'
+      });
+    }
+
+    const {
+      collectAnnotatedImageSourcesFromSession,
+      buildMarkedPaperFilename,
+      generateMarkedPaperPdf
+    } = await import('../services/pdf/MarkedPdfExportService.js');
+
+    const imageSources = collectAnnotatedImageSourcesFromSession(session);
+    if (imageSources.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: 'No annotated pages found for this session'
+      });
+    }
+
+    const pdfBuffer = await generateMarkedPaperPdf(imageSources);
+    const filename = buildMarkedPaperFilename(session);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.status(200).send(pdfBuffer);
+  } catch (error) {
+    console.error('❌ [PDF-EXPORT] Failed to export marked paper PDF:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to generate PDF',
       details: error instanceof Error ? error.message : 'Unknown error'
     });
   }

@@ -11,7 +11,8 @@ import {
     ZoomIn,
     ZoomOut,
     Download,
-    RotateCw,
+    FileDown,
+    Loader2,
     Archive,
     ArrowUp,
     ArrowDown,
@@ -23,6 +24,7 @@ import {
 import type { SessionImage } from '../../utils/imageCollectionUtils';
 import { useImageMode } from '../../hooks/useImageMode';
 import { engagementTracker } from '../../utils/engagementTracker';
+import { downloadMarkedSessionPdf } from '../../utils/pdfExportUtils';
 import './ImageModeModal.css'; // Reusing existing styles for now
 
 export interface ActiveQuestionMeta {
@@ -61,6 +63,7 @@ interface ImageViewerProps {
     hasExplanationForActiveQuestion?: boolean;
     onFocusExistingExplanation?: (questionNumber: string) => void;
     MarkdownRenderer?: React.ComponentType<any>;
+    sessionId?: string | null;
 }
 
 const ImageViewer: React.FC<ImageViewerProps> = ({
@@ -77,14 +80,28 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     latestFollowUpResponse = null,
     hasExplanationForActiveQuestion = false,
     onFocusExistingExplanation,
-    MarkdownRenderer
+    MarkdownRenderer,
+    sessionId = null
 }) => {
     const [currentImageIndex, setCurrentImageIndex] = useState(initialImageIndex);
     const [isMistakesFilterActive, setIsMistakesFilterActive] = useState(false);
     const [mobileInputText, setMobileInputText] = useState('');
     const [isSheetCollapsed, setIsSheetCollapsed] = useState(false);
+    const [isExportingPdf, setIsExportingPdf] = useState(false);
     const imageRef = useRef<HTMLImageElement>(null);
     const lastSeenResponseIdRef = useRef<string | null>(latestFollowUpResponse?.id || null);
+
+    const handleDownloadPdf = useCallback(async () => {
+        if (!sessionId || isExportingPdf) return;
+        setIsExportingPdf(true);
+        try {
+            await downloadMarkedSessionPdf(sessionId);
+        } catch (err) {
+            console.error('[ImageViewer] Failed to download marked PDF:', err);
+        } finally {
+            setIsExportingPdf(false);
+        }
+    }, [sessionId, isExportingPdf]);
 
     // Reset filter if mistake pages become empty
     useEffect(() => {
@@ -507,8 +524,21 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
                         <div className="zoom-level">{zoomLevel}%</div>
                         <button type="button" className="zoom-btn" onClick={zoomIn} disabled={!canZoomIn} aria-label="Zoom in"><ZoomIn size={20} /></button>
                     </div>
-                    <div className="control-separator" />
-                    <button type="button" className="rotate-btn" onClick={rotate} aria-label="Rotate image"><RotateCw size={20} /></button>
+                    {sessionId && (
+                        <>
+                            <div className="control-separator" />
+                            <button
+                                type="button"
+                                className="rotate-btn download-pdf-btn"
+                                onClick={handleDownloadPdf}
+                                disabled={isExportingPdf || isDownloading || isZipping}
+                                aria-label="Download marked paper as PDF"
+                                title={isExportingPdf ? 'Generating PDF...' : 'Download Marked PDF'}
+                            >
+                                {isExportingPdf ? <Loader2 size={20} className="pdf-spin-icon" /> : <FileDown size={20} />}
+                            </button>
+                        </>
+                    )}
                     <div className="control-separator" />
                     <button type="button" className="download-btn" onClick={onDownload} disabled={isDownloading || isZipping} aria-label="Download image" title={isDownloading ? 'Downloading...' : 'Download current page'}><Download size={20} /></button>
                     {images.length > 1 && (

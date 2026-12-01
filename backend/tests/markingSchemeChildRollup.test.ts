@@ -181,4 +181,84 @@ describe('MarkingSchemeParserService child sub-question text rollup', () => {
             expect(q13c.text_missing).toBeUndefined();
         });
     });
+
+    describe('blank-page enrichment for fullExamPapers auto-catalog', () => {
+        const sampleScheme = {
+            subQuestionMaxScores: {
+                '12a': 2,
+                '12b': 1,
+                '13ai': 2,
+                '13aii': 2,
+                '13b': 3
+            }
+        };
+
+        it('selects blank mapped pages when they cover all missing base questions (e.g. unattempted Q13)', () => {
+            const extractedQuestions = [
+                { questionNumber: '12a', text: 'Give two other features of digital currency.' },
+                { questionNumber: '12b', text: 'Identify the process that uses a digital ledger.' },
+                { questionNumber: '13', text: '' },
+                { questionNumber: '13a.i', text: '' },
+                { questionNumber: '13a.ii', text: '' },
+                { questionNumber: '13b', text: '' }
+            ];
+            const blankMappedPages = [
+                { pageIndex: 11, questionNumbers: ['13a.i', '13a.ii', '13b'], imageData: 'data:image/jpeg;base64,abc' }
+            ];
+
+            const selection = MarkingSchemeParserService.selectBlankPagesCoveringMissingQuestions(
+                sampleScheme,
+                extractedQuestions,
+                blankMappedPages
+            );
+
+            expect(selection.canComplete).toBe(true);
+            expect(selection.missingBases).toEqual(['13']);
+            expect(selection.pagesToExtract).toHaveLength(1);
+            expect(selection.pagesToExtract[0].pageIndex).toBe(11);
+        });
+
+        it('returns canComplete=false when missing questions are not all covered by blank mapped pages', () => {
+            const extractedQuestions = [
+                { questionNumber: '12a', text: '' },
+                { questionNumber: '13', text: '' }
+            ];
+            const blankMappedPages = [
+                { pageIndex: 11, questionNumbers: ['13a.i', '13a.ii', '13b'], imageData: 'data:image/jpeg;base64,abc' }
+            ];
+
+            const selection = MarkingSchemeParserService.selectBlankPagesCoveringMissingQuestions(
+                sampleScheme,
+                extractedQuestions,
+                blankMappedPages
+            );
+
+            expect(selection.canComplete).toBe(false);
+            expect(selection.pagesToExtract).toEqual([]);
+        });
+
+        it('merges blank-page extracted text into empty stubs so assessQuestionPaperCompleteness passes', () => {
+            const extractedQuestions = [
+                { questionNumber: '12a', text: 'Give two other features of digital currency.' },
+                { questionNumber: '12b', text: 'Identify the process that uses a digital ledger.' },
+                { questionNumber: '13', text: '' },
+                { questionNumber: '13a.i', text: '' },
+                { questionNumber: '13a.ii', text: '' },
+                { questionNumber: '13b', text: '' }
+            ];
+
+            expect(MarkingSchemeParserService.assessQuestionPaperCompleteness(sampleScheme, extractedQuestions).isComplete).toBe(false);
+
+            const merged = MarkingSchemeParserService.mergeExtractedBlankPageQuestions(extractedQuestions, [
+                { questionNumber: '13', text: 'A computer uses primary and secondary storage.' },
+                { questionNumber: '13a.i', text: 'State one example of primary storage.', parentText: 'A computer uses primary and secondary storage.' },
+                { questionNumber: '13a.ii', text: 'Describe the purpose of RAM.', parentText: 'A computer uses primary and secondary storage.' },
+                { questionNumber: '13b', text: 'Explain how virtual memory works.', parentText: 'A computer uses primary and secondary storage.' }
+            ]);
+
+            const report = MarkingSchemeParserService.assessQuestionPaperCompleteness(sampleScheme, merged);
+            expect(report.isComplete).toBe(true);
+            expect(report.reasons).toEqual([]);
+        });
+    });
 });

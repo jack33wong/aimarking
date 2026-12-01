@@ -5688,6 +5688,24 @@ export class MarkingPipelineService {
                     options.customText || ''
                 ].filter(Boolean).join(' ');
 
+                const blankMappedPages = (allClassificationResults || [])
+                    .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage)
+                    .map(r => {
+                        const qNums = [
+                            ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                            ...(Array.isArray(r.result?.questions)
+                                ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                                : [])
+                        ].filter(Boolean);
+                        const img = standardizedPages[r.pageIndex]?.imageData || '';
+                        return {
+                            pageIndex: r.pageIndex,
+                            questionNumbers: Array.from(new Set(qNums)),
+                            imageData: img
+                        };
+                    })
+                    .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
                 if (hasGeometryUnofficialFlag || hasUnofficialPaperIndicators(uploadEvidenceText)) {
                     console.log(`🛡️ [AUTO-CATALOG] Skipped persisting unofficial/practice upload (detected in document geometry or OCR content).`);
                 } else {
@@ -5699,6 +5717,7 @@ export class MarkingPipelineService {
                                 paperStatedTotal,
                                 isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
                                 documentEvidenceText: uploadEvidenceText,
+                                blankMappedPages,
                                 auditContext: {
                                     userId: userId || 'anonymous',
                                     sessionId: options.sessionId || submissionId,

@@ -1,14 +1,49 @@
-import React, { useMemo, useEffect, useRef } from 'react';
+import React, { useMemo, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import remarkGfm from 'remark-gfm';
 import rehypeKatex from 'rehype-katex';
 import rehypeRaw from 'rehype-raw';
+import { FileDown, Loader2 } from 'lucide-react';
 import 'katex/dist/katex.min.css';
 import renderMathInElement from 'katex/dist/contrib/auto-render';
 import './MarkdownMathRenderer.css';
 // Trigger React Fast Refresh for DiagramService v10.03
 import { DiagramService } from '../../services/DiagramService';
+import { downloadMarkedSessionPdf } from '../../utils/pdfExportUtils';
+
+const InlinePdfDownloadButton = ({ sessionId }) => {
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleClick = async () => {
+    if (isDownloading) return;
+    setIsDownloading(true);
+    setErrorMsg('');
+    try {
+      await downloadMarkedSessionPdf(sessionId);
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not download PDF');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  return (
+    <div className="chat-pdf-download-wrap">
+      <button
+        type="button"
+        className="chat-pdf-download-btn"
+        onClick={handleClick}
+        disabled={isDownloading}
+      >
+        {isDownloading ? <Loader2 size={16} className="pdf-spin-icon" /> : <FileDown size={16} />}
+        <span>{isDownloading ? 'Generating PDF...' : 'Download Marked PDF'}</span>
+      </button>
+      {errorMsg && <span className="chat-pdf-download-error">{errorMsg}</span>}
+    </div>
+  );
+};
 
 /**
  * Pre-processes markdown content to handle common LaTeX delimiter issues.
@@ -363,6 +398,10 @@ export default function MarkdownMathRenderer({
           },
           p: ({ node, children, ...props }) => {
             const textContent = getRecursiveText(children);
+            const pdfMatch = textContent.trim().match(/^\[DOWNLOAD_MARKED_PDF:([^\]]+)\]$/);
+            if (pdfMatch) {
+              return <InlinePdfDownloadButton sessionId={pdfMatch[1].trim()} />;
+            }
             const isStepTitle = /^Step \d+:/i.test(textContent);
 
             if (isStepTitle) {

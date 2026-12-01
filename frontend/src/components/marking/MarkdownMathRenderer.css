@@ -289,3 +289,51 @@ ul,
   font-size: 0.9em;
   color: var(--text-primary);
 }
+
+@keyframes pdfSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.pdf-spin-icon {
+  animation: pdfSpin 0.9s linear infinite;
+}
+
+.chat-pdf-download-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.chat-pdf-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(107, 70, 193, 0.28);
+  background: linear-gradient(135deg, #6b46c1 0%, #553c9a 100%);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+  box-shadow: 0 2px 8px rgba(107, 70, 193, 0.22);
+}
+
+.chat-pdf-download-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(107, 70, 193, 0.32);
+}
+
+.chat-pdf-download-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.chat-pdf-download-error {
+  font-size: 12px;
+  color: #dc2626;
+}

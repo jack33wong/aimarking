@@ -35,13 +35,20 @@ export interface CompletenessReport {
     subQuestionCount: number;
 }
 
-/** Normalize question keys for matching: "01.1" -> "1.1", "1(a)(i)" -> "1ai", "Q2b" -> "2b" */
+export interface BlankMappedPageForCatalog {
+    pageIndex: number;
+    questionNumbers: string[];
+    imageData: string;
+}
+
+/** Normalize question keys for matching: "01.1" -> "1.1", "1(a)(i)" -> "1ai", "13a.i" -> "13ai", "Q2b" -> "2b" */
 export function normQuestionKey(k: string): string {
     return String(k || '')
         .trim()
         .toLowerCase()
         .replace(/^q(?:uestion)?\s*/, '')
         .replace(/[\s()]/g, '')
+        .replace(/([a-z])\.([a-z])/g, '$1$2')
         .replace(/^0+(?=\d)/, '');
 }
 
@@ -1604,6 +1611,203 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     }
 
     /**
+     * Checks whether all questions missing text in `extractedQuestions` are covered by
+     * unattempted/blank mapped pages (`_isBlankMappedPage`) from the same upload.
+     * Returns `canComplete: true` ONLY when every missing base question is mapped to at least
+     * one blank page with image data, avoiding wasted LLM calls on partial or lined-paper uploads.
+     */
+    static selectBlankPagesCoveringMissingQuestions(
+        parsedScheme: any,
+        extractedQuestions: Array<{ questionNumber?: string | null; text?: string }>,
+        blankMappedPages?: BlankMappedPageForCatalog[]
+    ): {
+        canComplete: boolean;
+        pagesToExtract: BlankMappedPageForCatalog[];
+        missingBases: string[];
+    } {
+        if (!Array.isArray(blankMappedPages) || blankMappedPages.length === 0) {
+            return { canComplete: false, pagesToExtract: [], missingBases: [] };
+        }
+
+        const scores = this.collectSchemeScores(parsedScheme);
+        const extractedTexts = new Map<string, string>();
+        for (const q of extractedQuestions || []) {
+            const nk = normQuestionKey(String(q.questionNumber || ''));
+            const text = String(q.text || '').trim();
+            if (nk && text && !extractedTexts.has(nk)) extractedTexts.set(nk, text);
+        }
+
+        const schemeKeySet = new Set<string>(scores.keys());
+        const missingBaseSet = new Set<string>();
+        for (const nk of scores.keys()) {
+            const base = getBaseQuestionNumber(nk) || nk;
+            const hasSubs = Array.from(scores.keys()).some(k => k !== base && (getBaseQuestionNumber(k) || k) === base);
+            if (nk === base && hasSubs) continue;
+            const resolvedText = resolveSubQuestionTextWithChildRollup(nk, base, extractedTexts, schemeKeySet);
+            if (!resolvedText) missingBaseSet.add(base);
+        }
+
+        const missingBases = Array.from(missingBaseSet).sort(compareQuestionKeys);
+        if (missingBases.length === 0) {
+            return { canComplete: false, pagesToExtract: [], missingBases: [] };
+        }
+
+        const coveredBases = new Set<string>();
+        const pagesToExtract: BlankMappedPageForCatalog[] = [];
+        for (const page of blankMappedPages) {
+            if (!page?.imageData || !Array.isArray(page.questionNumbers) || page.questionNumbers.length === 0) {
+                continue;
+            }
+            const pageBases = new Set(
+                page.questionNumbers
+                    .map(q => {
+                        const nk = normQuestionKey(String(q || ''));
+                        return nk ? (getBaseQuestionNumber(nk) || nk) : '';
+                    })
+                    .filter(Boolean)
+            );
+            const overlapsMissing = missingBases.some(b => pageBases.has(b));
+            if (overlapsMissing) {
+                pagesToExtract.push(page);
+                missingBases.forEach(b => {
+                    if (pageBases.has(b)) coveredBases.add(b);
+                });
+            }
+        }
+
+        const allMissingCovered = missingBases.every(b => coveredBases.has(b));
+        const MAX_BLANK_PAGES_TO_EXTRACT = 6;
+        if (!allMissingCovered || pagesToExtract.length === 0 || pagesToExtract.length > MAX_BLANK_PAGES_TO_EXTRACT) {
+            return { canComplete: false, pagesToExtract: [], missingBases };
+        }
+
+        return { canComplete: true, pagesToExtract, missingBases };
+    }
+
+    /**
+     * Merges newly extracted blank-page question stems into the existing `extractedQuestions` list,
+     * filling in empty-text stubs and appending any missing sub-question entries without mutating inputs.
+     */
+    static mergeExtractedBlankPageQuestions(
+        existingQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>,
+        blankPageQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>
+    ): Array<{ questionNumber?: string | null; text?: string; parentText?: string }> {
+        const merged = (existingQuestions || []).map(q => ({ ...q }));
+        const indexByNormKey = new Map<string, number>();
+        merged.forEach((q, idx) => {
+            const nk = normQuestionKey(String(q.questionNumber || ''));
+            if (nk && !indexByNormKey.has(nk)) indexByNormKey.set(nk, idx);
+        });
+
+        for (const bq of blankPageQuestions || []) {
+            const nk = normQuestionKey(String(bq.questionNumber || ''));
+            const text = String(bq.text || '').trim();
+            if (!nk || !text) continue;
+            const existingIdx = indexByNormKey.get(nk);
+            if (existingIdx !== undefined) {
+                if (!String(merged[existingIdx].text || '').trim()) {
+                    merged[existingIdx] = {
+                        ...merged[existingIdx],
+                        text,
+                        ...(bq.parentText && !merged[existingIdx].parentText ? { parentText: bq.parentText } : {})
+                    };
+                }
+            } else {
+                indexByNormKey.set(nk, merged.length);
+                merged.push({
+                    questionNumber: bq.questionNumber,
+                    text,
+                    ...(bq.parentText ? { parentText: bq.parentText } : {})
+                });
+            }
+        }
+
+        return merged;
+    }
+
+    /**
+     * Lightweight background vision pass that extracts printed question stems/sub-questions from
+     * unattempted exam pages skipped by Stage-2 classification so `fullExamPapers` can still be
+     * cataloged cleanly.
+     */
+    static async extractQuestionsFromBlankPages(
+        pagesToExtract: BlankMappedPageForCatalog[]
+    ): Promise<Array<{ questionNumber: string; text: string; parentText?: string }>> {
+        if (!Array.isArray(pagesToExtract) || pagesToExtract.length === 0) return [];
+
+        const lightweightImages = await Promise.all(
+            pagesToExtract.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
+        );
+
+        const targetHints = pagesToExtract
+            .map((p, i) => `Image ${i + 1} (Page ${p.pageIndex + 1}): ${p.questionNumbers.join(', ')}`)
+            .join('\n');
+
+        const systemPrompt = `You extract printed exam question text from unattempted exam paper pages.
+Return ONLY valid JSON matching this exact schema:
+{
+  "questions": [
+    {
+      "questionNumber": "13",
+      "text": "Printed parent/introductory stem for question 13 (or empty string if none)",
+      "subQuestions": [
+        { "part": "ai", "text": "Printed text for part (a)(i)" },
+        { "part": "aii", "text": "Printed text for part (a)(ii)" },
+        { "part": "b", "text": "Printed text for part (b)" }
+      ]
+    }
+  ]
+}
+Rules:
+- Transcribe ONLY the printed exam question text (ignore page headers, footers, copyright notices, and blank dotted answer lines).
+- Preserve all sub-question parts (e.g. a, b, a.i, a.ii, 1, 2) accurately.
+- If a question has no sub-questions, set "subQuestions": [] and put the full printed question in "text".`;
+
+        const userPrompt = `Extract the printed exam question text from these unattempted exam page(s):\n${targetHints}`;
+
+        const response = await ModelProvider.callGeminiChat(
+            systemPrompt,
+            userPrompt,
+            lightweightImages,
+            'gemini-3.7-flash',
+            true,
+            undefined,
+            'markingScheme'
+        );
+
+        const parsed = JSON.parse(stripJsonCodeFences(response.content));
+        const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
+        const flattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+
+        for (const q of rawQuestions) {
+            const baseNum = String(q?.questionNumber || '').trim();
+            if (!baseNum) continue;
+            const parentText = String(q?.text || '').trim();
+            if (parentText) {
+                flattened.push({ questionNumber: baseNum, text: parentText });
+            }
+            const subs = Array.isArray(q?.subQuestions) ? q.subQuestions : [];
+            for (const sq of subs) {
+                const part = String(sq?.part || '')
+                    .trim()
+                    .replace(/^\.+/, '')
+                    .replace(/([a-z])\.([a-z])/gi, '$1$2');
+                const subText = String(sq?.text || '').trim();
+                if (!part || !subText) continue;
+                const sep = /^\d/.test(part) ? '.' : '';
+                const combinedKey = `${baseNum}${sep}${part}`;
+                flattened.push({
+                    questionNumber: combinedKey,
+                    text: subText,
+                    ...(parentText ? { parentText } : {})
+                });
+            }
+        }
+
+        return flattened;
+    }
+
+    /**
      * Decoupled gated entry point for auto-persisting an official past paper:
      * - `markingSchemes`: persisted whenever the official mark scheme itself is verified complete
      *   (even on lined-paper / notebook student uploads where no printed question paper is present).
@@ -1619,6 +1823,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         auditContext?: AutoPersistenceAuditContext;
         isUnofficialOrPracticePaper?: boolean;
         documentEvidenceText?: string;
+        blankMappedPages?: BlankMappedPageForCatalog[];
     }): Promise<{ persisted: boolean; schemePersisted?: boolean; paperPersisted?: boolean; report?: CompletenessReport }> {
         const {
             parsedScheme,
@@ -1626,7 +1831,8 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             paperStatedTotal,
             auditContext,
             isUnofficialOrPracticePaper,
-            documentEvidenceText
+            documentEvidenceText,
+            blankMappedPages
         } = params;
         try {
             if (isUnofficialOrPracticePaper === true) {
@@ -1659,9 +1865,10 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             );
 
             const schemeReport = this.assessSchemeCompleteness(parsedScheme, paperStatedTotal);
-            const paperReport = this.assessQuestionPaperCompleteness(parsedScheme, extractedQuestions);
+            let effectiveExtractedQuestions = extractedQuestions;
+            let paperReport = this.assessQuestionPaperCompleteness(parsedScheme, effectiveExtractedQuestions);
 
-            const report: CompletenessReport = {
+            let report: CompletenessReport = {
                 ...schemeReport,
                 isComplete: schemeReport.isComplete && paperReport.isComplete,
                 reasons: [
@@ -1693,7 +1900,45 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 schemePersisted = true;
             }
 
-            // 2. Persist Question Paper to `fullExamPapers` independently when paper text is also complete
+            // 2. If Question Paper is only missing questions from unattempted/blank mapped pages (skipped by Stage-2
+            // classification in Marking Mode), extract their printed text in the background when `fullExamPapers`
+            // does not yet have this paper.
+            if (!paperReport.isComplete && Array.isArray(blankMappedPages) && blankMappedPages.length > 0) {
+                const blankSelection = this.selectBlankPagesCoveringMissingQuestions(
+                    parsedScheme,
+                    effectiveExtractedQuestions,
+                    blankMappedPages
+                );
+                if (blankSelection.canComplete) {
+                    const alreadyInFullExamPapers = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
+                    if (!alreadyInFullExamPapers) {
+                        try {
+                            console.log(`📚 [AUTO-CATALOG] Extracting printed question text from ${blankSelection.pagesToExtract.length} unattempted page(s) for missing Q${blankSelection.missingBases.join(', ')} (${label})...`);
+                            const blankExtracted = await this.extractQuestionsFromBlankPages(blankSelection.pagesToExtract);
+                            if (blankExtracted.length > 0) {
+                                effectiveExtractedQuestions = this.mergeExtractedBlankPageQuestions(
+                                    effectiveExtractedQuestions,
+                                    blankExtracted
+                                );
+                                paperReport = this.assessQuestionPaperCompleteness(parsedScheme, effectiveExtractedQuestions);
+                                report = {
+                                    ...schemeReport,
+                                    isComplete: schemeReport.isComplete && paperReport.isComplete,
+                                    reasons: [
+                                        ...schemeReport.reasons.map(r => `[scheme] ${r}`),
+                                        ...paperReport.reasons.map(r => `[paper] ${r}`)
+                                    ],
+                                    warnings: [...schemeReport.warnings, ...paperReport.warnings]
+                                };
+                            }
+                        } catch (blankErr) {
+                            console.warn(`⚠️ [AUTO-CATALOG] Background blank-page question extraction failed for ${label}:`, blankErr);
+                        }
+                    }
+                }
+            }
+
+            // 3. Persist Question Paper to `fullExamPapers` independently when paper text is also complete
             let paperPersisted = false;
             if (paperReport.isComplete) {
                 const paperBlockedByCurated = isMathOrEnglish
@@ -1704,11 +1949,12 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     console.log(`🛡️ [AUTO-CATALOG] Skipped Maths/English exam paper "${label}" — already exists in fullExamPapers. Curated data preserved.`);
                 } else {
                     const paperCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: report };
-                    await this.saveOfficialExamPaperQuestionsToDatabase(parsedScheme, extractedQuestions, paperCtx);
+                    await this.saveOfficialExamPaperQuestionsToDatabase(parsedScheme, effectiveExtractedQuestions, paperCtx);
                     paperPersisted = true;
                 }
             } else {
-                console.log(`📚 [AUTO-CATALOG] Cataloged official mark scheme for ${label} (${schemeReport.baseQuestionCount} questions / ${schemeReport.schemeTotalMarks} marks); skipped fullExamPapers (question paper incomplete — e.g. lined-paper/notebook upload; will enrich on a later Question Paper upload).`);
+                const reasonSummary = paperReport.reasons.length > 0 ? paperReport.reasons.join('; ') : 'question paper incomplete';
+                console.log(`📚 [AUTO-CATALOG] Cataloged official mark scheme for ${label} (${schemeReport.baseQuestionCount} questions / ${schemeReport.schemeTotalMarks} marks); skipped fullExamPapers (${reasonSummary}).`);
             }
 
             if (schemePersisted && paperPersisted) {

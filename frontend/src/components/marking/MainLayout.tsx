@@ -1112,6 +1112,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
               hasExplanationForActiveQuestion={hasExplanationForActiveQuestion}
               onFocusExistingExplanation={handleFocusExistingExplanation}
               MarkdownRenderer={MarkdownMathRenderer}
+              sessionId={currentSession?.id}
             />
           </div>
         </div>
@@ -1138,6 +1139,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
                 hasExplanationForActiveQuestion={hasExplanationForActiveQuestion}
                 onFocusExistingExplanation={handleFocusExistingExplanation}
                 MarkdownRenderer={MarkdownMathRenderer}
+                sessionId={currentSession?.id}
               />
             </div>
           )}

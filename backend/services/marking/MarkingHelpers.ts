@@ -654,39 +654,9 @@ export function logAnnotationSummary(allQuestionResults: QuestionResult[], marki
 
         const subMarks = subs.get(key)!.join(', ');
 
-        // Calculate Sub-Score
-        let subAwarded = 0;
-        let subTotal = 0;
-
         // Calc awarded (detect sequential CIE ordinal labels like M1 + M2 = 1 mark each)
-        const subTokens = subs.get(key)!.map(t => (t || '').trim().split(/[^a-zA-Z0-9]/)[0]);
-        const letterNums = new Map<string, Set<number>>();
-        subTokens.forEach(tok => {
-          const m = tok.match(/^([MABPC])(\d+)$/i);
-          if (m) {
-            const l = m[1].toUpperCase();
-            if (!letterNums.has(l)) letterNums.set(l, new Set());
-            letterNums.get(l)!.add(parseInt(m[2], 10));
-          }
-        });
-        const ordinalLetters = new Set<string>();
-        letterNums.forEach((nums, l) => {
-          if (nums.has(1) && Array.from(nums).some(n => n >= 2)) ordinalLetters.add(l);
-        });
-
-        subTokens.forEach(firstPart => {
-          // Count valid coded marks (M, A, B, P, C) and bare positive integer marks ("1", "2"), excluding 0-value marks
-          if (/^[MABPC][0-9]?$/i.test(firstPart) && !firstPart.endsWith('0')) {
-            const m = firstPart.match(/^([MABPC])(\d+)$/i);
-            if (m) {
-              subAwarded += ordinalLetters.has(m[1].toUpperCase()) ? 1 : parseInt(m[2], 10);
-            } else {
-              subAwarded += 1;
-            }
-          } else if (/^[1-9]\d*$/.test(firstPart)) {
-            subAwarded += parseInt(firstPart, 10);
-          }
-        });
+        const subAwarded = countAwardedMarksFromAnnotationTexts(subs.get(key)!);
+        let subTotal = 0;
 
         // Calc total from scheme
         const scheme = (result as any).markingScheme || (markingTasks.find(t => String(t.questionNumber) === String(result.questionNumber))?.markingScheme);
@@ -1431,12 +1401,104 @@ export interface BaseQuestionScore {
  * Calculate scores for each base question and identify their first occurrence page.
  * Avoids the "Per-Page" aggregation that confuses users when questions span pages.
  */
+/**
+ * Count awarded marks from annotation badge texts (e.g., "B1", "M1", "A2", "+1", "1", "0", "B0", "Not attempted").
+ * Handles leading "+" prefixes (e.g., "+1") and sequential CIE ordinal labels (e.g., M1 + M2 = 1 mark each).
+ */
+export function countAwardedMarksFromAnnotationTexts(texts: Array<string | undefined | null>): number {
+  let awarded = 0;
+  const subTokens = (texts || []).map(t =>
+    String(t || '')
+      .trim()
+      .replace(/^\+/, '')
+      .split(/[^a-zA-Z0-9]/)[0]
+  );
+
+  const letterNums = new Map<string, Set<number>>();
+  subTokens.forEach(tok => {
+    const m = tok.match(/^([MABPC])(\d+)$/i);
+    if (m) {
+      const l = m[1].toUpperCase();
+      if (!letterNums.has(l)) letterNums.set(l, new Set());
+      letterNums.get(l)!.add(parseInt(m[2], 10));
+    }
+  });
+  const ordinalLetters = new Set<string>();
+  letterNums.forEach((nums, l) => {
+    if (nums.has(1) && Array.from(nums).some(n => n >= 2)) ordinalLetters.add(l);
+  });
+
+  subTokens.forEach(firstPart => {
+    if (/^[MABPC][0-9]?$/i.test(firstPart) && !firstPart.endsWith('0')) {
+      const m = firstPart.match(/^([MABPC])(\d+)$/i);
+      if (m) {
+        awarded += ordinalLetters.has(m[1].toUpperCase()) ? 1 : parseInt(m[2], 10);
+      } else {
+        awarded += 1;
+      }
+    } else if (/^[1-9]\d*$/.test(firstPart)) {
+      awarded += parseInt(firstPart, 10);
+    }
+  });
+
+  return awarded;
+}
+
+function normalizeSubQuestionKeyForSplit(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^q(?:uestion)?\s*/, '')
+    .replace(/[\s().]/g, '')
+    .replace(/^0+(?=\d)/, '');
+}
+
+function extractSubQuestionMaxScoresMap(qr: QuestionResult): Map<string, number> {
+  const result = new Map<string, number>();
+  let parsedSchemeObj: any = null;
+  if (typeof qr.markingScheme === 'string') {
+    const trimmed = qr.markingScheme.trim();
+    if (trimmed.startsWith('{')) {
+      try { parsedSchemeObj = JSON.parse(trimmed); } catch (e) {}
+    } else {
+      // Parse formatted schemeTextForPrompt lines: "[2a] [MAX SCORE: 1] ..."
+      const re = /\[([^\]]+)\]\s*\[MAX SCORE:\s*(\d+)\]/gi;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(trimmed)) !== null) {
+        const nk = normalizeSubQuestionKeyForSplit(m[1]);
+        const num = parseInt(m[2], 10);
+        if (nk && Number.isFinite(num) && num > 0) {
+          result.set(nk, num);
+        }
+      }
+    }
+  }
+  const schemeObj = (typeof qr.markingScheme === 'object' && qr.markingScheme !== null) ? qr.markingScheme : parsedSchemeObj;
+  const rawMap = (qr as any).subQuestionMaxScores || schemeObj?.subQuestionMaxScores || schemeObj?.questionMarks?.subQuestionMaxScores;
+  if (rawMap && typeof rawMap === 'object') {
+    for (const [k, v] of Object.entries(rawMap)) {
+      const num = Number(v);
+      const nk = normalizeSubQuestionKeyForSplit(k);
+      if (nk && Number.isFinite(num) && num > 0) {
+        result.set(nk, num);
+      }
+    }
+  }
+  return result;
+}
+
 export function calculateQuestionFirstPageScores(
   allQuestionResults: QuestionResult[],
   classificationResult: any
 ): Map<number, BaseQuestionScore[]> {
   const pageToScores = new Map<number, BaseQuestionScore[]>();
-  const baseQData = new Map<string, { awarded: number; total: number; minPage: number }>();
+  const baseQData = new Map<string, {
+    awarded: number;
+    total: number;
+    minPage: number;
+    annotations: any[];
+    subMaxScores: Map<string, number>;
+  }>();
 
   // 1. Group Question Data
   allQuestionResults.forEach(qr => {
@@ -1461,26 +1523,112 @@ export function calculateQuestionFirstPageScores(
       // 🟢 [STAMP FIX] Apply "Total Trap" & authoritative generic score logic here too!
       const qTotalMarks = resolveQuestionTotalMarks(qr);
 
-      baseQData.set(baseQNum, { awarded: 0, total: qTotalMarks, minPage: minPageForThisPart });
+      baseQData.set(baseQNum, {
+        awarded: 0,
+        total: qTotalMarks,
+        minPage: minPageForThisPart,
+        annotations: [],
+        subMaxScores: new Map<string, number>()
+      });
     }
 
     const data = baseQData.get(baseQNum)!;
     data.awarded += qr.score?.awardedMarks || 0;
     data.minPage = Math.min(data.minPage, minPageForThisPart);
+    if (Array.isArray(qr.annotations) && qr.annotations.length > 0) {
+      data.annotations.push(...qr.annotations);
+    }
+    const qrSubMap = extractSubQuestionMaxScoresMap(qr);
+    qrSubMap.forEach((v, k) => {
+      if (!data.subMaxScores.has(k)) data.subMaxScores.set(k, v);
+    });
   });
 
-  // 2. Aggregate per Page
+  // 2. Aggregate per Page (splitting multi-page questions by sub-question when reconciled cleanly)
   const pageAggregates = new Map<number, { awarded: number; total: number }>();
-
-  baseQData.forEach((data, baseQNum) => {
-    const pageIndex = data.minPage === Infinity ? 0 : data.minPage;
-
+  const addPageScore = (pageIndex: number, awarded: number, total: number) => {
     if (!pageAggregates.has(pageIndex)) {
       pageAggregates.set(pageIndex, { awarded: 0, total: 0 });
     }
     const pageStats = pageAggregates.get(pageIndex)!;
-    pageStats.awarded += data.awarded;
-    pageStats.total += data.total;
+    pageStats.awarded += awarded;
+    pageStats.total += total;
+  };
+
+  baseQData.forEach((data, baseQNum) => {
+    const distinctPages = new Set<number>();
+    data.annotations.forEach(a => {
+      if (typeof a?.pageIndex === 'number' && a.pageIndex >= 0) {
+        distinctPages.add(a.pageIndex);
+      }
+    });
+
+    // Attempt exact sub-question split ONLY when a question physically spans multiple pages
+    // and sub-question max scores + awarded marks reconcile 100% with the question's totals.
+    let splitApplied = false;
+    if (distinctPages.size > 1 && data.subMaxScores.size > 1) {
+      const subGroups = new Map<string, { texts: string[]; minPage: number }>();
+      let allHaveSubKey = true;
+
+      for (const a of data.annotations) {
+        const rawSub = String(a?.subQuestion || '').trim();
+        const pageIdx = typeof a?.pageIndex === 'number' && a.pageIndex >= 0 ? a.pageIndex : data.minPage;
+        if (!rawSub) {
+          allHaveSubKey = false;
+          break;
+        }
+        const combined = rawSub.toLowerCase().startsWith(baseQNum.toLowerCase())
+          ? rawSub
+          : combineQuestionAndPart(baseQNum, rawSub);
+        const nk = normalizeSubQuestionKeyForSplit(combined);
+        if (!nk) {
+          allHaveSubKey = false;
+          break;
+        }
+        if (!subGroups.has(nk)) {
+          subGroups.set(nk, { texts: [], minPage: pageIdx });
+        }
+        const grp = subGroups.get(nk)!;
+        grp.texts.push(String(a?.text || ''));
+        grp.minPage = Math.min(grp.minPage, pageIdx);
+      }
+
+      if (allHaveSubKey && subGroups.size > 1) {
+        let sumMax = 0;
+        let sumAwarded = 0;
+        let allMatched = true;
+        const perSubContributions: Array<{ pageIndex: number; awarded: number; total: number }> = [];
+
+        subGroups.forEach((grp, nk) => {
+          const maxForSub =
+            data.subMaxScores.get(nk) ??
+            data.subMaxScores.get(nk.replace(new RegExp(`^${baseQNum.toLowerCase()}`), ''));
+          if (!maxForSub || maxForSub <= 0) {
+            allMatched = false;
+            return;
+          }
+          const awardedForSub = countAwardedMarksFromAnnotationTexts(grp.texts);
+          if (awardedForSub < 0 || awardedForSub > maxForSub) {
+            allMatched = false;
+            return;
+          }
+          sumMax += maxForSub;
+          sumAwarded += awardedForSub;
+          perSubContributions.push({ pageIndex: grp.minPage, awarded: awardedForSub, total: maxForSub });
+        });
+
+        // Zero-drift guarantee: only split when sub-question totals match the base question totals exactly
+        if (allMatched && sumMax === data.total && sumAwarded === data.awarded) {
+          perSubContributions.forEach(c => addPageScore(c.pageIndex, c.awarded, c.total));
+          splitApplied = true;
+        }
+      }
+    }
+
+    if (!splitApplied) {
+      const pageIndex = data.minPage === Infinity ? 0 : data.minPage;
+      addPageScore(pageIndex, data.awarded, data.total);
+    }
   });
 
   // 3. Convert to Output Format (Single Circle per Page)
