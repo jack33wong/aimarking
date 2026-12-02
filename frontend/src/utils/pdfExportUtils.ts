@@ -41,8 +41,9 @@ export async function downloadMarkedSessionPdf(sessionId: string): Promise<void>
 
   const blob = await response.blob();
   const disposition = response.headers.get('Content-Disposition') || '';
-  const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
-  const filename = filenameMatch?.[1] || 'Marked_Paper.pdf';
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = (utf8Match?.[1] ? decodeURIComponent(utf8Match[1]) : asciiMatch?.[1]) || 'Marked_Paper.pdf';
 
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');

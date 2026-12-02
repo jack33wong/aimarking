@@ -1205,6 +1205,7 @@ router.get('/session/:sessionId/export-pdf', optionalAuth, async (req, res) => {
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     res.setHeader('Content-Length', String(pdfBuffer.length));
     res.setHeader('Cache-Control', 'private, max-age=300');
     return res.status(200).send(pdfBuffer);

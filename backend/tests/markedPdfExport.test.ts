@@ -56,7 +56,23 @@ describe('MarkedPdfExportService', () => {
   });
 
   describe('buildMarkedPaperFilename', () => {
-    it('builds a clean filename from board, paperCode, and score', () => {
+    it('uses the chat history session title when present', () => {
+      const filename = buildMarkedPaperFilename({
+        title: 'Eduqas Geography C112U10-1 · Summer 2025 Q1–Q3',
+        detectedQuestion: { examPapers: [{ examBoard: 'WJEC Eduqas', examCode: 'C112U10-1' }] },
+        totalScore: '32/100'
+      });
+      expect(filename).toBe('Eduqas Geography C112U10-1 - Summer 2025 Q1-Q3.pdf');
+    });
+
+    it('sanitizes slashes in session titles (e.g. CIE 2210/12 · October/November 2023 Q1–Q13)', () => {
+      const filename = buildMarkedPaperFilename({
+        title: 'CIE Comp Sci 2210/12 · October/November 2023 Q1–Q13'
+      });
+      expect(filename).toBe('CIE Comp Sci 2210-12 - October-November 2023 Q1-Q13.pdf');
+    });
+
+    it('builds a clean filename from board, paperCode, and score when title is absent', () => {
       const filename = buildMarkedPaperFilename({
         detectedQuestion: { examPapers: [{ board: 'CIE', paperCode: '2210/12' }] },
         totalScore: '36/75'

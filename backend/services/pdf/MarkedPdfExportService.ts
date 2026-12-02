@@ -71,10 +71,30 @@ export function collectAnnotatedImageSourcesFromSession(session: any): string[] 
  * Builds a clean, filesystem-safe PDF filename for a marked session.
  */
 export function buildMarkedPaperFilename(session: any): string {
+  const rawTitle = typeof session?.title === 'string' ? session.title.trim() : '';
+  const isGenericTitle = !rawTitle || /^(new chat|untitled|marking|homework|session)$/i.test(rawTitle);
+
+  if (!isGenericTitle) {
+    const cleanTitle = rawTitle
+      .replace(/[–—]/g, '-')
+      .replace(/\s*·\s*/g, ' - ')
+      .replace(/[/\\:*?"<>|]+/g, '-')
+      .replace(/[^\x20-\x7E]+/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/-{2,}/g, '-')
+      .replace(/^[\s.-]+|[\s.-]+$/g, '')
+      .slice(0, 120)
+      .trim();
+
+    if (cleanTitle) {
+      return `${cleanTitle}.pdf`;
+    }
+  }
+
   const parts: string[] = [];
   const paper = session?.detectedQuestion?.examPapers?.[0];
-  const board = paper?.board || session?.examMetadata?.board;
-  const code = paper?.paperCode || paper?.code || session?.examMetadata?.paperCode;
+  const board = paper?.examBoard || paper?.board || session?.examMetadata?.board;
+  const code = paper?.examCode || paper?.paperCode || paper?.code || session?.examMetadata?.paperCode;
   const scoreText = session?.totalScore || session?.overallScoreText;
 
   if (board) parts.push(String(board));
