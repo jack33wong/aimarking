@@ -297,5 +297,79 @@ describe('MarkingSchemeParserService child sub-question text rollup', () => {
             expect(selection.missingBases).toEqual(['2', '3']);
             expect(selection.pagesToExtract).toHaveLength(16);
         });
+
+        it('matches WJEC 7-char hyphenated paper codes (C112U10-1) in findCatalogedSchemeByPaperHint and normalizeFullPaperCode', async () => {
+            const { normalizeFullPaperCode } = await import('../services/marking/PreFlightRules.js');
+            const { QuestionDetectionService } = await import('../services/marking/questionDetectionService.js');
+
+            expect(normalizeFullPaperCode('C112U10-1')).toBe('C112U10-1');
+
+            const mockScheme = {
+                examDetails: {
+                    board: 'WJEC Eduqas',
+                    subject: 'Geography',
+                    paperCode: 'C112U10-1',
+                    exam_series: 'Summer 2025'
+                },
+                questions: {
+                    '1': { marks: 36, subQuestions: {} }
+                }
+            };
+            const spy = jest
+                .spyOn(QuestionDetectionService.getInstance(), 'getMarkingSchemesList')
+                .mockResolvedValue([mockScheme]);
+
+            try {
+                const matched = await MarkingSchemeParserService.findCatalogedSchemeByPaperHint(
+                    'C112U10-1 Geography WEDNESDAY, 14 MAY 2025',
+                    'Geography',
+                    'May 2025',
+                    { requireExplicitSeriesIfAmbiguous: true }
+                );
+                expect(matched).not.toBeNull();
+                expect(matched?.examDetails?.paperCode).toBe('C112U10-1');
+                expect(matched?.examDetails?.exam_series).toBe('Summer 2025');
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('filters board placeholders like "WJEC Paper" and allows DB scheme lookup on a single paper code with noisy minority subject pages', async () => {
+            const { extractDistinctUnsupportedSubjects, lookupCatalogedOfficialSchemeIfEligible } = await import('../services/marking/PreFlightRules.js');
+            const { QuestionDetectionService } = await import('../services/marking/questionDetectionService.js');
+
+            const geoPages: any[] = [
+                { detected_subject: 'UNSUPPORTED_SUBJECT', unsupported_subject_name: 'Geography', paper_code_hint: 'C112U10-1', exam_series: 'May 2025', evidence_text_snippet: 'WEDNESDAY, 14 MAY 2025' },
+                { detected_subject: 'UNSUPPORTED_SUBJECT', unsupported_subject_name: 'Geography', paper_code_hint: 'C112U10-1' },
+                { detected_subject: 'UNSUPPORTED_SUBJECT', unsupported_subject_name: 'WJEC Paper', paper_code_hint: 'C112U10-1' },
+                { detected_subject: 'UNSUPPORTED_SUBJECT', unsupported_subject_name: 'Biology', paper_code_hint: 'C112U10-1' }
+            ];
+            const distinct = extractDistinctUnsupportedSubjects(geoPages);
+            expect(distinct).toEqual(['Geography', 'Biology']);
+            expect(distinct).not.toContain('WJEC Paper');
+
+            const mockScheme = {
+                examDetails: {
+                    board: 'WJEC Eduqas',
+                    subject: 'Geography',
+                    paperCode: 'C112U10-1',
+                    exam_series: 'Summer 2025'
+                },
+                questions: { '1': { marks: 36, subQuestions: {} } }
+            };
+            const spy = jest
+                .spyOn(QuestionDetectionService.getInstance(), 'getMarkingSchemesList')
+                .mockResolvedValue([mockScheme]);
+            try {
+                const res = await lookupCatalogedOfficialSchemeIfEligible({
+                    geometryResults: geoPages,
+                    unsupportedPages: geoPages,
+                    distinctUnsupportedSubjects: distinct
+                });
+                expect(res.catalogedScheme?.examDetails?.paperCode).toBe('C112U10-1');
+            } finally {
+                spy.mockRestore();
+            }
+        });
     });
 });

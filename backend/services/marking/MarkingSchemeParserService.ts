@@ -2417,7 +2417,7 @@ Rules:
             // Support slash/hyphen/underscore separators (including inside filenames like "AQA_8464_B_1F_June_2023.pdf")
             // as well as space-separated codes like "8464 B 1F" where segments contain digits or single-letter tiers/components.
             // Prefer more-specific (3-segment) candidates first.
-            const delimCodeRegex = /(?<![0-9A-Z])([0-9A-Z]{4,6}(?:[\/\-_][0-9A-Z]{1,3}){1,2})(?![0-9A-Z])/gi;
+            const delimCodeRegex = /(?<![0-9A-Z])([A-Z0-9]\d{3}[A-Z]\d{2}[\/\-_]\d|[0-9A-Z]{4,6}(?:[\/\-_][0-9A-Z]{1,3}){1,2})(?![0-9A-Z])/gi;
             const spaceCodeRegex = /(?<![0-9A-Z])([0-9A-Z]{4,6}(?:\s+(?:[0-9]{1,3}[A-Z]?|[A-Z][0-9]{1,2}|[A-Z])){1,2})(?![0-9A-Z])/gi;
             const rawMatches = [
                 ...Array.from(rawHint.matchAll(delimCodeRegex), m => normCode(m[1])),

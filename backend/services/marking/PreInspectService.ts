@@ -894,11 +894,17 @@ export class PreInspectService {
     const hasPrintedQuestions = contentNonSchemeGeos.some((g) => g.has_printed_questions !== false);
     const isUnofficialPaper = hasVerifiedUnofficialGeometryFlag(nonSchemeGeos);
 
-    let labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+    const displayBoard = (b?: string): string | undefined => {
+      if (!b) return undefined;
+      const trimmed = b.trim();
+      if (/^wjec\s+eduqas$/i.test(trimmed)) return 'Eduqas';
+      return trimmed;
+    };
+    let labelPrefix = [displayBoard(examBoard), paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
 
     // 1. Mark scheme only (no student paper / question paper)
     if (hasMarkScheme && nonSchemeFiles.length === 0) {
-      const msLabel = [examBoard, paperCode, subject].filter(Boolean).join(' · ');
+      const msLabel = [displayBoard(examBoard), paperCode, subject].filter(Boolean).join(' · ');
       return {
         decision: {
           overallStatus: 'action_needed',
@@ -1138,14 +1144,14 @@ export class PreInspectService {
         if (d.subject && String(d.subject).trim()) {
           subject = String(d.subject).trim();
         }
-        labelPrefix = [examBoard, paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
+        labelPrefix = [displayBoard(examBoard), paperCode, examSeries, subject].filter(Boolean).join(' · ') || 'Uploaded file';
         matchedPaper = {
           board: examBoard,
           qualification: d.qualification ? String(d.qualification).trim() : undefined,
           subject: subject || (d.subject ? String(d.subject).trim() : undefined),
           paperCode,
           examSeries,
-          displayLabel: [examBoard, paperCode, examSeries].filter(Boolean).join(' · ') || labelPrefix,
+          displayLabel: [displayBoard(examBoard), paperCode, examSeries].filter(Boolean).join(' · ') || labelPrefix,
           schemeDocId: catalogedScheme.id ? String(catalogedScheme.id) : undefined,
         };
         nonSchemeFiles.forEach((f) => {
@@ -1159,7 +1165,7 @@ export class PreInspectService {
 
     if (!hasMarkScheme && needsMarkSchemeGeos.length > 0) {
       const subjLabel = distinctUnsupportedSubjects[0] || formatSubjectLabel(needsMarkSchemeGeos[0]) || subject || 'This subject';
-      const titleLead = [examBoard, paperCode, subjLabel].filter(Boolean).join(' · ');
+      const titleLead = [displayBoard(examBoard), paperCode, subjLabel].filter(Boolean).join(' · ');
       const missingMsSuggestions: PreInspectSuggestionAction[] = [];
       if (isAnswersOnlyWithoutQuestions || !paperCode) {
         missingMsSuggestions.push({

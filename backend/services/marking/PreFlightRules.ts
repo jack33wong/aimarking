@@ -177,15 +177,32 @@ export function rescueMinorityUnsupportedPagesInSupportedBatch(
  * Collapse compatible subject aliases from unsupported academic geometry results.
  */
 export function extractDistinctUnsupportedSubjects(unsupportedPages: GeometryAnalysisResult[]): string[] {
-  return collapseCompatibleSubjectAliases(
-    unsupportedPages
-      .map((g) =>
-        g?.detected_subject === 'ENGLISH_LITERATURE'
-          ? 'English Literature'
-          : (g?.unsupported_subject_name || '').trim()
-      )
-      .filter(Boolean)
+  const isBoardOrGenericPaperLabel = (label: string): boolean =>
+    /^(?:wjec|eduqas|wjec\s+eduqas|aqa|ocr|edexcel|pearson(?:\s+edexcel)?|cie|cambridge|sqa|ccea|ib)(?:\s+(?:exam\s+)?paper)?$|^(?:exam|past|question)\s+paper$/i.test(
+      label.trim()
+    );
+
+  const rawLabels = unsupportedPages
+    .map((g) =>
+      g?.detected_subject === 'ENGLISH_LITERATURE'
+        ? 'English Literature'
+        : (g?.unsupported_subject_name || '').trim()
+    )
+    .filter(Boolean);
+
+  const meaningfulLabels = rawLabels.filter((l) => !isBoardOrGenericPaperLabel(l));
+  const effectiveLabels = meaningfulLabels.length > 0 ? meaningfulLabels : rawLabels;
+
+  // Count votes per label so dominant majority subject always sorts first
+  const counts = new Map<string, number>();
+  for (const label of effectiveLabels) {
+    const key = label.toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const ordered = [...effectiveLabels].sort(
+    (a, b) => (counts.get(b.toLowerCase()) || 0) - (counts.get(a.toLowerCase()) || 0)
   );
+  return collapseCompatibleSubjectAliases(ordered);
 }
 
 /**
@@ -193,7 +210,10 @@ export function extractDistinctUnsupportedSubjects(unsupportedPages: GeometryAna
  */
 export function normalizeFullPaperCode(code?: string): string | undefined {
   if (!code) return undefined;
-  const m = code.toUpperCase().match(/\b([0-9A-Z]{3,6}\/[0-9A-Z]{1,3})\b/);
+  const upper = code.toUpperCase();
+  const wjec = upper.match(/\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/);
+  if (wjec) return wjec[1];
+  const m = upper.match(/\b([0-9A-Z]{3,6}\/[0-9A-Z]{1,3})\b/);
   return m ? m[1] : undefined;
 }
 
@@ -224,10 +244,14 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
   matchedVia?: 'code_series' | 'snippet_containment' | 'strict_question_detect';
 }> {
   const { geometryResults, unsupportedPages, distinctUnsupportedSubjects, customText, allowAllSubjects = false } = params;
-  if (!allowAllSubjects && (unsupportedPages.length === 0 || distinctUnsupportedSubjects.length > 1)) {
+  const candidatePaperCodes = findDistinctFullPaperCodes(
+    geometryResults.filter((g): g is GeometryAnalysisResult => Boolean(g && !g.is_marking_scheme)).map((g) => g.paper_code_hint)
+  );
+  const hasSingleOfficialPaperCode = candidatePaperCodes.length === 1;
+  if (!allowAllSubjects && (unsupportedPages.length === 0 || (distinctUnsupportedSubjects.length > 1 && !hasSingleOfficialPaperCode))) {
     return { catalogedScheme: null, skippedUnofficial: false };
   }
-  if (allowAllSubjects && distinctUnsupportedSubjects.length > 1) {
+  if (allowAllSubjects && distinctUnsupportedSubjects.length > 1 && !hasSingleOfficialPaperCode) {
     return { catalogedScheme: null, skippedUnofficial: false };
   }
 
