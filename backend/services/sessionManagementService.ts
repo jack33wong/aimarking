@@ -1181,6 +1181,25 @@ export class SessionManagementService {
     // Add AI performance summary as separate field
     if (overallPerformanceSummary) {
       (dbAiMessage as any).performanceSummary = overallPerformanceSummary;
+      // Sync estimated/resolved grading from AI_SUMMARY_V2 into markingContext.grade
+      // so follow-up chat sees the exact same Grade & boundaries displayed on the Summary card.
+      if ((dbAiMessage as any).markingContext && !(dbAiMessage as any).markingContext.grade) {
+        try {
+          const parsedSummary = typeof overallPerformanceSummary === 'string'
+            ? JSON.parse(overallPerformanceSummary)
+            : overallPerformanceSummary;
+          if (parsedSummary?._type === 'AI_SUMMARY_V2' && parsedSummary?.grading?.boundaries) {
+            (dbAiMessage as any).markingContext.grade = {
+              achieved: parsedSummary.grading.grade,
+              predicted: parsedSummary.grading.predictedGrade,
+              boundaryType: parsedSummary.grading.boundariesSource === 'estimated' ? 'Estimated' : 'Official',
+              boundaries: parsedSummary.grading.boundaries
+            };
+          }
+        } catch {
+          // Ignore non-JSON summary formats
+        }
+      }
     }
 
     // Add questionOnlyResponses if provided (for mixed content)
@@ -1789,6 +1808,15 @@ export class SessionManagementService {
           // Calibrated UK exam board fallback scale proportional to totalMarks
           const scale = (pct: number) => Math.max(1, Math.round((pct / 100) * totalMarks));
           const tierNorm = String(examInfo?.tier || '').toLowerCase();
+          const boardNorm = String(examInfo?.examBoard || '').toLowerCase();
+          const codeNorm = String(examInfo?.examCode || '').trim();
+          // Cambridge IGCSE 0xxx syllabuses (0000–0899, e.g. 0580, 0625) use A*–G letter grades;
+          // Cambridge 09xx (e.g. 0980), Edexcel International GCSE (4MA1), and OxfordAQA use 9–1.
+          const isCambridgeLetterIGCSE =
+            !isALevel &&
+            (boardNorm.includes('cambridge') || boardNorm.includes('cie') || boardNorm.includes('caie')) &&
+            /\b0[0-8]\d{2}\b/.test(codeNorm);
+
           if (isALevel) {
             resolvedBoundaries = isASLevel
               ? {
@@ -1805,6 +1833,23 @@ export class SessionManagementService {
                 'C': scale(42),
                 'D': scale(32),
                 'E': scale(22)
+              };
+          } else if (isCambridgeLetterIGCSE) {
+            resolvedBoundaries = tierNorm.includes('core')
+              ? {
+                'C': scale(62),
+                'D': scale(50),
+                'E': scale(38),
+                'F': scale(27),
+                'G': scale(16)
+              }
+              : {
+                'A*': scale(82),
+                'A': scale(70),
+                'B': scale(58),
+                'C': scale(46),
+                'D': scale(35),
+                'E': scale(24)
               };
           } else if (tierNorm.includes('foundation')) {
             resolvedBoundaries = {

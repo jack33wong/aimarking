@@ -987,7 +987,10 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
       if (seriesYear !== null && seriesYear < currentYear) {
         return `Estimated boundaries (official ${seriesLabel}boundaries not in database)`;
       }
-      return `Estimated boundaries (official ${seriesLabel}boundaries not yet published)`;
+      if (seriesYear !== null && seriesYear >= currentYear) {
+        return `Estimated boundaries (official ${seriesLabel}boundaries not yet published)`;
+      }
+      return `Estimated boundaries (official boundaries not available)`;
     }
     const sourceMeta = [examInfo?.examBoard, examInfo?.examSeries].filter(Boolean).join(' ');
     return sourceMeta ? `Source: Official ${sourceMeta} Grade Boundaries` : 'Source: Official Grade Boundaries';

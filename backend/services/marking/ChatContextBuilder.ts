@@ -457,14 +457,15 @@ export class ChatContextBuilder {
             prompt += `\n** OVERALL PERFORMANCE **\n`;
             prompt += `** Total Score **: ${markingContext.overallScore.scoreText} (${markingContext.overallScore.percentage}%)\n`;
             if (markingContext.grade) {
-                prompt += `** Grade Achieved **: ${markingContext.grade.achieved || 'N/A'} \n`;
-                if (markingContext.grade.predicted) {
+                const boundarySourceLabel = markingContext.grade.boundaryType || 'Official';
+                prompt += `** Grade Achieved (${boundarySourceLabel}) **: ${markingContext.grade.achieved || 'N/A'} \n`;
+                if (markingContext.grade.predicted && markingContext.grade.predicted !== markingContext.grade.achieved) {
                     prompt += `** Predicted Grade **: ${markingContext.grade.predicted} \n`;
                 }
                 if (markingContext.grade.boundaries && Object.keys(markingContext.grade.boundaries).length > 0) {
-                    prompt += `** Grade Boundaries (${markingContext.grade.boundaryType}) **: \n`;
+                    prompt += `** Grade Boundaries (${boundarySourceLabel}) **: \n`;
                     const sortedBoundaries = Object.entries(markingContext.grade.boundaries)
-                        .sort((a, b) => parseInt(b[0]) - parseInt(a[0]));
+                        .sort((a, b) => Number(b[1]) - Number(a[1]));
                     for (const [g, mark] of sortedBoundaries) {
                         prompt += `- Grade ${g}: ${mark} marks\n`;
                     }
@@ -486,10 +487,6 @@ export class ChatContextBuilder {
                 } else if (e.subject) {
                     prompt += `** Subject **: ${e.subject} \n`;
                 }
-            }
-
-            if (markingContext.grade) {
-                prompt += `** Grade Achieved **: ${markingContext.grade.achieved} \n`;
             }
 
             // Add Universal Score Breakdown Map
@@ -530,6 +527,23 @@ export class ChatContextBuilder {
         }
 
         const formatPartLabel = (qNum: string, pNum: string) => pNum.toLowerCase().startsWith(qNum.toLowerCase()) ? pNum : `${qNum}${pNum}`;
+
+        // Deduplicate repeated [GENERIC_GCSE_LOGIC] boilerplate when multiple questions are included
+        let sharedGenericRubricBlock: string | null = null;
+        if (markingContext.sessionType !== 'Question' && questionsToInclude.length > 1) {
+            const firstGeneric = questionsToInclude.find(q => q.scheme && q.scheme.includes('[GENERIC_GCSE_LOGIC]'));
+            if (firstGeneric?.scheme) {
+                const startIdx = firstGeneric.scheme.indexOf('[GENERIC_GCSE_LOGIC]');
+                const budgetIdx = firstGeneric.scheme.indexOf('[SUB-QUESTION BUDGETS]', startIdx);
+                sharedGenericRubricBlock = (budgetIdx !== -1
+                    ? firstGeneric.scheme.slice(startIdx, budgetIdx)
+                    : firstGeneric.scheme.slice(startIdx)
+                ).trim();
+                if (sharedGenericRubricBlock) {
+                    prompt += `** Shared Generic Marking Criteria (applies to generic-marked questions below) **:\n${sharedGenericRubricBlock}\n\n`;
+                }
+            }
+        }
 
         for (const q of questionsToInclude) {
             prompt += `### Question ${q.number}: ${q.text} \n`;
@@ -607,10 +621,15 @@ export class ChatContextBuilder {
                     }
                 }
 
-                // Show marking scheme
+                // Show marking scheme (strip duplicated generic boilerplate when hoisted above)
                 if (q.scheme) {
-                    prompt += `** Marking criteria **: \n${q.scheme} \n`;
-                    prompt += `> [!IMPORTANT]\n> STRICTLY follow the provided marking criteria above. Do not deviate. \n`;
+                    const effectiveScheme = sharedGenericRubricBlock && q.scheme.includes(sharedGenericRubricBlock)
+                        ? q.scheme.replace(sharedGenericRubricBlock, '').trim()
+                        : q.scheme;
+                    if (effectiveScheme) {
+                        prompt += `** Marking criteria **: \n${effectiveScheme} \n`;
+                        prompt += `> [!IMPORTANT]\n> STRICTLY follow the provided marking criteria above. Do not deviate. \n`;
+                    }
                 }
             }
 

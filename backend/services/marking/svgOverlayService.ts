@@ -901,6 +901,46 @@ export class SVGOverlayService {
       ? Math.max(Math.min(rightEdgeOfStudentWork + Math.round(8 * fontScaleFactor), maxSymbolRightX), Math.min(Math.round(actualWidth * 0.875), maxSymbolRightX))
       : Math.min(rightEdgeOfStudentWork + padding, maxSymbolRightX);
 
+    // 📐 [RIGHT-EDGE ANSWER-LINE ANTI-OVERLAP]:
+    // When student work sits near the right margin (e.g. Edexcel right-aligned answer lines `...... (2)`),
+    // clamping to `maxSymbolRightX` shoves the badge back on top of the student's handwriting.
+    // If right-clamping overlaps the student's work, prefer clean whitespace immediately to the LEFT
+    // of the answer (or just ABOVE if left is occupied) so the badge never covers the student's ink.
+    if (!isEnglishAoBadge && !isDrawingBox && symbolAnchorX < rightEdgeOfStudentWork - Math.round(4 * fontScaleFactor)) {
+      const checkRectClear = (cand: Rect2D) => {
+        const hitsOccupied = occupiedRects.some(r => this.rectsOverlap(cand, r, 2));
+        const hitsWork = Array.isArray(studentWorkRects) && studentWorkRects.some(sw =>
+          sw.w > 2 && sw.h > 2 && this.rectsOverlap(cand, sw, 2)
+        );
+        return !hitsOccupied && !hitsWork;
+      };
+
+      const leftCandidateX = Math.round(x - padding - finalLine1Width);
+      const leftCandidateRect: Rect2D = {
+        x: leftCandidateX,
+        y: symbolY - line1Height * 0.85,
+        w: finalLine1Width,
+        h: line1Height
+      };
+
+      if (leftCandidateX >= edgeMargin && checkRectClear(leftCandidateRect)) {
+        symbolAnchorX = leftCandidateX;
+      } else {
+        const aboveOffset = Math.max(Math.round(height * 0.5) + line1Height * 0.4, line1Height + Math.round(4 * fontScaleFactor));
+        const aboveY = symbolY - aboveOffset;
+        const aboveCandidateRect: Rect2D = {
+          x: maxSymbolRightX,
+          y: aboveY - line1Height * 0.85,
+          w: finalLine1Width,
+          h: line1Height
+        };
+        if (aboveCandidateRect.y >= edgeMargin && checkRectClear(aboveCandidateRect)) {
+          symbolAnchorX = maxSymbolRightX;
+          symbolY = aboveY;
+        }
+      }
+    }
+
     // 📐 [HORIZONTAL STACKING FOR SHARED line_id]:
     // When multiple annotations target the same line_id, offset each subsequent mark horizontally
     // to the right of the previous mark's rendered width so they never overlap.

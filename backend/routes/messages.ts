@@ -427,9 +427,15 @@ router.post('/chat', optionalAuth, async (req, res) => {
                 ? targetContextQuestionIds[0]
                 : (targetContextQuestionIds.length > 1 ? targetContextQuestionIds[0] : undefined);
 
+              const totalExistingMsgs = existingSession.messages.length;
+              // Always keep the immediately preceding 2 exchanges (4 messages) even when ContextQ switches
+              // (e.g. AUTO focus locking onto a question), so follow-up clarifications never lose memory of the prior turn.
+              const recentTailStartIdx = Math.max(0, totalExistingMsgs - 4);
+
               chatHistory = existingSession.messages
-                .filter(msg => {
+                .filter((msg, idx) => {
                   if (targetContextQuestionIds.length === 0) return true;
+                  if (idx >= recentTailStartIdx) return true;
                   const isUploadOrSystemEvent =
                     msg.role === 'system' ||
                     Boolean((msg as any).markingContext) ||
@@ -464,33 +470,63 @@ router.post('/chat', optionalAuth, async (req, res) => {
               pendingPreMarkingState = detectedPendingState;
 
               if (lastMarkingMessage && (lastMarkingMessage as any).markingContext) {
-                const markingContext = (lastMarkingMessage as any).markingContext;
+                const markingContext = { ...(lastMarkingMessage as any).markingContext };
+
+                // Hydrate estimated/resolved grade from the Summary panel payload if markingContext.grade is missing
+                // (ensures chat AI always sees the exact Grade & estimated boundaries shown to the student on screen).
+                if (!markingContext.grade && (lastMarkingMessage as any).performanceSummary) {
+                  try {
+                    const parsedSummary = typeof (lastMarkingMessage as any).performanceSummary === 'string'
+                      ? JSON.parse((lastMarkingMessage as any).performanceSummary)
+                      : (lastMarkingMessage as any).performanceSummary;
+                    if (parsedSummary?._type === 'AI_SUMMARY_V2' && parsedSummary?.grading?.boundaries) {
+                      markingContext.grade = {
+                        achieved: parsedSummary.grading.grade,
+                        predicted: parsedSummary.grading.predictedGrade,
+                        boundaryType: parsedSummary.grading.boundariesSource === 'estimated' ? 'Estimated' : 'Official',
+                        boundaries: parsedSummary.grading.boundaries
+                      };
+                    }
+                  } catch {
+                    // Ignore non-JSON summary formats
+                  }
+                }
 
                 // Populate followUpHistory from the recent chat history
                 // We pair User -> Assistant messages to create coherent history entries
                 const followUpHistory = [];
                 const msgs = existingSession.messages;
 
+                // Collect all user->assistant pairs first so we can always retain the last 2 exchanges
+                const allPairs: Array<{ userIdx: number; assistantIdx: number }> = [];
                 for (let i = 0; i < msgs.length - 1; i++) {
                   if (msgs[i].role === 'user' && msgs[i + 1]?.role === 'assistant') {
-                    // Always include upload/error/requiresMarkingScheme turns OR turns matching targetContextQuestionIds
-                    const isImportantTurn =
-                      Boolean((msgs[i + 1] as any).requiresMarkingScheme) ||
-                      Boolean((msgs[i + 1] as any).errorCode) ||
-                      Boolean((msgs[i + 1] as any).canMarkAnyway) ||
-                      Boolean((msgs[i + 1] as any).canRetryUpload) ||
-                      Boolean((msgs[i + 1] as any).canUploadCorrectedFile);
-                    if (
-                      targetContextQuestionIds.length === 0 ||
-                      targetContextQuestionIds.includes(String((msgs[i] as any).contextQuestionId)) ||
-                      isImportantTurn
-                    ) {
-                      followUpHistory.push({
-                        userMessage: msgs[i].content,
-                        aiResponse: msgs[i + 1].content,
-                        timestamp: Date.parse(msgs[i].timestamp || new Date().toISOString())
-                      });
-                    }
+                    allPairs.push({ userIdx: i, assistantIdx: i + 1 });
+                  }
+                }
+                const recentPairStart = Math.max(0, allPairs.length - 2);
+
+                for (let p = 0; p < allPairs.length; p++) {
+                  const { userIdx: i, assistantIdx: j } = allPairs[p];
+                  // Always include the last 2 exchanges, upload/error/requiresMarkingScheme turns, OR turns matching targetContextQuestionIds
+                  const isRecentExchange = p >= recentPairStart;
+                  const isImportantTurn =
+                    Boolean((msgs[j] as any).requiresMarkingScheme) ||
+                    Boolean((msgs[j] as any).errorCode) ||
+                    Boolean((msgs[j] as any).canMarkAnyway) ||
+                    Boolean((msgs[j] as any).canRetryUpload) ||
+                    Boolean((msgs[j] as any).canUploadCorrectedFile);
+                  if (
+                    targetContextQuestionIds.length === 0 ||
+                    isRecentExchange ||
+                    targetContextQuestionIds.includes(String((msgs[i] as any).contextQuestionId)) ||
+                    isImportantTurn
+                  ) {
+                    followUpHistory.push({
+                      userMessage: msgs[i].content,
+                      aiResponse: msgs[j].content,
+                      timestamp: Date.parse(msgs[i].timestamp || new Date().toISOString())
+                    });
                   }
                 }
 
