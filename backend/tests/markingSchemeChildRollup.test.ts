@@ -260,5 +260,42 @@ describe('MarkingSchemeParserService child sub-question text rollup', () => {
             expect(report.isComplete).toBe(true);
             expect(report.reasons).toEqual([]);
         });
+
+        it('does not cap blank-page selection when a large booklet has > 6 unattempted pages (e.g. 16 pages for Q2-Q3)', () => {
+            const bigScheme = {
+                subQuestionMaxScores: {
+                    '1': 36,
+                    '2': 32,
+                    '3': 32
+                }
+            };
+            const extractedQuestions = [
+                { questionNumber: '1', text: 'Theme 1: Changing Places' },
+                { questionNumber: '2', text: '' },
+                { questionNumber: '3', text: '' }
+            ];
+            const blankMappedPages = [
+                ...[10, 11, 12, 13, 14, 15, 16].map(pageIndex => ({
+                    pageIndex,
+                    questionNumbers: ['2a'],
+                    imageData: `data:image/jpeg;base64,p${pageIndex}`
+                })),
+                ...[18, 19, 20, 21, 22, 23, 24, 25, 26].map(pageIndex => ({
+                    pageIndex,
+                    questionNumbers: ['3a'],
+                    imageData: `data:image/jpeg;base64,p${pageIndex}`
+                }))
+            ];
+
+            const selection = MarkingSchemeParserService.selectBlankPagesCoveringMissingQuestions(
+                bigScheme,
+                extractedQuestions,
+                blankMappedPages
+            );
+
+            expect(selection.canComplete).toBe(true);
+            expect(selection.missingBases).toEqual(['2', '3']);
+            expect(selection.pagesToExtract).toHaveLength(16);
+        });
     });
 });

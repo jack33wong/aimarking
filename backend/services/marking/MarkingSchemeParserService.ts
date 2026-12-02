@@ -1682,8 +1682,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         }
 
         const allMissingCovered = missingBases.every(b => coveredBases.has(b));
-        const MAX_BLANK_PAGES_TO_EXTRACT = 6;
-        if (!allMissingCovered || pagesToExtract.length === 0 || pagesToExtract.length > MAX_BLANK_PAGES_TO_EXTRACT) {
+        if (!allMissingCovered || pagesToExtract.length === 0) {
             return { canComplete: false, pagesToExtract: [], missingBases };
         }
 
@@ -1741,14 +1740,6 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     ): Promise<Array<{ questionNumber: string; text: string; parentText?: string }>> {
         if (!Array.isArray(pagesToExtract) || pagesToExtract.length === 0) return [];
 
-        const lightweightImages = await Promise.all(
-            pagesToExtract.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
-        );
-
-        const targetHints = pagesToExtract
-            .map((p, i) => `Image ${i + 1} (Page ${p.pageIndex + 1}): ${p.questionNumbers.join(', ')}`)
-            .join('\n');
-
         const systemPrompt = `You extract printed exam question text from unattempted exam paper pages.
 Return ONLY valid JSON matching this exact schema:
 {
@@ -1769,44 +1760,75 @@ Rules:
 - Preserve all sub-question parts (e.g. a, b, a.i, a.ii, 1, 2) accurately.
 - If a question has no sub-questions, set "subQuestions": [] and put the full printed question in "text".`;
 
-        const userPrompt = `Extract the printed exam question text from these unattempted exam page(s):\n${targetHints}`;
+        const extractBatch = async (
+            batchPages: BlankMappedPageForCatalog[]
+        ): Promise<Array<{ questionNumber: string; text: string; parentText?: string }>> => {
+            const lightweightImages = await Promise.all(
+                batchPages.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
+            );
 
-        const response = await ModelProvider.callGeminiChat(
-            systemPrompt,
-            userPrompt,
-            lightweightImages,
-            'gemini-3.7-flash',
-            true,
-            undefined,
-            'markingScheme'
-        );
+            const targetHints = batchPages
+                .map((p, i) => `Image ${i + 1} (Page ${p.pageIndex + 1}): ${p.questionNumbers.join(', ')}`)
+                .join('\n');
 
-        const parsed = JSON.parse(stripJsonCodeFences(response.content));
-        const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
-        const flattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+            const userPrompt = `Extract the printed exam question text from these unattempted exam page(s):\n${targetHints}`;
 
-        for (const q of rawQuestions) {
-            const baseNum = String(q?.questionNumber || '').trim();
-            if (!baseNum) continue;
-            const parentText = String(q?.text || '').trim();
-            if (parentText) {
-                flattened.push({ questionNumber: baseNum, text: parentText });
+            const response = await ModelProvider.callGeminiChat(
+                systemPrompt,
+                userPrompt,
+                lightweightImages,
+                'gemini-3.7-flash',
+                true,
+                undefined,
+                'markingScheme'
+            );
+
+            const parsed = JSON.parse(stripJsonCodeFences(response.content));
+            const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
+            const batchFlattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+
+            for (const q of rawQuestions) {
+                const baseNum = String(q?.questionNumber || '').trim();
+                if (!baseNum) continue;
+                const parentText = String(q?.text || '').trim();
+                if (parentText) {
+                    batchFlattened.push({ questionNumber: baseNum, text: parentText });
+                }
+                const subs = Array.isArray(q?.subQuestions) ? q.subQuestions : [];
+                for (const sq of subs) {
+                    const part = String(sq?.part || '')
+                        .trim()
+                        .replace(/^\.+/, '')
+                        .replace(/([a-z])\.([a-z])/gi, '$1$2');
+                    const subText = String(sq?.text || '').trim();
+                    if (!part || !subText) continue;
+                    const sep = /^\d/.test(part) ? '.' : '';
+                    const combinedKey = `${baseNum}${sep}${part}`;
+                    batchFlattened.push({
+                        questionNumber: combinedKey,
+                        text: subText,
+                        ...(parentText ? { parentText } : {})
+                    });
+                }
             }
-            const subs = Array.isArray(q?.subQuestions) ? q.subQuestions : [];
-            for (const sq of subs) {
-                const part = String(sq?.part || '')
-                    .trim()
-                    .replace(/^\.+/, '')
-                    .replace(/([a-z])\.([a-z])/gi, '$1$2');
-                const subText = String(sq?.text || '').trim();
-                if (!part || !subText) continue;
-                const sep = /^\d/.test(part) ? '.' : '';
-                const combinedKey = `${baseNum}${sep}${part}`;
-                flattened.push({
-                    questionNumber: combinedKey,
-                    text: subText,
-                    ...(parentText ? { parentText } : {})
-                });
+            return batchFlattened;
+        };
+
+        // Chunk large unattempted sections (e.g. 16+ pages) into 6-page batches with bounded concurrency (3)
+        // so output stays within token limits and transcription accuracy remains high.
+        const BLANK_EXTRACT_BATCH_SIZE = 6;
+        const MAX_CONCURRENT_BATCHES = 3;
+        const batches: BlankMappedPageForCatalog[][] = [];
+        for (let i = 0; i < pagesToExtract.length; i += BLANK_EXTRACT_BATCH_SIZE) {
+            batches.push(pagesToExtract.slice(i, i + BLANK_EXTRACT_BATCH_SIZE));
+        }
+
+        const flattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+        for (let i = 0; i < batches.length; i += MAX_CONCURRENT_BATCHES) {
+            const wave = batches.slice(i, i + MAX_CONCURRENT_BATCHES);
+            const waveResults = await Promise.all(wave.map(b => extractBatch(b)));
+            for (const res of waveResults) {
+                flattened.push(...res);
             }
         }
 
