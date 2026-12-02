@@ -757,9 +757,11 @@ export class SVGOverlayService {
 
     // --- CALCULATE SYMBOL LINE (LINE 1) ---
     let cleanCodeText = (text && text.trim()) ? text.trim() : '';
-    const isEnglishAoBadge = /\[?AO\d|L[1-4]\]?/i.test(cleanCodeText);
+    const isEnglishAoBadge =
+      /\[?AO\d|L[1-4]\]?/i.test(cleanCodeText) ||
+      (symbol === '⭕' && /^\[?(?:SPaG|Flaw|Gap)\]?$/i.test(cleanCodeText));
     if (isEnglishAoBadge) {
-      // Strip outer square brackets to save ~25px horizontal width (e.g. [AO5 L3] -> AO5 L3, [AO6] Grammar -> AO6 Grammar)
+      // Strip outer square brackets to save ~25px horizontal width (e.g. [AO5 L3] -> AO5 L3, [SPaG] -> SPaG)
       cleanCodeText = cleanCodeText.replace(/\[([^\]]+)\]/g, '$1').trim();
     }
 
@@ -885,8 +887,12 @@ export class SVGOverlayService {
       }
     }
 
-    // Clamp all annotation X-coordinates inside the printable content frame (pageWidth * 0.90)
-    const pageRightLimit = Math.round(actualWidth * 0.90);
+    // Clamp standard symbol X-coordinates inside the printable content frame (pageWidth * 0.90),
+    // while allowing compact essay/rubric margin pills (AO/Level/SPaG) to sit in the right margin (up to 97.5%)
+    // so they don't get shoved back on top of full-width student prose.
+    const pageRightLimit = isEnglishAoBadge
+      ? Math.round(actualWidth * 0.975)
+      : Math.round(actualWidth * 0.90);
 
     // Always place tick/cross and mark code on the right-hand side of student work (never flip to left)
     const isFlipped = false;
@@ -1205,6 +1211,7 @@ export class SVGOverlayService {
       h: number;
       lines: string[];
       cost: number;
+      studentOverlapRatio: number;
     } | null = null;
 
     const collisionPad = Math.max(2, Math.round(8 * fontScaleFactor));
@@ -1358,7 +1365,7 @@ export class SVGOverlayService {
             wrapPenalty;
 
           if (!bestCandidate || totalCost < bestCandidate.cost) {
-            bestCandidate = { x: cx, y: cy, w: boxW, h: boxH, lines, cost: totalCost };
+            bestCandidate = { x: cx, y: cy, w: boxW, h: boxH, lines, cost: totalCost, studentOverlapRatio };
           }
         }
       }
@@ -1367,12 +1374,23 @@ export class SVGOverlayService {
     evaluateCandidates(searchMinY, searchMaxY, charLimits);
 
     // If all candidates in the local zone collided with an already-placed annotation (cost >= 100000),
-    // expand search to the full page height so two reasoning blocks NEVER overlap each other.
-    if (!bestCandidate || bestCandidate.cost >= 100000) {
+    // or if a SPaG/Flaw circle comment would overwrite dense student prose, expand search to find open space.
+    const isCircleComment = item.annotation?.action === 'circle';
+    if (!bestCandidate || bestCandidate.cost >= 100000 || (isCircleComment && bestCandidate.studentOverlapRatio > 0.04)) {
       evaluateCandidates(edgeMargin, maxBottomY, [22, 18]);
     }
 
     if (!bestCandidate) return '';
+
+    // For positive paragraph-level rubric ticks (e.g. L2 Argument / L2 Counter-argument on dense full-width essays),
+    // never stamp redundant on-page reasoning directly over student prose when no blank space exists.
+    // The compact margin pill remains on the page and the full reasoning is shown in the feedback panel.
+    const isPositiveParagraphRubricTick =
+      item.annotation?.action === 'tick' &&
+      /\[?AO\d|L[1-4]\]?/i.test(String(item.annotation?.text || ''));
+    if (isPositiveParagraphRubricTick && bestCandidate.studentOverlapRatio > 0.04) {
+      return '';
+    }
 
     // Lock the winning rectangle so subsequent reasoning blocks won't overlap it
     const chosenRect: Rect2D = {

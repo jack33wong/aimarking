@@ -211,8 +211,14 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
 
     const hasOptionalQuestions = validChunks.some(c => c?.examDetails?.hasOptionalQuestions === true);
 
+    const normalizeCanonicalBoard = (raw: string): string => {
+        const trimmed = String(raw || '').trim();
+        if (/^(?:wjec\s*\/?\s*)?eduqas$/i.test(trimmed)) return 'WJEC Eduqas';
+        return trimmed;
+    };
+
     const examDetails: Record<string, any> = {
-        board: pickMetaField('board', 'Custom'),
+        board: normalizeCanonicalBoard(pickMetaField('board', 'Custom')),
         subject: pickMetaField('subject', ''),
         qualification: pickMetaField('qualification', ''),
         paperCode: pickMetaField('paperCode', 'Uploaded'),
@@ -578,7 +584,7 @@ CRITICAL EXTRACTION RULES FOR 100% MARKING ACCURACY:
 Output JSON Schema:
 {
   "examDetails": {
-    "board": "AQA | Pearson Edexcel | OCR | WJEC | Eduqas | CIE | SQA | IB | College Board | Custom",
+    "board": "AQA | Pearson Edexcel | OCR | WJEC | WJEC Eduqas | CIE | SQA | IB | College Board | Custom",
     "subject": "Exact academic subject name ONLY, WITHOUT any qualification prefix or suffix (e.g. 'Combined Science: Trilogy', 'Biology', 'Chemistry', 'Physics', 'Geography', 'History', 'Computer Science', 'Calculus AB'). NEVER include 'GCSE', 'A-Level', 'IGCSE', 'IAL', 'O Level', 'IB', 'AP', 'National 5', or '(9-1)' in subject.",
     "qualification": "GCSE | IGCSE | A-Level | IAL | AS-Level | International AS | O Level | National 5 | Level 3 | IB | AP",
     "paperCode": "Paper code if visible, else 'Uploaded'",
@@ -1992,7 +1998,8 @@ Rules:
             if (!db) return null;
 
             const details = parsedObj.examDetails || {};
-            const board = String(details.board || '').trim();
+            const rawBoard = String(details.board || '').trim();
+            const board = /^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard;
             const paperCode = String(details.paperCode || '').trim().toUpperCase();
             const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
                 details.subject,
@@ -2161,7 +2168,8 @@ Rules:
             if (!db) return;
 
             const details = parsedScheme.examDetails || {};
-            const board = String(details.board || '').trim();
+            const rawBoard = String(details.board || '').trim();
+            const board = /^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard;
             const paperCode = String(details.paperCode || '').trim().toUpperCase();
             const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
                 details.subject,

@@ -821,6 +821,12 @@ export class MarkingSchemeOrchestrationService {
       if (/^(9709|9231|0580|0606)\b/.test(upper)) {
         return 'Cambridge';
       }
+      if (/^C\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
+        return 'WJEC Eduqas';
+      }
+      if (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
+        return 'WJEC';
+      }
       return 'Unknown';
     };
     const inferSubjectFromPaperCode = (code?: string): string | undefined => {
@@ -832,8 +838,9 @@ export class MarkingSchemeOrchestrationService {
       return undefined;
     };
     const rawHintTrimmed = examPaperHint ? examPaperHint.trim() : '';
-    const explicitHintCode = (rawHintTrimmed && /^[A-Z0-9]{3,6}(?:[\/-][A-Z0-9]{1,4})?$/i.test(rawHintTrimmed))
-      ? (/^[A-Z]\d{3}[A-Z]\d{2}-\d$/i.test(rawHintTrimmed)
+    const isWjecPaperCode = /^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i.test(rawHintTrimmed);
+    const explicitHintCode = (rawHintTrimmed && (isWjecPaperCode || /^[A-Z0-9]{3,6}(?:[\/-][A-Z0-9]{1,4})?$/i.test(rawHintTrimmed)))
+      ? (isWjecPaperCode
           ? rawHintTrimmed.toUpperCase()
           : rawHintTrimmed.replace(/-/g, '/').toUpperCase())
       : undefined;

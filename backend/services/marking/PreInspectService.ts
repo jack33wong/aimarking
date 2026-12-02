@@ -179,10 +179,10 @@ export function sha256Hex(buf: Buffer): string {
 function pickBestPaperCode(hints: Array<string | undefined>): string | undefined {
   const cleaned = hints.map((h) => (h || '').trim()).filter(Boolean);
   if (cleaned.length === 0) return undefined;
-  // Prefer full official paper codes like "1MA1/2H", "8700/2", "J560/01", "7357/2" over partial fragments like "2H"
-  const fullCode = cleaned.find((c) => /\b[0-9A-Z]{3,6}\/[0-9A-Z]{1,3}\b/i.test(c));
+  // Prefer full official paper codes like "1MA1/2H", "8700/2", "J560/01", "7357/2", or WJEC "C112U10-1" over partial fragments like "2H"
+  const fullCode = cleaned.find((c) => /\b(?:[0-9A-Z]{3,6}\/[0-9A-Z]{1,3}|[A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/i.test(c));
   if (fullCode) {
-    return fullCode.match(/\b([0-9A-Z]{3,6}\/[0-9A-Z]{1,3})\b/i)?.[1]?.toUpperCase() || fullCode;
+    return fullCode.match(/\b([0-9A-Z]{3,6}\/[0-9A-Z]{1,3}|[A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/i)?.[1]?.toUpperCase() || fullCode;
   }
   return cleaned.sort((a, b) => b.length - a.length)[0];
 }
@@ -213,8 +213,11 @@ export function inferExamBoardFromPaperCode(paperCode?: string): string | undefi
   if (/^(J560|J351|J352|J247|J248|J249|J250|H240|H230|H640)/.test(code)) {
     return 'OCR';
   }
-  if (/^(C300|C700|C720)/.test(code)) {
+  if (/^(C300|C700|C720)/.test(code) || /^C\d{3}[A-Z]\d{2}-\d$/.test(code)) {
     return 'WJEC Eduqas';
+  }
+  if (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/.test(code)) {
+    return 'WJEC';
   }
   if (/^(0500|0522|0990|0580|0606|0620|0625|0610|9709|9700|9701|9702)/.test(code)) {
     return 'CIE';

@@ -287,6 +287,29 @@ describe('Universal BYOMS Composite LoR, SPaG, Subject Family & Summary Safeguar
       expect(title).not.toContain('24/5');
     });
 
+    it('includes WJEC paper code and exam period in DB-miss fallback titles (e.g. C112U10-1)', async () => {
+      const { inferExamBoardFromPaperCode } = await import('../services/marking/PreInspectService.js');
+      expect(inferExamBoardFromPaperCode('C112U10-1')).toBe('WJEC Eduqas');
+      expect(inferExamBoardFromPaperCode('3110U10-1')).toBe('WJEC');
+
+      const mockWjecResults = [1, 2, 3].map(n => ({
+        question: { questionNumber: String(n), text: `Question ${n}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'WJEC Eduqas',
+            paperCode: 'C112U10-1',
+            examSeries: 'May 2024',
+            subject: 'Geography',
+            questionNumber: String(n),
+            isGeneric: true
+          }
+        }
+      }));
+      const title = generateSessionTitleFromDetectionResults(mockWjecResults, 'Marking');
+      expect(title).toBe('Eduqas Geography C112U10-1 · May 2024 Q1–Q3');
+    });
+
     it('anchors unattempted Q11c pill to Q11c zone on page 10 instead of Q11a box plot on page 9', () => {
       const normalized = normalizeUnattemptedSubQuestionAnnotations(
         [
@@ -315,6 +338,72 @@ describe('Universal BYOMS Composite LoR, SPaG, Subject Family & Summary Safeguar
       expect(normalized[0].pageIndex).toBe(10);
       expect(normalized[0].scoreBadgeText).toBe('0/1');
       expect(normalized[0].bbox[1]).toBeGreaterThanOrEqual(1600);
+    });
+
+    it('renders [SPaG] circle as a compact right-margin pill and suppresses overlapping positive L2 paragraph prose comments', async () => {
+      const { SVGOverlayService } = await import('../services/marking/svgOverlayService.js');
+      const actualWidth = 1650;
+      const actualHeight = 2339;
+      // Dense full-width essay paragraph lines occupying x=220..1490, y=980..1260
+      const denseProseRects = [980, 1020, 1060, 1100, 1140, 1180, 1220].map(y => ({
+        x: 220,
+        y,
+        w: 1270,
+        h: 34
+      }));
+
+      const annotations: any[] = [
+        {
+          action: 'tick',
+          text: 'L2 Argument',
+          reasoning: 'Considers tourism and spending',
+          subQuestion: '1d',
+          bbox: [220, 980, 1270, 34]
+        },
+        {
+          action: 'circle',
+          text: '[SPaG]',
+          reasoning: "Apostrophe error: 'it's' -> 'its'",
+          subQuestion: '1d',
+          bbox: [394, 1100, 180, 34]
+        },
+        {
+          action: 'partial',
+          text: '[8/12 · L2 (5/8) + SPaG 3/4]',
+          reasoning: 'L2 generic conclusion; missing Fig 1.4 detail',
+          subQuestion: '1d',
+          bbox: [220, 1900, 1100, 34]
+        }
+      ];
+
+      const svg = (SVGOverlayService as any).createSVGOverlay(
+        annotations,
+        actualWidth,
+        actualHeight,
+        { width: actualWidth, height: actualHeight },
+        undefined,
+        undefined,
+        false,
+        [],
+        false,
+        undefined,
+        undefined,
+        undefined,
+        denseProseRects
+      ) as string;
+
+      // 1. [SPaG] renders as compact "SPaG" pill anchored in the right margin (not in the middle of the sentence at x~590)
+      const spagMatch = svg.match(/<text x="([^"]+)"[^>]*font-size="(\d+)"[^>]*>SPaG<\/text>/);
+      expect(spagMatch).not.toBeNull();
+      const spagX = Number(spagMatch![1]);
+      expect(spagX).toBeGreaterThan(actualWidth * 0.80);
+
+      // 2. Positive L2 Argument pill renders in the right margin, and its redundant prose-overlapping reasoning is suppressed
+      expect(svg).toContain('>L2 Argument</text>');
+      expect(svg).not.toContain('Considers tourism and spending');
+
+      // 3. Holistic partial stamp reasoning in open bottom space is still rendered
+      expect(svg).toContain('L2 generic conclusion');
     });
   });
 });

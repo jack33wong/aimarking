@@ -5208,10 +5208,10 @@ export class MarkingPipelineService {
                 ? `${fileNamePaperHintMatch[1].toUpperCase()}/${fileNamePaperHintMatch[2].toUpperCase()}`
                 : undefined;
             const rawGeoPaperCode = geoPaperCodeHint
-                ? geoPaperCodeHint.match(/\b([0-9A-Z]{4,6}[\/-][0-9A-Z]{1,3}|[A-Z]\d{3}[A-Z]\d{2}-\d|8700[\/-][12]|8300[\/-][123][FH]|1MA1[\/-][123][FH]|J560[\/-]0[1-6])\b/i)?.[1]
+                ? geoPaperCodeHint.match(/\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d|[0-9A-Z]{4,6}[\/-][0-9A-Z]{1,3}|8700[\/-][12]|8300[\/-][123][FH]|1MA1[\/-][123][FH]|J560[\/-]0[1-6])\b/i)?.[1]
                 : undefined;
             const extractedGeoPaperCode = rawGeoPaperCode
-                ? (/^[A-Z]\d{3}[A-Z]\d{2}-\d$/i.test(rawGeoPaperCode)
+                ? (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i.test(rawGeoPaperCode)
                     ? rawGeoPaperCode.toUpperCase()
                     : rawGeoPaperCode.replace(/-/g, '/').toUpperCase())
                 : undefined;
@@ -5236,11 +5236,17 @@ export class MarkingPipelineService {
                 ...uploadedFileNames
             ].filter(Boolean).join(' ');
             const coverExamBoard = geometryResults.find(g => g?.exam_board && !/^(unknown|n\/a|none)$/i.test(g.exam_board.trim()))?.exam_board?.trim();
-            const coverSeriesMatch = coverEvidenceText.match(/\b(January|February|March|April|May|June|July|October|November|Jan|Feb|Mar|Apr|Jun|Jul|Oct|Nov)\s+(20\d{2})\b/i);
-            const coverYearOnlyMatch = !coverSeriesMatch ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/) : null;
-            const coverExamSeries = coverSeriesMatch
-                ? `${coverSeriesMatch[1].charAt(0).toUpperCase()}${coverSeriesMatch[1].slice(1).toLowerCase()} ${coverSeriesMatch[2]}`
-                : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined);
+            const geoExamSeries = geometryResults
+                .map(g => g?.exam_series)
+                .find(s => Boolean(s && !/^(unknown|n\/a|none)$/i.test(String(s).trim())))
+                ?.trim();
+            const coverSeriesMatch = !geoExamSeries
+                ? coverEvidenceText.match(/\b((?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s*\/\s*(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec))?|Summer|Winter|Autumn|Spring)\s+(20\d{2})\b/i)
+                : null;
+            const coverYearOnlyMatch = (!geoExamSeries && !coverSeriesMatch) ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/) : null;
+            const coverExamSeries = geoExamSeries || (coverSeriesMatch
+                ? `${coverSeriesMatch[1].split(/\s*\/\s*/).map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('/')} ${coverSeriesMatch[2]}`
+                : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined));
             const coverSubjectHint = /\bfurther\s+math(?:ematics|s)?\b/i.test(coverEvidenceText)
                 ? 'Further Mathematics'
                 : undefined;

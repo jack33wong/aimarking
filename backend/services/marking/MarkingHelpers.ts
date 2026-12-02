@@ -78,8 +78,10 @@ export function getShortSubjectName(qualification: string): string {
 // Common function to convert full exam board names to short forms
 export function getShortExamBoard(board: string | undefined): string {
   if (!board) return "";
-  if (board === 'Pearson Edexcel') return 'Edexcel';
-  return board;
+  const trimmed = board.trim();
+  if (/^pearson\s+edexcel$/i.test(trimmed)) return 'Edexcel';
+  if (/^wjec\s+eduqas$/i.test(trimmed)) return 'Eduqas';
+  return trimmed;
 }
 
 /**
