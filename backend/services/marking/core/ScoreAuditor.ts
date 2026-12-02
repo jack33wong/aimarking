@@ -1,4 +1,11 @@
 
+import {
+    parseAwardedMarkValue,
+    parseAttemptedMarkWeight,
+    computeBucketEffectiveMarkValues,
+    normQuestionKey
+} from '../../../domain/curriculum/index.js';
+
 export class ScoreAuditor {
 
     /**
@@ -40,7 +47,7 @@ export class ScoreAuditor {
         scheme: any,
         subQuestionRubrics?: Record<string, any> | null
     ): { annotations: any[], awardedMarks: number, inferredTotalMarks?: number } {
-        const normSubKey = (k: string) => String(k || '').trim().toLowerCase().replace(/^q/i, '').replace(/[()\s]/g, '').replace(/^0+(?=\d)/, '');
+        const normSubKey = (k: string) => normQuestionKey(k);
 
         const rubricMap = new Map<string, any>();
         if (subQuestionRubrics && typeof subQuestionRubrics === 'object') {
@@ -51,33 +58,9 @@ export class ScoreAuditor {
             }
         }
 
-        const sanitizeValue = (text: string, action?: string) => {
-            const act = String(action || '').toLowerCase();
-            if (act === 'cross' || act === 'circle' || act === 'not_attempted') return 0;
-            const raw = String(text || '').trim();
-            if (!raw) return 0;
-            // Strip Assessment Objective and Level tags (e.g. AO1, AO2, L3) so AO2 is never misread as 2 marks
-            const stripped = raw.replace(/\b(?:AO|L)\d+\b/gi, ' ').trim();
-            const codeMatch = stripped.match(/\b[BMAPC](\d+)\b/i);
-            if (codeMatch) return parseInt(codeMatch[1], 10);
-            const plusMatch = stripped.match(/\+(\d+)/);
-            if (plusMatch) return parseInt(plusMatch[1], 10);
-            const fracMatch = stripped.match(/(\d+)\s*\/\s*\d+/);
-            if (fracMatch) return parseInt(fracMatch[1], 10);
-            const num = parseInt(stripped.replace(/\D/g, ''), 10);
-            if (!isNaN(num)) return num;
-            // Pure AO/label tick (e.g. "[AO1]" or "✓") on a point-based sub-question counts as 1 mark
-            return act === 'tick' ? 1 : 0;
-        };
+        const sanitizeValue = (text: string, action?: string) => parseAwardedMarkValue(text, action);
 
-        const countAttemptedWeight = (text: string, action?: string) => {
-            const act = String(action || '').toLowerCase();
-            if (act === 'circle') return 0;
-            const clean = (text || '').trim();
-            const zeroMatch = clean.match(/^[BMAPC]0$|^0$/i);
-            if (zeroMatch) return 1;
-            return sanitizeValue(clean, action);
-        };
+        const countAttemptedWeight = (text: string, action?: string) => parseAttemptedMarkWeight(text, action);
 
         const buckets: Record<string, any[]> = {};
         annotations.forEach(a => {
@@ -176,47 +159,12 @@ export class ScoreAuditor {
             //  1) Same mark letter appears with sequential indices starting at 1 (e.g. both M1 and M2), OR
             //  2) Explicit sub-question budget exists, total annotations <= budget, and raw attempted
             //     weight sum exceeds budget solely because an ordinal code (e.g. M2 alongside M0) was parsed as >1.
-            const letterOrdinals = new Map<string, Set<number>>();
-            const nonMetaAnns = anns.filter(
-                a => a && a.action !== 'not_attempted' && !a.isUnattempted && a.action !== 'circle'
-            );
-            let rawAttemptedWeightSum = 0;
-            for (const ann of nonMetaAnns) {
-                const rawCode = String(ann.text || '').trim().replace(/\b(?:AO|L)\d+\b/gi, ' ').trim();
-                const m = rawCode.match(/\b([BMAPC])(\d+)\b/i);
-                if (m) {
-                    const letter = m[1].toUpperCase();
-                    const num = parseInt(m[2], 10);
-                    if (num >= 1) {
-                        if (!letterOrdinals.has(letter)) letterOrdinals.set(letter, new Set());
-                        letterOrdinals.get(letter)!.add(num);
-                    }
-                }
-                rawAttemptedWeightSum += countAttemptedWeight(ann.text || '0', ann.action);
-            }
-            const ordinalLetters = new Set<string>();
-            for (const [letter, nums] of letterOrdinals.entries()) {
-                if (nums.has(1) && Array.from(nums).some(n => n >= 2)) {
-                    ordinalLetters.add(letter);
-                }
-            }
-            const treatBucketCodesAsOrdinal = Boolean(
-                hasExplicitSubBudget &&
-                !bypassSubGuillotineForGeneric &&
-                nonMetaAnns.length <= effectiveSubBudget &&
-                rawAttemptedWeightSum > effectiveSubBudget
-            );
+            const bucketEffectiveMap = computeBucketEffectiveMarkValues(anns, effectiveSubBudget, {
+                bypassSubGuillotineForGeneric: !hasExplicitSubBudget || bypassSubGuillotineForGeneric
+            });
 
-            const resolveBucketMarkValue = (ann: any): number => {
-                const rawVal = sanitizeValue(ann.text || '0', ann.action);
-                if (rawVal <= 1) return rawVal;
-                const rawCode = String(ann.text || '').trim().replace(/\b(?:AO|L)\d+\b/gi, ' ').trim();
-                const m = rawCode.match(/\b([BMAPC])(\d+)\b/i);
-                if (m && (ordinalLetters.has(m[1].toUpperCase()) || treatBucketCodesAsOrdinal)) {
-                    return 1;
-                }
-                return rawVal;
-            };
+            const resolveBucketMarkValue = (ann: any): number =>
+                bucketEffectiveMap.has(ann) ? bucketEffectiveMap.get(ann)! : sanitizeValue(ann.text || '0', ann.action);
 
             let currentVal = 0;
             let subInferredMax = 0;

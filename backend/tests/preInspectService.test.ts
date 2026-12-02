@@ -130,7 +130,7 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(res.overallStatus).toBe('action_needed');
     expect(res.docType).toBe('missing_mark_scheme');
     expect(res.requiresMarkScheme).toBe(true);
-    expect(res.suggestions.map((s) => s.action)).toEqual(['attach_file', 'submit_generic_rubric']);
+    expect(res.suggestions.map((s) => s.action)).toEqual(['select_paper', 'attach_file', 'submit_generic_rubric']);
   });
 
   it('warns when English Language upload has answers only without printed questions or mark scheme', async () => {
@@ -170,7 +170,7 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(res.isWarning).toBe(true);
     expect(res.examBoard).toBe('AQA');
     expect(res.bannerTitle).toContain('AQA');
-    expect(res.bannerTitle).toContain('generic mark scheme');
+    expect(res.bannerTitle).toContain('Answers only');
   });
 
   it('detects paper vs mark scheme mismatch in advance (e.g. OCR J560/01 vs Pearson 1MA1/3H)', async () => {

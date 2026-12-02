@@ -21,6 +21,7 @@ import * as stringSimilarity from 'string-similarity';
 import { isPaperAllowedBySubjectGate, type GateableSubjectKey } from '../../config/subjectProfiles.js';
 
 import { SimilarityService } from './SimilarityService.js';
+import { StemInvertedIndex } from './catalog/StemInvertedIndex.js';
 
 // --- Type Definitions ---
 export interface ExamPaperMatch {
@@ -138,6 +139,7 @@ export class QuestionDetectionService {
   private static schemesFetchPromise: Promise<any[]> | null = null;
   private static cachedExaminerReports: any[] | null = null;
   private static lastExaminerReportsCacheTime: number = 0;
+  private static stemIndex = new StemInvertedIndex();
   private static examinerReportsFetchPromise: Promise<any[]> | null = null;
   private static readonly CACHE_TTL = 1000 * 60 * 60; // 1 Hour
 
@@ -160,6 +162,7 @@ export class QuestionDetectionService {
   public static invalidatePapersCache(): void {
     QuestionDetectionService.cachedPapers = null;
     QuestionDetectionService.lastCacheTime = 0;
+    QuestionDetectionService.stemIndex.clear();
   }
 
   public async getMarkingSchemesList(): Promise<any[]> {
@@ -226,7 +229,10 @@ export class QuestionDetectionService {
       }
 
       const isNarrowSearch = primaryPapers.length > 0;
-      const searchPool = isNarrowSearch ? primaryPapers : allExamPapers;
+      const rawSearchPool = isNarrowSearch ? primaryPapers : allExamPapers;
+      const searchPool = (!isNarrowSearch && rawSearchPool.length > 30 && cleanText.length >= 20)
+        ? QuestionDetectionService.stemIndex.filterGlobalPool(rawSearchPool, unfilteredPapers, cleanText, 30)
+        : rawSearchPool;
 
       const isRescueMode = isNarrowSearch && primaryPapers.length <= 2 && !detectionOptions?.strictProbeBeforeRescue;
       const allowCroppedQ1Exemption = detectionOptions?.allowCroppedQ1Exemption ?? true;

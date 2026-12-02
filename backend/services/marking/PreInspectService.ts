@@ -8,6 +8,11 @@ import { AdminAlertService } from '../AdminAlertService.js';
 import { UserFacingError } from '../../utils/UserFacingError.js';
 import { hasVerifiedUnofficialGeometryFlag } from './MarkingHelpers.js';
 import {
+  normalizeExamBoardName,
+  inferExamBoardFromCode,
+  inferSubjectFromCode,
+} from '../../domain/curriculum/index.js';
+import {
   resolvePageLimits,
   checkRawCombinedPageLimit,
   checkStudentPageLimit,
@@ -188,56 +193,15 @@ function pickBestPaperCode(hints: Array<string | undefined>): string | undefined
 }
 
 function normalizeExamBoard(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const clean = raw.trim();
-  if (!clean) return undefined;
-  if (/pearson|edexcel/i.test(clean)) return 'Pearson Edexcel';
-  if (/\baqa\b/i.test(clean)) return 'AQA';
-  if (/\bocr\b/i.test(clean)) return 'OCR';
-  if (/eduqas/i.test(clean)) return 'WJEC Eduqas';
-  if (/\bwjec\b/i.test(clean)) return 'WJEC';
-  if (/cambridge|\bcie\b|\bcaie\b/i.test(clean)) return 'CIE';
-  if (/\bib\b|international baccalaureate/i.test(clean)) return 'IB';
-  return clean;
+  return normalizeExamBoardName(raw);
 }
 
 export function inferExamBoardFromPaperCode(paperCode?: string): string | undefined {
-  if (!paperCode) return undefined;
-  const code = paperCode.trim().toUpperCase();
-  if (/^(1MA1|9MA0|8MA0|1EN0|1ET0|1BI0|1CH0|1PH0|1SC0|4MA1|4MB1|4EA1|4EB1|4ET1|4BI1|4CH1|4PH1|WMA|WME|WST|WFM|WDM)/.test(code)) {
-    return 'Pearson Edexcel';
-  }
-  if (/^(8300|8700|8702|8461|8462|8463|8464|7357|7356|7402|7405|7408)/.test(code)) {
-    return 'AQA';
-  }
-  if (/^(J560|J351|J352|J247|J248|J249|J250|H240|H230|H640)/.test(code)) {
-    return 'OCR';
-  }
-  if (/^(C300|C700|C720)/.test(code) || /^C\d{3}[A-Z]\d{2}-\d$/.test(code)) {
-    return 'WJEC Eduqas';
-  }
-  if (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/.test(code)) {
-    return 'WJEC';
-  }
-  if (/^(0500|0522|0990|0580|0606|0620|0625|0610|9709|9700|9701|9702)/.test(code)) {
-    return 'CIE';
-  }
-  return undefined;
+  return inferExamBoardFromCode(paperCode);
 }
 
 export function inferSubjectFromPaperCode(paperCode?: string): string | undefined {
-  if (!paperCode) return undefined;
-  const code = paperCode.trim().toUpperCase();
-  if (/^(8700|1EN0|4EA1|4EB1|J351|C700|0500|0522|0990)\b/.test(code)) {
-    return 'English Language';
-  }
-  if (/^(8702|1ET0|4ET1|J352|C720)\b/.test(code)) {
-    return 'English Literature';
-  }
-  if (/^(1MA1|8300|9MA0|8MA0|J560|H240|H230|7357|7356|9709|0580|0606|4MA1|4MB1|C300|WMA|WME|WST|WFM|WDM)/.test(code)) {
-    return 'Mathematics';
-  }
-  return undefined;
+  return inferSubjectFromCode(paperCode);
 }
 
 function pickExamBoard(boards: Array<string | undefined>, paperCode?: string): string | undefined {

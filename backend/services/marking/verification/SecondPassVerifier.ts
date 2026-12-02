@@ -1,0 +1,251 @@
+/**
+ * Second-Pass Chief-Examiner Verification Service
+ *
+ * Runs a lightweight, targeted 2nd-pass audit (`thinking='LOW'`) ONLY on:
+ *   1. High-tariff Level-of-Response essays (`totalMarks >= 12`, e.g. 12–45 mark English, Literature,
+ *      Economics, History, RS, Geography, Business essays) to verify band placement, AO/SPaG split,
+ *      and anti-inflation consistency.
+ *   2. Disputed multi-mark point-based FRQs (`totalMarks >= 6`) where the 1st-pass AI-stated score
+ *      diverges from `ScoreAuditor`'s reconciled mark sum by >= 2 marks.
+ *
+ * Cost & Determinism Guard:
+ *   - Routine point-based questions (`< 6` marks or clean agreement) pay $0 / 0 extra calls.
+ *   - Disabled during automated Jest runs (`NODE_ENV === 'test'`) unless `forceEnableInTest: true`
+ *     is explicitly passed by `SecondPassVerifier` unit tests, guaranteeing $0 test execution.
+ */
+
+import { ModelProvider } from '../../../utils/ModelProvider.js';
+import type UsageTracker from '../../../utils/UsageTracker.js';
+
+export interface SecondPassVerificationInput {
+  questionId: string | number;
+  isLoRQuestion: boolean;
+  totalMarks: number;
+  firstPassAwardedMarks: number;
+  rawAiStatedAwardedMarks?: number;
+  rubricEvaluation?: any;
+  questionText?: string;
+  studentWorkText?: string;
+  markingScheme?: any;
+  model?: any;
+  tracker?: UsageTracker;
+  forceEnableInTest?: boolean;
+}
+
+export interface SecondPassVerificationResult {
+  triggered: boolean;
+  reason?: 'high_tariff_lor' | 'disputed_frq';
+  adjusted: boolean;
+  awardedMarks: number;
+  scoreText: string;
+  rubricEvaluation?: any;
+  auditNote?: string;
+}
+
+export class SecondPassVerifier {
+  static shouldTrigger(input: SecondPassVerificationInput): {
+    trigger: boolean;
+    reason?: 'high_tariff_lor' | 'disputed_frq';
+  } {
+    if (process.env.DISABLE_SECOND_PASS_VERIFIER === 'true') {
+      return { trigger: false };
+    }
+    if (process.env.NODE_ENV === 'test' && !input.forceEnableInTest) {
+      return { trigger: false };
+    }
+
+    const total = Number(input.totalMarks || 0);
+    if (total <= 0) return { trigger: false };
+
+    // 1. High-tariff Level-of-Response essays (>= 12 marks)
+    if (input.isLoRQuestion && total >= 12) {
+      return { trigger: true, reason: 'high_tariff_lor' };
+    }
+
+    // 2. Disputed multi-mark point-based FRQs (>= 6 marks with >= 2-mark discrepancy)
+    if (
+      !input.isLoRQuestion &&
+      total >= 6 &&
+      typeof input.rawAiStatedAwardedMarks === 'number' &&
+      !Number.isNaN(input.rawAiStatedAwardedMarks) &&
+      Math.abs(input.rawAiStatedAwardedMarks - input.firstPassAwardedMarks) >= 2
+    ) {
+      return { trigger: true, reason: 'disputed_frq' };
+    }
+
+    return { trigger: false };
+  }
+
+  static async verifyIfEligible(input: SecondPassVerificationInput): Promise<SecondPassVerificationResult> {
+    const baseScoreText = `${input.firstPassAwardedMarks}/${input.totalMarks}`;
+    const check = this.shouldTrigger(input);
+    if (!check.trigger || !check.reason) {
+      return {
+        triggered: false,
+        adjusted: false,
+        awardedMarks: input.firstPassAwardedMarks,
+        scoreText: baseScoreText,
+        rubricEvaluation: input.rubricEvaluation,
+      };
+    }
+
+    const studentText = String(input.studentWorkText || '').trim();
+    if (!studentText || studentText.length < 15) {
+      return {
+        triggered: false,
+        adjusted: false,
+        awardedMarks: input.firstPassAwardedMarks,
+        scoreText: baseScoreText,
+        rubricEvaluation: input.rubricEvaluation,
+      };
+    }
+
+    try {
+      const systemPrompt = `You are the SENIOR MODERATOR conducting a rapid Second-Pass Mark Verification.
+Audit whether the First-Pass Examiner's awarded score is strictly justified by the rubric/mark scheme and the student's verbatim response.
+Rules:
+1. Confirm the first-pass mark ("confirmed": true) UNLESS there is a clear band inflation/deflation error, AO/SPaG arithmetic mismatch, or missed valid point.
+2. For Level-of-Response essays, check: (a) register/audience sustainment, (b) depth vs generic assertions, (c) SPaG accuracy if separately weighted. Never shift by more than 1 band unless clearly off-topic.
+3. Return ONLY valid JSON:
+{
+  "confirmed": boolean,
+  "adjustedAwardedMarks": number,
+  "adjustedLevel": number | null,
+  "adjustedLevelLabel": string | null,
+  "adjustedAoAwards": [{ "ao": string, "awardedMarks": number }] | null,
+  "auditNote": "Concise 1-sentence moderator note"
+}`;
+
+      const schemeSummary = JSON.stringify(
+        {
+          totalMarks: input.totalMarks,
+          levels: input.markingScheme?.levels,
+          guidance: input.markingScheme?.guidance,
+          marks: Array.isArray(input.markingScheme?.marks) ? input.markingScheme.marks.slice(0, 15) : undefined,
+        },
+        null,
+        2
+      ).slice(0, 3500);
+
+      const userPrompt = `Question ${input.questionId} (Max ${input.totalMarks} marks, Trigger: ${check.reason})
+Question Stem:
+${String(input.questionText || 'See scheme').slice(0, 1200)}
+
+Scheme / Rubric Summary:
+${schemeSummary}
+
+Student Response:
+${studentText.slice(0, 5000)}
+
+First-Pass Score: ${input.firstPassAwardedMarks}/${input.totalMarks}${
+        typeof input.rawAiStatedAwardedMarks === 'number' ? ` (Raw AI stated: ${input.rawAiStatedAwardedMarks})` : ''
+      }
+First-Pass Rubric Evaluation:
+${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000) : 'N/A'}`;
+
+      const resp = await ModelProvider.callGeminiChat(
+        systemPrompt,
+        userPrompt,
+        undefined as any,
+        input.model || 'fast',
+        true,
+        input.tracker,
+        'marking',
+        'LOW'
+      );
+
+      const cleanJson = String(resp.content || '')
+        .replace(/^```json\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+      const parsed = JSON.parse(cleanJson);
+
+      if (parsed?.confirmed === true || typeof parsed?.adjustedAwardedMarks !== 'number') {
+        console.log(
+          `✅ [SECOND-PASS VERIFIER] Q${input.questionId} (${check.reason}): Confirmed ${input.firstPassAwardedMarks}/${input.totalMarks}.`
+        );
+        return {
+          triggered: true,
+          reason: check.reason,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+          auditNote: parsed?.auditNote,
+        };
+      }
+
+      // Clamp adjustment safely: within [0, totalMarks] and bounded to maxDelta for LoR stability
+      const maxLoRDelta = Math.max(3, Math.ceil(input.totalMarks * 0.2));
+      const rawTarget = Math.max(0, Math.min(input.totalMarks, Math.round(parsed.adjustedAwardedMarks)));
+      const boundedAwarded = input.isLoRQuestion
+        ? Math.max(
+            Math.max(0, input.firstPassAwardedMarks - maxLoRDelta),
+            Math.min(input.totalMarks, input.firstPassAwardedMarks + maxLoRDelta, rawTarget)
+          )
+        : rawTarget;
+
+      if (boundedAwarded === input.firstPassAwardedMarks) {
+        return {
+          triggered: true,
+          reason: check.reason,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+          auditNote: parsed?.auditNote,
+        };
+      }
+
+      let updatedRubric = input.rubricEvaluation ? { ...input.rubricEvaluation } : undefined;
+      if (updatedRubric) {
+        if (Array.isArray(parsed.adjustedAoAwards) && Array.isArray(updatedRubric.aoBreakdown)) {
+          const aoMap = new Map<string, number>(
+            parsed.adjustedAoAwards.map((a: any) => [String(a.ao || '').toUpperCase(), Number(a.awardedMarks || 0)])
+          );
+          const nextBreakdown = updatedRubric.aoBreakdown.map((item: any) => {
+            const key = String(item.ao || '').toUpperCase();
+            if (!aoMap.has(key)) return item;
+            const capped = Math.max(0, Math.min(Number(item.maxMarks || input.totalMarks), Math.round(aoMap.get(key)!)));
+            return { ...item, awardedMarks: capped };
+          });
+          const aoSum = nextBreakdown.reduce((s: number, a: any) => s + Number(a.awardedMarks || 0), 0);
+          if (aoSum === boundedAwarded) {
+            updatedRubric.aoBreakdown = nextBreakdown;
+          }
+        }
+        updatedRubric.awardedMarks = updatedRubric.spag
+          ? Math.max(0, boundedAwarded - Number(updatedRubric.spag.awardedMarks || 0))
+          : boundedAwarded;
+        if (typeof parsed.adjustedLevel === 'number') updatedRubric.awardedLevel = parsed.adjustedLevel;
+        if (typeof parsed.adjustedLevelLabel === 'string' && parsed.adjustedLevelLabel.trim()) {
+          updatedRubric.levelLabel = parsed.adjustedLevelLabel.trim();
+        }
+      }
+
+      console.log(
+        `⚖️ [SECOND-PASS VERIFIER] Q${input.questionId} (${check.reason}): Moderated ${input.firstPassAwardedMarks}/${input.totalMarks} -> ${boundedAwarded}/${input.totalMarks} (${parsed.auditNote || 'moderator adjustment'})`
+      );
+
+      return {
+        triggered: true,
+        reason: check.reason,
+        adjusted: true,
+        awardedMarks: boundedAwarded,
+        scoreText: `${boundedAwarded}/${input.totalMarks}`,
+        rubricEvaluation: updatedRubric,
+        auditNote: parsed?.auditNote,
+      };
+    } catch (err) {
+      console.warn(`⚠️ [SECOND-PASS VERIFIER] Q${input.questionId} skipped on non-fatal error:`, err);
+      return {
+        triggered: true,
+        reason: check.reason,
+        adjusted: false,
+        awardedMarks: input.firstPassAwardedMarks,
+        scoreText: baseScoreText,
+        rubricEvaluation: input.rubricEvaluation,
+      };
+    }
+  }
+}

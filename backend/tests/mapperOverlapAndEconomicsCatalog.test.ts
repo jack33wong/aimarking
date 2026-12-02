@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test } from '@jest/globals';
 import assert from 'node:assert/strict';
 import { ClassificationMapper, type PageMap } from '../services/marking/ClassificationMapper.js';
 import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';

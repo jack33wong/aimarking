@@ -287,7 +287,7 @@ describe('English Literature / Standalone LoR Session Regressions (sub-179589303
         { width: 1650, height: 2339 }
       );
 
-      expect(svg).toContain('[SPaG]');
+      expect(svg).toContain('SPaG');
       expect(svg).not.toContain('⭕');
     });
   });

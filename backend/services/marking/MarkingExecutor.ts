@@ -17,6 +17,8 @@ import { ScoreAuditor } from './core/ScoreAuditor.js';
 import { enrichAnnotationsWithPositions } from './AnnotationEnrichmentService.js';
 import { sanitizeAiLineId, getQuestionSortValue } from './MarkingHelpers.js';
 import { combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { resolveAnnotationSubQuestionLabel } from '../../domain/curriculum/index.js';
+import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
 
 export async function executeMarkingForQuestion(
   task: MarkingTask,
@@ -292,7 +294,13 @@ export async function executeMarkingForQuestion(
         // We ensure canonical question.part format without leading zeroes or duplicated base prefixes.
         if (anno.subQuestion) {
           const rawSub = String(anno.subQuestion).trim().replace(/^0+(?=\d)/, '');
-          anno.subQuestion = combineQuestionAndPart(qNumStr, rawSub);
+          anno.subQuestion = resolveAnnotationSubQuestionLabel(qNumStr, rawSub, {
+            subQuestionMaxScores: (task.markingScheme as any)?.subQuestionMaxScores,
+            subQuestionMarks: (task.markingScheme as any)?.subQuestionMarks,
+            subQuestionTexts: (task.markingScheme as any)?.subQuestionTexts,
+            subQuestionNumbers: (task.markingScheme as any)?.subQuestionNumbers,
+            subQuestionPageMap: task.subQuestionPageMap,
+          });
         }
 
         // Sync pageIndex from the Global ID (Ground Truth)
@@ -511,8 +519,9 @@ export async function executeMarkingForQuestion(
       // Zone Protection (DEPRECATED: Handled Upstream in EnrichmentService)
     });
 
-    // --- 9. SCORING ---
-    const parsedScore = ScoreAuditor.parseScore(markingResult.studentScore);
+    // --- 9. SCORING & OPTIONAL SECOND-PASS VERIFICATION ---
+    const rawFirstPassParsedScore = ScoreAuditor.parseScore(markingResult.studentScore);
+    const parsedScore = { ...rawFirstPassParsedScore };
     const rawRubricEval = (markingResult as any).rubricEvaluation;
     const isLoRQuestion = Boolean(rawRubricEval && rawRubricEval.scoringType !== 'POINT_BASED');
 
@@ -577,6 +586,28 @@ export async function executeMarkingForQuestion(
             (task.markingScheme as any).parentQuestionMarks = adjustedTotal;
           }
         }
+      }
+    }
+
+    // Second-Pass Chief-Examiner Verification (High-Tariff LoR >= 12m & Disputed Multi-Mark FRQs >= 6m)
+    const secondPassResult = await SecondPassVerifier.verifyIfEligible({
+      questionId,
+      isLoRQuestion,
+      totalMarks: parsedScore.totalMarks,
+      firstPassAwardedMarks: parsedScore.awardedMarks,
+      rawAiStatedAwardedMarks: rawFirstPassParsedScore.awardedMarks,
+      rubricEvaluation: reconciledRubricEval,
+      questionText: sanitizedQuestionText,
+      studentWorkText: ocrTextForPrompt || rawOcrText,
+      markingScheme: task.markingScheme,
+      model,
+      tracker,
+    });
+    if (secondPassResult.adjusted) {
+      parsedScore.awardedMarks = secondPassResult.awardedMarks;
+      parsedScore.scoreText = secondPassResult.scoreText;
+      if (secondPassResult.rubricEvaluation) {
+        reconciledRubricEval = secondPassResult.rubricEvaluation;
       }
     }
 

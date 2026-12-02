@@ -166,7 +166,7 @@ export const SUBJECT_PROFILES: Record<SubjectKey, SubjectProfile> = {
     key: 'UNIVERSAL_BYOMS',
     displayName: 'Universal Subject (Custom Mark Scheme)',
     paradigm: 'POINT_BASED',
-    ocrStrategy: 'VISION_VERBATIM',
+    ocrStrategy: 'MATHPIX_LATEX',
     assessmentObjectives: ['AO1', 'AO2', 'AO3'],
     radarAxes: [
       'AO1 Knowledge & Recall',
@@ -366,7 +366,14 @@ export function isPaperAllowedBySubjectGate(paperMeta: any, gateKey: GateableSub
  *  - no printed paper code points to a different subject.
  */
 export function computeSubjectGate(params: {
-  geometryResults: Array<{ is_marking_scheme?: boolean; detected_subject?: string } | null | undefined>;
+  geometryResults: Array<{
+    is_marking_scheme?: boolean;
+    detected_subject?: string;
+    has_printed_questions?: boolean;
+    has_handwriting?: boolean;
+    is_cover_page?: boolean;
+    is_reference_insert?: boolean;
+  } | null | undefined>;
   resolvedProfileKey?: SubjectKey;
   paperCodeHint?: string | null;
   hasUploadedMarkingScheme?: boolean;
@@ -380,6 +387,16 @@ export function computeSubjectGate(params: {
   let explicitVotes = 0;
   for (const g of params.geometryResults || []) {
     if (!g || g.is_marking_scheme) continue;
+    // Skip pure blank filler pages (neither printed questions nor handwriting nor cover/insert)
+    // so blank lined pages inside a 28-page reference booklet never dilute explicit subject votes.
+    if (
+      g.has_printed_questions === false &&
+      g.has_handwriting === false &&
+      !g.is_cover_page &&
+      !g.is_reference_insert
+    ) {
+      continue;
+    }
     const s = String(g.detected_subject || '').trim().toUpperCase();
     if (!s || s === 'NON_ACADEMIC') continue;
     explicitVotes++;

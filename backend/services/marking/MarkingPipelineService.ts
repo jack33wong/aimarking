@@ -29,6 +29,10 @@ import { createProgressData } from '../../utils/sseUtils.js';
 import axios from 'axios';
 import { getFirestore } from '../../config/firebase.js';
 import { GradeBoundaryService } from './GradeBoundaryService.js';
+import {
+    parseAwardedMarkValue,
+    computeBucketEffectiveMarkValues
+} from '../../domain/curriculum/index.js';
 import { ChatContextBuilder } from './ChatContextBuilder.js';
 import {
     logPerformanceSummary,
@@ -115,1101 +119,55 @@ const MULTI_IMAGE_STEPS = [
     'Output Generation'
 ];
 
-export function isValidExamPaperHint(text?: string | null): boolean {
-    if (!text) return false;
-    const trimmed = text.trim();
-    if (trimmed.length < 3 || trimmed.length > 120) return false;
-    // 1. Preserve explicit General Rubric / No Official Scheme sentinel strings
-    if (/general\s+rubric|no\s+official\s+marking\s+scheme|generic\s+mode/i.test(trimmed)) {
-        return true;
-    }
-    // 2. Recognized exam board or qualification
-    const hasBoardOrQual = /\b(aqa|edexcel|pearson|ocr|wjec|eduqas|cie|cambridge|ccea|gcse|igcse|a-?level|as-?level)\b/i.test(trimmed);
-    // 3. Paper code pattern: MUST contain at least one digit (prevents matching hyphenated words like "mark-this" or "non-calc")
-    const hasPaperCode = /\b(?=[0-9a-z]*\d)[0-9a-z]{3,6}[\/\-_][0-9a-z]{1,4}\b|\b(?=[0-9a-z]*\d)(?:[0-9]{4}|[0-9][a-z]{2}[0-9]|[a-z][0-9]{3}|wma\d+|wme\d+|wst\d+|wfm\d+|1ma1|8300|9ma0|8ma0|j560|h240|h230|7357|7356|8700|1en0|j351)\b/i.test(trimmed);
-    return hasBoardOrQual || hasPaperCode;
-}
-
-const PAPER_CODE_PATTERN = /(?<![a-z0-9])((?=[0-9a-z]*\d)[0-9a-z]{3,6}[\/\-_][0-9a-z]{1,4}|(?=[0-9a-z]*\d)(?:[0-9][a-z]{2}[0-9]|[a-z][0-9]{3}|wma\d+|wme\d+|wst\d+|wfm\d+|1ma1|8300|9ma0|8ma0|j560|h240|h230|7357|7356|8700|1en0|j351))(?![a-z0-9])/i;
-
-export function extractCoverPaperMetadata(params: {
-    geometryResults?: Array<{
-        is_marking_scheme?: boolean;
-        paper_code_hint?: string;
-        visual_observations?: string;
-        evidence_text_snippet?: string;
-    } | null | undefined>;
-    classificationReasoning?: string;
-    uploadedFileNames?: string[];
-    extractedGeoPaperCode?: string;
-    cleanGeoPaperHint?: string;
-    effectiveExamPaperHint?: string;
-}): {
-    detectedBoard?: string;
-    detectedPaperCode?: string;
-    detectedExamSeries?: string;
-    hasFourDigitYear: boolean;
-    hasCoverVerifiedMetadata: boolean;
-} {
-    const {
-        geometryResults = [],
-        classificationReasoning = '',
-        uploadedFileNames = [],
-        extractedGeoPaperCode,
-        cleanGeoPaperHint,
-        effectiveExamPaperHint
-    } = params;
-
-    const coverSnippets = [
-        ...geometryResults
-            .filter(g => !g?.is_marking_scheme)
-            .map(g => `${g?.paper_code_hint || ''} ${g?.visual_observations || ''} ${g?.evidence_text_snippet || ''}`),
-        classificationReasoning
-    ].filter(Boolean);
-
-    const fileNameTexts = (uploadedFileNames || []).filter(Boolean);
-    const sanitizedFileNames = fileNameTexts
-        .join(' ')
-        .replace(/(?<![a-z0-9])20\d{2}[-_](?:0[1-9]|1[0-2])[-_](?:0[1-9]|[12]\d|3[01])(?![a-z0-9])/gi, ' ');
-    const coverTextOnly = coverSnippets.join(' ');
-    const allCoverText = [coverTextOnly, sanitizedFileNames].filter(Boolean).join(' ');
-
-    const boardRegex = /(?<![a-z0-9])(Edexcel|Pearson|AQA|OCR|WJEC|Eduqas|CIE|Cambridge|CCEA)(?![a-z0-9])/i;
-    const coverBoard = coverTextOnly.match(boardRegex)?.[1];
-    const detectedBoard = coverBoard || sanitizedFileNames.match(boardRegex)?.[1];
-
-    const hintPaperCode = effectiveExamPaperHint
-        ? effectiveExamPaperHint.match(PAPER_CODE_PATTERN)?.[1]
-        : undefined;
-    const coverOnlyPaperCode = coverTextOnly.match(PAPER_CODE_PATTERN)?.[1];
-    const coverPaperCode = coverOnlyPaperCode || sanitizedFileNames.match(PAPER_CODE_PATTERN)?.[1];
-    const detectedPaperCode = extractedGeoPaperCode || cleanGeoPaperHint || hintPaperCode || coverPaperCode;
-
-    // Only accept explicit "<Month/Season/Series> <Year>" for the zero-probe fast-fail;
-    // bare years (e.g. copyright notices or filenames) fall through to the 3-question probe.
-    const explicitSeriesRegex = /(?<![a-z0-9])((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|summer|autumn|winter|spring|series[\s_-]+\d+)[\s_-]*(?:20\d{2}))(?![a-z0-9])/i;
-
-    const coverSeriesMatch = coverTextOnly.match(explicitSeriesRegex)?.[1];
-    const rawExamSeries =
-        coverSeriesMatch ||
-        sanitizedFileNames.match(explicitSeriesRegex)?.[1];
-    const detectedExamSeries = rawExamSeries ? rawExamSeries.replace(/[-_]+/g, ' ').trim() : undefined;
-
-    const hasFourDigitYear = Boolean(detectedExamSeries && /(?<![0-9])20\d{2}(?![0-9])/.test(detectedExamSeries));
-    const hasCoverVerifiedPaperCode = Boolean(extractedGeoPaperCode || coverOnlyPaperCode);
-    const hasCoverVerifiedMetadata = Boolean(
-        coverBoard &&
-        hasCoverVerifiedPaperCode &&
-        coverSeriesMatch &&
-        hasFourDigitYear
-    );
-
-    return {
-        detectedBoard,
-        detectedPaperCode,
-        detectedExamSeries,
-        hasFourDigitYear,
-        hasCoverVerifiedMetadata
-    };
-}
-
-export interface FastDbPreCheckLookupResult {
-    markingSchemesMap: Map<string, any>;
-    detectionStats?: any;
-    updatedClassificationResult?: any;
-    detectionResults?: any[];
-    [key: string]: any;
-}
-
-function mergeMarkingSchemeEntries(existing: any, incoming: any): any {
-    if (!existing) return incoming;
-    if (!incoming) return existing;
-    if (!existing.isGeneric && incoming.isGeneric) return existing;
-    if (existing.isGeneric && !incoming.isGeneric) return incoming;
-
-    const mergedSubNumbers = Array.from(new Set([
-        ...(Array.isArray(existing.subQuestionNumbers) ? existing.subQuestionNumbers : []),
-        ...(Array.isArray(incoming.subQuestionNumbers) ? incoming.subQuestionNumbers : [])
-    ])).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-
-    const mergedSubMaxScores = {
-        ...(existing.subQuestionMaxScores || {}),
-        ...(incoming.subQuestionMaxScores || {})
-    };
-
-    const mergedSubMarks = {
-        ...(existing.questionMarks?.subQuestionMarks || {}),
-        ...(incoming.questionMarks?.subQuestionMarks || {})
-    };
-
-    const mergedSubAnswersMap = {
-        ...(existing.questionMarks?.subQuestionAnswersMap || {}),
-        ...(incoming.questionMarks?.subQuestionAnswersMap || {})
-    };
-
-    const mergedSubMetadata = {
-        ...(existing.subQuestionMetadata || existing.questionMarks?.subQuestionMetadata || {}),
-        ...(incoming.subQuestionMetadata || incoming.questionMarks?.subQuestionMetadata || {})
-    };
-
-    const mergedSubGuidanceMap = {
-        ...(existing.subQuestionGuidanceMap || existing.questionMarks?.subQuestionGuidanceMap || {}),
-        ...(incoming.subQuestionGuidanceMap || incoming.questionMarks?.subQuestionGuidanceMap || {})
-    };
-
-    const mergedSubAnswers = Array.from(new Set([
-        ...(Array.isArray(existing.subQuestionAnswers) ? existing.subQuestionAnswers : []),
-        ...(Array.isArray(incoming.subQuestionAnswers) ? incoming.subQuestionAnswers : [])
-    ]));
-
-    const mergedSubTexts = (existing.subQuestionTexts || incoming.subQuestionTexts)
-        ? { ...(existing.subQuestionTexts || {}), ...(incoming.subQuestionTexts || {}) }
-        : undefined;
-
-    const hasIncompleteSubQuestionBudgets = Boolean(
-        existing.hasIncompleteSubQuestionBudgets || incoming.hasIncompleteSubQuestionBudgets
-    );
-
-    const subScoreSum = Object.values(mergedSubMaxScores).reduce<number>(
-        (sum, val) => sum + (typeof val === 'number' && val > 0 ? val : 0),
-        0
-    );
-
-    let mergedTotalMarks: number;
-    if (existing.isGeneric && incoming.isGeneric) {
-        mergedTotalMarks = hasIncompleteSubQuestionBudgets
-            ? 0
-            : (subScoreSum > 0 ? subScoreSum : (Number(existing.totalMarks) || 0) + (Number(incoming.totalMarks) || 0));
-    } else {
-        mergedTotalMarks = Math.max(
-            Number(existing.totalMarks) || 0,
-            Number(incoming.totalMarks) || 0,
-            subScoreSum
-        );
-    }
-
-    const mergedParentQuestionMarks = existing.isGeneric && incoming.isGeneric
-        ? mergedTotalMarks
-        : Math.max(
-            Number(existing.parentQuestionMarks) || 0,
-            Number(incoming.parentQuestionMarks) || 0,
-            mergedTotalMarks
-        );
-
-    return {
-        ...existing,
-        ...incoming,
-        questionMarks: {
-            ...(existing.questionMarks || {}),
-            ...(incoming.questionMarks || {}),
-            subQuestionMarks: mergedSubMarks,
-            ...(Object.keys(mergedSubAnswersMap).length > 0 ? { subQuestionAnswersMap: mergedSubAnswersMap } : {}),
-            ...(Object.keys(mergedSubMetadata).length > 0 ? { subQuestionMetadata: mergedSubMetadata } : {}),
-            ...(Object.keys(mergedSubGuidanceMap).length > 0 ? { subQuestionGuidanceMap: mergedSubGuidanceMap } : {})
-        },
-        subQuestionNumbers: mergedSubNumbers,
-        subQuestionMaxScores: mergedSubMaxScores,
-        subQuestionAnswers: mergedSubAnswers,
-        ...(mergedSubTexts ? { subQuestionTexts: mergedSubTexts } : {}),
-        ...(Object.keys(mergedSubMetadata).length > 0 ? { subQuestionMetadata: mergedSubMetadata } : {}),
-        ...(Object.keys(mergedSubGuidanceMap).length > 0 ? { subQuestionGuidanceMap: mergedSubGuidanceMap } : {}),
-        hasIncompleteSubQuestionBudgets,
-        totalMarks: mergedTotalMarks,
-        parentQuestionMarks: mergedParentQuestionMarks,
-        questionDetection: existing.questionDetection?.found ? existing.questionDetection : incoming.questionDetection,
-        sourceImageIndex: existing.sourceImageIndex ?? incoming.sourceImageIndex
-    };
-}
-
-function mergeDetectionStats(probeStats: any, remainingStats: any): any {
-    if (!probeStats && !remainingStats) return undefined;
-    if (!probeStats) return remainingStats;
-    if (!remainingStats) return probeStats;
-
-    const mergedQuestionDetails = [
-        ...(Array.isArray(probeStats.questionDetails) ? probeStats.questionDetails : []),
-        ...(Array.isArray(remainingStats.questionDetails) ? remainingStats.questionDetails : [])
-    ];
-
-    const probeHint = probeStats.hintInfo;
-    const remHint = remainingStats.hintInfo;
-    const mergedHintInfo = (probeHint || remHint)
-        ? {
-            hintUsed: remHint?.hintUsed || probeHint?.hintUsed || '',
-            matchedPapersCount: Math.max(probeHint?.matchedPapersCount || 0, remHint?.matchedPapersCount || 0),
-            ...(remHint?.matchedPaperTitle || probeHint?.matchedPaperTitle
-                ? { matchedPaperTitle: remHint?.matchedPaperTitle || probeHint?.matchedPaperTitle }
-                : {}),
-            thresholdRelaxed: Boolean(probeHint?.thresholdRelaxed || remHint?.thresholdRelaxed),
-            ...(probeHint?.deepSearchActive || remHint?.deepSearchActive ? { deepSearchActive: true } : {}),
-            ...(Math.max(probeHint?.poolSize || 0, remHint?.poolSize || 0) > 0
-                ? { poolSize: Math.max(probeHint?.poolSize || 0, remHint?.poolSize || 0) }
-                : {}),
-            ...((probeHint?.rescuedQuestions || remHint?.rescuedQuestions)
-                ? {
-                    rescuedQuestions: Array.from(new Set([
-                        ...(probeHint?.rescuedQuestions || []),
-                        ...(remHint?.rescuedQuestions || [])
-                    ]))
-                }
-                : {})
-        }
-        : undefined;
-
-    return {
-        totalQuestions: (probeStats.totalQuestions || 0) + (remainingStats.totalQuestions || 0),
-        detected: (probeStats.detected || 0) + (remainingStats.detected || 0),
-        notDetected: (probeStats.notDetected || 0) + (remainingStats.notDetected || 0),
-        withMarkingScheme: (probeStats.withMarkingScheme || 0) + (remainingStats.withMarkingScheme || 0),
-        withoutMarkingScheme: (probeStats.withoutMarkingScheme || 0) + (remainingStats.withoutMarkingScheme || 0),
-        bySimilarityRange: {
-            high: (probeStats.bySimilarityRange?.high || 0) + (remainingStats.bySimilarityRange?.high || 0),
-            medium: (probeStats.bySimilarityRange?.medium || 0) + (remainingStats.bySimilarityRange?.medium || 0),
-            low: (probeStats.bySimilarityRange?.low || 0) + (remainingStats.bySimilarityRange?.low || 0)
-        },
-        questionDetails: mergedQuestionDetails,
-        hintInfo: mergedHintInfo
-    };
-}
-
-function mergeUpdatedClassificationResult(
-    probeUcr: any,
-    remainingUcr: any,
-    fallback: any,
-    totalQuestionsCount: number
-): any {
-    if (!probeUcr && !remainingUcr) return fallback;
-    if (!probeUcr) return remainingUcr;
-    if (!remainingUcr) return probeUcr;
-    if (probeUcr === remainingUcr) return remainingUcr;
-
-    const merged: any = { ...probeUcr, ...remainingUcr };
-    if (
-        Array.isArray(probeUcr.questions) &&
-        Array.isArray(remainingUcr.questions) &&
-        probeUcr.questions.length < totalQuestionsCount &&
-        probeUcr.questions.length + remainingUcr.questions.length === totalQuestionsCount
-    ) {
-        merged.questions = [...probeUcr.questions, ...remainingUcr.questions];
-    }
-    return merged;
-}
-
-export async function runFastDbPreCheck(params: {
-    individualQuestions: any[];
-    classificationResult: any;
-    effectiveExamPaperHint?: string;
-    geometryResults?: any[];
-    uploadedFileNames?: string[];
-    extractedGeoPaperCode?: string;
-    cleanGeoPaperHint?: string;
-    isVisionVerbatim?: boolean;
-    subjectProfile?: any;
-    paperExistsInDatabaseFn: (board?: string, paperCode?: string, examSeries?: string) => Promise<boolean>;
-    orchestrateLookupFn: (
-        questions: any[],
-        classificationResult: any,
-        examPaperHint?: string,
-        unused?: any,
-        isVisionVerbatim?: boolean,
-        subjectProfile?: any
-    ) => Promise<FastDbPreCheckLookupResult>;
-}): Promise<FastDbPreCheckLookupResult | null> {
-    const {
-        individualQuestions,
-        classificationResult,
-        effectiveExamPaperHint,
-        geometryResults,
-        uploadedFileNames,
-        extractedGeoPaperCode,
-        cleanGeoPaperHint,
-        isVisionVerbatim,
-        subjectProfile,
-        paperExistsInDatabaseFn,
-        orchestrateLookupFn
-    } = params;
-
-    if (!individualQuestions || individualQuestions.length === 0) return null;
-
-    const { detectedBoard, detectedPaperCode, detectedExamSeries, hasFourDigitYear, hasCoverVerifiedMetadata } = extractCoverPaperMetadata({
-        geometryResults,
-        classificationReasoning: classificationResult?.reasoning,
-        uploadedFileNames,
-        extractedGeoPaperCode,
-        cleanGeoPaperHint,
-        effectiveExamPaperHint
-    });
-
-    // 1. Fast-fail by paper metadata ONLY when verified from cover/geometry text (not filename alone)
-    if (hasCoverVerifiedMetadata && detectedBoard && detectedPaperCode && detectedExamSeries && hasFourDigitYear) {
-        const existsInDb = await paperExistsInDatabaseFn(
-            detectedBoard,
-            detectedPaperCode,
-            detectedExamSeries
-        );
-        if (!existsInDb) {
-            console.log(
-                `⚡ [FAST-DB-PRECHECK] Paper ${detectedBoard} ${detectedPaperCode} (${detectedExamSeries}) not found in DB. Fast-failing pre-check to rasterize/parse uploaded mark scheme!`
-            );
-            return null;
-        }
-    }
-
-    // 2. If examSeries is not verified from the cover page, sample at most the first 3 questions first.
-    // If 0/3 match in DB, abort immediately without running the remaining questions.
-    // If >= 1 matches, query only the remaining questions and merge so the first 3 are not queried twice.
-    let dbPreCheck: FastDbPreCheckLookupResult;
-    if (!hasCoverVerifiedMetadata && individualQuestions.length > 3) {
-        const probeQuestions = individualQuestions.slice(0, 3).map(q => ({ ...q }));
-        const probeResult = await orchestrateLookupFn(
-            probeQuestions,
-            classificationResult,
-            effectiveExamPaperHint,
-            undefined,
-            isVisionVerbatim,
-            subjectProfile
-        );
-        const probeMatches = Array.from(probeResult.markingSchemesMap.values()).filter(
-            (s: any) => !s?.isGeneric && s?.questionDetection?.found && s?.questionDetection?.match?.markingScheme
-        );
-        if (probeMatches.length === 0) {
-            console.log(
-                `⚡ [FAST-DB-PRECHECK] 0/${probeQuestions.length} sample questions matched in DB (Hint="${effectiveExamPaperHint || 'none'}"). Aborting pre-check and proceeding directly to uploaded mark scheme!`
-            );
-            return null;
-        }
-
-        const remainingQuestions = individualQuestions.slice(3).map(q => ({ ...q }));
-        const remainingResult = await orchestrateLookupFn(
-            remainingQuestions,
-            classificationResult,
-            effectiveExamPaperHint,
-            undefined,
-            isVisionVerbatim,
-            subjectProfile
-        );
-        const mergedMap = new Map<string, any>(probeResult.markingSchemesMap);
-        for (const [k, v] of remainingResult.markingSchemesMap.entries()) {
-            if (mergedMap.has(k)) {
-                mergedMap.set(k, mergeMarkingSchemeEntries(mergedMap.get(k), v));
-            } else {
-                mergedMap.set(k, v);
-            }
-        }
-        const mergedDetectionResults = (probeResult.detectionResults || remainingResult.detectionResults)
-            ? [...(probeResult.detectionResults || []), ...(remainingResult.detectionResults || [])]
-            : undefined;
-        const mergedDetectionStats = mergeDetectionStats(probeResult.detectionStats, remainingResult.detectionStats);
-        const mergedUpdatedClassificationResult = mergeUpdatedClassificationResult(
-            probeResult.updatedClassificationResult,
-            remainingResult.updatedClassificationResult,
-            classificationResult,
-            individualQuestions.length
-        );
-        dbPreCheck = {
-            ...probeResult,
-            ...remainingResult,
-            markingSchemesMap: mergedMap,
-            ...(mergedDetectionResults !== undefined ? { detectionResults: mergedDetectionResults } : {}),
-            ...(mergedDetectionStats !== undefined ? { detectionStats: mergedDetectionStats } : {}),
-            ...(mergedUpdatedClassificationResult !== undefined ? { updatedClassificationResult: mergedUpdatedClassificationResult } : {})
-        };
-    } else {
-        dbPreCheck = await orchestrateLookupFn(
-            individualQuestions.map(q => ({ ...q })),
-            classificationResult,
-            effectiveExamPaperHint,
-            undefined,
-            isVisionVerbatim,
-            subjectProfile
-        );
-    }
-    const totalGroups = dbPreCheck.markingSchemesMap.size;
-    const matchedDbSchemes = Array.from(dbPreCheck.markingSchemesMap.values()).filter(
-        (s: any) => !s?.isGeneric && s?.questionDetection?.found && s?.questionDetection?.match?.markingScheme
-    );
-    if (totalGroups > 0 && matchedDbSchemes.length > 0 && (matchedDbSchemes.length / totalGroups) >= 0.7) {
-        const matchedTitle = matchedDbSchemes[0]?.questionDetection?.match?.paperTitle || 'Official Past Paper';
-        console.log(`⚡ [FAST-DB-SCHEME] Official marking scheme already exists in DB ("${matchedTitle}", ${matchedDbSchemes.length}/${totalGroups} question groups). Skipping LLM extraction of uploaded mark scheme!`);
-        return dbPreCheck;
-    }
-
-    return null;
-}
-
-export function computeGeoSubjectVote(
-    geometryResults: Array<{ is_marking_scheme?: boolean; detected_subject?: string } | null | undefined>
-): string | undefined {
-    const nonSchemeGeo = geometryResults.filter(g => g && !g.is_marking_scheme);
-    const subjectVoteCounts = new Map<string, number>();
-    nonSchemeGeo.forEach(g => {
-        const s = g?.detected_subject || 'MATHS';
-        subjectVoteCounts.set(s, (subjectVoteCounts.get(s) || 0) + 1);
-    });
-    let geoSubjectVote: string | undefined = undefined;
-    let maxVotes = 0;
-    subjectVoteCounts.forEach((cnt, subj) => {
-        if (cnt > maxVotes) {
-            maxVotes = cnt;
-            geoSubjectVote = subj;
-        }
-    });
-    return geoSubjectVote;
-}
-
-export function detectIsFrontCover(params: {
-    isGeoCover: boolean;
-    originalIdx: number;
-    isMeta: boolean;
-    pageOcrText: string;
-    mapperCategory?: string;
-    geoTextSnippet?: string;
-}): boolean {
-    const { isGeoCover, originalIdx, isMeta, pageOcrText, mapperCategory, geoTextSnippet } = params;
-    const combinedText = `${pageOcrText || ''} ${geoTextSnippet || ''}`;
-    const isBlankFiller = /no\s*questions\s*printed|blank\s*page/i.test(combinedText);
-    if (isBlankFiller) {
-        return false;
-    }
-    const hasCoverLandmarks = /candidate\s*surname|centre\s*number|instructions\s*to\s*candidates|paper\s*reference|total\s*mark\s*for\s*this\s*paper|you\s*must\s*have/i.test(combinedText);
-    const isMapperFrontPage = isMeta && mapperCategory === 'frontPage';
-    return (isGeoCover && (originalIdx === 0 || isMeta || hasCoverLandmarks)) || (isMeta && hasCoverLandmarks) || isMapperFrontPage;
-}
-
-export function hasVerifiedFrontCoverEvidence(params: {
-    isGeoCover: boolean;
-    pageOcrText: string;
-    geoTextSnippet?: string;
-}): boolean {
-    const combinedText = `${params.pageOcrText || ''} ${params.geoTextSnippet || ''}`;
-    if (/no\s*questions\s*printed|blank\s*page/i.test(combinedText)) return false;
-    const hasCoverLandmarks = /candidate\s*surname|centre\s*number|instructions\s*to\s*candidates|paper\s*reference|total\s*mark\s*for\s*this\s*paper|you\s*must\s*have/i.test(combinedText);
-    return Boolean(params.isGeoCover || hasCoverLandmarks);
-}
-
-export function demoteSpuriousFrontCovers<T extends { isFrontCover: boolean; minQ: number; hasVerifiedCoverEvidence?: boolean }>(
-    pageSortMap: T[]
-): void {
-    const frontCoverCandidates = pageSortMap.filter(p => p.isFrontCover && p.minQ === 999999);
-    if (frontCoverCandidates.length <= 1) return;
-    // A single exam booklet cannot have multiple unverified front covers.
-    // Demote any candidate that was only flagged via Mapper's 'frontPage' category without cover landmarks or geometry confirmation.
-    frontCoverCandidates.forEach(p => {
-        if (!p.hasVerifiedCoverEvidence) {
-            p.isFrontCover = false;
-        }
-    });
-}
-
-export function isContinuationHeaderOnly(text: string): boolean {
-    const t = (text || '').trim();
-    if (!t) return true;
-    return /^(?:question|q\.?)\s*\d+[a-z]?(?:\s*\([a-z0-9]+\))*\s*(?:continued|\(continued\))\.?$/i.test(t) ||
-        /^continued\.?$/i.test(t) ||
-        /^leave\s+blank$/i.test(t) ||
-        /^do\s+not\s+write\s+in\s+this\s+area$/i.test(t);
-}
-
-export function extractBookletPageNumber(pageOcrBlocks: any[], baseQuestionNumber?: number): number | null {
-    if (!Array.isArray(pageOcrBlocks) || pageOcrBlocks.length === 0) return null;
-
-    // 1. Highest confidence: Pearson Edexcel footer barcode (e.g. "P 86176 A 0244" -> page 2 of 44, "P86176A03044" -> page 30 of 44)
-    const footerStart = Math.max(0, pageOcrBlocks.length - 4);
-    for (let i = footerStart; i < pageOcrBlocks.length; i++) {
-        const raw = (pageOcrBlocks[i]?.googleVisionText || pageOcrBlocks[i]?.mathpixLatex || pageOcrBlocks[i]?.text || '').trim();
-        const barcodeMatch = raw.match(/P\s*\d{5}\s*[A-Z]\s*0(\d{2})(\d{2})\b/i);
-        if (barcodeMatch) {
-            const pageNum = parseInt(barcodeMatch[1], 10);
-            const totalNum = parseInt(barcodeMatch[2], 10);
-            if (pageNum >= 1 && pageNum <= 100 && totalNum >= pageNum && totalNum <= 100) {
-                return pageNum;
-            }
-        }
-    }
-
-    // 2. Footer standalone page number (scan forward in last 4 blocks, excluding top header index 0,
-    // so page number precedes trailing total-marks box, e.g. "43" before "4")
-    if (pageOcrBlocks.length > 3) {
-        const footerNumStart = Math.max(1, pageOcrBlocks.length - 4);
-        for (let i = footerNumStart; i < pageOcrBlocks.length; i++) {
-            const raw = (pageOcrBlocks[i]?.googleVisionText || pageOcrBlocks[i]?.text || '').trim();
-            const txt = raw.replace(/\s+/g, '');
-            if (/^\d{1,2}$/.test(txt)) {
-                const num = parseInt(txt, 10);
-                if (num >= 1 && num <= 100 && !(i < 2 && num === baseQuestionNumber)) {
-                    return num;
-                }
-            }
-        }
-    }
-
-    // 3. Header standalone page number (first 4 blocks, skipping standalone numbers equal to the page's base question number)
-    for (let i = 0; i < Math.min(4, pageOcrBlocks.length); i++) {
-        const txt = (pageOcrBlocks[i]?.googleVisionText || pageOcrBlocks[i]?.text || '').trim();
-        if (/^\d{1,2}$/.test(txt)) {
-            const num = parseInt(txt, 10);
-            if (num >= 1 && num <= 100 && num !== baseQuestionNumber) {
-                return num;
-            }
-        }
-    }
-
-    return null;
-}
-
-export function comparePageSortEntries(
-    a: { isFrontCover: boolean; minQ: number; bookletPage: number | null; hasPrintedStem: boolean; originalIdx: number },
-    b: { isFrontCover: boolean; minQ: number; bookletPage: number | null; hasPrintedStem: boolean; originalIdx: number }
-): number {
-    // Rule 1: ONLY true Exam Front Covers (isFrontCover === true) go before Q1.
-    // Unattempted/unresolved metadata pages (isMeta && minQ === 999999 && !isFrontCover) go to the END!
-    const aIsTrueCover = a.isFrontCover && a.minQ === 999999;
-    const bIsTrueCover = b.isFrontCover && b.minQ === 999999;
-    if (aIsTrueCover && !bIsTrueCover) return -1;
-    if (!aIsTrueCover && bIsTrueCover) return 1;
-
-    // Push non-cover unresolved metadata pages (minQ === 999999) to the end of the upload
-    if (a.minQ === 999999 && b.minQ !== 999999) return 1;
-    if (a.minQ !== 999999 && b.minQ === 999999) return -1;
-
-    // Rule 2: Logical Base Question Order (Q1..Q15)
-    const aBaseQ = Math.floor(a.minQ);
-    const bBaseQ = Math.floor(b.minQ);
-    if (aBaseQ !== bBaseQ) {
-        return aBaseQ - bBaseQ;
-    }
-
-    // Rule 2.1: Intra-Question Ordering by Printed Booklet Page Number (takes precedence over sub-part weights
-    // when two pages belong to the same base question, e.g. two "Question 9 continued" pages)
-    if (a.bookletPage !== null && b.bookletPage !== null && a.bookletPage !== b.bookletPage) {
-        return a.bookletPage - b.bookletPage;
-    }
-
-    // Rule 2.2: Sub-Question Weight Order when bookletPage is unavailable
-    if (Math.abs(a.minQ - b.minQ) > 0.00001) {
-        return a.minQ - b.minQ;
-    }
-
-    // Rule 2.3: Printed Question Stem Precedes Continuation Pages
-    if (a.hasPrintedStem && !b.hasPrintedStem) return -1;
-    if (!a.hasPrintedStem && b.hasPrintedStem) return 1;
-
-    // Rule 3: Physical Tie-breaker (Original Upload Order)
-    return a.originalIdx - b.originalIdx;
-}
-
-/**
- * Option A (Safe Hybrid): Anchor unresolved interior blank/continuation pages (`minQ === 999999 && !isFrontCover`)
- * into their exact physical booklet slot using:
- *   1. `bookletPage` interpolation against known question pages (works even when loose photos are uploaded shuffled!)
- *   2. `geoFirstQuestionNumber` fallback (e.g. pre-flight read "Question 13 continued" -> 13)
- */
-export function anchorUnresolvedMetaPagesByBooklet<T extends {
-    minQ: number;
-    isMeta: boolean;
-    isFrontCover: boolean;
-    bookletPage: number | null;
-    geoFirstQuestionNumber?: number | null;
-}>(pageSortMap: T[]): void {
-    const anchoredByBooklet = pageSortMap
-        .filter(p => p.minQ < 999999 && p.bookletPage !== null)
-        .sort((a, b) => (a.bookletPage as number) - (b.bookletPage as number));
-
-    for (const current of pageSortMap) {
-        if (current.minQ !== 999999 || current.isFrontCover) continue;
-
-        // 1. Interpolate using printed bookletPage relative to the closest preceding anchored question page
-        if (current.bookletPage !== null && anchoredByBooklet.length > 0) {
-            let prevAnchor: T | null = null;
-            for (const anchor of anchoredByBooklet) {
-                if ((anchor.bookletPage as number) < current.bookletPage) {
-                    prevAnchor = anchor;
-                } else {
-                    break;
-                }
-            }
-            if (prevAnchor) {
-                const pageDelta = current.bookletPage - (prevAnchor.bookletPage as number);
-                const baseQ = Math.floor(prevAnchor.minQ);
-                current.minQ = baseQ + 0.99 + Math.min(0.0099, pageDelta * 0.0001);
-                continue;
-            }
-        }
-
-        // 2. Pre-flight first_question_number fallback (e.g. "Question 13 continued" -> 13.995)
-        if (
-            typeof current.geoFirstQuestionNumber === 'number' &&
-            Number.isInteger(current.geoFirstQuestionNumber) &&
-            current.geoFirstQuestionNumber >= 1 &&
-            current.geoFirstQuestionNumber <= 100
-        ) {
-            current.minQ = current.geoFirstQuestionNumber + 0.995;
-        }
-    }
-}
-
-export function computeIsScrambledPdf(params: {
-    pageSortMap: Array<{ minQ: number; isFrontCover: boolean; bookletPage?: number | null }>;
-    isPdf: boolean;
-    isMultiplePdfs: boolean;
-}): { majorQuestionInversions: number; hasDisplacedFrontCover: boolean; isScrambledPdf: boolean } {
-    const { pageSortMap, isPdf, isMultiplePdfs } = params;
-    const questionPagesInOrder = pageSortMap.filter(p => p.minQ < 999999 && !p.isFrontCover);
-    let majorQuestionInversions = 0;
-    for (let i = 1; i < questionPagesInOrder.length; i++) {
-        if (questionPagesInOrder[i].minQ + 0.5 < questionPagesInOrder[i - 1].minQ) {
-            majorQuestionInversions++;
-        }
-    }
-    const firstQuestionPageIdx = pageSortMap.findIndex(p => p.minQ < 999999 && !p.isFrontCover);
-    const hasDisplacedFrontCover = pageSortMap.some(
-        (p, idx) => p.isFrontCover && p.minQ === 999999 && firstQuestionPageIdx >= 0 && idx > firstQuestionPageIdx
-    );
-
-    const bookletPages = pageSortMap
-        .filter(p => typeof p.bookletPage === 'number' && p.bookletPage > 0)
-        .map(p => p.bookletPage as number);
-    let hasStrictlyIncreasingBookletPages =
-        isPdf &&
-        !isMultiplePdfs &&
-        !hasDisplacedFrontCover &&
-        bookletPages.length >= Math.max(3, Math.floor(pageSortMap.length * 0.5));
-    if (hasStrictlyIncreasingBookletPages) {
-        for (let i = 1; i < bookletPages.length; i++) {
-            if (bookletPages[i] <= bookletPages[i - 1]) {
-                hasStrictlyIncreasingBookletPages = false;
-                break;
-            }
-        }
-    }
-
-    const isScrambledPdf = (isPdf || isMultiplePdfs) && !hasStrictlyIncreasingBookletPages && (
-        majorQuestionInversions >= 2 ||
-        (majorQuestionInversions >= 1 && hasDisplacedFrontCover)
-    );
-    return { majorQuestionInversions, hasDisplacedFrontCover, isScrambledPdf };
-}
-
-export function recoverGenericTotalMarks(params: {
-    task: any;
-    result: any;
-    finalizedAnnotations: any[];
-    newAwarded: number;
-    aiStatedTotalMarks?: number;
-    isGenericScheme?: boolean;
-    hasIncompleteBudgets?: boolean;
-    aiReportedTotalMarks?: number;
-    aiReportedAwardedMarks?: number;
-}): void {
-    const {
-        task,
-        result,
-        finalizedAnnotations,
-        newAwarded,
-        aiStatedTotalMarks = 0,
-        isGenericScheme = Boolean(task?.markingScheme?.isGeneric),
-        hasIncompleteBudgets = false,
-        aiReportedTotalMarks = aiStatedTotalMarks,
-        aiReportedAwardedMarks = 0
-    } = params;
-
-    const effectiveAiTotal = Math.max(aiReportedTotalMarks, aiStatedTotalMarks);
-    const officialSchemeTotal = !isGenericScheme ? Number(task?.markingScheme?.totalMarks || 0) : 0;
-
-    if (officialSchemeTotal > 0) {
-        result.score.totalMarks = officialSchemeTotal;
-        result.score.awardedMarks = Math.min(newAwarded, officialSchemeTotal);
-        (result as any).totalMarks = result.score.totalMarks;
-        (result as any).marks = result.score.totalMarks;
-        (result as any).awardedMarks = result.score.awardedMarks;
-        return;
-    }
-
-    if (isGenericScheme || effectiveAiTotal > 0 || !result.score.totalMarks || result.score.totalMarks <= 0) {
-        if (effectiveAiTotal > 0) {
-            // Preserve valid positive AI totalMarks; never replace with annotation count
-            result.score.totalMarks = effectiveAiTotal;
-        } else {
-            const inferredTotalFromAnnotations = finalizedAnnotations.reduce((sum: number, a: any) => {
-                const text = (a.text || '').trim();
-                const isMath = /[\\{}=\^_\(\)]/.test(text) || text.includes('sqrt') || text.includes('frac');
-                if (!isMath) {
-                    const clean = text.replace(/[^a-zA-Z0-9]/g, '');
-                    const m = clean.match(/^([BMAPC])(\d+)$/i);
-                    if (m) {
-                        const num = parseInt(m[2], 10);
-                        return sum + (num > 0 ? num : 1);
-                    }
-                }
-                if (a.action === 'tick' || a.action === 'cross' || a.action === 'mark') {
-                    return sum + 1;
-                }
-                return sum;
-            }, 0);
-
-            result.score.totalMarks = Math.max(newAwarded, inferredTotalFromAnnotations, finalizedAnnotations.length);
-        }
-
-        if (result.score.totalMarks > 0 && result.score.awardedMarks > result.score.totalMarks) {
-            result.score.awardedMarks = result.score.totalMarks;
-        }
-
-        (result as any).totalMarks = result.score.totalMarks;
-        (result as any).marks = result.score.totalMarks;
-        if (isGenericScheme && effectiveAiTotal > 0) {
-            (result.score as any)._authoritativeGenericScore = true;
-        }
-        if (task.markingScheme && result.score.totalMarks > 0) {
-            task.markingScheme.totalMarks = result.score.totalMarks;
-            task.markingScheme.parentQuestionMarks = result.score.totalMarks;
-        }
-
-        if (
-            isGenericScheme &&
-            hasIncompleteBudgets &&
-            aiReportedAwardedMarks > newAwarded &&
-            aiReportedAwardedMarks <= result.score.totalMarks
-        ) {
-            const crossCount = finalizedAnnotations.filter(
-                (a: any) => a.action === 'cross' || /\b(?:M0|A0|B0)\b/i.test(String(a.text || ''))
-            ).length;
-            if (crossCount === 0 || newAwarded + crossCount < result.score.totalMarks) {
-                result.score.awardedMarks = Math.min(
-                    Math.max(0, result.score.totalMarks - crossCount),
-                    Math.max(newAwarded, aiReportedAwardedMarks)
-                );
-            }
-        }
-
-        (result as any).awardedMarks = result.score.awardedMarks;
-    }
-}
-
-export function extractLeadingBaseQNum(qNum: unknown): string {
-    if (qNum === null || qNum === undefined) return '';
-    const str = String(qNum).trim();
-    if (!str) return '';
-    const cleaned = str.replace(/^(?:question|q)[.\s:]*/i, '');
-    const match = cleaned.match(/^(\d+)/);
-    return match ? match[1] : '';
-}
-
-export function resolvePageMinSortWeight(params: {
-    questions?: any[];
-    mapperHints?: string[];
-    isIntroStem?: boolean;
-}): { minSortWeight: number; pageWeights: Array<{ q: string; w: number }>; debugQList: string[] } {
-    const { questions, mapperHints, isIntroStem = false } = params;
-    const pageWeights: Array<{ q: string; w: number }> = [];
-    const debugQList: string[] = [];
-
-    const checkWeightRecursive = (node: any, parentQNum: string = '') => {
-        if (!node) return;
-        let qNumContext = parentQNum;
-
-        if (!parentQNum) {
-            const rootQNum = typeof node === 'string' ? node : (node.questionNumber || node.part || '');
-            qNumContext = String(rootQNum || '').trim();
-        } else {
-            const rawPart = typeof node === 'string' ? node : (node.part || node.questionNumber || '');
-            const cleanPart = String(rawPart || '').replace(/[()\s]/g, '').trim();
-            if (cleanPart) {
-                const isAlreadyPrefixed =
-                    cleanPart.toLowerCase().startsWith(parentQNum.toLowerCase()) &&
-                    (cleanPart.length === parentQNum.length || /^[^0-9]/.test(cleanPart.slice(parentQNum.length)));
-                if (isAlreadyPrefixed) {
-                    qNumContext = cleanPart;
-                } else if (/^\d/.test(cleanPart)) {
-                    // Numeric or decimal sub-part (e.g. "1", "1.1", "1.2", "2.1") must NEVER overwrite parentQNum
-                    qNumContext = parentQNum.endsWith('.') ? `${parentQNum}${cleanPart}` : `${parentQNum}.${cleanPart}`;
-                } else {
-                    // Alpha/roman sub-part (e.g. "a", "b", "i", "ii")
-                    qNumContext = `${parentQNum}${cleanPart}`;
-                }
-            }
-        }
-
-        if (qNumContext) {
-            debugQList.push(qNumContext);
-            const weight = getQuestionSortValue(qNumContext);
-            pageWeights.push({ q: qNumContext, w: weight });
-        }
-
-        if (typeof node === 'object' && Array.isArray(node.subQuestions)) {
-            node.subQuestions.forEach((sub: any) => checkWeightRecursive(sub, qNumContext));
-        }
-    };
-
-    if (Array.isArray(questions) && questions.length > 0) {
-        questions.forEach((q: any) => checkWeightRecursive(q));
-    } else if (Array.isArray(mapperHints) && mapperHints.length > 0) {
-        let currentParentBase = '';
-        mapperHints.forEach((rawHint: string) => {
-            const qStr = String(rawHint || '').trim();
-            if (!qStr) return;
-            let effectiveQStr = qStr;
-            if (/^\d+\.\d+/.test(qStr) && currentParentBase && !qStr.startsWith(`${currentParentBase}.`)) {
-                // Decimal sub-part (e.g. "1.1", "2.1") following a parent question in mapperHints
-                effectiveQStr = `${currentParentBase}.${qStr}`;
-            } else {
-                const leading = extractLeadingBaseQNum(qStr);
-                if (leading && !/^\d+\.\d+/.test(qStr)) {
-                    currentParentBase = leading;
-                }
-            }
-            debugQList.push(effectiveQStr);
-            pageWeights.push({ q: effectiveQStr, w: getQuestionSortValue(effectiveQStr) });
-        });
-    }
-
-    let minSortWeight = Infinity;
-    if (pageWeights.length > 0) {
-        const specificWeights = pageWeights.filter(pw => pw.w % 1 !== 0);
-        const genericWeights = pageWeights.filter(pw => pw.w % 1 === 0);
-
-        if (specificWeights.length > 0) {
-            minSortWeight = Math.min(...specificWeights.map(pw => pw.w));
-        } else if (genericWeights.length > 0) {
-            const baseWeight = Math.min(...genericWeights.map(pw => pw.w));
-            minSortWeight = isIntroStem ? (baseWeight + 0.00005) : (baseWeight + 0.9);
-        }
-    }
-
-    return { minSortWeight, pageWeights, debugQList };
-}
-
-export function getInstanceMinWeight(q: any, questionNumber: string): number {
-    const qNumClean = String(questionNumber || '').trim();
-    const weights: number[] = [];
-
-    const collectWeights = (subs: any[], parentPrefix: string) => {
-        if (!Array.isArray(subs)) return;
-        for (const sq of subs) {
-            if (!sq) continue;
-            const rawPart = String(sq.part || sq.questionNumber || '').trim();
-            let currentFull = parentPrefix;
-            if (rawPart) {
-                const cleanPart = rawPart.replace(/[()\s]/g, '');
-                if (cleanPart) {
-                    const isAlreadyPrefixed =
-                        parentPrefix.length > 0 &&
-                        cleanPart.toLowerCase().startsWith(parentPrefix.toLowerCase()) &&
-                        (cleanPart.length === parentPrefix.length || /^[^0-9]/.test(cleanPart.slice(parentPrefix.length)));
-                    if (isAlreadyPrefixed) {
-                        currentFull = cleanPart;
-                    } else if (/^\d/.test(cleanPart)) {
-                        currentFull = parentPrefix.endsWith('.') ? `${parentPrefix}${cleanPart}` : `${parentPrefix}.${cleanPart}`;
-                    } else {
-                        currentFull = `${parentPrefix}${cleanPart}`;
-                    }
-                    const w = getQuestionSortValue(currentFull);
-                    if (Number.isFinite(w)) weights.push(w);
-                }
-            }
-            if (Array.isArray(sq.subQuestions) && sq.subQuestions.length > 0) {
-                collectWeights(sq.subQuestions, currentFull);
-            }
-        }
-    };
-
-    if (Array.isArray(q?.subQuestions) && q.subQuestions.length > 0) {
-        collectWeights(q.subQuestions, qNumClean);
-    }
-
-    if (weights.length > 0) {
-        return Math.min(...weights);
-    }
-
-    const baseW = getQuestionSortValue(qNumClean);
-    return Number.isFinite(baseW) ? baseW : Infinity;
-}
-
-export function getAnnotationMarkVal(a: any): number {
-    if (!a || a.action === 'cross') return 0;
-    const text = (a.text || '').trim();
-    const isAwardedAction = a.action === 'tick' || a.action === 'mark';
-    const isMath = /[\\{}=\^_\(\)]/.test(text) || text.includes('sqrt') || text.includes('frac');
-    if (!isMath) {
-        const clean = text.replace(/[^a-zA-Z0-9]/g, '');
-        if (/^[BMAPC]0$/i.test(clean)) return 0;
-        if (/^[BMAPC][1-9]\d*$/i.test(clean)) {
-            return parseInt(clean.match(/\d+$/)?.[0] || '1', 10);
-        }
-    }
-    return isAwardedAction ? 1 : 0;
-}
-
-export function applyPointBasedGuillotine(params: {
-    annotations: any[];
-    questionNumber: string;
-    subQuestionBudgets: Record<string, number>;
-    totalBudget: number;
-    isGenericScheme: boolean;
-    hasIncompleteBudgets: boolean;
-}): {
-    finalizedAnnotations: any[];
-    rawTotalAwardedMarks: number;
-    hasAnyCrossOrZero: boolean;
-    bypassSubGuillotineForGeneric: boolean;
-} {
-    const {
-        annotations,
-        questionNumber,
-        subQuestionBudgets,
-        totalBudget,
-        isGenericScheme,
-        hasIncompleteBudgets
-    } = params;
-
-    const rawTotalAwardedMarks = annotations.reduce((sum: number, a: any) => sum + getAnnotationMarkVal(a), 0);
-    const hasAnyCrossOrZero = annotations.some((a: any) =>
-        a?.action === 'cross' || /\b[BMAPC]0\b/i.test((a?.text || '').trim())
-    );
-    const bypassSubGuillotineForGeneric = Boolean(
-        isGenericScheme && (
-            hasIncompleteBudgets ||
-            totalBudget <= 0 ||
-            rawTotalAwardedMarks <= totalBudget
-        )
-    );
-
-    const priorityMap: Record<string, number> = { 'A': 3, 'B': 2, 'M': 1 };
-    let finalizedAnnotations: any[] = [];
-    // Track effective mark weights per annotation so Step 3 (Global Guillotine) respects
-    // CIE/Science sequential ordinal labels (e.g. M1 + M2 = 1 mark each, not 1 + 2 = 3).
-    const effectiveMarkValMap = new Map<any, number>();
-
-    const computeSubGroupEffectiveValues = (annos: any[], subBudget: number) => {
-        const letterOrdinals = new Map<string, Set<number>>();
-        const nonMeta = annos.filter(a => a && a.action !== 'not_attempted' && !a.isUnattempted && a.action !== 'circle');
-        let rawAttemptedSum = 0;
-        for (const a of nonMeta) {
-            const clean = String(a.text || '').trim().replace(/[^a-zA-Z0-9]/g, '');
-            const m = clean.match(/^([BMAPC])([1-9]\d*)$/i);
-            if (m) {
-                const l = m[1].toUpperCase();
-                if (!letterOrdinals.has(l)) letterOrdinals.set(l, new Set());
-                letterOrdinals.get(l)!.add(parseInt(m[2], 10));
-            }
-            const rawV = getAnnotationMarkVal(a);
-            rawAttemptedSum += rawV > 0 ? rawV : (a.action === 'cross' || /^[BMAPC]0$|^0$/i.test(clean) ? 1 : 0);
-        }
-        const ordinalLetters = new Set<string>();
-        letterOrdinals.forEach((nums, l) => {
-            if (nums.has(1) && Array.from(nums).some(n => n >= 2)) ordinalLetters.add(l);
-        });
-        const hasExplicitSubBudget = subBudget > 0 && subBudget < 99;
-        const treatAsOrdinal = Boolean(
-            hasExplicitSubBudget &&
-            nonMeta.length <= subBudget &&
-            rawAttemptedSum > subBudget
-        );
-
-        for (const a of annos) {
-            const rawV = getAnnotationMarkVal(a);
-            if (rawV > 1) {
-                const clean = String(a.text || '').trim().replace(/[^a-zA-Z0-9]/g, '');
-                const m = clean.match(/^([BMAPC])([1-9]\d*)$/i);
-                if (m && (ordinalLetters.has(m[1].toUpperCase()) || treatAsOrdinal)) {
-                    effectiveMarkValMap.set(a, 1);
-                    continue;
-                }
-            }
-            effectiveMarkValMap.set(a, rawV);
-        }
-    };
-
-    const getEffectiveVal = (a: any): number =>
-        effectiveMarkValMap.has(a) ? effectiveMarkValMap.get(a)! : getAnnotationMarkVal(a);
-
-    if (bypassSubGuillotineForGeneric) {
-        finalizedAnnotations = [...annotations];
-    } else {
-        // 1. Group by subQuestion
-        const groups = new Map<string, any[]>();
-        annotations.forEach(a => {
-            const rawSq = (a.subQuestion || 'root').toLowerCase();
-            const sq = rawSq.replace(/^\d+/, '').replace(/[()\s]/g, '');
-            if (!groups.has(sq)) groups.set(sq, []);
-            groups.get(sq)!.push(a);
-        });
-
-        // 2. Process each group (Sub-Question Guillotine)
-        for (const [sq, annos] of groups.entries()) {
-            const cleanDotSq = sq.replace(/^\./, '');
-            let subBudget =
-                subQuestionBudgets[sq] ??
-                subQuestionBudgets[`${questionNumber}${sq}`] ??
-                subQuestionBudgets[`${questionNumber}.${cleanDotSq}`] ??
-                99;
-
-            if (!subBudget || subBudget <= 0) {
-                subBudget = 99;
-            }
-
-            computeSubGroupEffectiveValues(annos, subBudget);
-
-            annos.sort((a: any, b: any) => {
-                const pA = priorityMap[(a.text || '').charAt(0).toUpperCase()] || 0;
-                const pB = priorityMap[(b.text || '').charAt(0).toUpperCase()] || 0;
-                return pB - pA;
-            });
-
-            const kept: any[] = [];
-            let currentSubScore = 0;
-
-            annos.forEach(a => {
-                const val = getEffectiveVal(a);
-                if (val <= 0) {
-                    kept.push(a);
-                    return;
-                }
-
-                if (currentSubScore + val <= subBudget) {
-                    kept.push(a);
-                    currentSubScore += val;
-                } else if (currentSubScore < subBudget) {
-                    console.log(`[GUILLOTINE] Q${questionNumber}${sq} Cutting mark '${a.text}' to stay within budget ${subBudget}`);
-                }
-            });
-
-            if (kept.length < annos.length) {
-                console.log(`[GUILLOTINE] Q${questionNumber}${sq} exceeded budget! Kept ${kept.length}/${annos.length}, Budget ${subBudget}.`);
-            }
-            finalizedAnnotations.push(...kept);
-        }
-    }
-
-    // 3. Final Global Guillotine (just in case sum of subs > total)
-    const currentTotalAwarded = finalizedAnnotations.reduce((sum: number, a: any) => sum + getEffectiveVal(a), 0);
-    if (totalBudget > 0 && currentTotalAwarded > totalBudget) {
-        console.log(`[GUILLOTINE] Q${questionNumber} GLOBAL exceeded budget! Total ${totalBudget}. Executing final cut...`);
-        finalizedAnnotations.sort((a, b) => {
-            const pA = priorityMap[(a.text || '').charAt(0).toUpperCase()] || 0;
-            const pB = priorityMap[(b.text || '').charAt(0).toUpperCase()] || 0;
-            return pB - pA;
-        });
-
-        let runningGlobal = 0;
-        const globalKept: any[] = [];
-        finalizedAnnotations.forEach(a => {
-            const val = getEffectiveVal(a);
-            const isAwarded = val > 0;
-            if (!isAwarded || (runningGlobal + val <= totalBudget)) {
-                globalKept.push(a);
-                if (isAwarded) runningGlobal += val;
-            }
-        });
-        finalizedAnnotations = globalKept;
-    }
-
-    return {
-        finalizedAnnotations,
-        rawTotalAwardedMarks,
-        hasAnyCrossOrZero,
-        bypassSubGuillotineForGeneric
-    };
-}
+import {
+    isValidExamPaperHint,
+    extractCoverPaperMetadata,
+    computeGeoSubjectVote,
+    detectIsFrontCover,
+    hasVerifiedFrontCoverEvidence,
+    demoteSpuriousFrontCovers
+} from './stages/IntakePreFlightStage.js';
+import {
+    isContinuationHeaderOnly,
+    extractBookletPageNumber,
+    comparePageSortEntries,
+    anchorUnresolvedMetaPagesByBooklet,
+    computeIsScrambledPdf,
+    extractLeadingBaseQNum,
+    resolvePageMinSortWeight,
+    getInstanceMinWeight
+} from './stages/ClassificationMappingStage.js';
+import {
+    runFastDbPreCheck,
+    type FastDbPreCheckLookupResult
+} from './stages/SchemeCatalogStage.js';
+import {
+    recoverGenericTotalMarks,
+    getAnnotationMarkVal,
+    applyPointBasedGuillotine
+} from './stages/MarkingVerificationStage.js';
+
+export {
+    isValidExamPaperHint,
+    extractCoverPaperMetadata,
+    computeGeoSubjectVote,
+    detectIsFrontCover,
+    hasVerifiedFrontCoverEvidence,
+    demoteSpuriousFrontCovers,
+    isContinuationHeaderOnly,
+    extractBookletPageNumber,
+    comparePageSortEntries,
+    anchorUnresolvedMetaPagesByBooklet,
+    computeIsScrambledPdf,
+    extractLeadingBaseQNum,
+    resolvePageMinSortWeight,
+    getInstanceMinWeight,
+    runFastDbPreCheck,
+    recoverGenericTotalMarks,
+    getAnnotationMarkVal,
+    applyPointBasedGuillotine,
+    type FastDbPreCheckLookupResult
+};
 
 // Define the steps for re-marking processing
 const REMARK_STEPS = [
@@ -4731,11 +3689,17 @@ export class MarkingPipelineService {
                     }
                 });
             } else if (hasQuestionOnlyToOverride && nonMetadataPages.length > 2 && (studentWorkPages.length / nonMetadataPages.length) > 0.5) {
-                // NEW: 50% Safety Rule
-                console.log(`🚀 [OVERRIDE] 50% Rule Triggered: ${studentWorkPages.length}/${nonMetadataPages.length} pages have student work. Overriding questionOnly pages with questions to questionAnswer for consistency.`);
+                // 50% Consistency Rule — preserve explicitly verified blank unattempted pages so we don't waste OCR/LLM calls on empty sheets
+                console.log(`🚀 [OVERRIDE] 50% Rule Triggered: ${studentWorkPages.length}/${nonMetadataPages.length} pages have student work. Overriding non-blank questionOnly pages with questions to questionAnswer.`);
                 allClassificationResults.forEach(r => {
                     if (r.result?.category === 'questionOnly') {
-                        r.result.category = hasPageQuestions(r) ? 'questionAnswer' : 'metadata';
+                        const geo = geometryResults?.[r.pageIndex];
+                        const isExplicitlyBlankPage =
+                            Boolean((r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage) ||
+                            geo?.has_handwriting === false;
+                        if (!isExplicitlyBlankPage) {
+                            r.result.category = hasPageQuestions(r) ? 'questionAnswer' : 'metadata';
+                        }
                     }
                 });
             }
@@ -5261,6 +4225,17 @@ export class MarkingPipelineService {
                 ? { examBoard: coverExamBoard, examSeries: coverExamSeries, subject: coverSubjectHint }
                 : undefined;
 
+            // Propagate verified geometry examSeries into cleanGeoPaperHint (e.g. "4EA1/01" -> "4EA1/01 May 2025")
+            // so QuestionDetectionService never cross-matches an uncataloged sitting against an older year's paper!
+            if (
+                effectiveExamPaperHint &&
+                effectiveExamPaperHint === cleanGeoPaperHint &&
+                geoExamSeries &&
+                !/\b20\d{2}\b/.test(effectiveExamPaperHint)
+            ) {
+                effectiveExamPaperHint = `${cleanGeoPaperHint} ${geoExamSeries}`.trim();
+            }
+
             console.log(`🔍 [MODE DETECTION] Analysis (AFTER overrides):`);
             console.log(`  - All question-only: ${isQuestionMode}`);
             console.log(`  - Has mixed content: ${isMixedContent}`);
@@ -5556,7 +4531,10 @@ export class MarkingPipelineService {
             schemeParserPromise.catch(() => {});
 
             progressCallback(createProgressData(3, `Running Precision OCR on ${pagesToOcr.size} pages...`, MULTI_IMAGE_STEPS));
-            const logOcrComplete = logStep('OCR Processing', 'mathpix');
+            const logOcrComplete = logStep(
+                'OCR Processing',
+                subjectProfile.ocrStrategy === 'VISION_VERBATIM' ? 'google-vision' : 'mathpix'
+            );
 
             const runPrecisionOcrBatched = async () => {
                 const results: PageOcrResult[] = [];
@@ -5693,11 +4671,12 @@ export class MarkingPipelineService {
 
                 // 🛡️ COMPLETENESS GATE: Official mark schemes are cataloged whenever complete; `fullExamPapers` is enriched
                 // independently whenever the uploaded question paper is also complete. Unofficial practice papers are ignored.
+                // Exclude raw student handwriting (`extractedOcrText`) from `uploadEvidenceText` so student essays/notes
+                // mentioning words like "mock exam" never poison official past-paper provenance!
                 const uploadEvidenceText = [
-                    ...geometryResults.map(g => g?.paper_code_hint || ''),
-                    ...geometryResults.map(g => g?.evidence_text_snippet || ''),
-                    ...geometryResults.map(g => g?.unofficial_reason || ''),
-                    extractedOcrText || '',
+                    ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
+                    ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
+                    ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
                     options.customText || ''
                 ].filter(Boolean).join(' ');
 
@@ -5719,27 +4698,27 @@ export class MarkingPipelineService {
                     })
                     .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
 
-                if (hasGeometryUnofficialFlag || hasUnofficialPaperIndicators(uploadEvidenceText)) {
-                    console.log(`🛡️ [AUTO-CATALOG] Skipped persisting unofficial/practice upload (detected in document geometry or OCR content).`);
-                } else {
-                    import('./MarkingSchemeParserService.js')
-                        .then(({ MarkingSchemeParserService }) => {
-                            void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
-                                parsedScheme: schemeForPersistence,
-                                extractedQuestions: questionsSnapshot,
-                                paperStatedTotal,
-                                isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
-                                documentEvidenceText: uploadEvidenceText,
-                                blankMappedPages,
-                                auditContext: {
-                                    userId: userId || 'anonymous',
-                                    sessionId: options.sessionId || submissionId,
-                                    sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
-                                }
-                            });
-                        })
-                        .catch(() => {});
-                }
+                // Always delegate to `persistOfficialPastPaperIfComplete`: it validates `markingSchemes` against
+                // the mark scheme's OWN provenance (so an official Edexcel/CIE MS PDF is cataloged even when the student
+                // wrote on lined paper) while gating `fullExamPapers` strictly on question-paper provenance!
+                import('./MarkingSchemeParserService.js')
+                    .then(({ MarkingSchemeParserService }) => {
+                        void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+                            parsedScheme: schemeForPersistence,
+                            extractedQuestions: questionsSnapshot,
+                            paperStatedTotal,
+                            isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
+                            documentEvidenceText: uploadEvidenceText,
+                            blankMappedPages,
+                            hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                            auditContext: {
+                                userId: userId || 'anonymous',
+                                sessionId: options.sessionId || submissionId,
+                                sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
+                            }
+                        });
+                    })
+                    .catch(() => {});
             }
 
             // 🛡️ [PRE-INSPECT V2 — 1ms POST-OCR VERIFICATION GATE]:
@@ -7147,21 +6126,28 @@ export class MarkingPipelineService {
             // If official DB boundaries weren't found for this past paper (e.g., 2026 or user-attached mark scheme),
             // let ONLY the Meta/Front Cover page await the AI-estimated grade from precomputedPerformanceSummaryPromise
             // while all question pages continue burning in parallel.
+            // Cap cover-page grade wait to 4000ms so a slow MasterPerformanceSummary LLM call NEVER blocks annotated PDF/image output!
             const metaPageGradeTextPromise: Promise<string | undefined> | undefined =
                 !metaPageGradeText && isRealPastPaperForOutput && !isModifiedPaperForOutput
-                    ? precomputedPerformanceSummaryPromise
-                        .then(({ summary }) => {
-                            if (typeof summary !== 'string' || !summary.trim().startsWith('{')) return undefined;
-                            try {
-                                const parsed = JSON.parse(summary);
-                                const g = parsed?.grading?.grade;
-                                if (typeof g === 'string' && g.trim() && g !== 'N/A' && g !== 'Partial Paper') {
-                                    return g.trim();
-                                }
-                            } catch {}
-                            return undefined;
+                    ? Promise.race([
+                        precomputedPerformanceSummaryPromise
+                            .then(({ summary }) => {
+                                if (typeof summary !== 'string' || !summary.trim().startsWith('{')) return undefined;
+                                try {
+                                    const parsed = JSON.parse(summary);
+                                    const g = parsed?.grading?.grade;
+                                    if (typeof g === 'string' && g.trim() && g !== 'N/A' && g !== 'Partial Paper') {
+                                        return g.trim();
+                                    }
+                                } catch {}
+                                return undefined;
+                            })
+                            .catch(() => undefined),
+                        new Promise<undefined>((resolve) => {
+                            const timer = setTimeout(() => resolve(undefined), 4000);
+                            timer.unref?.();
                         })
-                        .catch(() => undefined)
+                    ])
                     : undefined;
 
             const {

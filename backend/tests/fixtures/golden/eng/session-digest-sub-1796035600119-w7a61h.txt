@@ -1,0 +1,1001 @@
+Session ID: sub-1796035600119-w7a61h
+User: jack.33.wong@gmail.com
+Device / Browser (UA): Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36
+
+================================================================================
+TURN 1: PRE_INSPECT | 2026-11-30T10:46:37.884Z | Model: lite | Status: OK | Duration: 2.3s
+Submission ID: pi-1796035597882-df29f40e501d
+Student Input:
+original-1795986364589-vx7iq90b0.jpg, original-1795986364587-5fhqb2lz4.jpg, pdf-1795986252665-4rsbjh9c5.pdf
+Raw AI Response:
+[READY | student_work] Pearson Edexcel · 4EA1/01 · May 2025 · English Language · Ready to mark — 
+--------------------------------------------------------------------------------
+[2026-11-30T10:46:35.535Z] [LOG] 
+🔍 [PRE-INSPECT] Starting pre-inspection for 3 file(s) (user: 9mBfvniXTuMtQU8f0OnLhUK6aOv2, plan: admin_test)...
+[2026-11-30T10:46:35.809Z] [LOG] 📄 [PRE-INSPECT] PDF "pdf-1795986252665-4rsbjh9c5.pdf" (28 page(s)) -> sampling page indices [0, 2, 14] at 96 DPI
+[2026-11-30T10:46:35.810Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-11-30T10:46:35.831Z] [LOG] ✨ [PDF-REPAIR] Validated 28 pages. Ready for chunked rasterization.
+[2026-11-30T10:46:35.832Z] [LOG] ✂️ [PDF Processing] Pre-rasterization filter: rasterizing 3/28 selected page(s).
+[2026-11-30T10:46:36.631Z] [LOG] ✅ [PDF Processing] Converted 3 pages at 96 DPI in 0.82s.
+[2026-11-30T10:46:36.757Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=NONE) | in=3,538 out=207 (thoughts=0) | cost=$0.001579
+[2026-11-30T10:46:36.760Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=NONE) | in=3,538 out=213 (thoughts=0) | cost=$0.001594
+[2026-11-30T10:46:37.619Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=NONE) | in=3,566 out=222 (thoughts=0) | cost=$0.001625
+[2026-11-30T10:46:37.779Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=NONE) | in=3,566 out=233 (thoughts=0) | cost=$0.001652
+[2026-11-30T10:46:37.856Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=NONE) | in=3,566 out=227 (thoughts=0) | cost=$0.001637
+[2026-11-30T10:46:37.882Z] [LOG] ✅ [PRE-INSPECT] Complete in 2.35s | status=ready | docType=student_work | msSource=none | board=Pearson Edexcel | subject=English Language | paper=4EA1/01 | series=May 2025 | reqs=5 | tokens=18,876 | cost=$0.008087
+[2026-11-30T10:46:37.883Z] [LOG] 
+📊 [PRE-INSPECT USAGE]
+
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |       17,774 |                1,102 |      5 |    $0.008087 |      0.81
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |       17,774 |                1,102 |      5 |    $0.008087 |      0.81
+=========================================================================================================================
+
+📊 [FUNNEL] marking_submit_clicked | 9mBfvniXTuMtQU8f0OnLhUK6aOv2 | isGuest=false | files=3 | ms=false
+
+================================================================================
+TURN 2: MARKING | 2026-11-30T10:48:21.843Z | Model: fast | Status: OK | Duration: 101.4s
+Submission ID: sub-1796035600119-w7a61h
+Score: 30/45
+--------------------------------------------------------------------------------
+[2026-11-30T10:46:40.409Z] [LOG] 
+🔄 ========== UNIFIED PIPELINE START ==========
+[2026-11-30T10:46:40.409Z] [LOG] 🔄 ============================================
+
+[2026-11-30T10:46:40.409Z] [LOG] ✅ [INPUT VALIDATION] COMPLETED in 0.0s (VALIDATION)
+[2026-11-30T10:46:40.415Z] [LOG] [INPUT TYPE] Detected: Mixed (Images + PDFs) (3 files)
+[2026-11-30T10:46:40.649Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-11-30T10:46:40.665Z] [LOG] ✨ [PDF-REPAIR] Validated 28 pages. Ready for chunked rasterization.
+[2026-11-30T10:46:47.847Z] [LOG] ✅ [PDF Processing] Converted 28 pages at 220 DPI in 7.20s.
+[2026-11-30T10:46:47.849Z] [LOG] 📊 [RAW UPLOAD] User 9mBfvniXTuMtQU8f0OnLhUK6aOv2 (admin_test) uploaded 30 raw page(s) pre-geometry.
+[2026-11-30T10:46:49.207Z] [LOG] 🔄 [VISION ORIENTATION] Page 0 needs 90 degrees. Rotating...
+[2026-11-30T10:46:53.195Z] [LOG] ✅ [VISION ORIENTATION CHECK] COMPLETED in 5.2s (GOOGLE CLOUD VISION)
+[2026-11-30T10:46:53.200Z] [LOG] ♻️ [PRE-INSPECT REUSE] Reused cached geometry for 5 page(s) from token pi-1796035597882-df29f40e501d (merged preInspect cost: $0.008087)
+[2026-11-30T10:46:54.456Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=275 (thoughts=0) | cost=$0.001757
+[2026-11-30T10:46:54.456Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=269 (thoughts=0) | cost=$0.001742
+[2026-11-30T10:46:54.458Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=279 (thoughts=0) | cost=$0.001767
+[2026-11-30T10:46:54.458Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=280 (thoughts=0) | cost=$0.001770
+[2026-11-30T10:46:54.459Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=271 (thoughts=0) | cost=$0.001747
+[2026-11-30T10:46:54.460Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=268 (thoughts=0) | cost=$0.001740
+[2026-11-30T10:46:54.460Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=272 (thoughts=0) | cost=$0.001750
+[2026-11-30T10:46:54.488Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=268 (thoughts=0) | cost=$0.001740
+[2026-11-30T10:46:54.489Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=263 (thoughts=0) | cost=$0.001727
+[2026-11-30T10:46:54.489Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=269 (thoughts=0) | cost=$0.001742
+[2026-11-30T10:46:54.490Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=271 (thoughts=0) | cost=$0.001747
+[2026-11-30T10:46:54.490Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=266 (thoughts=0) | cost=$0.001735
+[2026-11-30T10:46:54.491Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=278 (thoughts=0) | cost=$0.001765
+[2026-11-30T10:46:54.491Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=270 (thoughts=0) | cost=$0.001745
+[2026-11-30T10:46:54.567Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=192 (thoughts=0) | cost=$0.001550
+[2026-11-30T10:46:54.568Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=270 (thoughts=0) | cost=$0.001745
+[2026-11-30T10:46:54.568Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=265 (thoughts=0) | cost=$0.001732
+[2026-11-30T10:46:54.568Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=275 (thoughts=0) | cost=$0.001757
+[2026-11-30T10:46:54.569Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=268 (thoughts=0) | cost=$0.001740
+[2026-11-30T10:46:54.569Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=260 (thoughts=0) | cost=$0.001720
+[2026-11-30T10:46:54.645Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=294 (thoughts=0) | cost=$0.001805
+[2026-11-30T10:46:54.646Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=272 (thoughts=0) | cost=$0.001750
+[2026-11-30T10:46:54.646Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=269 (thoughts=0) | cost=$0.001742
+[2026-11-30T10:46:54.646Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=259 (thoughts=0) | cost=$0.001717
+[2026-11-30T10:46:54.721Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=270 (thoughts=0) | cost=$0.001745
+[2026-11-30T10:46:54.722Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=gemini-2.5-flash -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,566 out=266 (thoughts=0) | cost=$0.001735
+[2026-11-30T10:46:54.722Z] [LOG] 🛡️ [SUBJECT CONSENSUS RESCUE] Rescued 1 minority non-Maths/English page(s) to match batch consensus subject "ENGLISH_LANGUAGE".
+[2026-11-30T10:46:54.751Z] [LOG] ✂️ [GEOMETRY] Splitting 1x2 grid for Page 1.
+[2026-11-30T10:46:55.033Z] [LOG] ✅ [SEMANTIC GEOMETRY CHECK] COMPLETED in 1.8s (FAST (HARDCODED))
+[2026-11-30T10:46:55.034Z] [LOG] 📑 [PAPER-SPLITTER] Allowing 1 blank Reference Question Paper PDF + 3 handwritten loose answer image(s) in a single bucket for separate-answer stem harvesting.
+[2026-11-30T10:46:55.034Z] [LOG] 📊 [PAGE GATING] User 9mBfvniXTuMtQU8f0OnLhUK6aOv2 (admin_test): 30 student page(s) to grade (31 post-split page(s), 0 mark scheme page(s) exempted).
+[2026-11-30T10:47:03.135Z] [LOG] ✅ [PREPROCESSING] COMPLETED in 8.0s (IMAGE-PROCESSING)
+[2026-11-30T10:47:03.163Z] [LOG] [MAPPER] Using model: Gemini 3.8 Flash
+[2026-11-30T10:47:03.163Z] [LOG] [MAPPER] Starting Map Pass for 31 pages...
+[2026-11-30T10:47:03.163Z] [LOG]    📦 [MAPPER-BUCKET] Queueing pages 0 to 9...
+[2026-11-30T10:47:03.164Z] [LOG]    📦 [MAPPER-BUCKET] Queueing pages 8 to 17...
+[2026-11-30T10:47:03.164Z] [LOG]    📦 [MAPPER-BUCKET] Queueing pages 16 to 25...
+[2026-11-30T10:47:03.164Z] [LOG]    📦 [MAPPER-BUCKET] Queueing pages 24 to 30...
+[2026-11-30T10:47:06.741Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=12,355 out=248 (thoughts=0) | cost=$0.010196
+[2026-11-30T10:47:06.741Z] [LOG] 
+🔍 [MAPPER AUDIT] Batch of 10 images:
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[0] -> Global[16] | Content: 6, 7
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[1] -> Global[17] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[2] -> Global[18] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[3] -> Global[19] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[4] -> Global[20] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[5] -> Global[21] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[6] -> Global[22] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[7] -> Global[23] | Content: Empty/Meta (frontPage)
+[2026-11-30T10:47:06.741Z] [LOG]    ✅ Mapped Local[8] -> Global[24] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:06.742Z] [LOG]    ✅ Mapped Local[9] -> Global[25] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=12,355 out=299 (thoughts=0) | cost=$0.010388
+[2026-11-30T10:47:08.052Z] [LOG] 
+🔍 [MAPPER AUDIT] Batch of 10 images:
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[0] -> Global[8] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[1] -> Global[9] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[2] -> Global[10] | Content: 5
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[3] -> Global[11] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[4] -> Global[12] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[5] -> Global[13] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[6] -> Global[14] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[7] -> Global[15] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[8] -> Global[16] | Content: 6, 7
+[2026-11-30T10:47:08.052Z] [LOG]    ✅ Mapped Local[9] -> Global[17] | Content: 6, 7
+[2026-11-30T10:47:08.378Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=12,353 out=301 (thoughts=0) | cost=$0.010393
+[2026-11-30T10:47:08.378Z] [LOG] 
+🔍 [MAPPER AUDIT] Batch of 10 images:
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[0] -> Global[0] | Content: Empty/Meta (questionAnswer)
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[1] -> Global[1] | Content: Empty/Meta (questionAnswer)
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[2] -> Global[2] | Content: Empty/Meta (questionAnswer)
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[3] -> Global[3] | Content: Empty/Meta (frontPage)
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[4] -> Global[4] | Content: 1
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[5] -> Global[5] | Content: 2
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[6] -> Global[6] | Content: 3
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[7] -> Global[7] | Content: 4
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[8] -> Global[8] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.378Z] [LOG]    ✅ Mapped Local[9] -> Global[9] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=9,077 out=152 (thoughts=0) | cost=$0.007378
+[2026-11-30T10:47:08.941Z] [LOG] 
+🔍 [MAPPER AUDIT] Batch of 7 images:
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[0] -> Global[24] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[1] -> Global[25] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[2] -> Global[26] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[3] -> Global[27] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[4] -> Global[28] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[5] -> Global[29] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.941Z] [LOG]    ✅ Mapped Local[6] -> Global[30] | Content: Empty/Meta (metadata)
+[2026-11-30T10:47:08.943Z] [LOG] ✅ [MAPPER] Map Pass complete in 5.78s. Mapped 31 pages.
+[2026-11-30T10:47:11.553Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=6,100 out=167 (thoughts=0) | cost=$0.005201
+[2026-11-30T10:47:12.065Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=6,100 out=186 (thoughts=0) | cost=$0.005273
+[2026-11-30T10:47:12.065Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=6,100 out=116 (thoughts=0) | cost=$0.005010
+[2026-11-30T10:47:12.988Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=6,101 out=140 (thoughts=0) | cost=$0.005101
+[2026-11-30T10:47:12.997Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=6,100 out=121 (thoughts=0) | cost=$0.005029
+[2026-11-30T10:47:15.563Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=6,077 out=717 (thoughts=0) | cost=$0.007246
+[2026-11-30T10:47:17.798Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=7,214 out=454 (thoughts=0) | cost=$0.007113
+[2026-11-30T10:47:30.701Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-3.8-flash -> model=gemini-3.8-flash (thinking=LOW) | in=7,153 out=2,793 (thoughts=0) | cost=$0.015838
+[2026-11-30T10:47:30.705Z] [LOG] ✅ [CLASSIFICATION] COMPLETED in 27.6s (FAST)
+[2026-11-30T10:47:30.705Z] [LOG] 🧭 [SUBJECT-ROUTER] Paper="4EA1/01" -> Profile="ENGLISH_LANGUAGE" | Paradigm="LEVEL_OF_RESPONSE" | OCR="VISION_VERBATIM"
+[2026-11-30T10:47:30.706Z] [LOG] 🛡️ [SUBJECT-GATE] Not confident | split vote ENGLISH_LANGUAGE 18/31
+[2026-11-30T10:47:30.707Z] [LOG] 📑 [SEPARATE-ANSWER DEMUX] Ejecting Reference Question Paper "pdf-1795986252665-4rsbjh9c5.pdf" (28 pages, 0 student work) after harvesting 1 question stem(s).
+[2026-11-30T10:47:30.709Z] [LOG] 🎯 [SEPARATE-ANSWER MATCHER] Matched unnumbered loose answer -> Q7 (confidence=high, score=13.7 vs runnerUp=1.6)
+[2026-11-30T10:47:30.710Z] [LOG] 
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[2026-11-30T10:47:30.710Z] [LOG] 🔀 [PERFECT SPLIT] Building standalone structures with re-indexing
+[2026-11-30T10:47:30.710Z] [LOG] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[2026-11-30T10:47:30.710Z] [LOG] 🎯 [MODE ROUTING] Pure marking mode
+[2026-11-30T10:47:30.710Z] [LOG] 
+✅ Perfect split complete - each mode has consecutive 0-based indices
+[2026-11-30T10:47:30.710Z] [LOG] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[2026-11-30T10:47:30.711Z] [LOG] ✅ [CLASSIFICATION] COMPLETED in 27.6s (FAST)
+[2026-11-30T10:47:30.713Z] [LOG] 🔍 [MODE DETECTION] Analysis (AFTER overrides):
+[2026-11-30T10:47:30.713Z] [LOG]   - All question-only: false
+[2026-11-30T10:47:30.713Z] [LOG]   - Has mixed content: false
+[2026-11-30T10:47:30.713Z] [LOG]   - Has any student work: true
+[2026-11-30T10:47:30.713Z] [LOG]   - Selected mode: Marking Mode
+[2026-11-30T10:47:30.713Z] [LOG] 🎯 [OCR ROUTING] Surgical Mathpix routing: Skipping 0 non-exam pages.
+[2026-11-30T10:47:31.798Z] [LOG] ✅ [OCR PROCESSING] COMPLETED in 1.1s (MATHPIX)
+[2026-11-30T10:47:31.800Z] [LOG] 🛡️ [SUBJECT-GATE] Not enforced: split vote ENGLISH_LANGUAGE 18/31
+[2026-11-30T10:47:31.801Z] [LOG] 🚨 [HINT CHECK] Received Hint: 4EA1/01
+[2026-11-30T10:47:32.487Z] [LOG] 
+🔍 [DETECTION CONTEXT]
+[2026-11-30T10:47:32.487Z] [LOG]    Strategy: Global Search
+[2026-11-30T10:47:32.487Z] [LOG]    Pool Size: 280 papers, 5473 total question candidates
+[2026-11-30T10:47:32.487Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-11-30T10:47:32.487Z] [LOG] 
+📋 [DETECTION AUDIT REPORT]
+[2026-11-30T10:47:32.487Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-11-30T10:47:32.487Z] [LOG] | Q#   | Input Text (Fragment)                       | Match Result / Paper Title                         | Score | Status        |
+[2026-11-30T10:47:32.487Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-11-30T10:47:32.487Z] [LOG] | 7    | 'Our years at school should be the happies... | N/A                                                | 0.000 | ❌ FAILED (Low Similarity) |
+[2026-11-30T10:47:32.487Z] [LOG]    └─ Runners Up (Audit Trail):
+[2026-11-30T10:47:32.488Z] [LOG]       ○ [0.701] J560/02 Q7                     | Txt:0.60 Num:0.50 Str:1.00 Sem:PASS
+[2026-11-30T10:47:32.488Z] [LOG]       ○ [0.667] J560/04 Q7                     | Txt:0.53 Num:0.50 Str:1.00 Sem:PASS
+[2026-11-30T10:47:32.491Z] [LOG]       ○ [0.605] 8461/1H Q7                     | Txt:0.62 Num:0.00 Str:1.00 Sem:PASS
+[2026-11-30T10:47:32.491Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+
+[2026-11-30T10:47:32.491Z] [LOG] 📝 [DETECTION FULL EXTRACTED TEXT]
+[2026-11-30T10:47:32.491Z] [LOG] --- Q7 (Extracted Full Text) ---
+'Our years at school should be the happiest time of our lives.'
+Write a guide for staff at schools suggesting ways in which they can make school life a positive experience for their students.
+Your guide may include:
+• what is offered in terms of subjects, activities, facilities
+• the attitudes and/or approaches that should be encouraged
+• any other points you wish to make.
+Your response will be marked for the accurate and appropriate use of vocabulary, spelling, punctuation and grammar.
+[2026-11-30T10:47:32.491Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+
+[2026-11-30T10:47:32.491Z] [LOG] 
+📊 [QUESTION DETECTION STATISTICS]
+[2026-11-30T10:47:32.491Z] [LOG]    Total questions: 1
+[2026-11-30T10:47:32.491Z] [LOG]    Detected: 0/1
+[2026-11-30T10:47:32.491Z] [LOG]    Not detected: 1
+[2026-11-30T10:47:32.491Z] [LOG]    [HINT] Hint Used: "Global Search"
+[2026-11-30T10:47:32.491Z] [LOG]    [HINT] Matched Papers: 280
+[2026-11-30T10:47:32.491Z] [LOG] ✅ [QUESTION DETECTION] COMPLETED in 0.7s (QUESTION-DETECTION)
+[2026-11-30T10:47:32.493Z] [LOG] 
+🔄 [OCR RE-ID] Regenerating Global Block IDs to match new Page Indices...
+[2026-11-30T10:47:32.493Z] [LOG] ✅ [OCR RE-ID] Completed. Blocks are now synchronized with physical pages.
+[2026-11-30T10:47:32.493Z] [LOG] ✅ [DIMENSIONS REBUILD] Map refreshed for 3 re-indexed pages.
+[2026-11-30T10:47:32.494Z] [LOG] 🔍 [DIMENSIONS DEBUG] Pages: 3
+[2026-11-30T10:47:32.494Z] [LOG] 🔍 [DIMENSIONS DEBUG] Map Size: 3
+[2026-11-30T10:47:32.494Z] [LOG]  🕵️ [PIPELINE-META] Collected Meta Indices: 
+[2026-11-30T10:47:32.679Z] [LOG] 🔄 [AI MARKING] STARTING...
+[2026-11-30T10:47:32.688Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-11-30T10:47:32.689Z] [LOG] ==================================================================
+[2026-11-30T10:47:32.689Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-11-30T10:47:32.689Z] [LOG] ------------------------------------------------------------------
+[2026-11-30T10:47:32.689Z] [LOG] USER PROMPT:
+ # GCSE ENGLISH MARKING & COACHING TASK: Question 7
+
+## 1. QUESTION TEXT
+**[7]**: 'Our years at school should be the happiest time of our lives.'
+Write a guide for staff at schools suggesting ways in which they can make school life a positive experience for their students.
+Your guide may include:
+• what is offered in terms of subjects, activities, facilities
+• the attitudes and/or approaches that should be encouraged
+• any other points you wish to make.
+Your response will be marked for the accurate and appropriate use of vocabulary, spelling, punctuation and grammar.
+
+## 3. OFFICIAL MARK SCHEME (LEVEL DESCRIPTORS & INDICATIVE STANDARD)
+[UNIVERSAL GCSE ENGLISH LANGUAGE WRITING RUBRIC — DUAL-AO (45 Marks = AO5: 27 marks + AO6: 18 marks)]
+1. AO5 Content & Organisation (27 marks) — Radar Axis: "AO5 Content & Org":
+   - Level 4 (Compelling, Convincing | 21-27 marks): Communication is convincing and compelling; tone, style, and register assuredly matched to purpose and audience; extensive vocabulary with sustained crafting of linguistic devices; varied and inventive structural features (e.g. cyclical structure, shifts in focus/pace) with fluently linked paragraphs.
+   - Level 3 (Consistent, Clear | 15-20 marks): Communication is consistently clear and effective; tone/register matched to audience; increasingly sophisticated vocabulary and successful linguistic devices; coherent paragraphs with integrated discourse markers.
+   - Level 2 (Some Success | 8-14 marks): Communicates with some sustained success; attempts to match tone/register and vary vocabulary; some linked ideas and paragraphing.
+   - Level 1 (Simple, Limited | 1-7 marks): Simple communication and vocabulary; limited structural features or random paragraphing.
+2. AO6 Technical Accuracy / SPaG (18 marks) — Radar Axis: "AO6 Technical SPaG":
+   - Level 4 (15-18 marks): Sentence demarcation consistently secure; wide range of ambitious punctuation (colons, semicolons, dashes) and sentence forms used for effect; high accuracy in spelling including ambitious vocabulary.
+   - Level 3 (10-14 marks): Sentence demarcation mostly secure; range of punctuation and sentence forms used mostly with success; generally accurate spelling of complex words.
+   - Level 2 (6-9 marks): Some control of punctuation and sentence variety; accurate basic spelling.
+   - Level 1 (1-5 marks): Occasional sentence demarcation; simple range of sentence forms.
+
+## 6. STUDENT WORK (VERBATIM TRANSCRIPTION — SPELLING/SPaG ERRORS PRESERVED)
+[ID: p0_q7_line_1] Transactional Writing: Guide
+[ID: p0_q7_line_2] How to make school a productive place: guide for teachers to deal
+[ID: p0_q7_line_3] with rowdy toddlers to grumpy teenagers.
+[ID: p0_q7_line_4] We've all had that feeling after coming back to school after
+[ID: p0_q7_line_5] a long break, dreading the countless hours of revision for tests and
+[ID: p0_q7_line_6] the immesurable amounts of homework piling up after the first couple of
+[ID: p0_q7_line_7] days. What if there was a way to make this process feel less
+[ID: p0_q7_line_8] tedious and actually fun? Crazy concept, I know. While this
+[ID: p0_q7_line_9] resistance against going back to school may present in different students
+[ID: p0_q7_line_10] in different ways, there are some things that I have gained from
+[ID: p0_q7_line_11] my experience as a teacher to help current teachers in motivating, helping
+[ID: p0_q7_line_12] and most importantly dealing with students coming back after their [crossed out]
+[ID: p0_q7_line_13] [crossed out] holidays.
+[ID: p0_q7_line_14] How to make school a positive environment
+[ID: p0_q7_line_15] Many people think that their children are just being dramatic when they
+[ID: p0_q7_line_16] don't want to go to school or find the work too overwhelming
+[ID: p0_q7_line_17] but the reality is that it truly can be extremely depressing to find out,
+[ID: p0_q7_line_18] after a 6-7 hour school day, that you have 3 more hours of
+[ID: p0_q7_line_19] homework to do and no free time left before bedtime. In this section,
+[ID: p0_q7_line_20] I will list some ways staff can make school more enjoyable and less stressful.
+[ID: p0_q7_line_21] • Be an open and [crossed out] thoughtful listener. I know you've heard this
+[ID: p0_q7_line_22] advice a million times but it really does help a student to feel more
+[ID: p0_q7_line_23] comfortable in confiding with you if you hear them out. A lot of
+[ID: p0_q7_line_24] people (including myself) have often felt that teachers don't want to listen
+[ID: p0_q7_line_25] to our problems and this leads to bottled up emotions which could ultimately
+[ID: p0_q7_line_26] lead to students not wanting to come to school.
+[ID: p0_q7_line_27] • Encourage social activities. I know the teenagers are going to groan at
+[ID: p1_q7_line_28] this one but being on your phone and not interacting with other
+[ID: p1_q7_line_29] people around you could really be detrimental to your social life
+[ID: p1_q7_line_30] and I've met some of my best friends to this day at school so
+[ID: p1_q7_line_31] really make use of this opportunity, you won't regret it.
+[ID: p1_q7_line_32] • Make teaching in class more fun! Many teachers, especially in secondary
+[ID: p1_q7_line_33] schools, have this stoic look that students will be less likely to approach.
+[ID: p1_q7_line_34] In contrast, making class more engaging and lively will not only boost
+[ID: p1_q7_line_35] their grades and happiness in school, but it will also boost yours!
+[ID: p1_q7_line_36] Top Tips for students
+[ID: p1_q7_line_37] • Get involved in activities and clubs, they are there for a reason! Many
+[ID: p1_q7_line_38] people at my old school cited excuses such as 'they're just not interesting'
+[ID: p1_q7_line_39] or 'I don't know anyone there' but there are not reasons to dismiss hobbies
+[ID: p1_q7_line_40] that [crossed out] genuinely intrigue you or that you are passionate about.
+[ID: p1_q7_line_41] • Ask teachers for help if you are stuck. I knew so many people who
+[ID: p1_q7_line_42] spent hours trying to interpret graphs or write essays for homework for
+[ID: p1_q7_line_43] which they knew nothing about. Not understanding a topic is completely fine
+[ID: p1_q7_line_44] and asking for assistance rather than watching [crossed out] hours of Netflix is the
+[ID: p1_q7_line_45] best way to get it out of the way before exams.
+[ID: p1_q7_line_46] • Finally, enjoy spending time with your friends. School [crossed out] accounts for
+[ID: p1_q7_line_47] a large proportion of your time during childhood and while revising for
+[ID: p1_q7_line_48] exams is important, it is also important to have a healthy balance between
+[ID: p1_q7_line_49] free time and work.
+[ID: p1_q7_line_50] Why is this necessary?
+[ID: p1_q7_line_51] You might be wondering why this is necessary. School is only temporary
+[ID: p1_q7_line_52] and it's not like us teachers are responsible for their life after they
+[ID: p1_q7_line_53] leave our hands. What many staff and adults in general [crossed out] don't
+[ID: p1_q7_line_54] understand is we are not helping them with getting good grades
+[ID: p1_q7_line_55] or being able to write out the quadratic formula from memory, we are
+[ID: p2_q7_line_56] throught their lives. By asking for help with a certain subject,
+[ID: p2_q7_line_57] gain confidence. By being able to interact with their peers, they
+[ID: p2_q7_line_58] eloquency and social skills. By enjoying and cherishing their time
+[ID: p2_q7_line_59] hool, they will grow to be more friendly and cheerful individuals.
+[ID: p2_q7_line_60] are not just raising students, you are raising the next generation.
+[ID: p2_q7_line_61] Key Takeaways
+[ID: p2_q7_line_62] appiness in school is not a one - way street. Both teachers and
+[ID: p2_q7_line_63] s have to cooperate to make their experience more enjoyable.
+[ID: p2_q7_line_64] lly these tips will help you to become a more optimistic about
+[ID: p2_q7_line_65] to school in the morning or if not optimistic, at least alright
+[ID: p2_q7_line_66] the idea.
+[ID: p2_q7_line_67] them with qualities and values which they will cherish and constantly
+
+
+## 7. RAW OCR BLOCKS (STRICTLY FOR COORDINATE ANCHORING ONLY — DO NOT JUDGE SPELLING FROM THIS SECTION)
+Use these exact OCR Block IDs ONLY to populate `linked_ocr_id` so margin badges and SPaG circles land on the exact line. Raw OCR text below may contain handwriting recognition glitches; always verify actual student spelling against the attached image and Section 6 above:
+[p0_ocr_0]: "UFSEN"
+[p0_ocr_2]: "Writing Guide"
+[p0_ocr_1]: "Transactional"
+[p0_ocr_8]: "productive place guide for teachers to deal"
+[p0_ocr_4]: "to"
+[p0_ocr_6]: "school"
+[p0_ocr_3]: "How"
+[p0_ocr_7]: "a"
+[p0_ocr_5]: "make"
+[p0_ocr_12]: "teenagers"
+[p0_ocr_10]: "to"
+[p0_ocr_11]: "grumpy"
+[p0_ocr_9]: "toddlers"
+[p0_ocr_14]: "with rowdy"
+[p0_ocr_15]: "to school after"
+[p0_ocr_21]: "after coming back"
+[p0_ocr_20]: "feeling"
+[p0_ocr_19]: "that"
+[p0_ocr_18]: "had"
+[p0_ocr_17]: "all"
+[p0_ocr_16]: "We've"
+[p0_ocr_25]: "tests and"
+[p0_ocr_24]: "revision for"
+[p0_ocr_22]: "hours"
+[p0_ocr_23]: "of"
+[p0_ocr_28]: "countless"
+[p0_ocr_26]: "1"
+[p0_ocr_27]: "the"
+[p0_ocr_30]: "long break , dreading ."
+[p0_ocr_33]: "the first couple of"
+[p0_ocr_31]: "homework piling up ."
+[p0_ocr_29]: "u"
+[p0_ocr_32]: "after"
+[p0_ocr_35]: "amounts"
+[p0_ocr_37]: "loss"
+[p0_ocr_34]: "the immesurable"
+[p0_ocr_42]: "feel"
+[p0_ocr_40]: "thes"
+[p0_ocr_38]: "ho"
+[p0_ocr_41]: "process"
+[p0_ocr_39]: "make"
+[p0_ocr_44]: "if"
+[p0_ocr_45]: "there"
+[p0_ocr_48]: "way"
+[p0_ocr_47]: "a"
+[p0_ocr_46]: "was"
+[p0_ocr_52]: "this"
+[p0_ocr_43]: "days . What"
+[p0_ocr_49]: "know . While"
+[p0_ocr_51]: "? Crazy concept , \"
+[p0_ocr_53]: "and actually fun"
+[p0_ocr_50]: "tedious"
+[p0_ocr_61]: "in different students"
+[p0_ocr_54]: "school may"
+[p0_ocr_60]: "to"
+[p0_ocr_55]: "present"
+[p0_ocr_59]: "buck"
+[p0_ocr_58]: "going"
+[p0_ocr_57]: "against"
+[p0_ocr_56]: "resistance"
+[p0_ocr_64]: "1. have gained from"
+[p0_ocr_63]: "that"
+[p0_ocr_62]: "thing"
+[p0_ocr_65]: "thee"
+[p0_ocr_67]: "Some"
+[p0_ocr_66]: "are"
+[p0_ocr_69]: "different ways ,"
+[p0_ocr_77]: "in motivating , helping"
+[p0_ocr_68]: "in"
+[p0_ocr_76]: "teachers"
+[p0_ocr_75]: "current"
+[p0_ocr_74]: "help"
+[p0_ocr_72]: "teacher to"
+[p0_ocr_73]: "h"
+[p0_ocr_70]: "ar"
+[p0_ocr_71]: "a"
+[p0_ocr_79]: "their"
+[p0_ocr_78]: "my experience"
+[p0_ocr_82]: "dealing with student , coming back"
+[p0_ocr_83]: "after"
+[p0_ocr_81]: "most importantly"
+[p0_ocr_84]: "and most"
+[p0_ocr_86]: "holidays ."
+[p0_ocr_85]: "thu joyd"
+[p0_ocr_91]: "positive environment"
+[p0_ocr_87]: "How to"
+[p0_ocr_89]: "school"
+[p0_ocr_88]: "make"
+[p0_ocr_90]: "9"
+[p0_ocr_98]: "just being dramatic when they"
+[p0_ocr_96]: "children"
+[p0_ocr_95]: "their"
+[p0_ocr_97]: "ae"
+[p0_ocr_94]: "that"
+[p0_ocr_93]: "think"
+[p0_ocr_92]: "Many people"
+[p0_ocr_108]: "too overwhelming"
+[p0_ocr_100]: "work"
+[p0_ocr_99]: "the"
+[p0_ocr_107]: "find"
+[p0_ocr_103]: "bo"
+[p0_ocr_105]: "to school"
+[p0_ocr_106]: "or"
+[p0_ocr_101]: "don't"
+[p0_ocr_102]: "want"
+[p0_ocr_104]: "90"
+[p0_ocr_109]: "b"
+[p0_ocr_115]: "find out ,"
+[p0_ocr_114]: "be extremely depressing"
+[p0_ocr_112]: "truly"
+[p0_ocr_110]: "but the reality is"
+[p0_ocr_111]: "that it"
+[p0_ocr_113]: "( an"
+[p0_ocr_120]: "hours"
+[p0_ocr_124]: "3"
+[p0_ocr_118]: "have"
+[p0_ocr_117]: "that"
+[p0_ocr_123]: "school day ,"
+[p0_ocr_119]: "more"
+[p0_ocr_122]: "6-7 hour school"
+[p0_ocr_116]: "after"
+[p0_ocr_125]: "you"
+[p0_ocr_121]: "a"
+[p0_ocr_132]: "time left before bedtime . In this section ,"
+[p0_ocr_127]: "homework h"
+[p0_ocr_129]: "and"
+[p0_ocr_128]: "Jo"
+[p0_ocr_130]: "no"
+[p0_ocr_131]: "free"
+[p0_ocr_138]: "more enjoyable and less stressful ."
+[p0_ocr_133]: "I will list"
+[p0_ocr_135]: "ways staff can"
+[p0_ocr_137]: "school"
+[p0_ocr_136]: "make"
+[p0_ocr_134]: "10mc"
+[p0_ocr_142]: "and thand thoughtful listener . I"
+[p0_ocr_143]: "know you're heard this"
+[p0_ocr_139]: "Be"
+[p0_ocr_140]: "an"
+[p0_ocr_141]: "open"
+[p0_ocr_146]: "million times but"
+[p0_ocr_147]: "it really does help to feel"
+[p0_ocr_149]: "student"
+[p0_ocr_144]: "advice"
+[p0_ocr_145]: "a"
+[p0_ocr_150]: "mor"
+[p0_ocr_148]: "a"
+[p0_ocr_157]: "hear them out . A lot of"
+[p0_ocr_153]: "Confiding with"
+[p0_ocr_152]: "in"
+[p0_ocr_155]: "it"
+[p0_ocr_151]: "comfortable"
+[p0_ocr_154]: "y04"
+[p0_ocr_156]: "you"
+[p0_ocr_158]: "people . ( including myself ) have often felt that teachers don't"
+[p0_ocr_160]: "to lister"
+[p0_ocr_159]: "want"
+[p0_ocr_164]: "and this leads to bottled up emotions which could ultimately ."
+[p0_ocr_161]: "to"
+[p0_ocr_163]: "problem"
+[p0_ocr_162]: "050"
+[p0_ocr_167]: "to school"
+[p0_ocr_165]: "lead to students not wanting to"
+[p0_ocr_166]: "come"
+[p0_ocr_168]: "Encourage social activities . I"
+[p0_ocr_170]: "the teenangers"
+[p0_ocr_169]: "Илош"
+[p0_ocr_171]: "92"
+[p0_ocr_172]: "yoing"
+[p0_ocr_173]: "groan at"
+[p1_ocr_6]: "not interacting with other ."
+[p1_ocr_5]: "phone and"
+[p1_ocr_14]: "aiding"
+[p1_ocr_2]: "but being"
+[p1_ocr_4]: "your"
+[p1_ocr_3]: "97"
+[p1_ocr_0]: "this"
+[p1_ocr_8]: "social life"
+[p1_ocr_13]: "to"
+[p1_ocr_1]: "one"
+[p1_ocr_7]: "detrimental"
+[p1_ocr_12]: "be"
+[p1_ocr_15]: "your"
+[p1_ocr_11]: "really"
+[p1_ocr_16]: "refine"
+[p1_ocr_9]: "could"
+[p1_ocr_10]: "around"
+[p1_ocr_18]: "you"
+[p1_ocr_22]: "day at"
+[p1_ocr_23]: "school"
+[p1_ocr_21]: "Hi"
+[p1_ocr_17]: "people"
+[p1_ocr_20]: "k"
+[p1_ocr_30]: "10 they"
+[p1_ocr_19]: "best friend"
+[p1_ocr_29]: "my"
+[p1_ocr_25]: "I've"
+[p1_ocr_26]: "met"
+[p1_ocr_27]: "Some"
+[p1_ocr_28]: "of"
+[p1_ocr_24]: "and"
+[p1_ocr_32]: "regret it ."
+[p1_ocr_31]: "won't"
+[p1_ocr_36]: "this opportunity , you"
+[p1_ocr_37]: "gain"
+[p1_ocr_33]: "really make"
+[p1_ocr_34]: "use"
+[p1_ocr_43]: "Many teachers"
+[p1_ocr_45]: "in"
+[p1_ocr_44]: ", especially"
+[p1_ocr_46]: "second any"
+[p1_ocr_40]: "class"
+[p1_ocr_38]: "• Make leaching ."
+[p1_ocr_42]: "fun"
+[p1_ocr_47]: "at"
+[p1_ocr_48]: "Sch"
+[p1_ocr_39]: "in"
+[p1_ocr_41]: "more"
+[p1_ocr_53]: "students will be less likely to approach . You"
+[p1_ocr_52]: "that"
+[p1_ocr_51]: "look"
+[p1_ocr_50]: "this stoic"
+[p1_ocr_49]: "schools , have"
+[p1_ocr_57]: "engaging and lively will not"
+[p1_ocr_59]: "boosh"
+[p1_ocr_58]: "only"
+[p1_ocr_54]: "In contrast , making"
+[p1_ocr_55]: "class"
+[p1_ocr_56]: "moe"
+[p1_ocr_62]: "boost"
+[p1_ocr_63]: "yours !"
+[p1_ocr_60]: "their grades and happiness in school , but it"
+[p1_ocr_64]: "Final"
+[p1_ocr_61]: "will also"
+[p1_ocr_67]: "H"
+[p1_ocr_65]: "Top Tips"
+[p1_ocr_66]: "students"
+[p1_ocr_68]: "for"
+[p1_ocr_69]: "student"
+[p1_ocr_70]: "Get involved in activities and"
+[p1_ocr_76]: "reason ! Many Hopeful"
+[p1_ocr_71]: "clubs , they"
+[p1_ocr_73]: "ther"
+[p1_ocr_72]: "are"
+[p1_ocr_74]: "For"
+[p1_ocr_75]: "d"
+[p1_ocr_84]: "they're just not interesting going"
+[p1_ocr_82]: "old school cited"
+[p1_ocr_80]: "such"
+[p1_ocr_83]: "al"
+[p1_ocr_79]: "excuses"
+[p1_ocr_78]: "at"
+[p1_ocr_77]: "people"
+[p1_ocr_81]: "my"
+[p1_ocr_92]: "to dismiss hobbies"
+[p1_ocr_87]: "know anyone there but"
+[p1_ocr_93]: "with"
+[p1_ocr_86]: "I don't"
+[p1_ocr_88]: "there"
+[p1_ocr_91]: "reasons"
+[p1_ocr_90]: "not"
+[p1_ocr_89]: "are"
+[p1_ocr_85]: "or"
+[p1_ocr_94]: "that"
+[p1_ocr_100]: "passionate about ."
+[p1_ocr_96]: "genuinely intrigue you"
+[p1_ocr_98]: "that you"
+[p1_ocr_99]: "at"
+[p1_ocr_97]: "or"
+[p1_ocr_95]: "yest"
+[p1_ocr_101]: "• Ask teachers"
+[p1_ocr_104]: "are shuck . I"
+[p1_ocr_106]: "so many people who"
+[p1_ocr_102]: "for help if"
+[p1_ocr_105]: "unew"
+[p1_ocr_103]: "you"
+[p1_ocr_109]: "write essay"
+[p1_ocr_111]: "homework"
+[p1_ocr_107]: "spent hours trying to interpret graph ."
+[p1_ocr_108]: "JP"
+[p1_ocr_110]: "Fur"
+[p1_ocr_112]: "for"
+[p1_ocr_113]: "which they knew nothing about . Not"
+[p1_ocr_114]: "understanding a"
+[p1_ocr_115]: "opic is completely fine"
+[p1_ocr_116]: "and asking for"
+[p1_ocr_118]: "of Netflix is the"
+[p1_ocr_117]: "ashing for assistance rather than watching and hours"
+[p1_ocr_119]: "best"
+[p1_ocr_123]: "the way before exams ."
+[p1_ocr_120]: "way"
+[p1_ocr_121]: "get it"
+[p1_ocr_122]: "out"
+[p1_ocr_124]: "• Finally , enjoy spending time with"
+[p1_ocr_125]: "your friends . School"
+[p1_ocr_126]: "has pen accounts"
+[p1_ocr_127]: "for"
+[p1_ocr_129]: "large propo - han"
+[p1_ocr_132]: "during"
+[p1_ocr_135]: "while revising for"
+[p1_ocr_133]: "childhood"
+[p1_ocr_131]: "your fine"
+[p1_ocr_128]: "a"
+[p1_ocr_134]: "and"
+[p1_ocr_130]: "of"
+[p1_ocr_137]: "also important b"
+[p1_ocr_140]: "healthy balance between"
+[p1_ocr_136]: "exams is important , it is"
+[p1_ocr_138]: "have"
+[p1_ocr_139]: "a"
+[p1_ocr_142]: "hime and"
+[p1_ocr_143]: "work ."
+[p1_ocr_141]: "free"
+[p1_ocr_144]: "Why is this necesory ?"
+[p1_ocr_145]: "You"
+[p1_ocr_146]: "might be"
+[p1_ocr_152]: "School is only temporary"
+[p1_ocr_147]: "wondering why this is"
+[p1_ocr_149]: "necessary . School is only"
+[p1_ocr_148]: "and it's"
+[p1_ocr_151]: "like"
+[p1_ocr_154]: "teachers"
+[p1_ocr_150]: "not"
+[p1_ocr_160]: "their life after they"
+[p1_ocr_153]: "us"
+[p1_ocr_157]: "responsible for"
+[p1_ocr_155]: "art"
+[p1_ocr_156]: "leave"
+[p1_ocr_159]: "hands . What"
+[p1_ocr_158]: "our"
+[p1_ocr_162]: "start"
+[p1_ocr_161]: "many"
+[p1_ocr_163]: "and"
+[p1_ocr_164]: "adults"
+[p1_ocr_166]: "in general dt don't"
+[p1_ocr_165]: "understand"
+[p1_ocr_167]: "i )"
+[p1_ocr_172]: "not helping them with getting good grades"
+[p1_ocr_168]: "we"
+[p1_ocr_169]: "are"
+[p1_ocr_171]: "I being able to write out"
+[p1_ocr_170]: "or"
+[p1_ocr_173]: "the quadrati formula"
+[p1_ocr_174]: "from memory , we"
+[p1_ocr_175]: "art"
+[p2_ocr_0]: "them with qualities"
+[p2_ocr_1]: "and"
+[p2_ocr_2]: "salues"
+[p2_ocr_3]: "which"
+[p2_ocr_6]: "they will ich constantly"
+[p2_ocr_4]: "throught"
+[p2_ocr_5]: "their"
+[p2_ocr_7]: "lives . By asking for"
+[p2_ocr_8]: "help"
+[p2_ocr_11]: "certain subject ,"
+[p2_ocr_9]: "with"
+[p2_ocr_10]: "a"
+[p2_ocr_12]: "gain confidence . By being able"
+[p2_ocr_14]: "interack"
+[p2_ocr_13]: "to"
+[p2_ocr_16]: "their"
+[p2_ocr_15]: "with"
+[p2_ocr_18]: "they"
+[p2_ocr_17]: "peer"
+[p2_ocr_19]: "eloquency and"
+[p2_ocr_21]: "shills . By"
+[p2_ocr_20]: "social"
+[p2_ocr_25]: "and cherishing their time"
+[p2_ocr_22]: "enjoying"
+[p2_ocr_23]: "ool"
+[p2_ocr_24]: ", they will"
+[p2_ocr_27]: "t"
+[p2_ocr_28]: "be"
+[p2_ocr_30]: "friendly and cheerful individuals ."
+[p2_ocr_26]: "grow"
+[p2_ocr_29]: "more"
+[p2_ocr_32]: "204"
+[p2_ocr_31]: "are"
+[p2_ocr_33]: "juit"
+[p2_ocr_34]: "raising students ,"
+[p2_ocr_36]: "raising the"
+[p2_ocr_35]: "you are"
+[p2_ocr_38]: "generahon ."
+[p2_ocr_37]: "next"
+[p2_ocr_39]: "Key Takeaways"
+[p2_ocr_41]: "in school"
+[p2_ocr_40]: "appiness"
+[p2_ocr_43]: "not"
+[p2_ocr_48]: "Both teachers and"
+[p2_ocr_42]: "15"
+[p2_ocr_45]: "170-"
+[p2_ocr_47]: "street ."
+[p2_ocr_44]: "a"
+[p2_ocr_46]: "way"
+[p2_ocr_49]: "have"
+[p2_ocr_54]: "their"
+[p2_ocr_52]: "ܩܐ"
+[p2_ocr_50]: "b"
+[p2_ocr_53]: "make"
+[p2_ocr_51]: "Cooperate"
+[p2_ocr_55]: "experience"
+[p2_ocr_57]: "enjoyable ."
+[p2_ocr_56]: "moe"
+[p2_ocr_58]: "ly these"
+[p2_ocr_59]: "hips"
+[p2_ocr_61]: "help"
+[p2_ocr_63]: "L"
+[p2_ocr_64]: "become"
+[p2_ocr_60]: "will"
+[p2_ocr_67]: "ophmishic about"
+[p2_ocr_66]: "more"
+[p2_ocr_65]: "A"
+[p2_ocr_62]: "you"
+[p2_ocr_68]: "b"
+[p2_ocr_69]: "School"
+[p2_ocr_71]: "the"
+[p2_ocr_77]: "leash alright"
+[p2_ocr_76]: "optimistic , at"
+[p2_ocr_70]: "in"
+[p2_ocr_74]: "if"
+[p2_ocr_72]: "morning"
+[p2_ocr_75]: "not"
+[p2_ocr_73]: "しつ"
+[p2_ocr_78]: "the"
+[p2_ocr_79]: "idea ."
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 7: Page 1 (image index 0), Page 2 (image index 1), Page 3 (image index 2)
+
+
+[2026-11-30T10:47:32.691Z] [LOG] ==================================================================
+
+[2026-11-30T10:48:19.351Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-3.8-flash (thinking=LOW) | in=17,616 out=6,494 (thoughts=4,555) | cost=$0.037565
+[2026-11-30T10:48:19.351Z] [LOG] 
+========================================
+[2026-11-30T10:48:19.351Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-11-30T10:48:19.351Z] [LOG] ----------------------------------------
+[2026-11-30T10:48:19.351Z] [LOG] {
+  "visualObservation": "A three-page handwritten transactional guide featuring subheadings, bullet points, and an advice-based structure. The candidate establishes an engaging, empathetic tone, though shifts intermittently between addressing school staff and addressing students.",
+  "meta": {
+    "questionNumber": "7",
+    "totalMarks": 45,
+    "paradigm": "LEVEL_OF_RESPONSE"
+  },
+  "rubricEvaluation": {
+    "scoringType": "DUAL_AO_LOR",
+    "awardedLevel": 3,
+    "levelLabel": "Level 3 (Consistent, Clear)",
+    "awardedMarks": 30,
+    "maxMarks": 45,
+    "rubricStamp": "[AO5: 18/27 (L3) + AO6: 12/18 (L3) = 30/45]",
+    "aoBreakdown": [
+      {
+        "ao": "AO5",
+        "radarAxis": "AO5 Content & Org",
+        "level": 3,
+        "levelLabel": "Level 3 (Consistent, Clear)",
+        "awardedMarks": 18,
+        "maxMarks": 27
+      },
+      {
+        "ao": "AO6",
+        "radarAxis": "AO6 Technical SPaG",
+        "level": 3,
+        "levelLabel": "Level 3 (Mostly secure)",
+        "awardedMarks": 12,
+        "maxMarks": 18
+      }
+    ],
+    "coaching": {
+      "rationale": "**Effective guide structure**: Clear headings and bullet points organise practical advice like 'thoughtful listener' logically. | **Inspiring thematic conclusion**: Powerful anaphora ('not just raising students... raising the next generation') elevates purpose.",
+      "nextLevelGap": "**Maintain staff-focused register**: Avoid drifting into addressing students directly; sustain advice tailored specifically to school staff throughout. | **AO6 Technical SPaG**: Eliminate comma splices between independent clauses and check spellings like 'immeasurable' and 'throughout'.",
+      "upgradeRewrite": {
+        "originalQuote": "Top Tips for students • Get involved in activities and clubs, they are there for a reason!",
+        "upgradedVersion": "**Establish extracurricular pathways for disengaged learners**: Staff must proactively **champion accessible clubs**, dismantling social anxieties before reluctance solidifies into withdrawal.",
+        "explanation": "Reframes student-directed tips into sophisticated pedagogical guidance tailored directly to school staff."
+      }
+    }
+  },
+  "annotations": [
+    {
+      "pageIndex": 0,
+      "line_id": "p0_q7_line_6",
+      "linked_ocr_id": "p0_ocr_34",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "circle",
+      "text": "[AO6] Spelling",
+      "student_text": "immesurable",
+      "reasoning": "Spelling: 'immesurable' -> 'immeasurable'",
+      "visual_position": [15, 27, 20, 3]
+    },
+    {
+      "pageIndex": 0,
+      "line_id": "p0_q7_line_7",
+      "linked_ocr_id": "p0_ocr_51",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "tick",
+      "text": "[AO5 L3]",
+      "student_text": "What if there was a way to make this process feel less tedious and actually fun?",
+      "reasoning": "Clear rhetorical hook engages audience",
+      "visual_position": [10, 30, 75, 4]
+    },
+    {
+      "pageIndex": 0,
+      "line_id": "p0_q7_line_21",
+      "linked_ocr_id": "p0_ocr_142",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "tick",
+      "text": "[AO5 L3]",
+      "student_text": "Be an open and thoughtful listener.",
+      "reasoning": "Relevant advice promoting student wellbeing",
+      "visual_position": [8, 73, 50, 3]
+    },
+    {
+      "pageIndex": 1,
+      "line_id": "p1_q7_line_34",
+      "linked_ocr_id": "p1_ocr_54",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "tick",
+      "text": "[AO5 L3]",
+      "student_text": "In contrast, making class more engaging and lively will not only boost their grades and happiness in school, but it will also boost yours!",
+      "reasoning": "Effective contrast highlights classroom engagement",
+      "visual_position": [8, 23, 75, 4]
+    },
+    {
+      "pageIndex": 1,
+      "line_id": "p1_q7_line_36",
+      "linked_ocr_id": "p1_ocr_65",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "tick",
+      "text": "[AO5 L2]",
+      "student_text": "Top Tips for students",
+      "reasoning": "Attempted subheading drifts target audience",
+      "visual_position": [7, 30, 26, 3]
+    },
+    {
+      "pageIndex": 1,
+      "line_id": "p1_q7_line_37",
+      "linked_ocr_id": "p1_ocr_71",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "circle",
+      "text": "[AO6] Comma splice",
+      "student_text": "activities and clubs, they are",
+      "reasoning": "Comma splice: use semicolon or full stop",
+      "visual_position": [36, 34, 25, 3]
+    },
+    {
+      "pageIndex": 2,
+      "line_id": "p2_q7_line_56",
+      "linked_ocr_id": "p2_ocr_4",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "circle",
+      "text": "[AO6] Spelling",
+      "student_text": "throught",
+      "reasoning": "Spelling: 'throught' -> 'throughout'",
+      "visual_position": [5, 12, 12, 3]
+    },
+    {
+      "pageIndex": 2,
+      "line_id": "p2_q7_line_60",
+      "linked_ocr_id": "p2_ocr_36",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "tick",
+      "text": "[AO5 L4]",
+      "student_text": "you are not just raising students, you are raising the next generation.",
+      "reasoning": "Compelling parallel phrasing elevates purpose",
+      "visual_position": [5, 21, 80, 4]
+    },
+    {
+      "pageIndex": 2,
+      "line_id": "p2_q7_line_62",
+      "linked_ocr_id": "p2_ocr_47",
+      "ocr_match_status": "MATCHED",
+      "subQuestion": "",
+      "action": "tick",
+      "text": "[AO5 L3]",
+      "student_text": "Happiness in school is not a one - way street.",
+      "reasoning": "Clear synthesis reinforces shared responsibility",
+      "visual_position": [5, 30, 50, 3]
+    }
+  ],
+  "studentScore": {
+    "totalMarks": 45,
+    "awardedMarks": 30,
+    "scoreText": "30/45"
+  }
+}
+[2026-11-30T10:48:19.351Z] [LOG] ========================================
+
+[2026-11-30T10:48:19.355Z] [LOG]  🕵️ [LINKER-INPUT-DEBUG-FINAL] p0_ocr_0 Content: "UFSEN"
+[2026-11-30T10:48:19.355Z] [LOG]  🕵️ [LINKER-INPUT-DEBUG-FINAL] p0_ocr_0 Has Tag? false
+[2026-11-30T10:48:19.363Z] [LOG] 📊 [RUBRIC-AUDIT] Q7 (DUAL_AO_LOR): AO5=18/27 (L3) + AO6=12/18 (L3) => Total=30/45 | Annotations=9 (non-additive)
+[2026-11-30T10:48:19.365Z] [LOG] ✅ [AI MARKING] COMPLETED in 46.7s (FAST)
+[2026-11-30T10:48:19.365Z] [LOG] ✅ [MARKING] COMPLETED in 46.7s (AI-MARKING)
+[2026-11-30T10:48:19.365Z] [LOG] 
+🔍 [RESULT VERIFICATION] Checking what will be combined:
+[2026-11-30T10:48:19.365Z] [LOG]    📊 Marking Results: 1 questions
+[2026-11-30T10:48:19.365Z] [LOG]    📝 Question Results: NO
+[2026-11-30T10:48:19.365Z] [LOG]    ✅ Both modes triggered: NO
+[2026-11-30T10:48:19.371Z] [LOG] ✏️ [HANDWRITING] rating=fair | avgConf=0.756 | isTyped=false | issues=Q7("? Crazy concept , \"->"days. What if there was a way to make this process feel less")
+[2026-11-30T10:48:21.253Z] [LOG] ✅ [OUTPUT GENERATION] COMPLETED in 1.9s (OUTPUT-GENERATION)
+[2026-11-30T10:48:21.253Z] [LOG] ⚠️  [COMBINATION] No questionResponses found
+[2026-11-30T10:48:21.256Z] [LOG] [V2 CLEAN FIX] 🏗️ Building UI Structure directly from 1 Engine Results...
+[2026-11-30T10:48:21.256Z] [LOG] [V2 CLEAN FIX] ✅ UI Structure ready (Strings preserved)
+[2026-11-30T10:48:21.256Z] [LOG] ✅ [PERFORMANCE SUMMARY AI] COMPLETED in 0.0s (FAST)
+[2026-11-30T10:48:21.277Z] [LOG] 🔍 [PERSISTENCE] Session sub-1796035600119-w7a61h not found, creating new session
+[2026-11-30T10:48:21.465Z] [LOG] [V2 CLEAN FIX] 🏗️ Building UI Structure directly from 1 Engine Results...
+[2026-11-30T10:48:21.465Z] [LOG] [V2 CLEAN FIX] ✅ UI Structure ready (Strings preserved)
+[2026-11-30T10:48:21.465Z] [LOG] [UI DEBUG] 🔍 Final Payload to Frontend (Question / Annotation Sort Order):
+[2026-11-30T10:48:21.466Z] [LOG] [UI DEBUG] Q7 | Page: 0 | Annotations (9): ?, ?, ?, ?, ?, ?, ?, ?, ?
+[2026-11-30T10:48:21.466Z] [LOG]    [1] circle [AO6] Spelling @ (15,224) "Spelling: 'throught' -> 'throughout'"
+[2026-11-30T10:48:21.466Z] [LOG]    [2] ✓ [AO5 L4] @ (656,406) "Compelling parallel phrasing elevates purpose"
+[2026-11-30T10:48:21.466Z] [LOG]    [3] ✓ [AO5 L3] @ (108,437) "Effective contrast highlights classroom engagement"
+[2026-11-30T10:48:21.466Z] [LOG]    [4] ✓ [AO5 L2] @ (83,559) "Attempted subheading drifts target audience"
+[2026-11-30T10:48:21.466Z] [LOG]    [5] ✓ [AO5 L3] @ (681,571) "Clear synthesis reinforces shared responsibility"
+[2026-11-30T10:48:21.466Z] [LOG]    [6] circle [AO6] Comma splice @ (608,643) "Comma splice: use semicolon or full stop"
+[2026-11-30T10:48:21.466Z] [LOG]    [7] circle [AO6] Spelling @ (117,671) "Spelling: 'immesurable' -> 'immeasurable'"
+[2026-11-30T10:48:21.466Z] [LOG]    [8] ✓ [AO5 L3] @ (708,749) "Clear rhetorical hook engages audience"
+[2026-11-30T10:48:21.466Z] [LOG]    [9] ✓ [AO5 L3] @ (451,1818) "Relevant advice promoting student wellbeing"
+[2026-11-30T10:48:21.466Z] [LOG] 
+======================================================
+[2026-11-30T10:48:21.466Z] [LOG] [FRONTEND UI SORT SIMULATION] How the UI will order the tabs/rendering based on pageIndex:
+[2026-11-30T10:48:21.466Z] [LOG]    -> Renders on Page: 0 | Q7
+[2026-11-30T10:48:21.466Z] [LOG] ======================================================
+
+[2026-11-30T10:48:21.762Z] [LOG] 💾 [PIPELINE-CACHE] Successfully cached pipeline state for sessions: sub-1796035600119-w7a61h
+[2026-11-30T10:48:21.763Z] [LOG] 
+📊 [ANNOTATION SUMMARY]
+[2026-11-30T10:48:21.763Z] [LOG] -----------------------------------------------------------------------------------------
+[2026-11-30T10:48:21.763Z] [LOG] | Q#       | Score | Marks Awarded           | Match Status (AI -> Final)             |
+[2026-11-30T10:48:21.763Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-11-30T10:48:21.763Z] [LOG] | 7        | 30/45 | [AO6] Spelling, [AO5 L4], [AO5 L3], [AO5 L2], [AO5 L3], [AO6] Comma splice, [AO6] Spelling, [AO5 L3], [AO5 L3] | AI:9/9 → M:9 S:0 V:0 U:0               |
+[2026-11-30T10:48:21.764Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-11-30T10:48:21.764Z] [LOG] 
+=== PERFORMANCE SUMMARY ===
+[2026-11-30T10:48:21.764Z] [LOG] Total Processing Time: 101.4s
+[2026-11-30T10:48:21.764Z] [LOG] Model Used: gemini-3.8-flash
+[2026-11-30T10:48:21.764Z] [LOG] ----------------------------
+[2026-11-30T10:48:21.764Z] [LOG] pdf_conversion                      7.2s (7%)
+[2026-11-30T10:48:21.764Z] [LOG] vision_orientation_check            5.2s (5%)
+[2026-11-30T10:48:21.764Z] [LOG] semantic_geometry_check             1.8s (2%)
+[2026-11-30T10:48:21.764Z] [LOG] preprocessing                       8.0s (8%)
+[2026-11-30T10:48:21.764Z] [LOG] classification                      27.6s (27%)
+[2026-11-30T10:48:21.764Z] [LOG] ocr_processing                      1.1s (1%)
+[2026-11-30T10:48:21.764Z] [LOG] question_detection                  0.7s (1%)
+[2026-11-30T10:48:21.764Z] [LOG] marking                             46.7s (46%)
+[2026-11-30T10:48:21.764Z] [LOG] output_generation                   1.9s (2%)
+[2026-11-30T10:48:21.764Z] [LOG] performance_summary                 0.0s (0%)
+[2026-11-30T10:48:21.764Z] [LOG] database_persistence                0.2s (0%)
+[2026-11-30T10:48:21.764Z] [LOG] ============================
+
+[2026-11-30T10:48:21.765Z] [LOG] 
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |       17,774 |                1,102 |      1 |    $0.008087 |      0.81
+ Pre-Flight         | gemini-3.5-flash-lite     |       92,716 |                6,959 |     26 |    $0.045212 |      4.52
+ Classification     | gemini-3.8-flash          |       97,085 |                5,694 |     12 |    $0.094166 |      9.42
+ Marking            | gemini-3.8-flash          |       17,616 |     6,494 (4,555 th) |      1 |    $0.037565 |      3.76
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |      225,191 |               20,249 |     40 |    $0.185030 |     18.50
+=========================================================================================================================
+
+[2026-11-30T10:48:21.765Z] [LOG] 
+🏁 ========== UNIFIED PIPELINE END ==========
+[2026-11-30T10:48:21.765Z] [LOG] 🏁 ==========================================

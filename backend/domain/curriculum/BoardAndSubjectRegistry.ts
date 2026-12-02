@@ -1,0 +1,306 @@
+/**
+ * Declarative Curriculum, Exam Board & Subject Registry
+ *
+ * Supported Scope:
+ *   - Built-in Official Mark Schemes & Grade Boundaries:
+ *       * GCSE & A-Level Mathematics (Pearson Edexcel, AQA, OCR, WJEC, Eduqas)
+ *       * GCSE / IGCSE English Language (AQA, Pearson Edexcel, OCR, WJEC Eduqas, CIE)
+ *   - Dynamic BYOMS + Auto Catalog Scope:
+ *       * IGCSE, IAL, O Level, SQA National 5, IB (SL/HL TZ1/TZ2), and AP® STEM FRQs
+ *       * All academic STEM, Computer Science, Economics, Business, Humanities & Literature subjects
+ */
+
+export type CanonicalBoardName =
+  | 'Pearson Edexcel'
+  | 'AQA'
+  | 'OCR'
+  | 'WJEC'
+  | 'WJEC Eduqas'
+  | 'CIE'
+  | 'OxfordAQA'
+  | 'CCEA'
+  | 'SQA'
+  | 'IB'
+  | 'College Board';
+
+export type CanonicalQualification =
+  | 'GCSE'
+  | 'IGCSE'
+  | 'A-Level'
+  | 'IAL'
+  | 'AS-Level'
+  | 'International AS'
+  | 'O Level'
+  | 'National 5'
+  | 'Level 3'
+  | 'IB'
+  | 'AP';
+
+interface PaperCodeRule {
+  pattern: RegExp;
+  board: CanonicalBoardName;
+  subject?: string;
+  qualification?: CanonicalQualification;
+  builtInOfficialSupport?: boolean;
+}
+
+/**
+ * Declarative table of paper-code families across UK & International exam boards.
+ * Adding a new syllabus/board is a single declarative entry here instead of editing 6 services.
+ */
+const PAPER_CODE_RULES: PaperCodeRule[] = [
+  // Pearson Edexcel GCSE & A-Level Maths (Built-in official)
+  { pattern: /^1MA1\b/i, board: 'Pearson Edexcel', subject: 'Mathematics', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^9MA0\b/i, board: 'Pearson Edexcel', subject: 'Mathematics', qualification: 'A-Level', builtInOfficialSupport: true },
+  { pattern: /^8MA0\b/i, board: 'Pearson Edexcel', subject: 'Mathematics', qualification: 'AS-Level', builtInOfficialSupport: true },
+  { pattern: /^(?:9FM0|8FM0)\b/i, board: 'Pearson Edexcel', subject: 'Further Mathematics', qualification: 'A-Level', builtInOfficialSupport: true },
+  { pattern: /^7MC0\b/i, board: 'Pearson Edexcel', subject: 'Mathematics', qualification: 'Level 3', builtInOfficialSupport: true },
+
+  // Pearson Edexcel IGCSE & IAL Maths
+  { pattern: /^(?:4MA1|4MB1|4PM1)\b/i, board: 'Pearson Edexcel', subject: 'Mathematics', qualification: 'IGCSE', builtInOfficialSupport: true },
+  { pattern: /^(?:WMA1[1-4]|WMA0[1-3]|WME0[1-3]|WST0[1-3]|WFM0[1-3]|WDM11|WDM01)\b/i, board: 'Pearson Edexcel', subject: 'Mathematics', qualification: 'IAL', builtInOfficialSupport: true },
+
+  // Pearson Edexcel GCSE & IGCSE English Language / Literature
+  { pattern: /^1EN0\b/i, board: 'Pearson Edexcel', subject: 'English Language', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^(?:4EA1|4EB1)\b/i, board: 'Pearson Edexcel', subject: 'English Language', qualification: 'IGCSE', builtInOfficialSupport: true },
+  { pattern: /^1ET0\b/i, board: 'Pearson Edexcel', subject: 'English Literature', qualification: 'GCSE' },
+  { pattern: /^4ET1\b/i, board: 'Pearson Edexcel', subject: 'English Literature', qualification: 'IGCSE' },
+
+  // Pearson Edexcel Sciences, CS, Economics & Business (GCSE / IGCSE / A-Level / IAL)
+  { pattern: /^1BI0\b/i, board: 'Pearson Edexcel', subject: 'Biology', qualification: 'GCSE' },
+  { pattern: /^1CH0\b/i, board: 'Pearson Edexcel', subject: 'Chemistry', qualification: 'GCSE' },
+  { pattern: /^1PH0\b/i, board: 'Pearson Edexcel', subject: 'Physics', qualification: 'GCSE' },
+  { pattern: /^1SC0\b/i, board: 'Pearson Edexcel', subject: 'Combined Science', qualification: 'GCSE' },
+  { pattern: /^1CP2\b/i, board: 'Pearson Edexcel', subject: 'Computer Science', qualification: 'GCSE' },
+  { pattern: /^4BI1\b/i, board: 'Pearson Edexcel', subject: 'Biology', qualification: 'IGCSE' },
+  { pattern: /^4CH1\b/i, board: 'Pearson Edexcel', subject: 'Chemistry', qualification: 'IGCSE' },
+  { pattern: /^4PH1\b/i, board: 'Pearson Edexcel', subject: 'Physics', qualification: 'IGCSE' },
+  { pattern: /^4CP0\b/i, board: 'Pearson Edexcel', subject: 'Computer Science', qualification: 'IGCSE' },
+  { pattern: /^9BI0\b/i, board: 'Pearson Edexcel', subject: 'Biology', qualification: 'A-Level' },
+  { pattern: /^9CH0\b/i, board: 'Pearson Edexcel', subject: 'Chemistry', qualification: 'A-Level' },
+  { pattern: /^9PH0\b/i, board: 'Pearson Edexcel', subject: 'Physics', qualification: 'A-Level' },
+  { pattern: /^WBI1[1-6]\b/i, board: 'Pearson Edexcel', subject: 'Biology', qualification: 'IAL' },
+  { pattern: /^WCH1[1-6]\b/i, board: 'Pearson Edexcel', subject: 'Chemistry', qualification: 'IAL' },
+  { pattern: /^WPH1[1-6]\b/i, board: 'Pearson Edexcel', subject: 'Physics', qualification: 'IAL' },
+  { pattern: /^WEC1[1-4]\b/i, board: 'Pearson Edexcel', subject: 'Economics', qualification: 'IAL' },
+  { pattern: /^WBS1[1-4]\b/i, board: 'Pearson Edexcel', subject: 'Business', qualification: 'IAL' },
+
+  // AQA GCSE & A-Level
+  { pattern: /^8300\b/i, board: 'AQA', subject: 'Mathematics', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^7357\b/i, board: 'AQA', subject: 'Mathematics', qualification: 'A-Level', builtInOfficialSupport: true },
+  { pattern: /^7356\b/i, board: 'AQA', subject: 'Mathematics', qualification: 'AS-Level', builtInOfficialSupport: true },
+  { pattern: /^7367\b/i, board: 'AQA', subject: 'Further Mathematics', qualification: 'A-Level', builtInOfficialSupport: true },
+  { pattern: /^1350\b/i, board: 'AQA', subject: 'Mathematics', qualification: 'Level 3', builtInOfficialSupport: true },
+  { pattern: /^8700\b/i, board: 'AQA', subject: 'English Language', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^8702\b/i, board: 'AQA', subject: 'English Literature', qualification: 'GCSE' },
+  { pattern: /^8461\b/i, board: 'AQA', subject: 'Biology', qualification: 'GCSE' },
+  { pattern: /^8462\b/i, board: 'AQA', subject: 'Chemistry', qualification: 'GCSE' },
+  { pattern: /^8463\b/i, board: 'AQA', subject: 'Physics', qualification: 'GCSE' },
+  { pattern: /^8464\b/i, board: 'AQA', subject: 'Combined Science: Trilogy', qualification: 'GCSE' },
+  { pattern: /^8525\b/i, board: 'AQA', subject: 'Computer Science', qualification: 'GCSE' },
+  { pattern: /^7402\b/i, board: 'AQA', subject: 'Biology', qualification: 'A-Level' },
+  { pattern: /^7405\b/i, board: 'AQA', subject: 'Chemistry', qualification: 'A-Level' },
+  { pattern: /^7408\b/i, board: 'AQA', subject: 'Physics', qualification: 'A-Level' },
+  { pattern: /^7517\b/i, board: 'AQA', subject: 'Computer Science', qualification: 'A-Level' },
+
+  // OCR GCSE & A-Level
+  { pattern: /^J560\b/i, board: 'OCR', subject: 'Mathematics', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^(?:H240|H640)\b/i, board: 'OCR', subject: 'Mathematics', qualification: 'A-Level', builtInOfficialSupport: true },
+  { pattern: /^(?:H230|H630)\b/i, board: 'OCR', subject: 'Mathematics', qualification: 'AS-Level', builtInOfficialSupport: true },
+  { pattern: /^J351\b/i, board: 'OCR', subject: 'English Language', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^J352\b/i, board: 'OCR', subject: 'English Literature', qualification: 'GCSE' },
+  { pattern: /^J247\b/i, board: 'OCR', subject: 'Biology', qualification: 'GCSE' },
+  { pattern: /^J248\b/i, board: 'OCR', subject: 'Chemistry', qualification: 'GCSE' },
+  { pattern: /^J249\b/i, board: 'OCR', subject: 'Physics', qualification: 'GCSE' },
+  { pattern: /^J250\b/i, board: 'OCR', subject: 'Combined Science', qualification: 'GCSE' },
+  { pattern: /^J277\b/i, board: 'OCR', subject: 'Computer Science', qualification: 'GCSE' },
+  { pattern: /^H420\b/i, board: 'OCR', subject: 'Biology', qualification: 'A-Level' },
+  { pattern: /^H432\b/i, board: 'OCR', subject: 'Chemistry', qualification: 'A-Level' },
+  { pattern: /^H556\b/i, board: 'OCR', subject: 'Physics', qualification: 'A-Level' },
+  { pattern: /^H446\b/i, board: 'OCR', subject: 'Computer Science', qualification: 'A-Level' },
+
+  // WJEC & Eduqas
+  { pattern: /^C300\b/i, board: 'WJEC Eduqas', subject: 'Mathematics', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^C700\b/i, board: 'WJEC Eduqas', subject: 'English Language', qualification: 'GCSE', builtInOfficialSupport: true },
+  { pattern: /^C720\b/i, board: 'WJEC Eduqas', subject: 'English Literature', qualification: 'GCSE' },
+  { pattern: /^C\d{3}[A-Z]\d{2}-\d$/i, board: 'WJEC Eduqas', qualification: 'GCSE' },
+  { pattern: /^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i, board: 'WJEC', qualification: 'GCSE' },
+
+  // Cambridge International (CIE) IGCSE, O Level & IAL
+  { pattern: /^(?:0580|0606|0980)\b/i, board: 'CIE', subject: 'Mathematics', qualification: 'IGCSE', builtInOfficialSupport: true },
+  { pattern: /^4024\b/i, board: 'CIE', subject: 'Mathematics', qualification: 'O Level', builtInOfficialSupport: true },
+  { pattern: /^(?:9709|9231)\b/i, board: 'CIE', subject: 'Mathematics', qualification: 'IAL', builtInOfficialSupport: true },
+  { pattern: /^(?:0500|0522|0990)\b/i, board: 'CIE', subject: 'English Language', qualification: 'IGCSE', builtInOfficialSupport: true },
+  { pattern: /^1123\b/i, board: 'CIE', subject: 'English Language', qualification: 'O Level' },
+  { pattern: /^(?:0478|0984)\b/i, board: 'CIE', subject: 'Computer Science', qualification: 'IGCSE' },
+  { pattern: /^2210\b/i, board: 'CIE', subject: 'Computer Science', qualification: 'O Level' },
+  { pattern: /^9618\b/i, board: 'CIE', subject: 'Computer Science', qualification: 'IAL' },
+  { pattern: /^(?:0610|0970)\b/i, board: 'CIE', subject: 'Biology', qualification: 'IGCSE' },
+  { pattern: /^5090\b/i, board: 'CIE', subject: 'Biology', qualification: 'O Level' },
+  { pattern: /^9700\b/i, board: 'CIE', subject: 'Biology', qualification: 'IAL' },
+  { pattern: /^(?:0620|0971)\b/i, board: 'CIE', subject: 'Chemistry', qualification: 'IGCSE' },
+  { pattern: /^5070\b/i, board: 'CIE', subject: 'Chemistry', qualification: 'O Level' },
+  { pattern: /^9701\b/i, board: 'CIE', subject: 'Chemistry', qualification: 'IAL' },
+  { pattern: /^(?:0625|0972)\b/i, board: 'CIE', subject: 'Physics', qualification: 'IGCSE' },
+  { pattern: /^5054\b/i, board: 'CIE', subject: 'Physics', qualification: 'O Level' },
+  { pattern: /^9702\b/i, board: 'CIE', subject: 'Physics', qualification: 'IAL' },
+  { pattern: /^0455\b/i, board: 'CIE', subject: 'Economics', qualification: 'IGCSE' },
+  { pattern: /^2281\b/i, board: 'CIE', subject: 'Economics', qualification: 'O Level' },
+  { pattern: /^9708\b/i, board: 'CIE', subject: 'Economics', qualification: 'IAL' },
+
+  // SQA National 5 (X8xx/75 codes)
+  { pattern: /^X847\/75\b/i, board: 'SQA', subject: 'Mathematics', qualification: 'National 5' },
+  { pattern: /^X857\/75\b/i, board: 'SQA', subject: 'Physics', qualification: 'National 5' },
+  { pattern: /^X813\/75\b/i, board: 'SQA', subject: 'Chemistry', qualification: 'National 5' },
+  { pattern: /^X807\/75\b/i, board: 'SQA', subject: 'Biology', qualification: 'National 5' },
+  { pattern: /^X816\/75\b/i, board: 'SQA', subject: 'Computer Science', qualification: 'National 5' },
+  { pattern: /^X8\d{2}\/75\b/i, board: 'SQA', qualification: 'National 5' },
+];
+
+/**
+ * Normalizes raw exam board strings into canonical names.
+ */
+export function normalizeExamBoardName(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  if (/oxford\s*aqa/i.test(clean)) return 'OxfordAQA';
+  if (/pearson|edexcel/i.test(clean)) return 'Pearson Edexcel';
+  if (/\baqa\b/i.test(clean)) return 'AQA';
+  if (/\bocr\b/i.test(clean)) return 'OCR';
+  if (/eduqas/i.test(clean)) return 'WJEC Eduqas';
+  if (/\bwjec\b/i.test(clean)) return 'WJEC';
+  if (/\b(?:cie|caie|cambridge)\b/i.test(clean)) return 'CIE';
+  if (/\bsqa\b|scottish\s+qualifications/i.test(clean)) return 'SQA';
+  if (/\bccea\b/i.test(clean)) return 'CCEA';
+  if (/\bib\b|ibo|international\s+baccalaureate/i.test(clean)) return 'IB';
+  if (/college\s+board|\bap®?\b|advanced\s+placement/i.test(clean)) return 'College Board';
+  return clean;
+}
+
+/**
+ * Infers official exam board from a paper component code.
+ */
+export function inferExamBoardFromCode(paperCode?: string | null): string | undefined {
+  if (!paperCode) return undefined;
+  const code = paperCode.trim().toUpperCase().replace(/_/g, '/');
+  for (const rule of PAPER_CODE_RULES) {
+    if (rule.pattern.test(code)) return rule.board;
+  }
+  return undefined;
+}
+
+/**
+ * Infers canonical subject name from a paper component code when unambiguous.
+ */
+export function inferSubjectFromCode(paperCode?: string | null): string | undefined {
+  if (!paperCode) return undefined;
+  const code = paperCode.trim().toUpperCase().replace(/_/g, '/');
+  for (const rule of PAPER_CODE_RULES) {
+    if (rule.subject && rule.pattern.test(code)) return rule.subject;
+  }
+  return undefined;
+}
+
+/**
+ * Returns true if the paper belongs to our built-in official mark-scheme & grade-boundary tier
+ * (GCSE & A-Level Mathematics and GCSE / IGCSE English Language).
+ */
+export function isBuiltInOfficialSupportedPaper(paperCode?: string | null, subject?: string | null): boolean {
+  if (paperCode) {
+    const code = paperCode.trim().toUpperCase().replace(/_/g, '/');
+    const matched = PAPER_CODE_RULES.find((r) => r.pattern.test(code));
+    if (matched) return Boolean(matched.builtInOfficialSupport);
+  }
+  if (subject) {
+    const s = subject.trim().toLowerCase();
+    if (/^(?:pure\s+|further\s+|applied\s+)?math(?:ematics|s)?$/i.test(s)) return true;
+    if (/^english\s+language$/i.test(s)) return true;
+  }
+  return false;
+}
+
+/**
+ * Canonicalizes exam series / sitting strings so Firestore doc slugs and narrow DB queries
+ * never fragment across `"May 2025"` vs `"June 2025"` vs `"May/June 2025"` or `"Oct/Nov 2023"` vs `"November 2023"`.
+ *
+ * Returns both a human-readable display series AND a deterministic sitting key (`summer-2025`, `autumn-2023`, `winter-2024`, `march-2024`, `specimen`).
+ */
+export function canonicalizeExamSeries(rawSeries?: string | null): {
+  displaySeries: string;
+  canonicalSittingKey: string;
+  year: string | null;
+} {
+  const raw = String(rawSeries || '').trim();
+  if (!raw) return { displaySeries: '', canonicalSittingKey: '', year: null };
+
+  const yearMatch = raw.match(/\b(20\d{2}|19\d{2})\b/);
+  const year = yearMatch ? yearMatch[1] : null;
+
+  if (/\bspecimen|sample|sam\b/i.test(raw)) {
+    return {
+      displaySeries: year ? `Specimen ${year}` : 'Specimen',
+      canonicalSittingKey: year ? `specimen-${year}` : 'specimen',
+      year,
+    };
+  }
+
+  if (/\b(?:feb(?:ruary)?|mar(?:ch)?)\b/i.test(raw) && year) {
+    return { displaySeries: `February/March ${year}`, canonicalSittingKey: `march-${year}`, year };
+  }
+
+  if (/\b(?:may\s*\/\s*june|may|june|summer)\b/i.test(raw) && year) {
+    const display = /may\s*\/\s*june/i.test(raw)
+      ? `May/June ${year}`
+      : /\bmay\b/i.test(raw)
+        ? `May ${year}`
+        : `June ${year}`;
+    return { displaySeries: display, canonicalSittingKey: `summer-${year}`, year };
+  }
+
+  if (/\b(?:oct(?:ober)?\s*\/\s*nov(?:ember)?|oct(?:ober)?|nov(?:ember)?|autumn|winter\s+series)\b/i.test(raw) && year) {
+    const display = /oct/i.test(raw) ? `October/November ${year}` : `November ${year}`;
+    return { displaySeries: display, canonicalSittingKey: `autumn-${year}`, year };
+  }
+
+  if (/\b(?:jan(?:uary)?|winter)\b/i.test(raw) && year) {
+    return { displaySeries: `January ${year}`, canonicalSittingKey: `winter-${year}`, year };
+  }
+
+  // CIE shorthand series codes like "s23", "w23", "m24" or Edexcel "2606" (YYMM)
+  const cieShort = raw.match(/\b([swm])(\d{2})\b/i);
+  if (cieShort) {
+    const fullYear = `20${cieShort[2]}`;
+    const season = cieShort[1].toLowerCase();
+    if (season === 's') return { displaySeries: `May/June ${fullYear}`, canonicalSittingKey: `summer-${fullYear}`, year: fullYear };
+    if (season === 'w') return { displaySeries: `October/November ${fullYear}`, canonicalSittingKey: `autumn-${fullYear}`, year: fullYear };
+    if (season === 'm') return { displaySeries: `February/March ${fullYear}`, canonicalSittingKey: `march-${fullYear}`, year: fullYear };
+  }
+
+  const yymm = raw.match(/^(\d{2})(01|03|05|06|10|11)$/);
+  if (yymm) {
+    const fullYear = `20${yymm[1]}`;
+    const mm = yymm[2];
+    if (mm === '05' || mm === '06') return { displaySeries: `June ${fullYear}`, canonicalSittingKey: `summer-${fullYear}`, year: fullYear };
+    if (mm === '10' || mm === '11') return { displaySeries: `November ${fullYear}`, canonicalSittingKey: `autumn-${fullYear}`, year: fullYear };
+    if (mm === '01') return { displaySeries: `January ${fullYear}`, canonicalSittingKey: `winter-${fullYear}`, year: fullYear };
+    if (mm === '03') return { displaySeries: `March ${fullYear}`, canonicalSittingKey: `march-${fullYear}`, year: fullYear };
+  }
+
+  return {
+    displaySeries: raw,
+    canonicalSittingKey: raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+    year,
+  };
+}
+
+/**
+ * Checks if two exam series strings refer to the same canonical sitting
+ * (e.g. `"May 2025"` and `"June 2025"` and `"May/June 2025"` all map to `summer-2025`).
+ */
+export function areExamSeriesEquivalent(seriesA?: string | null, seriesB?: string | null): boolean {
+  const a = canonicalizeExamSeries(seriesA);
+  const b = canonicalizeExamSeries(seriesB);
+  if (!a.canonicalSittingKey || !b.canonicalSittingKey) return false;
+  return a.canonicalSittingKey === b.canonicalSittingKey;
+}

@@ -998,17 +998,36 @@ export class MarkingInstructionService {
         structuredQuestionText += `**[${baseQNum}]**: ${questionText}\n\n`;
       }
 
-      // NOTE: Do NOT append normalizedScheme.subQuestionTexts in isUniversalByomsMode!
-      // On a first-time BYOMS upload or AUTO-CATALOG lookup, subQuestionTexts is not in the scheme,
-      // whereas FAST-DB-SCHEME populates it from fullExamPapers—causing prompt drift between Turn 1 and Turn 2.
-      // The verbatim sub-question prompts are already present in RAW OCR BLOCKS with [PRINTED_INSTRUCTION [Q...]].
+      // Append subQuestionTexts when parent intro stem is empty (e.g. CIE 2210/12 Q8 starts directly at 8(a))
+      // or when printed instruction tags are absent from sanitizedBlocks, so `## QUESTION TEXT` NEVER falls back to student work!
+      const hasPrintedInstructionBlocks = Array.isArray(sanitizedBlocks) && sanitizedBlocks.some(
+        (b: any) => typeof b?.text === 'string' && b.text.includes('[PRINTED_INSTRUCTION')
+      );
+      if (normalizedScheme?.subQuestionTexts && (!questionText || !hasPrintedInstructionBlocks)) {
+        Object.keys(normalizedScheme.subQuestionTexts).sort().forEach(key => {
+          const text = normalizedScheme.subQuestionTexts![key];
+          if (text) {
+            const displayKey = combineQuestionAndPart(baseQNum, key);
+            structuredQuestionText += `**[${displayKey}]**: ${text}\n\n`;
+          }
+        });
+      }
+
+      const rawContextExtracts = anyScheme?.sourceExtracts || anyScheme?.contextInsert || examInfo?.sourceExtracts || examInfo?.contextInsert;
+      const contextInsertSection = Array.isArray(rawContextExtracts)
+        ? rawContextExtracts.map((ex: any) => `### ${ex.id || 'Source'}: ${ex.title || ''}\n${ex.fullText || ex.text || ''}`).join('\n\n')
+        : (typeof rawContextExtracts === 'string' && rawContextExtracts.trim() ? rawContextExtracts.trim() : '');
+      const finalUniversalQuestionText = [
+        structuredQuestionText.trim() || questionText || liveQuestion || 'See attached question page(s)',
+        contextInsertSection ? `\n### SOURCE / DATA INSERT\n${contextInsertSection}` : ''
+      ].filter(Boolean).join('\n');
 
       userPrompt = universalPrompt.user(
         currentQNum,
         schemeText,
         promptStudentWork || 'No student work provided',
         promptBlocks,
-        structuredQuestionText.trim() || questionText || liveQuestion || classificationStudentWork || 'No question text provided',
+        finalUniversalQuestionText,
         filteredSubQuestionPageMap as any,
         formattedGeneralGuidance,
         effectiveSubjectName
@@ -1040,7 +1059,7 @@ export class MarkingInstructionService {
         schemeText,
         promptStudentWork || 'No student work provided',
         promptBlocks,
-        structuredQuestionText.trim() || questionText || liveQuestion || classificationStudentWork || 'No question text provided',
+        structuredQuestionText.trim() || questionText || liveQuestion || 'See attached question page(s)',
         filteredSubQuestionPageMap as any,
         formattedGeneralGuidance,
         normalizedScheme.isGeneric === true
@@ -1098,6 +1117,15 @@ export class MarkingInstructionService {
             userPrompt.includes('[DRAWING]') ||
             /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(userPrompt) ||
             /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(userPrompt);
+          const schemeBudgetMarks = Number(normalizedScheme?.totalMarks || normalizedScheme?.parentQuestionMarks || 0);
+          const isRoutineLowTariffPointQuestion =
+            !needsLoRThinking &&
+            !needsVisualDiagramThinking &&
+            schemeBudgetMarks > 0 &&
+            schemeBudgetMarks < 8;
+          const resolvedThinkingOverride = (needsLoRThinking || needsVisualDiagramThinking)
+            ? 'MEDIUM'
+            : (isRoutineLowTariffPointQuestion ? 'LOW' : undefined);
           let visionResult = await ModelProvider.callGeminiChat(
             systemPrompt,
             userPrompt,
@@ -1106,7 +1134,7 @@ export class MarkingInstructionService {
             true,
             tracker,
             'marking',
-            (needsLoRThinking || needsVisualDiagramThinking) ? 'MEDIUM' : undefined
+            resolvedThinkingOverride
           );
 
           // Dynamic MAX_TOKENS recovery: if thinking tokens exhausted maxOutputTokens before the

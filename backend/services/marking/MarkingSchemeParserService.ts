@@ -15,41 +15,35 @@ import {
 } from './MarkingHelpers.js';
 import { UserFacingError } from '../../utils/UserFacingError.js';
 import { resolveSubjectFamily } from '../../config/subjectProfiles.js';
+import {
+    normQuestionKey as curriculumNormQuestionKey,
+    compareCanonicalQuestionKeys,
+    sumSchemeMarkWeights,
+    evaluateMarkSchemeProvenance
+} from '../../domain/curriculum/index.js';
+import {
+    CatalogCompletenessValidator,
+    resolveSubQuestionTextWithChildRollup,
+    type CompletenessReport,
+    type BlankMappedPageForCatalog
+} from './catalog/CatalogCompletenessValidator.js';
+import {
+    ExamCatalogRepository,
+    AUTO_PERSIST_SCHEMA_VERSION,
+    type AutoPersistenceAuditContext
+} from './catalog/ExamCatalogRepository.js';
 
-export interface AutoPersistenceAuditContext {
-    userId?: string;
-    sessionId?: string;
-    sourceFileName?: string;
-    /** Completeness verification result stored in persistenceAudit for traceability */
-    completeness?: CompletenessReport;
-}
-
-export interface CompletenessReport {
-    isComplete: boolean;
-    reasons: string[];
-    warnings: string[];
-    schemeTotalMarks: number;
-    expectedTotalMarks: number | null;
-    expectedTotalSource: 'question_paper' | 'mark_scheme' | null;
-    baseQuestionCount: number;
-    subQuestionCount: number;
-}
-
-export interface BlankMappedPageForCatalog {
-    pageIndex: number;
-    questionNumbers: string[];
-    imageData: string;
-}
+export {
+    AUTO_PERSIST_SCHEMA_VERSION,
+    resolveSubQuestionTextWithChildRollup,
+    type AutoPersistenceAuditContext,
+    type CompletenessReport,
+    type BlankMappedPageForCatalog
+};
 
 /** Normalize question keys for matching: "01.1" -> "1.1", "1(a)(i)" -> "1ai", "13a.i" -> "13ai", "Q2b" -> "2b" */
 export function normQuestionKey(k: string): string {
-    return String(k || '')
-        .trim()
-        .toLowerCase()
-        .replace(/^q(?:uestion)?\s*/, '')
-        .replace(/[\s()]/g, '')
-        .replace(/([a-z])\.([a-z])/g, '$1$2')
-        .replace(/^0+(?=\d)/, '');
+    return curriculumNormQuestionKey(k);
 }
 
 function toPositiveInt(v: any): number | null {
@@ -58,94 +52,87 @@ function toPositiveInt(v: any): number | null {
 }
 
 /**
- * Version of the auto-persistence logic. Bump when the persisted shape/accuracy changes so
- * previously auto-persisted docs (written by buggy older logic) are rewritten on the next upload.
- *  - v1: initial auto-persistence (dropped "N.N" sub-questions, no per-question totalMarks)
- *  - v2: complete sub-question coverage from subQuestionMaxScores, per-question totalMarks/maxMarks,
- *        relative sub-question `part`, parent marks reconciled with sum of sub-question marks
- *  - v3: canonical normalized keys in markingSchemes (stripped leading zeros: "1.1" not "01.1")
- *        and clean relative sub-part in fullExamPapers ("1" not ".1")
- *  - v4: strip qualification prefix (e.g. "GCSE", "A-Level") from subject field, ensuring clean separation of qualification & subject
- *  - v5: standardize auto-persisted fullExamPapers & markingSchemes schemas to canonical Maths/English shapes (strip redundant exam, questionNumber, totalMarks, paper/date aliases, and boolean flags)
- *  - v6: roll up child sub-question texts (e.g. 7bi + 7bii -> 7b) when mark scheme groups roman-numeral parts
+ * Recursively flattens extracted blank-page questions across arbitrary nesting depths
+ * (e.g. `13` -> `a` -> `i`, `ii` => `13ai`, `13aii`), preserving inherited parent stems.
  */
-export const AUTO_PERSIST_SCHEMA_VERSION = 6;
+export function flattenBlankPageQuestionsResponse(
+    rawQuestions: any[]
+): Array<{ questionNumber: string; text: string; parentText?: string }> {
+    const flattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+    if (!Array.isArray(rawQuestions)) return flattened;
 
-/** True when a Firestore doc was written by the auto-persistence pipeline (never overwrite manual docs). */
-function isAutoPersistedDoc(data: any): boolean {
-    if (!data) return false;
-    return data.persistenceType === 'auto' || data.isAutoPersisted === true || data.autoCataloged === true;
-}
+    const visitSubQuestions = (subs: any[], prefixKey: string, inheritedParentText: string) => {
+        if (!Array.isArray(subs)) return;
+        for (const sq of subs) {
+            if (!sq || typeof sq !== 'object') continue;
+            const rawPart = String(sq.part ?? sq.question_part ?? sq.questionNumber ?? '')
+                .trim()
+                .replace(/[()\s]/g, '')
+                .replace(/^\.+/, '')
+                .replace(/([a-z])\.([a-z])/gi, '$1$2');
+            const subText = String(sq.text ?? sq.question_text ?? '').trim();
+            const nestedSubs = Array.isArray(sq.subQuestions)
+                ? sq.subQuestions
+                : Array.isArray(sq.sub_questions)
+                    ? sq.sub_questions
+                    : [];
 
-/** Sums integer weights from mark codes, e.g. [M1, A1, B2] -> 4, ["1 mark", "2 marks"] -> 3, ["AO1:1"] -> 1. */
-function sumMarkCodeWeights(marks: any): number {
-    if (typeof marks === 'number') return marks;
-    if (!Array.isArray(marks)) return 0;
-    return marks.reduce((sum: number, m: any) => {
-        if (typeof m === 'object' && m !== null && typeof m.weight === 'number' && m.weight > 0) {
-            return sum + m.weight;
+            let combinedKey = prefixKey;
+            if (rawPart) {
+                const lowerRaw = rawPart.toLowerCase();
+                const lowerPrefix = prefixKey.toLowerCase();
+                if (lowerRaw.startsWith(lowerPrefix) && (lowerRaw.length === lowerPrefix.length || /^[^0-9]/.test(lowerRaw.slice(lowerPrefix.length)))) {
+                    combinedKey = `${prefixKey}${rawPart.slice(prefixKey.length)}`;
+                } else {
+                    const sep = /^\d/.test(rawPart) ? '.' : '';
+                    combinedKey = `${prefixKey}${sep}${rawPart}`;
+                }
+            }
+
+            if (nestedSubs.length > 0) {
+                const nextParentText = [inheritedParentText, subText].filter(Boolean).join('\n');
+                if (subText && combinedKey !== prefixKey) {
+                    flattened.push({
+                        questionNumber: combinedKey,
+                        text: subText,
+                        ...(inheritedParentText ? { parentText: inheritedParentText } : {})
+                    });
+                }
+                visitSubQuestions(nestedSubs, combinedKey, nextParentText);
+            } else if (rawPart && subText) {
+                flattened.push({
+                    questionNumber: combinedKey,
+                    text: subText,
+                    ...(inheritedParentText ? { parentText: inheritedParentText } : {})
+                });
+            }
         }
-        const code = String(typeof m === 'object' && m !== null ? (m.mark ?? m.code ?? '') : m).trim();
-        if (!code) return sum;
-        // Explicit mark count: "1 mark", "2 marks", "+1", "+2", "3m", "(2m)", "AO1:1 (1m)"
-        const explicitCount = code.match(/(?:^|\s|\()(?:\+)?(\d+)\s*(?:marks?|m)(?:\)|$|\b)/i);
-        if (explicitCount) return sum + Number(explicitCount[1]);
-        // Bare number or "+N": "1", "+2"
-        const bareNum = code.match(/^\+?(\d+)$/);
-        if (bareNum) return sum + Number(bareNum[1]);
-        // Standard Maths/Science mark codes: M1, A1, B2, P1, C1, SC1, FT1, K1, E1
-        const codeNum = code.match(/^(?:M|A|B|P|C|K|E|SC|FT)\s*(\d+)$/i);
-        if (codeNum) return sum + Number(codeNum[1]);
-        // Assessment Objective tag without explicit mark count (e.g. "AO1", "AO1:1", "AO1:2", "AO2") -> 1 mark per point
-        if (/^AO\d+(?::\d+)?$/i.test(code)) return sum + 1;
-        return sum;
-    }, 0);
+    };
+
+    for (const q of rawQuestions) {
+        const baseNum = String(q?.questionNumber ?? q?.question_number ?? '').trim();
+        if (!baseNum) continue;
+        const parentText = String(q?.text ?? q?.question_text ?? '').trim();
+        if (parentText) {
+            flattened.push({ questionNumber: baseNum, text: parentText });
+        }
+        const subs = Array.isArray(q?.subQuestions)
+            ? q.subQuestions
+            : Array.isArray(q?.sub_questions)
+                ? q.sub_questions
+                : [];
+        visitSubQuestions(subs, baseNum, parentText);
+    }
+
+    return flattened;
+}
+function sumMarkCodeWeights(marks: any): number {
+    return sumSchemeMarkWeights(marks);
 }
 
 /** Numeric-aware ordering for question keys: "1.2" < "1.10", "2a" < "2b". */
 function compareQuestionKeys(a: string, b: string): number {
-    const pa = String(a).split(/(\d+)/).filter(Boolean);
-    const pb = String(b).split(/(\d+)/).filter(Boolean);
-    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-        const x = pa[i] ?? '';
-        const y = pb[i] ?? '';
-        const nx = Number(x), ny = Number(y);
-        if (!isNaN(nx) && !isNaN(ny) && x !== '' && y !== '') {
-            if (nx !== ny) return nx - ny;
-        } else if (x !== y) {
-            return x.localeCompare(y);
-        }
-    }
-    return 0;
-}
-
-/**
- * Resolves extracted paper text for a scheme key `nk` (e.g. "7b" or "13c").
- * If `nk` has no direct match in `textMap`, rolls up any extracted child sub-question texts
- * under the same base question whose normalized key starts with `nk` (e.g. "7bi" + "7bii" -> "7b"),
- * excluding any child key that has its own standalone entry in `schemeKeys`.
- */
-export function resolveSubQuestionTextWithChildRollup(
-    nk: string,
-    baseNum: string,
-    textMap: Map<string, string>,
-    schemeKeys: Set<string>
-): string {
-    const direct = textMap.get(nk);
-    if (direct && direct.trim()) return direct.trim();
-
-    const childEntries = Array.from(textMap.entries())
-        .filter(([k, val]) => {
-            if (!val || !val.trim()) return false;
-            if ((getBaseQuestionNumber(k) || k) !== baseNum) return false;
-            if (!k.startsWith(nk) || k.length <= nk.length) return false;
-            if (schemeKeys.has(k)) return false;
-            return true;
-        })
-        .sort(([a], [b]) => compareQuestionKeys(a, b));
-
-    if (childEntries.length === 0) return '';
-    return childEntries.map(([, val]) => val.trim()).join('\n');
+    return compareCanonicalQuestionKeys(a, b);
 }
 
 function stripJsonCodeFences(raw: string): string {
@@ -1255,373 +1242,41 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         return true;
     }
 
-    /**
-     * Identifies whether a subject or paper code represents Mathematics or English Language.
-     */
     static isMathematicsOrEnglishLanguage(subject?: string, paperCode?: string): boolean {
-        const subj = String(subject || '').trim();
-        const code = String(paperCode || '').trim();
-        if (/\b(math|maths|mathematics)\b/i.test(subj)) return true;
-        if (/\benglish\s+language\b/i.test(subj)) return true;
-        if (/^(8300|1ma1|4ma1|4mb1|j560|c300|0580|0606)/i.test(code)) return true;
-        if (/^(8700|1en0|4ea1|4eb1|j351|c700|0500|0522|0990)/i.test(code)) return true;
-        return false;
+        return ExamCatalogRepository.isMathematicsOrEnglishLanguage(subject, paperCode);
     }
 
-    /**
-     * Checks whether an official marking scheme for the given code and series
-     * already exists in Firestore (`markingSchemes`).
-     * Checks both canonical doc IDs and the cached QuestionDetection catalog
-     * to safely detect existing manual entries (including those with custom/UUID docIds).
-     */
-    static async schemeExistsInDatabase(
-        board?: string,
-        paperCode?: string,
-        examSeries?: string
-    ): Promise<boolean> {
-        try {
-            const rawCode = String(paperCode || '').trim();
-            if (!rawCode) return false;
-
-            const db = getFirestore();
-            const norm = (s: string) => String(s || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
-            const slug = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-            const targetNormCode = norm(rawCode);
-            const targetSeriesYear = (examSeries || '').match(/\b(20\d{2})\b/)?.[1] || '';
-
-            // 1. Direct canonical doc ID check in Firestore `markingSchemes`
-            if (db && board && examSeries) {
-                const msDocId = `official_${slug(board)}_${slug(rawCode)}_${slug(examSeries)}`;
-                const msDoc = await db.collection('markingSchemes').doc(msDocId).get();
-                if (msDoc.exists) return true;
-            }
-
-            // 2. Search cached in-memory marking schemes list (catches UUID/custom docIds)
-            const schemes = await QuestionDetectionService.getInstance().getMarkingSchemesList();
-            const matchedScheme = (schemes || []).some((s: any) => {
-                const sCode = norm(s?.examDetails?.paperCode || s?.examDetails?.paper || s?.metadata?.exam_code || '');
-                if (!sCode || (sCode !== targetNormCode && !sCode.includes(targetNormCode) && !targetNormCode.includes(sCode))) {
-                    return false;
-                }
-                if (!targetSeriesYear) return true;
-                const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || s?.metadata?.exam_series || '');
-                return sSeries.includes(targetSeriesYear);
-            });
-            if (matchedScheme) return true;
-
-            return false;
-        } catch {
-            return false;
-        }
+    static async schemeExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
+        return ExamCatalogRepository.schemeExistsInDatabase(board, paperCode, examSeries);
     }
 
-    /**
-     * Checks whether an official exam paper for the given code and series
-     * already exists in Firestore (`fullExamPapers`).
-     * Separated from `schemeExistsInDatabase` so a later Question Paper upload can still
-     * enrich `fullExamPapers` even if the official mark scheme was already cataloged earlier.
-     */
-    static async examPaperExistsInDatabase(
-        board?: string,
-        paperCode?: string,
-        examSeries?: string
-    ): Promise<boolean> {
-        try {
-            const rawCode = String(paperCode || '').trim();
-            if (!rawCode) return false;
-
-            const db = getFirestore();
-            const norm = (s: string) => String(s || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
-            const slug = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-            const targetNormCode = norm(rawCode);
-            const targetSeriesYear = (examSeries || '').match(/\b(20\d{2})\b/)?.[1] || '';
-
-            // 1. Direct canonical doc ID checks in Firestore `fullExamPapers`
-            if (db && board && examSeries) {
-                const autoQpDocId = `official_paper_${slug(board)}_${slug(rawCode)}_${slug(examSeries)}`;
-                const autoQpDoc = await db.collection('fullExamPapers').doc(autoQpDocId).get();
-                if (autoQpDoc.exists) return true;
-
-                const legacyQpDocId = `${slug(board)}_${slug(rawCode)}_${slug(examSeries)}`;
-                const legacyQpDoc = await db.collection('fullExamPapers').doc(legacyQpDocId).get();
-                if (legacyQpDoc.exists) return true;
-            }
-
-            // 2. Search cached in-memory full exam papers list
-            const papers = await QuestionDetectionService.getInstance().getExamPapersList();
-            const matchedPaper = (papers || []).some((p: any) => {
-                const pCode = norm(p?.metadata?.exam_code || p?.examDetails?.paperCode || p?.metadata?.paperCode || '');
-                if (!pCode || (pCode !== targetNormCode && !pCode.includes(targetNormCode) && !targetNormCode.includes(pCode))) {
-                    return false;
-                }
-                if (!targetSeriesYear) return true;
-                const pSeries = String(p?.metadata?.exam_series || p?.examDetails?.exam_series || p?.metadata?.date || '');
-                return pSeries.includes(targetSeriesYear);
-            });
-            if (matchedPaper) return true;
-
-            return false;
-        } catch {
-            return false;
-        }
+    static async examPaperExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
+        return ExamCatalogRepository.examPaperExistsInDatabase(board, paperCode, examSeries);
     }
 
-    /**
-     * Checks whether an official paper OR scheme for the given code and series
-     * already exists in Firestore (`markingSchemes` or `fullExamPapers`).
-     */
-    static async paperExistsInDatabase(
-        board?: string,
-        paperCode?: string,
-        examSeries?: string
-    ): Promise<boolean> {
-        const [hasScheme, hasPaper] = await Promise.all([
-            this.schemeExistsInDatabase(board, paperCode, examSeries),
-            this.examPaperExistsInDatabase(board, paperCode, examSeries)
-        ]);
-        return hasScheme || hasPaper;
+    static async paperExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
+        return ExamCatalogRepository.paperExistsInDatabase(board, paperCode, examSeries);
     }
 
-    /**
-     * Collects the normalized (sub-)question keys and their max marks from a parsed scheme.
-     * `subQuestionMaxScores` is primary; `questions` keys without a score are included with score 0
-     * (they are flagged as incomplete by `assessSchemeCompleteness`).
-     */
     private static collectSchemeScores(parsedScheme: any): Map<string, number> {
-        const scores = new Map<string, number>();
-        for (const [k, v] of Object.entries(parsedScheme?.subQuestionMaxScores || {})) {
-            const nk = normQuestionKey(k);
-            if (nk) scores.set(nk, Number(v) || 0);
-        }
-        for (const [k, v] of Object.entries(parsedScheme?.questions || {})) {
-            const nk = normQuestionKey(k);
-            if (!nk || scores.has(nk)) continue;
-            scores.set(nk, sumMarkCodeWeights((v as any)?.marks) || 0);
-        }
-        return scores;
+        return CatalogCompletenessValidator.collectSchemeScores(parsedScheme);
     }
 
-    /**
-     * Identifies official exam papers that contain optional-choice sections (e.g. GCSE/A-Level
-     * English Literature set texts & poetry clusters, History options, Religious Studies themes,
-     * Geography optional sections) where students answer only a subset of the printed questions,
-     * so summing every question in the mark scheme exceeds the candidate's paper total.
-     */
     static isMultiOptionPaperSubject(subject?: string, paperCode?: string): boolean {
-        const s = String(subject || '').toLowerCase();
-        const c = String(paperCode || '').toLowerCase();
-        if (/\b(math|mathematics|further\s+maths|biology|chemistry|physics|combined\s+science|trilogy|synergy|english\s+language|computer\s+science)\b/i.test(s)) {
-            return false;
-        }
-        if (/(?:^|[^a-z0-9])(8702|1et0|j352|c720|9et0|7712|7717|0475|9695|8145|1hi0|j410|j411|7041|7042|9hi0|0470|9489|8062|8063|1ra0|1rb0|j625|7062|9rs0|8035|1ga0|1gb0|j383|j384|7037|9ge0|0460|9696|8192|7192|7152|9pl0|wec11|wec12|wec13|wec14|9ec0|8ec0|7135|7136|9708)(?:[^a-z0-9]|$)/i.test(c)) {
-            return true;
-        }
-        return /\b(english\s+literature|literature\s+in\s+english|history|religious\s+studies|geography|sociology|classical\s+civilisation|philosophy|politics|drama|theatre|film\s+studies|media\s+studies|law|economics|business|business\s+studies|psychology)\b/i.test(s);
+        return CatalogCompletenessValidator.isMultiOptionPaperSubject(subject, paperCode);
     }
 
-    /**
-     * STRICT completeness check for an auto-persisted official marking scheme.
-     * Rejects partial uploads (missing pages, selected questions only, single-question schemes).
-     *
-     * Checks:
-     *  1. LLM self-report `documentCompleteness.isComplete` is not false
-     *  2. Every question key has a positive max score
-     *  3. Base question numbers are contiguous from 1..N (no gaps / missing trailing questions)
-     *  4. Sub-question parts are contiguous within each base (1.1, 1.2, 1.3 ... / a, b, c ...)
-     *  5. Sum of marks equals the paper's stated total (from question paper cover or mark scheme),
-     *     OR for verified multi-option official schemes (e.g. English Literature 8702, History, RS)
-     *     that pass Checks 1–4 with strong structural completeness (dc.isComplete === true, Q1..N >= 4,
-     *     schemeTotalMarks >= 60, and schemeTotalMarks >= expectedTotalMarks when stated).
-     */
     static assessSchemeCompleteness(parsedScheme: any, paperStatedTotal?: number | null): CompletenessReport {
-        const reasons: string[] = [];
-        const warnings: string[] = [];
-        const scores = this.collectSchemeScores(parsedScheme);
-        const schemeTotalMarks = Array.from(scores.values()).reduce((s, m) => s + m, 0);
-
-        // 1. LLM self-reported completeness
-        const dc = parsedScheme?.documentCompleteness;
-        if (dc && (dc.isComplete === false || String(dc.isComplete).toLowerCase() === 'false')) {
-            reasons.push(`Mark scheme reported as incomplete${dc.reason ? `: ${dc.reason}` : ''}`);
-        }
-
-        // 2. Every key must have a positive score
-        const zeroScoreKeys = Array.from(scores.entries()).filter(([, m]) => !(m > 0)).map(([k]) => k);
-        if (zeroScoreKeys.length > 0) {
-            reasons.push(`Missing max score for: ${zeroScoreKeys.join(', ')}`);
-        }
-
-        // 3. Base question numbering contiguous 1..N
-        const baseNums = Array.from(new Set(
-            Array.from(scores.keys()).map(k => Number(getBaseQuestionNumber(k))).filter(n => Number.isInteger(n) && n > 0)
-        )).sort((a, b) => a - b);
-        const maxBase = baseNums.length > 0 ? baseNums[baseNums.length - 1] : 0;
-        if (baseNums.length === 0) {
-            reasons.push('No numbered questions found');
-        } else {
-            const missingBases: number[] = [];
-            for (let i = 1; i <= maxBase; i++) if (!baseNums.includes(i)) missingBases.push(i);
-            if (missingBases.length > 0) reasons.push(`Missing question(s): ${missingBases.join(', ')}`);
-        }
-        const reportedLast = toPositiveInt(getBaseQuestionNumber(String(dc?.lastQuestion || '')));
-        if (reportedLast && reportedLast > maxBase) {
-            reasons.push(`Mark scheme reports last question ${reportedLast} but only Q1–Q${maxBase} were extracted`);
-        }
-
-        // 4. Sub-question contiguity within each base
-        let subQuestionCount = 0;
-        for (const base of baseNums) {
-            const b = String(base);
-            const subParts = Array.from(scores.keys())
-                .filter(k => getBaseQuestionNumber(k) === b && k !== b)
-                .map(k => k.slice(b.length));
-            subQuestionCount += subParts.length;
-            if (subParts.length === 0) continue;
-
-            const decimalIdx = subParts.map(p => p.match(/^\.(\d+)/)?.[1]).filter(Boolean).map(Number);
-            const ROMANS = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'];
-            const isRomanOnly = subParts.every(p => ROMANS.includes(p));
-            const letterIdx = isRomanOnly ? [] : subParts.map(p => p.match(/^([a-z])/)?.[1]).filter(Boolean) as string[];
-
-            if (isRomanOnly) {
-                const maxIdx = Math.max(...subParts.map(p => ROMANS.indexOf(p)));
-                const missing = ROMANS.slice(0, maxIdx + 1).filter(r => !subParts.includes(r)).map(r => `${b}${r}`);
-                if (missing.length > 0) reasons.push(`Missing sub-question(s): ${missing.join(', ')}`);
-            }
-
-            if (decimalIdx.length > 0) {
-                const uniq = Array.from(new Set(decimalIdx)).sort((x, y) => x - y);
-                const max = uniq[uniq.length - 1];
-                const missing: string[] = [];
-                for (let i = 1; i <= max; i++) if (!uniq.includes(i)) missing.push(`${b}.${i}`);
-                if (missing.length > 0) reasons.push(`Missing sub-question(s): ${missing.join(', ')}`);
-            }
-            if (letterIdx.length > 0) {
-                const uniq = Array.from(new Set(letterIdx)).sort();
-                const maxCode = uniq[uniq.length - 1].charCodeAt(0);
-                const missing: string[] = [];
-                for (let c = 97; c <= maxCode; c++) {
-                    const ch = String.fromCharCode(c);
-                    if (!uniq.includes(ch)) missing.push(`${b}${ch}`);
-                }
-                if (missing.length > 0) reasons.push(`Missing sub-question(s): ${missing.join(', ')}`);
-            }
-        }
-
-        // 5. Total marks must match the paper's stated total (with calibrated support for multi-option official schemes)
-        const schemeStatedTotal = toPositiveInt(parsedScheme?.examDetails?.paperTotalMarks);
-        const paperTotal = toPositiveInt(paperStatedTotal);
-        let expectedTotalMarks: number | null = null;
-        let expectedTotalSource: CompletenessReport['expectedTotalSource'] = null;
-        if (paperTotal) {
-            expectedTotalMarks = paperTotal;
-            expectedTotalSource = 'question_paper';
-            if (schemeStatedTotal && schemeStatedTotal !== paperTotal) {
-                warnings.push(`Mark scheme states ${schemeStatedTotal} marks but question paper states ${paperTotal}`);
-            }
-        } else if (schemeStatedTotal) {
-            expectedTotalMarks = schemeStatedTotal;
-            expectedTotalSource = 'mark_scheme';
-        }
-
-        const isMultiOptionScheme =
-            parsedScheme?.examDetails?.hasOptionalQuestions === true ||
-            this.isMultiOptionPaperSubject(
-                parsedScheme?.examDetails?.subject,
-                parsedScheme?.examDetails?.paperCode
-            );
-        const hasStrongStructuralCompleteness =
-            reasons.length === 0 &&
-            dc?.isComplete === true &&
-            baseNums.length >= 4 &&
-            schemeTotalMarks >= 60;
-
-        if (!expectedTotalMarks) {
-            if (isMultiOptionScheme && hasStrongStructuralCompleteness) {
-                warnings.push(
-                    `Multi-option official scheme verified structurally (Q1–Q${maxBase}, ${schemeTotalMarks} total option marks; single paper total not stated on cover)`
-                );
-            } else {
-                reasons.push('Cannot verify completeness: paper total marks not stated on question paper cover or mark scheme');
-            }
-        } else if (schemeTotalMarks !== expectedTotalMarks) {
-            if (isMultiOptionScheme && hasStrongStructuralCompleteness && schemeTotalMarks > expectedTotalMarks) {
-                warnings.push(
-                    `Multi-option official scheme: sum of all optional questions (${schemeTotalMarks} marks) exceeds candidate paper total (${expectedTotalMarks} marks)`
-                );
-            } else {
-                reasons.push(`Mark scheme total (${schemeTotalMarks}) does not match paper total (${expectedTotalMarks}, from ${expectedTotalSource?.replace('_', ' ')})`);
-            }
-        }
-
-        return {
-            isComplete: reasons.length === 0,
-            reasons,
-            warnings,
-            schemeTotalMarks,
-            expectedTotalMarks,
-            expectedTotalSource,
-            baseQuestionCount: baseNums.length,
-            subQuestionCount
-        };
+        return CatalogCompletenessValidator.assessSchemeCompleteness(parsedScheme, paperStatedTotal);
     }
 
-    /**
-     * STRICT completeness check that the uploaded QUESTION PAPER covers every question in the
-     * (already verified complete) mark scheme. Rejects individual-question / partial-page uploads.
-     */
     static assessQuestionPaperCompleteness(
         parsedScheme: any,
         extractedQuestions: Array<{ questionNumber?: string | null; text?: string }>
     ): { isComplete: boolean; reasons: string[]; warnings: string[] } {
-        const reasons: string[] = [];
-        const warnings: string[] = [];
-        const scores = this.collectSchemeScores(parsedScheme);
-
-        const extractedTexts = new Map<string, string>(); // normKey -> text
-        for (const q of extractedQuestions || []) {
-            const nk = normQuestionKey(String(q.questionNumber || ''));
-            const text = String(q.text || '').trim();
-            if (nk && text && !extractedTexts.has(nk)) extractedTexts.set(nk, text);
-        }
-        const extractedBases = new Set(Array.from(extractedTexts.keys()).map(k => getBaseQuestionNumber(k) || k));
-        const schemeBases = new Set(Array.from(scores.keys()).map(k => getBaseQuestionNumber(k) || k));
-
-        const missingBases = Array.from(schemeBases).filter(b => !extractedBases.has(b)).sort(compareQuestionKeys);
-        if (missingBases.length > 0) {
-            reasons.push(`Question paper is missing question(s): ${missingBases.join(', ')}`);
-        }
-
-        const schemeKeySet = new Set<string>(scores.keys());
-
-        // Every scheme leaf (sub-question, or base question with no sub-questions) must have extracted text
-        const missingText: string[] = [];
-        for (const nk of scores.keys()) {
-            const base = getBaseQuestionNumber(nk) || nk;
-            if (missingBases.includes(base)) continue; // already reported
-            const hasSubs = Array.from(scores.keys()).some(k => k !== base && (getBaseQuestionNumber(k) || k) === base);
-            if (nk === base && hasSubs) continue; // parent container of sub-questions
-            const resolvedText = resolveSubQuestionTextWithChildRollup(nk, base, extractedTexts, schemeKeySet);
-            if (!resolvedText) missingText.push(nk);
-        }
-        if (missingText.length > 0) {
-            reasons.push(`No question text extracted for: ${missingText.sort(compareQuestionKeys).join(', ')}`);
-        }
-
-        const extraBases = Array.from(extractedBases).filter(b => !schemeBases.has(b));
-        if (extraBases.length > 0) {
-            warnings.push(`Ignoring question number(s) not in mark scheme: ${extraBases.join(', ')}`);
-        }
-
-        return { isComplete: reasons.length === 0, reasons, warnings };
+        return CatalogCompletenessValidator.assessQuestionPaperCompleteness(parsedScheme, extractedQuestions);
     }
 
-    /**
-     * Checks whether all questions missing text in `extractedQuestions` are covered by
-     * unattempted/blank mapped pages (`_isBlankMappedPage`) from the same upload.
-     * Returns `canComplete: true` ONLY when every missing base question is mapped to at least
-     * one blank page with image data, avoiding wasted LLM calls on partial or lined-paper uploads.
-     */
     static selectBlankPagesCoveringMissingQuestions(
         parsedScheme: any,
         extractedQuestions: Array<{ questionNumber?: string | null; text?: string }>,
@@ -1631,103 +1286,18 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         pagesToExtract: BlankMappedPageForCatalog[];
         missingBases: string[];
     } {
-        if (!Array.isArray(blankMappedPages) || blankMappedPages.length === 0) {
-            return { canComplete: false, pagesToExtract: [], missingBases: [] };
-        }
-
-        const scores = this.collectSchemeScores(parsedScheme);
-        const extractedTexts = new Map<string, string>();
-        for (const q of extractedQuestions || []) {
-            const nk = normQuestionKey(String(q.questionNumber || ''));
-            const text = String(q.text || '').trim();
-            if (nk && text && !extractedTexts.has(nk)) extractedTexts.set(nk, text);
-        }
-
-        const schemeKeySet = new Set<string>(scores.keys());
-        const missingBaseSet = new Set<string>();
-        for (const nk of scores.keys()) {
-            const base = getBaseQuestionNumber(nk) || nk;
-            const hasSubs = Array.from(scores.keys()).some(k => k !== base && (getBaseQuestionNumber(k) || k) === base);
-            if (nk === base && hasSubs) continue;
-            const resolvedText = resolveSubQuestionTextWithChildRollup(nk, base, extractedTexts, schemeKeySet);
-            if (!resolvedText) missingBaseSet.add(base);
-        }
-
-        const missingBases = Array.from(missingBaseSet).sort(compareQuestionKeys);
-        if (missingBases.length === 0) {
-            return { canComplete: false, pagesToExtract: [], missingBases: [] };
-        }
-
-        const coveredBases = new Set<string>();
-        const pagesToExtract: BlankMappedPageForCatalog[] = [];
-        for (const page of blankMappedPages) {
-            if (!page?.imageData || !Array.isArray(page.questionNumbers) || page.questionNumbers.length === 0) {
-                continue;
-            }
-            const pageBases = new Set(
-                page.questionNumbers
-                    .map(q => {
-                        const nk = normQuestionKey(String(q || ''));
-                        return nk ? (getBaseQuestionNumber(nk) || nk) : '';
-                    })
-                    .filter(Boolean)
-            );
-            const overlapsMissing = missingBases.some(b => pageBases.has(b));
-            if (overlapsMissing) {
-                pagesToExtract.push(page);
-                missingBases.forEach(b => {
-                    if (pageBases.has(b)) coveredBases.add(b);
-                });
-            }
-        }
-
-        const allMissingCovered = missingBases.every(b => coveredBases.has(b));
-        if (!allMissingCovered || pagesToExtract.length === 0) {
-            return { canComplete: false, pagesToExtract: [], missingBases };
-        }
-
-        return { canComplete: true, pagesToExtract, missingBases };
+        return CatalogCompletenessValidator.selectBlankPagesCoveringMissingQuestions(
+            parsedScheme,
+            extractedQuestions,
+            blankMappedPages
+        );
     }
 
-    /**
-     * Merges newly extracted blank-page question stems into the existing `extractedQuestions` list,
-     * filling in empty-text stubs and appending any missing sub-question entries without mutating inputs.
-     */
     static mergeExtractedBlankPageQuestions(
         existingQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>,
         blankPageQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>
     ): Array<{ questionNumber?: string | null; text?: string; parentText?: string }> {
-        const merged = (existingQuestions || []).map(q => ({ ...q }));
-        const indexByNormKey = new Map<string, number>();
-        merged.forEach((q, idx) => {
-            const nk = normQuestionKey(String(q.questionNumber || ''));
-            if (nk && !indexByNormKey.has(nk)) indexByNormKey.set(nk, idx);
-        });
-
-        for (const bq of blankPageQuestions || []) {
-            const nk = normQuestionKey(String(bq.questionNumber || ''));
-            const text = String(bq.text || '').trim();
-            if (!nk || !text) continue;
-            const existingIdx = indexByNormKey.get(nk);
-            if (existingIdx !== undefined) {
-                if (!String(merged[existingIdx].text || '').trim()) {
-                    merged[existingIdx] = {
-                        ...merged[existingIdx],
-                        text,
-                        ...(bq.parentText && !merged[existingIdx].parentText ? { parentText: bq.parentText } : {})
-                    };
-                }
-            } else {
-                indexByNormKey.set(nk, merged.length);
-                merged.push({
-                    questionNumber: bq.questionNumber,
-                    text,
-                    ...(bq.parentText ? { parentText: bq.parentText } : {})
-                });
-            }
-        }
-
-        return merged;
+        return CatalogCompletenessValidator.mergeExtractedBlankPageQuestions(existingQuestions, blankPageQuestions);
     }
 
     /**
@@ -1785,33 +1355,7 @@ Rules:
 
             const parsed = JSON.parse(stripJsonCodeFences(response.content));
             const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
-            const batchFlattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
-
-            for (const q of rawQuestions) {
-                const baseNum = String(q?.questionNumber || '').trim();
-                if (!baseNum) continue;
-                const parentText = String(q?.text || '').trim();
-                if (parentText) {
-                    batchFlattened.push({ questionNumber: baseNum, text: parentText });
-                }
-                const subs = Array.isArray(q?.subQuestions) ? q.subQuestions : [];
-                for (const sq of subs) {
-                    const part = String(sq?.part || '')
-                        .trim()
-                        .replace(/^\.+/, '')
-                        .replace(/([a-z])\.([a-z])/gi, '$1$2');
-                    const subText = String(sq?.text || '').trim();
-                    if (!part || !subText) continue;
-                    const sep = /^\d/.test(part) ? '.' : '';
-                    const combinedKey = `${baseNum}${sep}${part}`;
-                    batchFlattened.push({
-                        questionNumber: combinedKey,
-                        text: subText,
-                        ...(parentText ? { parentText } : {})
-                    });
-                }
-            }
-            return batchFlattened;
+            return flattenBlankPageQuestionsResponse(rawQuestions);
         };
 
         // Chunk large unattempted sections (e.g. 16+ pages) into 6-page batches with bounded concurrency (3)
@@ -1852,6 +1396,7 @@ Rules:
         isUnofficialOrPracticePaper?: boolean;
         documentEvidenceText?: string;
         blankMappedPages?: BlankMappedPageForCatalog[];
+        hasSeparateOfficialSchemeUpload?: boolean;
     }): Promise<{ persisted: boolean; schemePersisted?: boolean; paperPersisted?: boolean; report?: CompletenessReport }> {
         const {
             parsedScheme,
@@ -1860,25 +1405,34 @@ Rules:
             auditContext,
             isUnofficialOrPracticePaper,
             documentEvidenceText,
-            blankMappedPages
+            blankMappedPages,
+            hasSeparateOfficialSchemeUpload = false
         } = params;
         try {
-            if (isUnofficialOrPracticePaper === true) {
-                console.log(`🛡️ [AUTO-CATALOG] Skipped persisting unofficial/practice paper "${parsedScheme?.examDetails?.paperCode || auditContext?.sourceFileName || 'unknown'}" (flagged by document geometry).`);
+            const schemeProvenance = evaluateMarkSchemeProvenance({ parsedScheme });
+            if (!schemeProvenance.isOfficialScheme || !this.isOfficialPastPaperScheme(parsedScheme)) {
                 return { persisted: false, schemePersisted: false, paperPersisted: false };
             }
 
-            // Not an official past paper -> silently ignore (custom / teacher / practice schemes are never cataloged)
-            if (!this.isOfficialPastPaperScheme(parsedScheme)) {
-                return { persisted: false, schemePersisted: false, paperPersisted: false };
-            }
-
-            const evidenceText = [
-                documentEvidenceText || '',
-                ...(extractedQuestions || []).flatMap(q => [q?.text || '', q?.parentText || ''])
-            ].filter(Boolean).join(' ');
-            if (hasUnofficialPaperIndicators(evidenceText)) {
+            // Printed question stems explicitly saying "Practice Paper / Rewritten Questions / Modelled on..."
+            // prove the entire assessment is a synthetic practice paper -> reject persisting both collections.
+            const printedQuestionStemsText = (extractedQuestions || [])
+                .flatMap(q => [q?.text || '', q?.parentText || ''])
+                .filter(Boolean)
+                .join(' ');
+            if (hasUnofficialPaperIndicators(printedQuestionStemsText)) {
                 console.log(`🛡️ [AUTO-CATALOG] Skipped persisting unofficial/practice paper "${auditContext?.sourceFileName || parsedScheme.examDetails?.paperCode || 'unknown'}".`);
+                return { persisted: false, schemePersisted: false, paperPersisted: false };
+            }
+
+            const isQuestionPaperUnofficial =
+                isUnofficialOrPracticePaper === true || hasUnofficialPaperIndicators(documentEvidenceText || '');
+
+            // When NO separate mark scheme file was attached, student-paper unofficial flags block everything;
+            // when a separate official Mark Scheme PDF/image WAS attached (e.g. 9MA0-02 June 2026 MS PDF + student lined paper),
+            // catalog `markingSchemes` while skipping `fullExamPapers`!
+            if (isQuestionPaperUnofficial && !hasSeparateOfficialSchemeUpload) {
+                console.log(`🛡️ [AUTO-CATALOG] Skipped persisting unofficial/practice paper "${parsedScheme?.examDetails?.paperCode || auditContext?.sourceFileName || 'unknown'}" (flagged by document geometry or evidence).`);
                 return { persisted: false, schemePersisted: false, paperPersisted: false };
             }
 
@@ -1928,10 +1482,10 @@ Rules:
                 schemePersisted = true;
             }
 
-            // 2. If Question Paper is only missing questions from unattempted/blank mapped pages (skipped by Stage-2
+            // 2. If Question Paper is official and only missing questions from unattempted/blank mapped pages (skipped by Stage-2
             // classification in Marking Mode), extract their printed text in the background when `fullExamPapers`
             // does not yet have this paper.
-            if (!paperReport.isComplete && Array.isArray(blankMappedPages) && blankMappedPages.length > 0) {
+            if (!isQuestionPaperUnofficial && !paperReport.isComplete && Array.isArray(blankMappedPages) && blankMappedPages.length > 0) {
                 const blankSelection = this.selectBlankPagesCoveringMissingQuestions(
                     parsedScheme,
                     effectiveExtractedQuestions,
@@ -1966,9 +1520,11 @@ Rules:
                 }
             }
 
-            // 3. Persist Question Paper to `fullExamPapers` independently when paper text is also complete
+            // 3. Persist Question Paper to `fullExamPapers` independently ONLY when question paper itself is official & complete
             let paperPersisted = false;
-            if (paperReport.isComplete) {
+            if (isQuestionPaperUnofficial) {
+                console.log(`📚 [AUTO-CATALOG] Cataloged official mark scheme for ${label}; skipped fullExamPapers (student script / question paper flagged as unofficial or lined-paper).`);
+            } else if (paperReport.isComplete) {
                 const paperBlockedByCurated = isMathOrEnglish
                     ? await this.examPaperExistsInDatabase(board, paperCode, examSeries)
                     : false;
@@ -2001,567 +1557,41 @@ Rules:
         }
     }
 
-    /**
-     * Persists an official non-Maths/non-English-Language past paper marking scheme
-     * into the Firestore `markingSchemes` collection so future uploads of the same paper
-     * are automatically graded without requiring the user to re-upload the mark scheme.
-     *
-     * ⚠️ Call via `persistOfficialPastPaperIfComplete` — this method does NOT verify completeness.
-     */
     static async saveOfficialSchemeToDatabase(
         parsedObj: any,
         auditContext?: AutoPersistenceAuditContext
     ): Promise<string | null> {
-        try {
-            if (!this.isOfficialPastPaperScheme(parsedObj)) {
-                return null;
-            }
-            const db = getFirestore();
-            if (!db) return null;
-
-            const details = parsedObj.examDetails || {};
-            const rawBoard = String(details.board || '').trim();
-            const board = /^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard;
-            const paperCode = String(details.paperCode || '').trim().toUpperCase();
-            const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
-                details.subject,
-                details.qualification,
-                { board, paperCode }
-            );
-            const examSeries = String(details.exam_series || details.date || 'Unknown').trim();
-            const subject = cleanSubj;
-            const qualification = (cleanQual || 'GCSE').replace(/\s*\(9-1\)\s*/gi, '').trim() || 'GCSE';
-            const tier = String(details.tier || 'N/A').trim();
-
-            const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-            const docId = `official_${slug(board)}_${slug(paperCode)}_${slug(examSeries)}`;
-
-            const existingDoc = await db.collection('markingSchemes').doc(docId).get();
-            if (existingDoc.exists) {
-                const existingData = existingDoc.data();
-                // Never overwrite a manually curated scheme that happens to share this doc ID
-                if (!isAutoPersistedDoc(existingData)) {
-                    return docId;
-                }
-                // For Maths & English Language, never overwrite an existing document
-                if (this.isMathematicsOrEnglishLanguage(subject, paperCode)) {
-                    return docId;
-                }
-                const existingQCount = Object.keys(existingData?.questions || {}).length;
-                const newQCount = Object.keys(parsedObj.questions || {}).length;
-                const existingVersion = Number(existingData?.autoPersistVersion || 0);
-                if (
-                    existingVersion >= AUTO_PERSIST_SCHEMA_VERSION &&
-                    existingQCount >= newQCount &&
-                    existingData?.subQuestionMaxScores
-                ) {
-                    return docId;
-                }
-            }
-
-            const rawSubScores = parsedObj.subQuestionMaxScores || {};
-            const subQuestionMaxScores: Record<string, number> = {};
-            for (const [k, v] of Object.entries(rawSubScores)) {
-                const cleanKey = String(k).trim().replace(/^0+(?=\d)/, '');
-                if (cleanKey) {
-                    subQuestionMaxScores[cleanKey] = Number(v) || 0;
-                }
-            }
-
-            // Canonicalize question keys (e.g. "01.1" -> "1.1") and strip redundant internal fields
-            // (questionNumber, totalMarks, maxMarks) while keeping subQuestionMaxScores as the single budget source.
-            const questionsToSave: Record<string, any> = {};
-            for (const [qKey, qVal] of Object.entries(parsedObj.questions || {})) {
-                const cleanKey = String(qKey).trim().replace(/^0+(?=\d)/, '');
-                if (!qVal || typeof qVal !== 'object') {
-                    questionsToSave[cleanKey] = qVal;
-                    continue;
-                }
-                const qObj = qVal as any;
-                const fromScores = Number(subQuestionMaxScores[cleanKey]) || Number(rawSubScores[qKey]) || 0;
-                const qMarks = fromScores || sumMarkCodeWeights(qObj.marks);
-                if (qMarks > 0 && !subQuestionMaxScores[cleanKey]) {
-                    subQuestionMaxScores[cleanKey] = qMarks;
-                }
-
-                const cleanQuestionEntry: Record<string, any> = {
-                    answer: qObj.answer ?? '',
-                    marks: Array.isArray(qObj.marks) ? qObj.marks : []
-                };
-                if (qObj.paradigm) cleanQuestionEntry.paradigm = qObj.paradigm;
-                if (typeof qObj.contentMaxMarks === 'number' && qObj.contentMaxMarks > 0) {
-                    cleanQuestionEntry.contentMaxMarks = qObj.contentMaxMarks;
-                }
-                if (typeof qObj.spagMaxMarks === 'number' && qObj.spagMaxMarks > 0) {
-                    cleanQuestionEntry.spagMaxMarks = qObj.spagMaxMarks;
-                }
-                if (Array.isArray(qObj.levels) && qObj.levels.length > 0) cleanQuestionEntry.levels = qObj.levels;
-                if (Array.isArray(qObj.indicativeContent) && qObj.indicativeContent.length > 0) {
-                    cleanQuestionEntry.indicativeContent = qObj.indicativeContent;
-                }
-                if (qObj.guidance) cleanQuestionEntry.guidance = qObj.guidance;
-
-                questionsToSave[cleanKey] = cleanQuestionEntry;
-            }
-
-            const summedMarks = Object.values(subQuestionMaxScores).reduce((sum: number, v: any) => sum + (Number(v) || 0), 0);
-            const statedPaperTotal = toPositiveInt(parsedObj?.examDetails?.paperTotalMarks);
-            const isMultiOption =
-                parsedObj?.examDetails?.hasOptionalQuestions === true ||
-                this.isMultiOptionPaperSubject(subject, paperCode);
-            const totalMarks = (isMultiOption && statedPaperTotal && summedMarks > statedPaperTotal)
-                ? statedPaperTotal
-                : summedMarks;
-            const uniqueBaseQuestions = new Set(
-                Object.keys(questionsToSave).map(k => getBaseQuestionNumber(k) || k)
-            );
-
-            const normalizedExamDetails = {
-                board,
-                subject,
-                qualification,
-                paperCode,
-                tier,
-                exam_series: examSeries
-            };
-
-            const nowIso = new Date().toISOString();
-            const existingCreatedAt = existingDoc.exists ? existingDoc.data()?.createdAt : null;
-            const existingUploadedAt = existingDoc.exists ? existingDoc.data()?.uploadedAt : null;
-
-            await db.collection('markingSchemes').doc(docId).set({
-                examDetails: normalizedExamDetails,
-                questions: questionsToSave,
-                subQuestionMaxScores,
-                generalMarkingGuidance: parsedObj.generalMarkingGuidance || '',
-                totalQuestions: uniqueBaseQuestions.size,
-                totalSubQuestions: Object.keys(questionsToSave).length,
-                totalMarks: totalMarks || 100,
-                autoPersistVersion: AUTO_PERSIST_SCHEMA_VERSION,
-                persistenceType: 'auto',
-                persistenceAudit: {
-                    persistenceType: 'auto',
-                    source: 'marking_pipeline',
-                    persistedAt: nowIso,
-                    triggeredByUserId: auditContext?.userId || null,
-                    triggeredBySessionId: auditContext?.sessionId || null,
-                    sourceFileName: auditContext?.sourceFileName || null,
-                    extractionModel: 'gemini-3.7-flash',
-                    completenessVerified: auditContext?.completeness?.isComplete === true,
-                    completeness: auditContext?.completeness
-                        ? {
-                            schemeTotalMarks: auditContext.completeness.schemeTotalMarks,
-                            expectedTotalMarks: auditContext.completeness.expectedTotalMarks,
-                            expectedTotalSource: auditContext.completeness.expectedTotalSource,
-                            baseQuestionCount: auditContext.completeness.baseQuestionCount,
-                            subQuestionCount: auditContext.completeness.subQuestionCount,
-                            warnings: auditContext.completeness.warnings
-                        }
-                        : null
-                },
-                uploadedAt: existingUploadedAt || nowIso,
-                createdAt: existingCreatedAt || nowIso
-            });
-
-            QuestionDetectionService.invalidateSchemesCache();
-            console.log(`📚 [AUTO-CATALOG] Saved official ${board} ${subject} (${paperCode} - ${examSeries}, ${totalMarks} marks) marking scheme to Firestore markingSchemes/${docId}!`);
-            return docId;
-        } catch (err) {
-            console.warn('⚠️ [AUTO-CATALOG] Failed to save official marking scheme to database:', err);
-            return null;
-        }
+        return ExamCatalogRepository.saveOfficialSchemeToDatabase(
+            parsedObj,
+            (s) => this.isOfficialPastPaperScheme(s),
+            auditContext
+        );
     }
 
-    /**
-     * Saves extracted question stems from a full past paper upload into `fullExamPapers`
-     * so future question-level text detection (`QuestionDetectionService.detectQuestion`)
-     * can match individual questions from this paper.
-     */
     static async saveOfficialExamPaperQuestionsToDatabase(
         parsedScheme: any,
         extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>,
         auditContext?: AutoPersistenceAuditContext
     ): Promise<void> {
-        try {
-            if (!this.isOfficialPastPaperScheme(parsedScheme)) return;
-            if (!Array.isArray(extractedQuestions) || extractedQuestions.length < 3) return;
-
-            const db = getFirestore();
-            if (!db) return;
-
-            const details = parsedScheme.examDetails || {};
-            const rawBoard = String(details.board || '').trim();
-            const board = /^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard;
-            const paperCode = String(details.paperCode || '').trim().toUpperCase();
-            const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
-                details.subject,
-                details.qualification,
-                { board, paperCode }
-            );
-            const examSeries = String(details.exam_series || details.date || 'Unknown').trim();
-            const subject = cleanSubj;
-            const qualification = (cleanQual || 'GCSE').replace(/\s*\(9-1\)\s*/gi, '').trim() || 'GCSE';
-            const tier = String(details.tier || 'N/A').trim();
-
-            const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-            const docId = `official_paper_${slug(board)}_${slug(paperCode)}_${slug(examSeries)}`;
-
-            const normKey = normQuestionKey;
-
-            // --- 1. Official mark scheme is the source of truth for WHICH (sub-)questions exist and their marks ---
-            const rawScores: Record<string, any> = parsedScheme.subQuestionMaxScores || {};
-            const schemeScores = new Map<string, number>(); // normKey -> marks
-            const schemeDisplayKey = new Map<string, string>(); // normKey -> original display key
-            for (const [k, v] of Object.entries(rawScores)) {
-                const nk = normKey(k);
-                if (!nk) continue;
-                schemeScores.set(nk, Number(v) || 0);
-                schemeDisplayKey.set(nk, String(k).trim().replace(/^0+(?=\d)/, ''));
-            }
-            for (const [k, v] of Object.entries(parsedScheme.questions || {})) {
-                const nk = normKey(k);
-                if (!nk || schemeScores.has(nk)) continue;
-                schemeScores.set(nk, sumMarkCodeWeights((v as any)?.marks) || 0);
-                schemeDisplayKey.set(nk, String(k).trim().replace(/^0+(?=\d)/, ''));
-            }
-            const totalPaperMarks = Array.from(schemeScores.values()).reduce((s, m) => s + m, 0) || 100;
-
-            // --- 2. Collect texts extracted from the student paper ---
-            const parentStems = new Map<string, string[]>(); // base -> unique intro stems (in order)
-            const fallbackParentText = new Map<string, string>(); // base -> parentText seen on sub-questions
-            const subTexts = new Map<string, string>(); // normKey -> sub-question text
-            for (const q of extractedQuestions) {
-                const nk = normKey(String(q.questionNumber || ''));
-                const qText = String(q.text || '').trim();
-                if (!nk) continue;
-                const baseNum = getBaseQuestionNumber(nk) || nk;
-                if (nk === baseNum) {
-                    if (!qText) continue;
-                    const stems = parentStems.get(baseNum) || [];
-                    if (!stems.some(s => s === qText || s.includes(qText))) stems.push(qText);
-                    parentStems.set(baseNum, stems);
-                } else {
-                    if (qText && !subTexts.has(nk)) subTexts.set(nk, qText);
-                    const pText = String(q.parentText || '').trim();
-                    if (pText && !fallbackParentText.has(baseNum)) fallbackParentText.set(baseNum, pText);
-                }
-            }
-
-            // --- 3. Determine the set of base questions & sub-question keys ---
-            const schemeHasKeys = schemeScores.size > 0;
-            const allSubKeys = new Set<string>();
-            schemeScores.forEach((_, nk) => allSubKeys.add(nk));
-            if (!schemeHasKeys) subTexts.forEach((_, nk) => allSubKeys.add(nk));
-
-            const baseNums = new Set<string>();
-            allSubKeys.forEach(nk => baseNums.add(getBaseQuestionNumber(nk) || nk));
-            if (!schemeHasKeys) parentStems.forEach((_, b) => baseNums.add(b));
-
-            const subTextValues = new Set(Array.from(subTexts.values()));
-            const missingTextKeys: string[] = [];
-            const questionsMap: Record<string, any> = {};
-
-            for (const baseNum of baseNums) {
-                const subKeys = Array.from(allSubKeys)
-                    .filter(nk => nk !== baseNum && (getBaseQuestionNumber(nk) || nk) === baseNum)
-                    .sort(compareQuestionKeys);
-
-                const sub_questions = subKeys.map(nk => {
-                    const displayKey = schemeDisplayKey.get(nk) || nk;
-                    // Relative part: "1.2" -> "2", "1a" -> "a", "1ai" -> "ai"
-                    let relativePart = displayKey.startsWith(baseNum) ? displayKey.slice(baseNum.length) : displayKey;
-                    if (relativePart.startsWith('.')) relativePart = relativePart.substring(1);
-                    const text = resolveSubQuestionTextWithChildRollup(nk, baseNum, subTexts, allSubKeys);
-                    if (!text) missingTextKeys.push(displayKey);
-                    const marks = schemeScores.get(nk);
-                    return {
-                        question_part: relativePart,
-                        question_text: text,
-                        marks: marks || undefined,
-                        ...(text ? {} : { text_missing: true })
-                    };
-                });
-
-                // Parent stem: shared intro text only (exclude anything that is actually a sub-question's text)
-                const stems = (parentStems.get(baseNum) || []).filter(s => !subTextValues.has(s));
-                const stemText = stems.join('\n') || fallbackParentText.get(baseNum) || '';
-
-                if (!stemText && sub_questions.length === 0) continue;
-
-                // Parent marks are ALWAYS reconciled with the sum of sub-question marks
-                const subSum = sub_questions.reduce((s, sq) => s + (Number(sq.marks) || 0), 0);
-                const parentMarks = sub_questions.length > 0 ? subSum : (schemeScores.get(baseNum) || 0);
-
-                questionsMap[baseNum] = {
-                    question_number: baseNum,
-                    question_text: stemText,
-                    marks: parentMarks || undefined,
-                    sub_questions
-                };
-            }
-
-            const questionsArray = Object.values(questionsMap).sort((a: any, b: any) =>
-                compareQuestionKeys(String(a.question_number), String(b.question_number))
-            );
-            const totalSubQuestions = questionsArray.reduce((s: number, q: any) => s + (q.sub_questions?.length || 0), 0);
-            const reconciledTotal = questionsArray.reduce((s: number, q: any) => s + (Number(q.marks) || 0), 0);
-
-            // --- 4. Skip redundant writes / never overwrite manual docs ---
-            const existingSnap = await db.collection('fullExamPapers').doc(docId).get();
-            if (existingSnap.exists) {
-                const existingData = existingSnap.data();
-                if (!isAutoPersistedDoc(existingData)) return;
-                // For Maths & English Language, never overwrite an existing document
-                if (this.isMathematicsOrEnglishLanguage(subject, paperCode)) {
-                    return;
-                }
-                const existingQuestions: any[] = Array.isArray(existingData?.questions)
-                    ? existingData!.questions
-                    : Object.values(existingData?.questions || {});
-                const existingSubCount = existingQuestions.reduce((s: number, q: any) => s + (q?.sub_questions?.length || 0), 0);
-                const existingVersion = Number(existingData?.autoPersistVersion || 0);
-                if (
-                    existingVersion >= AUTO_PERSIST_SCHEMA_VERSION &&
-                    existingQuestions.length >= questionsArray.length &&
-                    existingSubCount >= totalSubQuestions
-                ) {
-                    return;
-                }
-            }
-
-            if (missingTextKeys.length > 0) {
-                console.warn(`⚠️ [AUTO-CATALOG] ${missingTextKeys.length} sub-question(s) present in mark scheme but no stem text was extracted: ${missingTextKeys.join(', ')} (saved with text_missing=true)`);
-            }
-            if (schemeHasKeys && reconciledTotal !== totalPaperMarks) {
-                console.warn(`⚠️ [AUTO-CATALOG] Reconciled question marks (${reconciledTotal}) != mark scheme total (${totalPaperMarks}) for ${docId}`);
-            }
-
-            if (questionsArray.length < 2) return;
-
-            const nowIso = new Date().toISOString();
-            const existingCreatedAt = existingSnap.exists ? existingSnap.data()?.createdAt : null;
-
-            const paperPartMatch = paperCode.match(/\/(\d+)/);
-            const paperNumStr = paperPartMatch ? `Paper ${paperPartMatch[1]}` : paperCode;
-            const paperTitle = `${board} ${qualification} ${subject} ${paperNumStr}${tier && tier !== 'N/A' ? ` (${tier})` : ''}`.replace(/\s+/g, ' ').trim();
-
-            const metadataBlock = {
-                exam_board: board,
-                subject,
-                paper_title: paperTitle,
-                tier,
-                exam_code: paperCode,
-                qualification,
-                exam_series: examSeries,
-                total_questions: questionsArray.length,
-                total_marks: totalPaperMarks
-            };
-
-            await db.collection('fullExamPapers').doc(docId).set({
-                metadata: metadataBlock,
-                questions: questionsArray,
-                totalQuestions: questionsArray.length,
-                totalSubQuestions,
-                totalMarks: totalPaperMarks,
-                autoPersistVersion: AUTO_PERSIST_SCHEMA_VERSION,
-                persistenceType: 'auto',
-                persistenceAudit: {
-                    persistenceType: 'auto',
-                    source: 'marking_pipeline',
-                    persistedAt: nowIso,
-                    triggeredByUserId: auditContext?.userId || null,
-                    triggeredBySessionId: auditContext?.sessionId || null,
-                    sourceFileName: auditContext?.sourceFileName || null,
-                    extractionModel: 'gemini-3.7-flash',
-                    completenessVerified: auditContext?.completeness?.isComplete === true,
-                    completeness: auditContext?.completeness
-                        ? {
-                            schemeTotalMarks: auditContext.completeness.schemeTotalMarks,
-                            expectedTotalMarks: auditContext.completeness.expectedTotalMarks,
-                            expectedTotalSource: auditContext.completeness.expectedTotalSource,
-                            baseQuestionCount: auditContext.completeness.baseQuestionCount,
-                            subQuestionCount: auditContext.completeness.subQuestionCount,
-                            warnings: auditContext.completeness.warnings
-                        }
-                        : null
-                },
-                createdAt: existingCreatedAt || nowIso
-            });
-
-            QuestionDetectionService.invalidatePapersCache();
-            console.log(`📄 [AUTO-CATALOG] Saved ${questionsArray.length} questions / ${totalSubQuestions} sub-questions (${reconciledTotal} marks) to Firestore fullExamPapers/${docId}!`);
-        } catch (err) {
-            console.warn('⚠️ [AUTO-CATALOG] Failed to save official exam paper questions to database:', err);
-        }
+        return ExamCatalogRepository.saveOfficialExamPaperQuestionsToDatabase(
+            parsedScheme,
+            extractedQuestions,
+            (s) => this.isOfficialPastPaperScheme(s),
+            auditContext
+        );
     }
 
-    /**
-     * Looks up a previously cataloged official marking scheme in `markingSchemes` by paperCode / series / subject hint.
-     * Used during Stage 1/2 geometry checks so future uploads of a cataloged non-Maths/English paper
-     * (e.g. "AQA 8461/1H") can be graded automatically without requiring the user to attach the mark scheme.
-     */
     static async findCatalogedSchemeByPaperHint(
         paperCodeHint?: string,
         subjectHint?: string,
         examSeriesHint?: string,
         options?: { requireExplicitSeriesIfAmbiguous?: boolean }
     ): Promise<any | null> {
-        try {
-            const rawHint = String(paperCodeHint || '').trim();
-            if (!rawHint) return null;
-
-            const normCode = (c: string) => String(c || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
-
-            // Extract ALL canonical paper code candidates (2-segment e.g. "8461/1H", "1MA1/1H", "J247/01"
-            // AND 3-segment e.g. "8464/B/1F", "8464/C/2H").
-            // Support slash/hyphen/underscore separators (including inside filenames like "AQA_8464_B_1F_June_2023.pdf")
-            // as well as space-separated codes like "8464 B 1F" where segments contain digits or single-letter tiers/components.
-            // Prefer more-specific (3-segment) candidates first.
-            const delimCodeRegex = /(?<![0-9A-Z])([A-Z0-9]\d{3}[A-Z]\d{2}[\/\-_]\d|[0-9A-Z]{4,6}(?:[\/\-_][0-9A-Z]{1,3}){1,2})(?![0-9A-Z])/gi;
-            const spaceCodeRegex = /(?<![0-9A-Z])([0-9A-Z]{4,6}(?:\s+(?:[0-9]{1,3}[A-Z]?|[A-Z][0-9]{1,2}|[A-Z])){1,2})(?![0-9A-Z])/gi;
-            const rawMatches = [
-                ...Array.from(rawHint.matchAll(delimCodeRegex), m => normCode(m[1])),
-                ...Array.from(rawHint.matchAll(spaceCodeRegex), m => normCode(m[1]))
-            ];
-            const candidates = Array.from(new Set(
-                (rawMatches.length > 0 ? rawMatches : [normCode(rawHint)])
-                    .filter(c => c.length >= 4 && /[0-9]/.test(c))
-            )).sort((a, b) => {
-                const segDiff = b.split('/').length - a.split('/').length;
-                return segDiff !== 0 ? segDiff : b.length - a.length;
-            });
-            if (candidates.length === 0) return null;
-
-            const schemes = await QuestionDetectionService.getInstance().getMarkingSchemesList();
-            if (!schemes || schemes.length === 0) return null;
-
-            // Match candidates in order of specificity using exact normalized code equality
-            // (never substring `.includes()`, which would dangerously match "8464/B" to "8464/B/1H").
-            let matchingCodeSchemes: any[] = [];
-            for (const candidate of candidates) {
-                const exact = schemes.filter((s: any) => {
-                    const sCode = normCode(s?.examDetails?.paperCode || s?.examDetails?.paper || '');
-                    return sCode === candidate;
-                });
-                if (exact.length > 0) {
-                    matchingCodeSchemes = exact;
-                    break;
-                }
-            }
-
-            if (matchingCodeSchemes.length === 0) return null;
-
-            // Never return an unofficial/practice scheme if any exist in the catalog
-            matchingCodeSchemes = matchingCodeSchemes.filter((s: any) => {
-                const d = s?.examDetails || {};
-                if (
-                    d.isOfficial === false ||
-                    d.isUnofficialOrPractice === true ||
-                    d.isPractice === true ||
-                    d.isMock === true
-                ) {
-                    return false;
-                }
-                const meta = [
-                    d.title,
-                    d.paperTitle,
-                    d.name,
-                    d.source,
-                    d.publisher,
-                    d.author,
-                    d.exam_series,
-                    d.date,
-                    d.notes,
-                    d.disclaimer,
-                    d.sourceDisclaimer,
-                    s?.title,
-                    s?.source,
-                    s?.generalMarkingGuidance,
-                    s?.documentCompleteness?.reason
-                ].filter(Boolean).join(' ');
-                return !hasUnofficialPaperIndicators(meta);
-            });
-            if (matchingCodeSchemes.length === 0) return null;
-
-            // Enforce examSeriesHint (year & season) even when matchingCodeSchemes.length === 1
-            let filtered = matchingCodeSchemes;
-            if (examSeriesHint && String(examSeriesHint).trim()) {
-                const hintStr = String(examSeriesHint).trim();
-                const yearMatch = hintStr.match(/\b(20\d{2})\b/)?.[1];
-                if (yearMatch) {
-                    filtered = filtered.filter((s: any) => {
-                        const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '').trim();
-                        return sSeries.includes(yearMatch);
-                    });
-                    if (filtered.length === 0) return null;
-                }
-
-                const seasonGroup = (str: string) => {
-                    const lower = str.toLowerCase();
-                    if (/\b(june|may|summer)\b/.test(lower)) return 'summer';
-                    if (/\b(november|nov|autumn)\b/.test(lower)) return 'autumn';
-                    if (/\b(january|jan|winter)\b/.test(lower)) return 'winter';
-                    return '';
-                };
-                const hintSeason = seasonGroup(hintStr);
-                if (hintSeason) {
-                    const seasonCompatible = filtered.filter((s: any) => {
-                        const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '');
-                        const sSeason = seasonGroup(sSeries);
-                        return !sSeason || sSeason === hintSeason;
-                    });
-                    if (seasonCompatible.length === 0) return null;
-                    const exactSeason = seasonCompatible.filter((s: any) => {
-                        const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '');
-                        return seasonGroup(sSeries) === hintSeason;
-                    });
-                    filtered = exactSeason.length > 0 ? exactSeason : seasonCompatible;
-                }
-            }
-
-            // Filter and tie-break by subjectHint when provided
-            if (subjectHint && String(subjectHint).trim()) {
-                const compatible = filtered.filter((s: any) =>
-                    areSubjectsCompatible(subjectHint, s?.examDetails?.subject)
-                );
-                if (compatible.length === 0) return null;
-                const normSubj = (x?: string) => cleanSubjectAndQualification(x).subject.toLowerCase().trim();
-                const targetSubj = normSubj(subjectHint);
-                const exactSubj = compatible.filter((s: any) => normSubj(s?.examDetails?.subject) === targetSubj);
-                filtered = exactSubj.length > 0 ? exactSubj : compatible;
-            }
-
-            const validCandidates = filtered.filter((s: any) => s?.questions && Object.keys(s.questions).length > 0);
-            if (validCandidates.length === 0) return null;
-
-            // 🛡️ [MULTI-YEAR AMBIGUITY GUARD]:
-            // When multiple distinct exam series/years exist for the same paper code (e.g. 1MA1/1H 2019–2024)
-            // and the caller has NO explicit 4-digit year hint, NEVER guess an arbitrary year (filtered[0]).
-            // Returning null forces the caller to disambiguate via question-text snippet containment.
-            const requireExplicitSeries = options?.requireExplicitSeriesIfAmbiguous !== false;
-            const hasExplicitYear = Boolean(examSeriesHint && /\b20\d{2}\b/.test(String(examSeriesHint)));
-            if (requireExplicitSeries && !hasExplicitYear && validCandidates.length > 1) {
-                const distinctSeries = new Set(
-                    validCandidates
-                        .map((s: any) => String(s?.examDetails?.exam_series || s?.examDetails?.date || '').trim().toLowerCase())
-                        .filter(Boolean)
-                );
-                if (distinctSeries.size > 1) {
-                    return null;
-                }
-            }
-
-            const chosen = validCandidates[0];
-
-            return {
-                id: chosen.id,
-                examDetails: chosen.examDetails,
-                questions: chosen.questions,
-                subQuestionMaxScores: chosen.subQuestionMaxScores || {},
-                generalMarkingGuidance: chosen.generalMarkingGuidance || ''
-            };
-        } catch (err) {
-            return null;
-        }
+        return ExamCatalogRepository.findCatalogedSchemeByPaperHint(
+            paperCodeHint,
+            subjectHint,
+            examSeriesHint,
+            options
+        );
     }
 }

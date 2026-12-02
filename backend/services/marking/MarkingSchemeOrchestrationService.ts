@@ -389,7 +389,7 @@ export class MarkingSchemeOrchestrationService {
             paperCode: inputMarkingScheme.examDetails?.paperCode || 'Uploaded',
             examSeries: inputMarkingScheme.examDetails?.exam_series || 'N/A',
             tier: inputMarkingScheme.examDetails?.tier || 'N/A',
-            subject: cleanSubj || inputMarkingScheme.examDetails?.subject || 'Biology',
+            subject: cleanSubj || inputMarkingScheme.examDetails?.subject || subjectProfile?.displayName || 'General Subject',
             paperTitle: 'Custom Uploaded Marking Scheme',
             questionNumber: baseNum,
             confidence: 1.0,

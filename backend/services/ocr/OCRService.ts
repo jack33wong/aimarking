@@ -432,6 +432,20 @@ export class OCRService {
         height: geom.height
       };
 
+      const highConf = (block.confidence ?? 0.95) >= 0.96;
+      const isLeftMarginLabel =
+        highConf &&
+        coords.x < dimensions.width * 0.14 &&
+        coords.width < dimensions.width * 0.12 &&
+        /^(?:q(?:uestion)?\s*\d+[a-z]?|\d{1,2}|\([a-h]\)|\([ivx]{1,4}\)|[1-9]\.)\.?$/i.test(verbatimText);
+      const isExtremeMarginPageNumber =
+        highConf &&
+        (coords.y < dimensions.height * 0.05 || coords.y + coords.height > dimensions.height * 0.95) &&
+        /^\d{1,2}$/.test(verbatimText);
+      const isPrintedPromptBoilerplate =
+        /\[\s*\d+\s*marks?\s*\]|\(\s*total\s+for\s+question\s+\d+/i.test(verbatimText);
+      const isLikelyPrinted = isLeftMarginLabel || isExtremeMarginPageNumber || isPrintedPromptBoilerplate;
+
       mathBlocks.push({
         googleVisionText: verbatimText,
         mathpixLatex: verbatimText,
@@ -442,10 +456,10 @@ export class OCRService {
         bbox: [coords.x, coords.y, coords.width, coords.height],
         hasLineData: true,
         isSplitBlock: false,
-        isHandwritten: true,
+        isHandwritten: !isLikelyPrinted,
         globalBlockId: `block_${pageIndex}_${idx}_${Math.floor(Math.random() * 1000)}`,
         pageIndex,
-        isPrinted: false,
+        isPrinted: isLikelyPrinted,
         ocrSource: 'vision_verbatim' as any
       } as unknown as MathBlock);
     });

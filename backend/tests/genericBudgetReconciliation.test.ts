@@ -17,7 +17,7 @@ describe('Generic Mode Partial Sub-Question Budget & Guillotine Score Reconcilia
     expect(prompt).toContain('[GENERIC_GCSE_LOGIC]');
     expect(prompt).not.toContain('[GENERIC_GCSE_LOGIC] [MAX SCORE: 4]');
     expect(prompt).toContain('[2i] [MAX SCORE: 4]');
-    expect(prompt).toContain('[2ii] — Determine max marks');
+    expect(prompt).toContain('[2ii] — Read "[ X marks ]"');
   });
 
   it('reconciles awardedMarks and totalMarks to 15/15 on concise multi-mark generic questions with 0 crosses', () => {

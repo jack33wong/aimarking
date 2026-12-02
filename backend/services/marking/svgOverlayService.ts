@@ -5,6 +5,12 @@
 
 import sharp from 'sharp';
 import { Annotation, ImageDimensions } from '../../types/index.js';
+import {
+  CalloutPlacementEngine,
+  type Rect2D,
+  type InkDensityMap,
+  type DeferredReasoningItem
+} from './overlay/CalloutPlacementEngine.js';
 
 /**
  * SVG Overlay Service Configuration
@@ -44,26 +50,6 @@ export interface SVGOverlayConfig {
     minMarginRight: number;
     minMarginTop: number;
   };
-}
-
-interface Rect2D {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-interface InkDensityMap {
-  getInkDensity(px: number, py: number, pw: number, ph: number): number;
-}
-
-interface DeferredReasoningItem {
-  annotation: Annotation;
-  symbolRect: Rect2D;
-  studentRect: Rect2D;
-  reasoningText: string;
-  subQuestion?: string;
-  color?: string;
 }
 
 export interface RubricStampItem {
@@ -1181,442 +1167,50 @@ export class SVGOverlayService {
     inkMap?: InkDensityMap,
     otherSymbolRects: Rect2D[] = []
   ): string {
-    const fontScaleFactor = Math.min(
-      actualHeight / this.CONFIG.baseReferenceHeight,
-      actualWidth / 1650
+    return CalloutPlacementEngine.renderTeacherStyleReasoning(
+      item,
+      actualWidth,
+      actualHeight,
+      occupiedRects,
+      studentWorkRects,
+      flatZones,
+      {
+        fontFamily: this.CONFIG.fontFamily,
+        baseReasoningFontSize: this.CONFIG.baseFontSizes.reasoning,
+        baseReferenceHeight: this.CONFIG.baseReferenceHeight
+      },
+      inkMap,
+      otherSymbolRects
     );
-    // Target ~1.2%–1.4% of page height (~35% larger than legacy 26px/2400px) to match printed exam body text
-    const rawScaledReasoning = Math.round(this.CONFIG.baseFontSizes.reasoning * fontScaleFactor);
-    const minTargetSize = Math.ceil(actualHeight * 0.012);
-    const maxTargetSize = Math.floor(actualHeight * 0.014);
-    const reasoningSize = actualHeight >= 800
-      ? Math.max(9, Math.max(minTargetSize, Math.min(maxTargetSize, rawScaledReasoning)))
-      : Math.max(8, rawScaledReasoning);
-    const lineHeight = Math.max(10, Math.round(reasoningSize * 1.24));
-    const edgeMargin = Math.max(6, Math.round(30 * fontScaleFactor));
-    const maxBottomY = actualHeight - Math.max(16, Math.round(80 * fontScaleFactor));
-    const bgPadX = Math.max(4, Math.round(6 * fontScaleFactor));
-    const bgPadY = Math.max(2, Math.round(4 * fontScaleFactor));
-    // Wrapped comment max width (28% of page width), while unwrapped single-line comments may expand
-    // up to 52% of page width whenever open blank space is available (still clamped inside 90% right margin).
-    const maxCommentWidthPx = Math.round(actualWidth * 0.28);
-    const maxSingleLineWidthPx = Math.round(actualWidth * 0.52);
-    const printableRightLimit = Math.round(actualWidth * 0.90);
-
-    const { symbolRect, studentRect, reasoningText, subQuestion } = item;
-
-    // Keep default zone window anchored near the symbol so an early sub-question (e.g. 1aiii)
-    // does not jump across subsequent sub-questions (1b, 1c) to the bottom of the page.
-    let zoneMinY = Math.max(edgeMargin, symbolRect.y - Math.round(30 * fontScaleFactor));
-    let zoneMaxY = Math.min(maxBottomY, symbolRect.y + Math.round(220 * fontScaleFactor));
-    if (subQuestion && flatZones.length > 0) {
-      const normSub = String(subQuestion).toLowerCase().replace(/\s+/g, '');
-      const matchingZone =
-        flatZones.find(z => String(z.label || '').toLowerCase().replace(/\s+/g, '') === normSub) ||
-        flatZones.find(z => {
-          const zLabel = String(z.label || '').toLowerCase().replace(/\s+/g, '');
-          return zLabel.length > 0 && (zLabel.endsWith(normSub) || normSub.endsWith(zLabel));
-        });
-      if (matchingZone && matchingZone.endY - matchingZone.startY > 100 * fontScaleFactor) {
-        zoneMinY = Math.max(edgeMargin, matchingZone.startY + 10 * fontScaleFactor);
-        zoneMaxY = Math.min(maxBottomY, matchingZone.endY + Math.round(60 * fontScaleFactor));
-      }
-    }
-
-    const isEnglishPositiveAoComment = item.color === '#008000' || item.color === '#d97706';
-    const isFinalAnswerZeroMark = /\b[AB]0\b/i.test(String(item.annotation?.text || ''));
-    const isNearPageBottom = symbolRect.y + symbolRect.h > actualHeight * 0.80;
-    const preferAboveSymbol = isFinalAnswerZeroMark && isNearPageBottom;
-    const hasMultiLineContinuationBelowSymbol =
-      (studentRect.y + studentRect.h) > (symbolRect.y + symbolRect.h + Math.round(20 * fontScaleFactor));
-
-    // Search window around the symbol, respecting zone bounds when reasonable
-    const searchMinY = Math.max(edgeMargin, Math.min(zoneMinY, symbolRect.y - 110 * fontScaleFactor));
-    const searchMaxY = Math.min(
-      maxBottomY,
-      Math.max(
-        zoneMaxY,
-        symbolRect.y + 240 * fontScaleFactor,
-        studentRect.y + studentRect.h + Math.round(120 * fontScaleFactor)
-      )
-    );
-
-    // Evaluate wrap profiles: single-line-first (72 chars up to 52% width) when empty space is available,
-    // falling back to compact wrapped profiles (32, 22 chars within 28% width) when blocked by ink/margin.
-    const charLimits = isEnglishPositiveAoComment ? [24, 20] : [72, 32, 22];
-    let bestCandidate: {
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-      lines: string[];
-      cost: number;
-      studentOverlapRatio: number;
-    } | null = null;
-
-    const collisionPad = Math.max(2, Math.round(8 * fontScaleFactor));
-    const normScale = Math.max(0.12, fontScaleFactor);
-
-    const evaluateCandidates = (yStart: number, yEnd: number, limits: number[]) => {
-      for (const charLimit of limits) {
-        const effectiveMaxWidthPx = (!isEnglishPositiveAoComment && charLimit >= 60)
-          ? maxSingleLineWidthPx
-          : maxCommentWidthPx;
-        const lines = this.breakTextToMaxWidth(reasoningText, reasoningSize, effectiveMaxWidthPx - bgPadX * 2, charLimit);
-        const maxLineW = Math.max(...lines.map(l => this.estimateTextWidth(l, reasoningSize)));
-        const boxW = Math.min(effectiveMaxWidthPx, maxLineW + bgPadX * 2);
-        const boxH = lines.length * lineHeight + bgPadY * 2;
-
-        const minX = edgeMargin;
-        const maxX = Math.max(minX, printableRightLimit - boxW);
-        const minY = yStart;
-        const maxY = Math.max(minY, yEnd - boxH);
-
-        // Ideal right-hand anchor X: aligned with the ✗ symbol (or clamped to right margin so text never clips)
-        const rightAnchorX = Math.max(minX, Math.min(Math.round(symbolRect.x), maxX));
-        const minRightRegionX = Math.max(minX, Math.round(rightAnchorX - 220 * fontScaleFactor));
-
-        const belowStudentWorkY = studentRect.y + studentRect.h + Math.round(8 * fontScaleFactor);
-        const aboveSymbolCandidate: [number, number] = [rightAnchorX, symbolRect.y - boxH - 8 * fontScaleFactor];
-        const leftOfSymbolCandidate: [number, number] = [Math.max(minX, symbolRect.x - boxW - 12 * fontScaleFactor), symbolRect.y];
-        const belowSymbolCandidate: [number, number] = [rightAnchorX, symbolRect.y + symbolRect.h + 6 * fontScaleFactor];
-        const rightOfSymbolCandidate: [number, number] = [symbolRect.x + symbolRect.w + 12 * fontScaleFactor, symbolRect.y];
-        const flushRightBelowCandidate: [number, number] = [maxX, symbolRect.y + symbolRect.h + 6 * fontScaleFactor];
-        const belowStudentWorkCandidate: [number, number] = [rightAnchorX, belowStudentWorkY];
-
-        // Build candidate list:
-        // - For A0/B0 near page bottom: prioritize above-symbol first to avoid footer collisions
-        // - Otherwise: prioritize inline right-of-symbol (Priority 1) when open space exists, then below-symbol (Priority 2), then left-shift fallback (Priority 3)
-        const candidates: Array<[number, number]> = preferAboveSymbol
-          ? [
-              aboveSymbolCandidate,
-              rightOfSymbolCandidate,
-              belowSymbolCandidate,
-              leftOfSymbolCandidate,
-              flushRightBelowCandidate,
-              belowStudentWorkCandidate
-            ]
-          : hasMultiLineContinuationBelowSymbol
-            ? [
-                rightOfSymbolCandidate,
-                belowStudentWorkCandidate,
-                flushRightBelowCandidate,
-                belowSymbolCandidate,
-                aboveSymbolCandidate,
-                leftOfSymbolCandidate
-              ]
-            : [
-                rightOfSymbolCandidate,
-                belowSymbolCandidate,
-                flushRightBelowCandidate,
-                belowStudentWorkCandidate,
-                aboveSymbolCandidate,
-                leftOfSymbolCandidate
-              ];
-
-        // Add 2D grid candidates to avoid collisions & find empty space
-        const stepX = Math.max(10, Math.round(40 * fontScaleFactor));
-        const stepY = Math.max(6, Math.round(22 * fontScaleFactor));
-        for (let gy = minY; gy <= maxY; gy += stepY) {
-          candidates.push([rightAnchorX, gy]);
-          candidates.push([maxX, gy]);
-          for (let gx = minRightRegionX; gx <= maxX; gx += stepX) {
-            candidates.push([gx, gy]);
-          }
-        }
-
-        for (const [rawX, rawY] of candidates) {
-          const cx = Math.max(minX, Math.min(Math.round(rawX), maxX));
-          const cy = Math.max(minY, Math.min(Math.round(rawY), maxY));
-          const candRect: Rect2D = { x: cx, y: cy, w: boxW, h: boxH };
-
-          // Hard check: do not overlap already-placed symbols or reasoning blocks
-          const overlapsPlaced = occupiedRects.some(r => this.rectsOverlap(candRect, r, collisionPad));
-
-          // Measure image ink density in [0, 1] (0 = pure blank paper)
-          const inkDensity = inkMap ? inkMap.getInkDensity(cx, cy, boxW, boxH) : 0;
-
-          // Measure overlap ratio with known student handwriting bboxes
-          let studentOverlapArea = 0;
-          for (const sw of studentWorkRects) {
-            studentOverlapArea += this.rectIntersectionArea(candRect, sw);
-          }
-          const studentOverlapRatio = Math.min(1, studentOverlapArea / Math.max(1, boxW * boxH));
-
-          // Distance from the ideal right-hand spot (above symbol for A0/B0 near page bottom, below expanded student work for multi-line continuation, right/below symbol otherwise)
-          const belowIdealY = hasMultiLineContinuationBelowSymbol
-            ? belowStudentWorkY
-            : symbolRect.y + symbolRect.h + 6 * fontScaleFactor;
-          const aboveIdealY = Math.max(minY, symbolRect.y - boxH - 8 * fontScaleFactor);
-          const isSameRowRight =
-            Math.abs(cy - symbolRect.y) <= lineHeight * 1.5 &&
-            cx >= symbolRect.x + symbolRect.w;
-          const idealRightX = symbolRect.x + symbolRect.w + Math.round(12 * fontScaleFactor);
-          const dxNorm = isSameRowRight
-            ? Math.abs(cx - idealRightX) / normScale
-            : Math.abs(cx - rightAnchorX) / normScale;
-          const dyNorm = isSameRowRight
-            ? 0
-            : preferAboveSymbol
-              ? Math.min(Math.abs(cy - aboveIdealY), Math.abs(cy - belowIdealY) + 6 * normScale) / normScale
-              : Math.abs(cy - belowIdealY) / normScale;
-
-          // Penalty for placing above the symbol vs beside/below (0 for A0/B0 final-answer annotations near page bottom)
-          const abovePenalty = preferAboveSymbol ? 0 : ((cy + boxH < symbolRect.y) ? 80 : 0);
-
-          // Non-Crossing Vertical Order Guard: prevent reasoning callout from jumping across an adjacent badge vertically
-          let crossOrderPenalty = 0;
-          for (const otherSym of otherSymbolRects) {
-            if (Math.abs(otherSym.x - symbolRect.x) < 250 * fontScaleFactor) {
-              if (otherSym.y > symbolRect.y + 4 && cy > otherSym.y) {
-                crossOrderPenalty += 1500;
-              } else if (otherSym.y + otherSym.h < symbolRect.y + 4 && cy < otherSym.y + otherSym.h) {
-                crossOrderPenalty += 1500;
-              }
-            }
-          }
-          // Prefer single-line layout whenever open space is available (avoid unnecessary orphan wraps)
-          const wrapPenalty = !isEnglishPositiveAoComment
-            ? (lines.length > 1 ? 18 + (lines.length - 1) * 10 : 0)
-            : 0;
-          // Strict penalty if overlapping another placed symbol or reasoning block (NEVER allow smothering a badge)
-          const placedCollisionPenalty = overlapsPlaced ? 100000 : 0;
-
-          const isEnglishAoOrSpag = item.color === '#008000' || item.color === '#d97706';
-
-          // Strict handwriting preservation for English: heavy penalty if candidate overlaps student handwriting
-          const studentOverlapPenalty = isEnglishAoOrSpag
-            ? (studentOverlapRatio > 0.04 ? 8000 : studentOverlapRatio * 2000)
-            : studentOverlapRatio * 500;
-
-          // Stepped ink penalty so printed lines like "(Total for Question X is Y marks)" strongly repel reasoning text
-          const inkPenalty = isEnglishAoOrSpag
-            ? (inkDensity > 0.12 ? 2500 + inkDensity * 2000 : inkDensity * 800)
-            : (inkDensity > 0.08 ? 2500 + inkDensity * 2000 : inkDensity * 850);
-
-          const totalCost =
-            placedCollisionPenalty +
-            inkPenalty +
-            studentOverlapPenalty +
-            crossOrderPenalty +
-            dxNorm * 1.35 +
-            dyNorm * 0.95 +
-            abovePenalty +
-            wrapPenalty;
-
-          if (!bestCandidate || totalCost < bestCandidate.cost) {
-            bestCandidate = { x: cx, y: cy, w: boxW, h: boxH, lines, cost: totalCost, studentOverlapRatio };
-          }
-        }
-      }
-    };
-
-    evaluateCandidates(searchMinY, searchMaxY, charLimits);
-
-    // If all candidates in the local zone collided with an already-placed annotation (cost >= 100000),
-    // or if a SPaG/Flaw circle comment would overwrite dense student prose, expand search to find open space.
-    const isCircleComment = item.annotation?.action === 'circle';
-    if (!bestCandidate || bestCandidate.cost >= 100000 || (isCircleComment && bestCandidate.studentOverlapRatio > 0.04)) {
-      evaluateCandidates(edgeMargin, maxBottomY, [22, 18]);
-    }
-
-    if (!bestCandidate) return '';
-
-    // For positive paragraph-level rubric ticks (e.g. L2 Argument / L2 Counter-argument on dense full-width essays),
-    // never stamp redundant on-page reasoning directly over student prose when no blank space exists.
-    // The compact margin pill remains on the page and the full reasoning is shown in the feedback panel.
-    const isPositiveParagraphRubricTick =
-      item.annotation?.action === 'tick' &&
-      /\[?AO\d|L[1-4]\]?/i.test(String(item.annotation?.text || ''));
-    if (isPositiveParagraphRubricTick && bestCandidate.studentOverlapRatio > 0.04) {
-      return '';
-    }
-
-    // Lock the winning rectangle so subsequent reasoning blocks won't overlap it
-    const chosenRect: Rect2D = {
-      x: bestCandidate.x,
-      y: bestCandidate.y,
-      w: bestCandidate.w,
-      h: bestCandidate.h
-    };
-    occupiedRects.push(chosenRect);
-
-    // Render teacher handwriting directly on the empty paper (with subtle white halo for legibility)
-    let outSvg = '';
-    const textColor = item.color || '#e60000';
-    const haloStrokeWidth = Math.max(1.2, Number((3.5 * fontScaleFactor).toFixed(1)));
-    const haloStyle = `paint-order="stroke fill" stroke="rgba(255, 255, 255, 0.88)" stroke-width="${haloStrokeWidth}px" stroke-linecap="round" stroke-linejoin="round"`;
-
-    // Draw a subtle teacher dotted pointer line only for short-to-medium offsets that do NOT cross heavy ink/drawings
-    const gapBetween = this.rectDistance(symbolRect, chosenRect);
-    const maxLeaderDistance = 260 * fontScaleFactor;
-    if (gapBetween > 60 * fontScaleFactor && gapBetween <= maxLeaderDistance) {
-      const [sx, sy, tx, ty] = this.getClosestConnectorPoints(symbolRect, chosenRect);
-      let crossesHeavyInk = false;
-      if (inkMap) {
-        const probeSize = Math.max(12, Math.round(24 * fontScaleFactor));
-        for (const t of [0.33, 0.5, 0.67]) {
-          const px = sx + (tx - sx) * t - probeSize / 2;
-          const py = sy + (ty - sy) * t - probeSize / 2;
-          if (inkMap.getInkDensity(px, py, probeSize, probeSize) > 0.06) {
-            crossesHeavyInk = true;
-            break;
-          }
-        }
-      }
-      if (!crossesHeavyInk) {
-        const strokeW = Math.max(1.0, Number((2 * fontScaleFactor).toFixed(1)));
-        const dash = `${Math.max(2, Math.round(5 * fontScaleFactor))},${Math.max(2, Math.round(4 * fontScaleFactor))}`;
-        outSvg += `<line x1="${Math.round(sx)}" y1="${Math.round(sy)}" x2="${Math.round(tx)}" y2="${Math.round(ty)}" stroke="${textColor}" stroke-width="${strokeW}" stroke-dasharray="${dash}" opacity="0.70" stroke-linecap="round" />`;
-      }
-    }
-
-    // Subtle translucent white background pill with tight padding so comments blend naturally onto the paper
-    const pillRx = Math.max(4, Math.round(7 * fontScaleFactor));
-    outSvg += `<rect x="${chosenRect.x}" y="${chosenRect.y}" width="${chosenRect.w}" height="${chosenRect.h}" rx="${pillRx}" fill="rgba(255, 255, 255, 0.75)" />`;
-
-    const firstBaselineY = bestCandidate.y + bgPadY + reasoningSize * 0.88;
-    bestCandidate.lines.forEach((line, i) => {
-      const lineY = firstBaselineY + i * lineHeight;
-      outSvg += `<text x="${bestCandidate!.x + bgPadX}" y="${lineY}" text-anchor="start" fill="${textColor}" ${haloStyle} font-family="${this.CONFIG.fontFamily}" font-size="${reasoningSize}" font-weight="bold">${this.escapeXml(line)}</text>`;
-    });
-
-    return outSvg;
   }
-
-  // =========================================================================
-  // 2D INK-DENSITY MAP & GEOMETRY HELPERS
-  // =========================================================================
 
   private static async buildInkIntegralMap(
     imageBuffer: Buffer,
     actualWidth: number,
     actualHeight: number
   ): Promise<InkDensityMap> {
-    const GRID_W = 180;
-    const GRID_H = 240;
-
-    const rawGray = await sharp(imageBuffer)
-      .resize(GRID_W, GRID_H, { fit: 'fill' })
-      .greyscale()
-      .raw()
-      .toBuffer();
-
-    const inkGrid = new Float32Array(GRID_W * GRID_H);
-    const radius = 2; // 5x5 local window to estimate local paper background brightness
-
-    for (let gy = 0; gy < GRID_H; gy++) {
-      for (let gx = 0; gx < GRID_W; gx++) {
-        const idx = gy * GRID_W + gx;
-        const pixel = rawGray[idx];
-
-        let localMax = pixel;
-        const y0 = Math.max(0, gy - radius);
-        const y1 = Math.min(GRID_H - 1, gy + radius);
-        const x0 = Math.max(0, gx - radius);
-        const x1 = Math.min(GRID_W - 1, gx + radius);
-
-        for (let wy = y0; wy <= y1; wy++) {
-          const rowOffset = wy * GRID_W;
-          for (let wx = x0; wx <= x1; wx++) {
-            const val = rawGray[rowOffset + wx];
-            if (val > localMax) localMax = val;
-          }
-        }
-
-        // Dark regions outside the physical paper (e.g. dark desk border in camera photos) count as non-writable
-        if (localMax < 85) {
-          inkGrid[idx] = 1.0;
-        } else {
-          const contrast = localMax - pixel;
-          // Ignore gradual lighting shadows (contrast <= 16); capture handwriting, printed text, and dark borders
-          inkGrid[idx] = contrast > 16 ? Math.min(1.0, (contrast - 16) / 36) : 0;
-        }
-      }
-    }
-
-    // Build 2D Summed-Area Table (Integral Image) for O(1) rectangle queries
-    const stride = GRID_W + 1;
-    const sat = new Float64Array(stride * (GRID_H + 1));
-
-    for (let gy = 1; gy <= GRID_H; gy++) {
-      let rowSum = 0;
-      for (let gx = 1; gx <= GRID_W; gx++) {
-        rowSum += inkGrid[(gy - 1) * GRID_W + (gx - 1)];
-        sat[gy * stride + gx] = sat[(gy - 1) * stride + gx] + rowSum;
-      }
-    }
-
-    return {
-      getInkDensity(px: number, py: number, pw: number, ph: number): number {
-        const gx1 = Math.max(0, Math.min(GRID_W - 1, Math.floor((px / actualWidth) * GRID_W)));
-        const gy1 = Math.max(0, Math.min(GRID_H - 1, Math.floor((py / actualHeight) * GRID_H)));
-        const gx2 = Math.max(gx1 + 1, Math.min(GRID_W, Math.ceil(((px + pw) / actualWidth) * GRID_W)));
-        const gy2 = Math.max(gy1 + 1, Math.min(GRID_H, Math.ceil(((py + ph) / actualHeight) * GRID_H)));
-
-        const sum =
-          sat[gy2 * stride + gx2] -
-          sat[gy1 * stride + gx2] -
-          sat[gy2 * stride + gx1] +
-          sat[gy1 * stride + gx1];
-        const count = Math.max(1, (gx2 - gx1) * (gy2 - gy1));
-        return sum / count;
-      }
-    };
+    return CalloutPlacementEngine.buildInkIntegralMap(imageBuffer, actualWidth, actualHeight);
   }
 
   private static estimateTextWidth(text: string, fontSize: number): number {
-    if (!text) return 0;
-    let units = 0;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if ('iljtf1.,;:!|()[]\'" '.includes(ch)) units += 0.32;
-      else if ('mwMW@%✓✗'.includes(ch)) units += 0.82;
-      else if (ch >= 'A' && ch <= 'Z') units += 0.64;
-      else if (ch >= '0' && ch <= '9') units += 0.56;
-      else units += 0.54;
-    }
-    return Math.ceil(units * fontSize * 1.08);
+    return CalloutPlacementEngine.estimateTextWidth(text, fontSize);
   }
 
   private static rectsOverlap(a: Rect2D, b: Rect2D, pad: number = 0): boolean {
-    return (
-      a.x < b.x + b.w + pad &&
-      a.x + a.w + pad > b.x &&
-      a.y < b.y + b.h + pad &&
-      a.y + a.h + pad > b.y
-    );
+    return CalloutPlacementEngine.rectsOverlap(a, b, pad);
   }
 
   private static rectIntersectionArea(a: Rect2D, b: Rect2D): number {
-    const xOverlap = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
-    const yOverlap = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-    return xOverlap * yOverlap;
+    return CalloutPlacementEngine.rectIntersectionArea(a, b);
   }
 
   private static rectDistance(a: Rect2D, b: Rect2D): number {
-    const dx = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
-    const dy = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
-    return Math.hypot(dx, dy);
+    return CalloutPlacementEngine.rectDistance(a, b);
   }
 
   private static getClosestConnectorPoints(from: Rect2D, to: Rect2D): [number, number, number, number] {
-    const fx = from.x + from.w / 2;
-    const fy = from.y + from.h / 2;
-    const tx = to.x + to.w / 2;
-    const ty = to.y + to.h / 2;
-
-    const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(max, val));
-    const sx = clamp(tx, from.x, from.x + from.w);
-    const sy = clamp(ty, from.y, from.y + from.h);
-    const ex = clamp(fx, to.x, to.x + to.w);
-    const ey = clamp(fy, to.y, to.y + to.h);
-    return [sx, sy, ex, ey];
+    return CalloutPlacementEngine.getClosestConnectorPoints(from, to);
   }
-
-  // =========================================================================
-  // HELPER METHODS
-  // =========================================================================
 
   private static breakTextToMaxWidth(
     text: string,
@@ -1624,34 +1218,7 @@ export class SVGOverlayService {
     maxPixelWidth: number,
     maxCharsPerLine: number = 28
   ): string[] {
-    if (!text) return [''];
-    const trimmed = text.trim();
-    if (!trimmed) return [''];
-
-    const words = trimmed.split(/\s+/);
-    const lines: string[] = [];
-    let currentLine = '';
-
-    for (const word of words) {
-      if (!currentLine) {
-        currentLine = word;
-      } else {
-        const candidate = `${currentLine} ${word}`;
-        if (
-          candidate.length <= maxCharsPerLine &&
-          this.estimateTextWidth(candidate, fontSize) <= maxPixelWidth
-        ) {
-          currentLine = candidate;
-        } else {
-          lines.push(currentLine);
-          currentLine = word;
-        }
-      }
-    }
-    if (currentLine) {
-      lines.push(currentLine);
-    }
-    return lines;
+    return CalloutPlacementEngine.breakTextToMaxWidth(text, fontSize, maxPixelWidth, maxCharsPerLine);
   }
 
   private static breakTextIntoMultiLines(text: string, maxCharsPerLine: number = 25): string[] {

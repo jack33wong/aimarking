@@ -304,7 +304,7 @@ describe('2. Neutral UX for Unattempted Questions', () => {
 
     expect(svg).toContain('Not attempted');
     expect(svg).toContain('0/2');
-    expect(svg).toContain('0/5');
+    expect(svg).toMatch(/<text[^>]*>0<\/text><line[^>]*\/><text[^>]*>5<\/text>/);
     expect(svg).not.toContain('✗');
   });
 
@@ -497,7 +497,7 @@ describe('4. Margin Clamping, Cover-Page Offset & Row-End Anchoring', () => {
       true // cover/meta page
     ) as string;
 
-    const match = svg.match(/<text x="([^"]+)" y="([^"]+)"[^>]*>68\/80<\/text>/);
+    const match = svg.match(/<text x="([^"]+)" y="([^"]+)"[^>]*>68<\/text><line[^>]*\/><text[^>]*>80<\/text>/);
     expect(match).not.toBeNull();
     const x = Number(match![1]);
     const y = Number(match![2]);
@@ -643,7 +643,7 @@ describe('5. Annotation Comment Readability, Unified Handwritten Font & Collisio
       topLeftInkMap
     ) as string;
 
-    const match = svg.match(/<text x="([^"]+)" y="([^"]+)"[^>]*>51\/108<\/text>/);
+    const match = svg.match(/<text x="([^"]+)" y="([^"]+)"[^>]*>51<\/text><line[^>]*\/><text[^>]*>108<\/text>/);
     expect(match).not.toBeNull();
     const scoreX = Number(match![1]);
     // Must shift right past the top-left ink region (x >= 720) into open header space

@@ -109,6 +109,9 @@ Thumbs.db
 backend/uploads/
 *.pdf
 # Ignore all PDF files anywhere in the project
+backend/tests/fixtures/golden/**/*.jpg
+backend/tests/fixtures/golden/**/*.jpeg
+backend/tests/fixtures/golden/**/*.png
 
 # Generated verification images
 verification_overlay.png
