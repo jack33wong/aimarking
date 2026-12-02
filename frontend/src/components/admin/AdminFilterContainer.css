@@ -1,0 +1,63 @@
+/* Reusable Admin Filter Container */
+.admin-filter-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.admin-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-filter-row .admin-filter-tabs {
+  margin-bottom: 0;
+}
+
+.admin-filter-separator {
+  width: 1px;
+  height: 24px;
+  background-color: var(--border-color, rgba(255, 255, 255, 0.2));
+  margin: 0 6px;
+  align-self: center;
+}
+
+.admin-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.admin-filter-tab {
+  padding: 8px 16px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.admin-filter-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.admin-filter-tab--active {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.admin-filter-tab--active:hover {
+  background: var(--primary-hover);
+  color: var(--text-primary);
+}

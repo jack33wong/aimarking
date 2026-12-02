@@ -1081,14 +1081,33 @@ html.dark .follow-up-chat-input-container.follow-up-bottom::before {
 .thinking-dot.no-animation { animation: none; }
 
 .thinking-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13.5px;
   color: var(--text-secondary);
   font-weight: 500;
-  text-align: center;
+  text-align: left;
   flex-shrink: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.thinking-text-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thinking-elapsed-time {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-tertiary, var(--text-secondary));
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .ai-thinking.expanded .thinking-text {

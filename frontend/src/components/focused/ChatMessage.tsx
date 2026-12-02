@@ -143,6 +143,78 @@ const ThinkingProgressBar: React.FC<{ progressData: any }> = ({ progressData }) 
   );
 };
 
+export function formatThinkingElapsedTime(totalSeconds: number): string {
+  const safeSec = Math.max(0, Math.floor(totalSeconds));
+  if (safeSec < 60) {
+    return `${safeSec}s`;
+  }
+  const mins = Math.floor(safeSec / 60);
+  const rem = safeSec % 60;
+  return `${mins}m ${rem}s`;
+}
+
+function parseStartTimestampMs(ts: unknown): number | null {
+  if (!ts) return null;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (ts instanceof Date && Number.isFinite(ts.getTime())) return ts.getTime();
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+const ThinkingElapsedTime: React.FC<{
+  isComplete: boolean;
+  startedAt?: unknown;
+  processingTimeMs?: number;
+}> = ({ isComplete, startedAt, processingTimeMs }) => {
+  const startMsRef = useRef<number>(parseStartTimestampMs(startedAt) ?? Date.now());
+  const wasLiveRef = useRef<boolean>(!isComplete);
+
+  const [elapsedSec, setElapsedSec] = useState<number>(() => {
+    if (isComplete) {
+      if (typeof processingTimeMs === 'number' && processingTimeMs > 0) {
+        return Math.max(1, Math.round(processingTimeMs / 1000));
+      }
+      return -1;
+    }
+    return Math.max(0, Math.floor((Date.now() - startMsRef.current) / 1000));
+  });
+
+  useEffect(() => {
+    if (!isComplete) {
+      wasLiveRef.current = true;
+      const parsed = parseStartTimestampMs(startedAt);
+      if (parsed !== null) {
+        startMsRef.current = parsed;
+      }
+
+      const updateElapsed = () => {
+        setElapsedSec(Math.max(0, Math.floor((Date.now() - startMsRef.current) / 1000)));
+      };
+
+      updateElapsed();
+      const timer = window.setInterval(updateElapsed, 1000);
+      return () => window.clearInterval(timer);
+    }
+
+    if (typeof processingTimeMs === 'number' && processingTimeMs > 0) {
+      setElapsedSec(Math.max(1, Math.round(processingTimeMs / 1000)));
+    } else if (wasLiveRef.current) {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startMsRef.current) / 1000)));
+    }
+  }, [isComplete, startedAt, processingTimeMs]);
+
+  if (elapsedSec < 0) return null;
+
+  return (
+    <span className="thinking-elapsed-time" aria-label={`Elapsed time ${formatThinkingElapsedTime(elapsedSec)}`}>
+      {formatThinkingElapsedTime(elapsedSec)}
+    </span>
+  );
+};
+
 type SkeletonInputItem = { kind: 'pdf-placeholder' } | { kind: 'image'; src: string };
 
 interface DisplayedSkeletonItem {
@@ -808,7 +880,14 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                       </div>
                     )}
                     <div className="thinking-text" onClick={handleProgressToggle}>
-                      {message.progressData.isComplete ? 'Show thinking' : (message.progressData.currentStepDescription || 'Processing...')}
+                      <span className="thinking-text-label">
+                        {message.progressData.isComplete ? 'Show thinking' : (message.progressData.currentStepDescription || 'Processing...')}
+                      </span>
+                      <ThinkingElapsedTime
+                        isComplete={Boolean(message.progressData.isComplete)}
+                        startedAt={message.timestamp}
+                        processingTimeMs={(message as any).processingStats?.processingTimeMs}
+                      />
                     </div>
                     <button className="progress-toggle-button" onClick={handleProgressToggle}>
                       {showProgressDetails ? <ChevronUp size={14} /> : <ChevronDown size={14} />}

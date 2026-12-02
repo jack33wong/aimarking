@@ -14,6 +14,8 @@ import EventManager, { EVENT_TYPES } from '../../utils/eventManager';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiClient from '../../services/apiClient';
 import MarkdownMathRenderer from '../marking/MarkdownMathRenderer';
+import AdminFilterContainer from './AdminFilterContainer';
+import { filterAdminEntries, normalizeAdminSubject } from './adminFilterUtils';
 import './AdminPage.css';
 
 // Utility functions
@@ -512,7 +514,7 @@ function AdminPage() {
   const [expandedJsonId, setExpandedJsonId] = useState(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [activeTab, setActiveTab] = useState('usage');
-  const [examBoardFilter, setExamBoardFilter] = useState('Pearson Edexcel');
+  const [examBoardFilter, setExamBoardFilter] = useState('All');
   const [qualificationFilter, setQualificationFilter] = useState('All');
   const [subjectFilter, setSubjectFilter] = useState('All');
   const [isSyncingAll, setIsSyncingAll] = useState(false);
@@ -2254,235 +2256,10 @@ function AdminPage() {
 
   // Loading state is now managed in the individual load functions
   // UI unblocked to allow tab navigation and header to show immediately
-  // Filter logic
-  const isEnglishRecord = (str) => {
-    const lower = (str || '').toLowerCase();
-    return (
-      lower.includes('english') ||
-      lower.includes('8700') ||
-      lower.includes('8702') ||
-      lower.includes('1en0') ||
-      lower.includes('1et0') ||
-      lower.includes('j351') ||
-      lower.includes('j352') ||
-      lower.includes('c700') ||
-      lower.includes('c720') ||
-      lower.includes('eng ')
-    );
-  };
-
-  const isMathsRecord = (str) => {
-    const lower = (str || '').toLowerCase();
-    return (
-      lower.includes('math') ||
-      lower.includes('1ma1') ||
-      lower.includes('9ma0') ||
-      lower.includes('8300') ||
-      lower.includes('7357') ||
-      lower.includes('j560') ||
-      lower.includes('h240')
-    );
-  };
-
-  const normalizeSubjectName = (subj) => {
-    if (!subj || typeof subj !== 'string') return '';
-    const trimmed = subj.trim();
-    const lower = trimmed.toLowerCase();
-    if (lower === 'maths' || lower === 'math') return 'Mathematics';
-    if (lower === 'eng') return 'English';
-    if (trimmed === trimmed.toUpperCase() && trimmed.length > 3) {
-      return trimmed.toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
-    }
-    return trimmed;
-  };
-
-  const getEntrySubjects = (entry, type) => {
-    if (!entry) return [];
-    if (type === 'boundaries') {
-      const subs = [];
-      if (entry.subject && typeof entry.subject === 'string' && entry.subject.trim()) {
-        subs.push(entry.subject.trim());
-      }
-      if (Array.isArray(entry.subjects)) {
-        entry.subjects.forEach(s => {
-          if (s && s.name && typeof s.name === 'string' && s.name.trim()) {
-            subs.push(s.name.trim());
-          }
-        });
-      }
-      return subs;
-    }
-
-    const examData = entry.data || entry;
-    const meta = examData.exam || examData.metadata || entry.examDetails || entry.markingSchemeData?.examDetails || {};
-    const directSubject = (meta.subject || entry.subject || '').trim();
-    if (directSubject) {
-      return [directSubject];
-    }
-
-    const code = meta.code || meta.exam_code || meta.paperCode || '';
-    const title = meta.paper_title || meta.paper || '';
-    const info = `${code} ${title}`;
-    if (isEnglishRecord(info)) return ['English'];
-    if (isMathsRecord(info) || code || title) return ['Mathematics'];
-    return [];
-  };
-
-  // Dynamic unique subjects derived from the active tab's dataset
-  const availableSubjects = useMemo(() => {
-    let entries = [];
-    let tabType = 'json';
-
-    if (activeTab === 'json') {
-      entries = jsonEntries;
-      tabType = 'json';
-    } else if (activeTab === 'marking-scheme') {
-      entries = markingSchemeEntries;
-      tabType = 'marking';
-    } else if (activeTab === 'grade-boundaries') {
-      entries = gradeBoundaryEntries;
-      tabType = 'boundaries';
-    } else if (activeTab === 'examiner-report') {
-      entries = examinerReportEntries;
-      tabType = 'reports';
-    } else {
-      entries = [...jsonEntries, ...markingSchemeEntries, ...gradeBoundaryEntries, ...examinerReportEntries];
-    }
-
-    const set = new Set();
-    entries.forEach(entry => {
-      const subs = getEntrySubjects(entry, tabType);
-      subs.forEach(s => {
-        const norm = normalizeSubjectName(s);
-        if (norm && norm.toLowerCase() !== 'all') {
-          set.add(norm);
-        }
-      });
-    });
-
-    if (set.size === 0) {
-      return ['All', 'Mathematics', 'English'];
-    }
-
-    const sorted = Array.from(set).sort((a, b) => {
-      const aIsMath = a.toLowerCase().includes('math');
-      const bIsMath = b.toLowerCase().includes('math');
-      if (aIsMath && !bIsMath) return -1;
-      if (!aIsMath && bIsMath) return 1;
-      return a.localeCompare(b);
-    });
-
-    return ['All', ...sorted];
-  }, [activeTab, jsonEntries, markingSchemeEntries, gradeBoundaryEntries, examinerReportEntries]);
-
-  // If the active filter is no longer available in the active tab's subjects, revert to 'All'
-  useEffect(() => {
-    if (subjectFilter !== 'All' && !availableSubjects.includes(subjectFilter)) {
-      setSubjectFilter('All');
-    }
-  }, [availableSubjects, subjectFilter]);
-
-  const renderCommonFilters = () => (
-    <div className="admin-filter-container">
-      {/* Row 1: Exam Board + Separator + Qualification */}
-      <div className="admin-filter-row">
-        <div className="admin-filter-tabs">
-          {['All', 'Pearson Edexcel', 'AQA', 'OCR'].map(board => (
-            <button
-              key={board}
-              className={`admin-filter-tab ${examBoardFilter === board ? 'admin-filter-tab--active' : ''}`}
-              onClick={() => setExamBoardFilter(board)}
-            >
-              {board}
-            </button>
-          ))}
-        </div>
-
-        <div className="admin-filter-separator" />
-
-        <div className="admin-filter-tabs">
-          {['All', 'GCSE', 'A-Level'].map(qual => (
-            <button
-              key={qual}
-              className={`admin-filter-tab ${qualificationFilter === qual ? 'admin-filter-tab--active' : ''}`}
-              onClick={() => setQualificationFilter(qual)}
-            >
-              {qual}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Row 2: Dynamic Subjects */}
-      <div className="admin-filter-row admin-filter-row--subjects">
-        <div className="admin-filter-tabs">
-          {availableSubjects.map(subj => (
-            <button
-              key={subj}
-              className={`admin-filter-tab ${subjectFilter === subj ? 'admin-filter-tab--active' : ''}`}
-              onClick={() => {
-                setSubjectFilter(subj);
-                if (subj.toLowerCase().includes('eng') && examBoardFilter === 'Pearson Edexcel') {
-                  setExamBoardFilter('All');
-                }
-              }}
-            >
-              {subj}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-
-  const filterBySubject = (entries, getSubjectStrFn, type) => {
-    if (subjectFilter === 'All') return entries;
-    const normFilter = normalizeSubjectName(subjectFilter).toLowerCase();
-
-    return entries.filter(entry => {
-      // 1. Direct match on entry's subject(s)
-      const subjects = getEntrySubjects(entry, type);
-      if (subjects.length > 0) {
-        const match = subjects.some(s => {
-          const normS = normalizeSubjectName(s).toLowerCase();
-          return normS === normFilter || normS.includes(normFilter) || normFilter.includes(normS);
-        });
-        if (match) return true;
-      }
-
-      // 2. Fallback using getSubjectStrFn
-      if (getSubjectStrFn) {
-        const info = (getSubjectStrFn(entry) || '').toLowerCase();
-        if (info.includes(normFilter)) return true;
-        if ((normFilter.includes('english') || normFilter.includes('eng')) && isEnglishRecord(info)) return true;
-        if ((normFilter.includes('math') || normFilter.includes('mathematics')) && isMathsRecord(info)) return true;
-      }
-
-      return false;
-    });
-  };
-
-  const filterByBoard = (entries, getBoardFn) => {
-    if (examBoardFilter === 'All') return entries;
-    return entries.filter(entry => {
-      const board = getBoardFn(entry);
-      return board && board.toLowerCase().includes(examBoardFilter.toLowerCase());
-    });
-  };
-
-  const filterByQualification = (entries, getQualFn) => {
-    if (qualificationFilter === 'All') return entries;
-    return entries.filter(entry => {
-      const qual = getQualFn(entry);
-      if (!qual) return false;
-      const lowerQual = qual.toLowerCase();
-      const targetQual = qualificationFilter.toLowerCase();
-      
-      // Check for exact match or inclusion (e.g., "GCSE Maths" matches "GCSE")
-      return lowerQual === targetQual || 
-             lowerQual.includes(targetQual) || 
-             (targetQual === 'a-level' && (lowerQual.includes('a level') || lowerQual.includes('alevel')));
-    });
+  const activeFilterState = {
+    examBoard: examBoardFilter,
+    qualification: qualificationFilter,
+    subject: subjectFilter
   };
 
   // Helper to parse Exam Series (e.g., "November 2023") into a Date for sorting
@@ -2530,26 +2307,7 @@ function AdminPage() {
   };
 
   const filteredJsonEntries = sortEntriesByDateAndCode(
-    filterBySubject(
-      filterByQualification(
-        filterByBoard(jsonEntries, (entry) => {
-          const examData = entry.data || entry;
-          const examMeta = examData.exam || examData.metadata || {};
-          return examMeta.board || examMeta.exam_board || JSON.stringify(entry);
-        }),
-        (entry) => {
-          const examData = entry.data || entry;
-          const examMeta = examData.exam || examData.metadata || {};
-          return examMeta.qualification || examMeta.subject || '';
-        }
-      ),
-      (entry) => {
-        const examData = entry.data || entry;
-        const examMeta = examData.exam || examData.metadata || {};
-        return `${examMeta.subject || ''} ${examMeta.code || examMeta.exam_code || ''} ${examMeta.paper_title || ''}`;
-      },
-      'json'
-    ),
+    filterAdminEntries(jsonEntries, 'json', activeFilterState),
     (entry) => {
       const examData = entry.data || entry;
       const examMeta = examData.exam || examData.metadata || {};
@@ -2573,23 +2331,7 @@ function AdminPage() {
   );
 
   const filteredMarkingSchemeEntries = sortEntriesByDateAndCode(
-    filterBySubject(
-      filterByQualification(
-        filterByBoard(markingSchemeEntries, (entry) => {
-          const examDetails = entry.examDetails || entry.markingSchemeData?.examDetails || {};
-          return examDetails.board || examDetails.exam_board || '';
-        }),
-        (entry) => {
-          const examDetails = entry.examDetails || entry.markingSchemeData?.examDetails || {};
-          return examDetails.qualification || examDetails.subject || '';
-        }
-      ),
-      (entry) => {
-        const examDetails = entry.examDetails || entry.markingSchemeData?.examDetails || {};
-        return `${examDetails.subject || ''} ${examDetails.paperCode || examDetails.exam_code || examDetails.code || ''} ${examDetails.paper || ''}`;
-      },
-      'marking'
-    ),
+    filterAdminEntries(markingSchemeEntries, 'marking', activeFilterState),
     (entry) => entry.examDetails?.exam_series || entry.markingSchemeData?.examDetails?.exam_series || '',
     (entry) => {
       const details = entry.examDetails || entry.markingSchemeData?.examDetails || {};
@@ -2605,19 +2347,7 @@ function AdminPage() {
   );
 
   const filteredGradeBoundaries = sortEntriesByDateAndCode(
-    filterBySubject(
-      filterByQualification(
-        filterByBoard(gradeBoundaryEntries, (entry) =>
-          entry.exam_board || entry.examBoard || ''
-        ),
-        (entry) => entry.qualification || ''
-      ),
-      (entry) => {
-        const subjectsStr = (entry.subjects || []).map(s => `${s.name || ''} ${s.code || ''}`).join(' ');
-        return `${entry.subject || ''} ${subjectsStr}`;
-      },
-      'boundaries'
-    ),
+    filterAdminEntries(gradeBoundaryEntries, 'boundaries', activeFilterState),
     (entry) => entry.exam_series || entry.examSeries || '',
     (entry) => {
       // Sort by qualification/subject as fallback for code
@@ -2626,23 +2356,7 @@ function AdminPage() {
   );
 
   const filteredExaminerReportEntries = sortEntriesByDateAndCode(
-    filterBySubject(
-      filterByQualification(
-        filterByBoard(examinerReportEntries, (entry) => {
-          const examDetails = entry.examDetails || entry.metadata || {};
-          return examDetails.board || examDetails.exam_board || '';
-        }),
-        (entry) => {
-          const examDetails = entry.examDetails || entry.metadata || {};
-          return examDetails.qualification || examDetails.subject || '';
-        }
-      ),
-      (entry) => {
-        const examDetails = entry.examDetails || entry.metadata || {};
-        return `${examDetails.subject || ''} ${examDetails.paperCode || examDetails.exam_code || ''} ${examDetails.paper || ''}`;
-      },
-      'reports'
-    ),
+    filterAdminEntries(examinerReportEntries, 'reports', activeFilterState),
     (entry) => entry.examDetails?.exam_series || entry.metadata?.exam_series || '',
     (entry) => {
       const details = entry.examDetails || entry.metadata || {};
@@ -3093,7 +2807,17 @@ function AdminPage() {
 
             {/* Exam JSON List */}
             <div className="admin-data-section">
-              {renderCommonFilters()}
+              <AdminFilterContainer
+                entries={jsonEntries}
+                tabType="json"
+                examBoard={examBoardFilter}
+                qualification={qualificationFilter}
+                subject={subjectFilter}
+                onExamBoardChange={setExamBoardFilter}
+                onQualificationChange={setQualificationFilter}
+                onSubjectChange={setSubjectFilter}
+                loading={loadingJson}
+              />
               <div className="admin-data-section__header">
                 <h3 className="admin-data-section__title">Full Exam Papers ({filteredJsonEntries.length})</h3>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -3836,7 +3560,17 @@ function AdminPage() {
 
             {/* Marking Scheme List */}
             <div className="admin-data-section">
-              {renderCommonFilters()}
+              <AdminFilterContainer
+                entries={markingSchemeEntries}
+                tabType="marking"
+                examBoard={examBoardFilter}
+                qualification={qualificationFilter}
+                subject={subjectFilter}
+                onExamBoardChange={setExamBoardFilter}
+                onQualificationChange={setQualificationFilter}
+                onSubjectChange={setSubjectFilter}
+                loading={loadingMarking}
+              />
               <div className="admin-data-section__header">
                 <h3 className="admin-data-section__title">Marking Schemes ({filteredMarkingSchemeEntries.length})</h3>
                  <div className="admin-data-section__actions" style={{ display: 'flex', gap: '8px' }}>
@@ -4656,7 +4390,17 @@ function AdminPage() {
 
             {/* Grade Boundary List */}
             <div className="admin-data-section">
-              {renderCommonFilters()}
+              <AdminFilterContainer
+                entries={gradeBoundaryEntries}
+                tabType="boundaries"
+                examBoard={examBoardFilter}
+                qualification={qualificationFilter}
+                subject={subjectFilter}
+                onExamBoardChange={setExamBoardFilter}
+                onQualificationChange={setQualificationFilter}
+                onSubjectChange={setSubjectFilter}
+                loading={loadingBoundaries}
+              />
               <div className="admin-data-section__header">
                 <h3 className="admin-data-section__title">Grade Boundaries ({filteredGradeBoundaries.length})</h3>
                 {/* Delete All button removed per request */}
@@ -4808,8 +4552,8 @@ function AdminPage() {
                                             {subjects
                                               .filter(subject => {
                                                 if (subjectFilter === 'All') return true;
-                                                const normFilter = normalizeSubjectName(subjectFilter).toLowerCase();
-                                                const normName = normalizeSubjectName(subject.name || '').toLowerCase();
+                                                const normFilter = normalizeAdminSubject(subjectFilter).toLowerCase();
+                                                const normName = normalizeAdminSubject(subject.name || '').toLowerCase();
                                                 return normName === normFilter || normName.includes(normFilter) || normFilter.includes(normName);
                                               })
                                               .map((subject, sIndex) => {
@@ -4985,7 +4729,17 @@ function AdminPage() {
 
             {/* Examiner Report List */}
             <div className="admin-data-section">
-              {renderCommonFilters()}
+              <AdminFilterContainer
+                entries={examinerReportEntries}
+                tabType="reports"
+                examBoard={examBoardFilter}
+                qualification={qualificationFilter}
+                subject={subjectFilter}
+                onExamBoardChange={setExamBoardFilter}
+                onQualificationChange={setQualificationFilter}
+                onSubjectChange={setSubjectFilter}
+                loading={loadingExaminerReports}
+              />
               <div className="admin-data-section__header">
                 <h3 className="admin-data-section__title">Examiner Reports ({filteredExaminerReportEntries.length})</h3>
               </div>
