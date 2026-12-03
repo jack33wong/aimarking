@@ -26,7 +26,8 @@ export async function executeMarkingForQuestion(
   submissionId: string,
   model: ModelType = 'auto',
   allPagesOcrData?: any[],
-  tracker?: UsageTracker
+  tracker?: UsageTracker,
+  customText?: string
 ): Promise<QuestionResult> {
 
   const questionId = task.questionNumber;
@@ -266,7 +267,8 @@ export async function executeMarkingForQuestion(
       imageData: task.imageData || '', images: task.images, model: model,
       processedImage: { ocrText: rawOcrText, cleanDataForMarking: { steps: stepsDataForMapping }, rawOcrBlocks: rawOcrBlocks, classificationStudentWork: ocrTextForPrompt } as any,
       questionDetection: task.markingScheme, questionText: sanitizedQuestionText, questionNumber: String(questionId),
-      sourceImageIndices: task.sourcePages, subQuestionPageMap: task.subQuestionPageMap, tracker: tracker
+      sourceImageIndices: task.sourcePages, subQuestionPageMap: task.subQuestionPageMap, tracker: tracker,
+      customText
     };
 
     const markingResult = await MarkingInstructionService.executeMarking(markingInputs);

@@ -726,7 +726,8 @@ export class MarkingInstructionService {
         allowedPageUnion,
         tracker,
         cleanDataForMarking.steps,
-        (processedImage as any).landmarks || [] // Pass landmarks for Sanitization Layer
+        (processedImage as any).landmarks || [], // Pass landmarks for Sanitization Layer
+        inputs.customText
       );
 
       if (!annotationData.annotations || !Array.isArray(annotationData.annotations)) {
@@ -869,7 +870,8 @@ export class MarkingInstructionService {
     allowedPageUnion?: number[],
     tracker?: any,
     cleanStudentWorkSteps?: any[],
-    landmarks?: Array<{ label: string; y: number }>
+    landmarks?: Array<{ label: string; y: number }>,
+    customText?: string
   ): Promise<MarkingInstructions & { usage?: { llmTokens: number }; cleanedOcrText?: string; markingScheme?: any; schemeTextForPrompt?: string; promptQuestionText?: string; taggedOcrBlocks?: any[] }> {
     const formattedOcrText = MarkingPromptService.formatOcrTextForPrompt(ocrText);
     const formattedGeneralGuidance = this.formatGeneralMarkingGuidance(generalMarkingGuidance);
@@ -1068,6 +1070,12 @@ export class MarkingInstructionService {
       const basicPrompt = AI_PROMPTS.markingInstructions.basic;
       systemPrompt = basicPrompt.system;
       userPrompt = basicPrompt.user(formattedOcrText, classificationStudentWork || 'No student work provided');
+    }
+
+    // Append student submission instruction (e.g. "mark strictly", "focus on weaknesses") if present
+    const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText);
+    if (studentInstructionBlock) {
+      userPrompt += studentInstructionBlock;
     }
 
     // Append Zero-False-Positive Vision Handwriting Risk instruction on all image-based marking calls

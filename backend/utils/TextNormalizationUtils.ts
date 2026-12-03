@@ -628,9 +628,28 @@ export function latexToPlainText(text: string | null | undefined): string {
 
   // Iteratively resolve \frac{num}{den} from innermost to outermost.
   // Preserve a space after a whole-number prefix for mixed numbers (e.g. "2\frac{4}{5}" -> "2 4/5", NOT "24/5").
+  // Parenthesize compound numerators/denominators (e.g. "\frac{6 + 5y}{y - 2}" -> "(6 + 5y)/(y - 2)")
+  // while keeping simple fractions (e.g. "\frac{9}{50}" -> "9/50") clean.
+  const wrapCompoundFractionPart = (part: string): string => {
+    const trimmed = part.trim();
+    if (!trimmed) return trimmed;
+    if (/^\([^()]+\)$/.test(trimmed)) return trimmed;
+    // Contains a binary +, -, or / (ignoring a single leading sign like -3 or -x)
+    const bodyWithoutLeadingSign = trimmed.replace(/^[+-]\s*/, '');
+    if (/[+\-/]/.test(bodyWithoutLeadingSign)) {
+      return `(${trimmed})`;
+    }
+    return trimmed;
+  };
   for (let i = 0; i < 3; i++) {
-    plain = plain.replace(/(\d)\s*\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1 $2/$3');
-    plain = plain.replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2');
+    plain = plain.replace(
+      /(\d)\s*\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g,
+      (_m, whole, num, den) => `${whole} ${wrapCompoundFractionPart(num)}/${wrapCompoundFractionPart(den)}`
+    );
+    plain = plain.replace(
+      /\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g,
+      (_m, num, den) => `${wrapCompoundFractionPart(num)}/${wrapCompoundFractionPart(den)}`
+    );
   }
 
   plain = plain

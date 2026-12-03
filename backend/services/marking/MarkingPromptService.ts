@@ -7,6 +7,31 @@ import type { SubjectFamily } from '../../config/subjectProfiles.js';
  */
 export class MarkingPromptService {
     /**
+     * Formats an optional student submission note (`customText`) into a concise,
+     * safe prompt section so grading requests (e.g. "mark strictly", "focus on units")
+     * are actually respected during per-question marking.
+     * Returns empty string for empty text or system-generated upload placeholders.
+     */
+    public static formatStudentInstruction(customText?: string): string {
+        const trimmed = (customText || '').trim();
+        if (!trimmed) return '';
+        if (
+            /^Uploaded\s+(?:document|file|image|pdf)/i.test(trimmed) ||
+            /^I have uploaded\s+\d+\s+file/i.test(trimmed)
+        ) {
+            return '';
+        }
+        const safeText = trimmed.replace(/\s+/g, ' ').slice(0, 400);
+        return (
+            `\n\n## STUDENT INSTRUCTION (USER REQUEST)\n` +
+            `The student included the following request with their submission:\n` +
+            `"${safeText}"\n` +
+            `- Follow any grading stance requested (e.g. if they ask for **strict** marking, do NOT give benefit of the doubt on incomplete steps, missing units, non-standard forms, or imprecise reasoning; apply exact exam-board rigour).\n` +
+            `- Still strictly obey the \`[MAX SCORE]\` budget, official mark scheme (if attached), and JSON output schema.`
+        );
+    }
+
+    /**
      * Formats general marking guidance into a markdown block.
      */
     public static formatGeneralMarkingGuidance(guidance: any): string {

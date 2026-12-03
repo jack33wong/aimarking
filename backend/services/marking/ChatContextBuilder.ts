@@ -598,7 +598,9 @@ export class ChatContextBuilder {
                     }
                     part.marks.forEach(m => {
                         const cleanReasoning = m.reasoning ? m.reasoning.replace(/\|/g, '. ').replace(/\.\s*\./g, '.').trim() : '';
-                        prompt += `  - [${m.icon}] ${m.code} ${cleanReasoning ? `(${cleanReasoning})` : ''}\n`;
+                        const anchoredWork = m.work ? String(m.work).replace(/\s+/g, ' ').trim() : '';
+                        const workLabel = anchoredWork ? ` on "${anchoredWork}"` : '';
+                        prompt += `  - [${m.icon}] ${m.code}${workLabel} ${cleanReasoning ? `(${cleanReasoning})` : ''}\n`;
                     });
                 });
 

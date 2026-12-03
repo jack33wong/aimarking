@@ -41,6 +41,7 @@ export interface MarkingInputs {
     markingScheme?: any;
     extractedOcrText?: string;
     subQuestionPageMap?: Record<string, number[]>;
+    customText?: string;
     allowedPageUnion?: number[];
     tracker?: any;
     pageDimensions?: Map<number, { width: number; height: number }>;

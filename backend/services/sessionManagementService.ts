@@ -1200,7 +1200,10 @@ export class SessionManagementService {
         isPastPaper && !isModifiedPaper ? predictedGrade : undefined,
         isPastPaper && !isModifiedPaper ? gradeBoundaries : undefined,
         studentScore,
-        isPastPaper ? examInfo : undefined
+        isPastPaper ? examInfo : undefined,
+        undefined,
+        undefined,
+        aiData.customText
       );
       summaryDurationMs = Date.now() - summaryStartTime;
     }
@@ -1380,7 +1383,8 @@ export class SessionManagementService {
       label?: string;
       fileName?: string;
     },
-    handwritingAnalysis?: import('./marking/HandwritingQualityService.js').HandwritingAnalysisResult | null
+    handwritingAnalysis?: import('./marking/HandwritingQualityService.js').HandwritingAnalysisResult | null,
+    customText?: string
   ): Promise<string | undefined> {
     if (!allQuestionResults || allQuestionResults.length === 0) return undefined;
 
@@ -1653,6 +1657,18 @@ export class SessionManagementService {
     promptData += `STUDENT SCORE: ${preAwardedMarks}/${preTotalMarks} (${preOverallPct}%)\n`;
     if (examInfo) {
       promptData += `EXAM INFO: ${examInfo.examBoard || ''} | ${examInfo.subject || ''} | ${examInfo.examCode || ''} | ${examInfo.examSeries || ''} | ${examInfo.tier || ''}\n`;
+    }
+    const trimmedCustomText = (customText || '').trim();
+    const isGenericUploadPlaceholder =
+      !trimmedCustomText ||
+      /^Uploaded\s+(?:document|file|image|pdf)/i.test(trimmedCustomText) ||
+      /^I have uploaded\s+\d+\s+file/i.test(trimmedCustomText);
+    if (!isGenericUploadPlaceholder) {
+      const safeRequest = trimmedCustomText.replace(/\s+/g, ' ').slice(0, 400);
+      promptData += `STUDENT REQUEST / GOAL: "${safeRequest}"\n(Directly address this goal in your summary — e.g. if they mention upcoming mocks/exams or wanting to see weaknesses, prioritize their highest-impact mark-loss areas and urgent revision priorities.)\n`;
+      if (resolvedMarkingSource.type === 'general' && /\bmark(?:ing)?\s*scheme\b/i.test(safeRequest)) {
+        promptData += `MARKING SCHEME NOTE: No official mark scheme was found in the database for this paper, so marking used standard exam-board rubric criteria. Briefly and transparently note this so the student knows.\n`;
+      }
     }
     const canEstimateExamBoundaries = !hasDbBoundaries && Boolean(examInfo) && !examInfo?.isModified && preTotalMarks > 0;
     if (canEstimateExamBoundaries) {

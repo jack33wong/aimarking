@@ -70,6 +70,49 @@ export interface MarkingSchemeOrchestrationResult {
   }>;
 }
 
+/**
+ * Parses an examPaperHint string that may contain either a bare paper code
+ * (e.g. "0580/23", "1MA1/1H", "C700U10-1") or a paper code followed by an
+ * exam series (e.g. "0580/23 May/June 2026", "1MA1/1H June 2024").
+ */
+export function parseExamPaperHint(examPaperHint?: string): { paperCode?: string; examSeries?: string } {
+  const rawHintTrimmed = (examPaperHint || '').trim();
+  if (!rawHintTrimmed) return {};
+
+  const extractSeries = (rest?: string): string | undefined => {
+    const cleaned = (rest || '').trim();
+    if (!cleaned) return undefined;
+    if (/(?:19|20)\d{2}|\b(?:may|june|jun|nov|november|oct|october|jan|january|feb|february|mar|march|summer|winter|spring|autumn|specimen)\b/i.test(cleaned)) {
+      return cleaned;
+    }
+    return undefined;
+  };
+
+  // 1. WJEC / Eduqas full paper code at start (e.g. "C700U10-1 Summer 2025")
+  const wjecMatch = rawHintTrimmed.match(/^([A-Z0-9]\d{3}[A-Z]\d{2}-\d)(?:\s+(.+))?$/i);
+  if (wjecMatch) {
+    return {
+      paperCode: wjecMatch[1].toUpperCase(),
+      examSeries: extractSeries(wjecMatch[2])
+    };
+  }
+
+  // 2. Standard UK / International paper code at start (must contain at least one digit,
+  //    and must not be a bare 4-digit year like "2026")
+  const stdMatch = rawHintTrimmed.match(/^((?=[A-Z0-9]*\d)[A-Z0-9]{3,6}(?:[\/-][A-Z0-9]{1,4})?)(?:\s+(.+))?$/i);
+  if (stdMatch) {
+    const candidateCode = stdMatch[1];
+    if (!/^(?:19|20)\d{2}$/.test(candidateCode)) {
+      return {
+        paperCode: candidateCode.replace(/-/g, '/').toUpperCase(),
+        examSeries: extractSeries(stdMatch[2])
+      };
+    }
+  }
+
+  return {};
+}
+
 export class MarkingSchemeOrchestrationService {
 
   // [HELPER] Smart Estimate from Text (Supports Edexcel "(3 marks)", AQA "[3 marks]", and WJEC/OCR "[3]" / "[ 3 ]")
@@ -837,18 +880,13 @@ export class MarkingSchemeOrchestrationService {
       }
       return undefined;
     };
-    const rawHintTrimmed = examPaperHint ? examPaperHint.trim() : '';
-    const isWjecPaperCode = /^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i.test(rawHintTrimmed);
-    const explicitHintCode = (rawHintTrimmed && (isWjecPaperCode || /^[A-Z0-9]{3,6}(?:[\/-][A-Z0-9]{1,4})?$/i.test(rawHintTrimmed)))
-      ? (isWjecPaperCode
-          ? rawHintTrimmed.toUpperCase()
-          : rawHintTrimmed.replace(/-/g, '/').toUpperCase())
-      : undefined;
+    const parsedHint = parseExamPaperHint(examPaperHint);
+    const explicitHintCode = parsedHint.paperCode;
     const inferredHintBoard = inferBoardFromPaperCode(explicitHintCode) !== 'Unknown'
       ? inferBoardFromPaperCode(explicitHintCode)
       : (coverMeta?.examBoard || 'Unknown');
     const inferredHintSubject = inferSubjectFromPaperCode(explicitHintCode) || coverMeta?.subject;
-    const inferredHintSeries = coverMeta?.examSeries || 'N/A';
+    const inferredHintSeries = coverMeta?.examSeries || parsedHint.examSeries || 'N/A';
 
     for (const item of detectionResults) {
       if (!item.detectionResult.match) {

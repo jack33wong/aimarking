@@ -5762,7 +5762,7 @@ export class MarkingPipelineService {
                                         }
                                     } as any;
 
-                                    executeMarkingForQuestion(task, mockRes, submissionId, actualModel as ModelType, allPagesOcrData, usageTracker)
+                                    executeMarkingForQuestion(task, mockRes, submissionId, actualModel as ModelType, allPagesOcrData, usageTracker, options.customText)
                                         .then(result => {
                                             // [DIAGNOSTIC] Guillotine Trigger Check
                                             const scheme = task.markingScheme;
@@ -6130,7 +6130,8 @@ export class MarkingPipelineService {
                         { totalMarks: preTotal, awardedMarks: preOverall, scoreText: preScoreText },
                         examInfo,
                         markingSource,
-                        handwritingAnalysis
+                        handwritingAnalysis,
+                        options.customText
                     );
                     return { summary, durationMs: Date.now() - summaryStart, startTime: summaryStart };
                 } catch (err) {
