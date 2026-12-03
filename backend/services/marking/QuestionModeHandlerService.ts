@@ -595,26 +595,52 @@ INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide 
         !!userId
       );
 
+      // Detect PDF files so Question Mode stores PDFs in `pdfContexts` instead of `imageDataArray`
+      const pdfFileEntries = files
+        .map((file, fileIndex) => ({ file, fileIndex }))
+        .filter(({ file }) => file.mimetype === 'application/pdf' || file.originalname?.toLowerCase().endsWith('.pdf'));
+      const isPdfUpload = pdfFileEntries.length > 0;
+      const isMultiplePdfs = pdfFileEntries.length > 1;
+      const questionPdfContext = isPdfUpload
+        ? (isMultiplePdfs
+            ? {
+                isMultiplePdfs: true,
+                pdfContexts: pdfFileEntries.map(({ file, fileIndex }) => ({
+                  fileIndex,
+                  originalPdfLink: uploadResult.originalImageLinks[fileIndex] || null,
+                  originalFileName: file.originalname || `document-${fileIndex + 1}.pdf`,
+                  fileSize: file.size || 0
+                }))
+              }
+            : {
+                isMultiplePdfs: false,
+                originalPdfLink: uploadResult.originalImageLinks[pdfFileEntries[0].fileIndex] || null,
+                originalFileName: pdfFileEntries[0].file.originalname || 'document.pdf',
+                fileSize: pdfFileEntries[0].file.size || 0
+              })
+        : undefined;
+
       // Create structured data
-      const { structuredImageDataArray } = SessionManagementService.createStructuredData(
+      const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
         files,
-        false, // isPdf
-        false, // isMultiplePdfs
-        undefined // pdfContext
+        isPdfUpload,
+        isMultiplePdfs,
+        questionPdfContext
       );
 
       // Create user message for question mode
       userMessage = SessionManagementService.createUserMessageForDatabase(
         {
-          content: `I have uploaded 1 file(s) for analysis.`,
+          content: `I have uploaded ${files.length} file(s) for analysis.`,
           files,
-          isPdf: false,
-          isMultiplePdfs: false,
+          isPdf: isPdfUpload,
+          isMultiplePdfs,
           sessionId: req.body?.sessionId || submissionId,
-          model: req.body?.model || 'auto'
+          model: req.body?.model || 'auto',
+          pdfContext: questionPdfContext
         },
         structuredImageDataArray,
-        undefined, // structuredPdfContexts
+        structuredPdfContexts,
         uploadResult.originalImageLinks
       );
 

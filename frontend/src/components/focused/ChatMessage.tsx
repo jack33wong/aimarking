@@ -512,34 +512,44 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
   }, []);
 
   const getMultiImageData = useCallback(() => {
+    const isPdfEntry = (item: any): boolean => {
+      if (!item) return false;
+      const str = typeof item === 'string'
+        ? item
+        : (item?.url || item?.imageLink || item?.imageData || '');
+      const name = typeof item === 'object' ? (item?.originalFileName || '') : '';
+      const lowerName = String(name).toLowerCase();
+      const lowerStr = String(str).toLowerCase();
+      if (lowerName.endsWith('.pdf')) return true;
+      if (lowerStr.startsWith('data:application/pdf')) return true;
+      // Match .pdf before query string or hash (e.g. Firebase Storage URLs)
+      if (/\.pdf(?:$|[?#])/i.test(lowerStr) || lowerStr.includes('.pdf%3f') || lowerStr.includes('%2fpdf-')) return true;
+      return false;
+    };
+
     const imageDataArray = (message as any)?.imageDataArray;
     if (imageDataArray && Array.isArray(imageDataArray) && imageDataArray.length > 0) {
-      // Fix for legacy data: if single item has no URL but message has imageLink, use it
+      // Fix for legacy data: if single item has no URL but message has imageLink, use it (unless it's a PDF)
       if (imageDataArray.length === 1 && !imageDataArray[0]?.url && (message as any)?.imageLink && !((message as any)?.pdfContexts?.length > 0)) {
-        return [{
+        const candidate = {
           ...imageDataArray[0],
           url: (message as any).imageLink
-        }];
+        };
+        return isPdfEntry(candidate) ? [] : [candidate];
       }
-      // If pdfContexts are present (e.g. mixed upload), filter out any PDF entries from image gallery
-      if ((message as any)?.pdfContexts?.length > 0) {
-        return imageDataArray.filter((item: any) => {
-          const name = typeof item === 'object' ? (item?.originalFileName || '') : '';
-          return !name.toLowerCase().endsWith('.pdf');
-        });
-      }
-      return imageDataArray;
+      // Always exclude PDF entries from the image gallery so PDFs never render as broken <img> cards
+      return imageDataArray.filter((item: any) => !isPdfEntry(item));
     }
     // If this message already has pdfContexts, do not fall back to single imageLink/imageData
     if ((message as any)?.pdfContexts?.length > 0) {
       return [];
     }
-    // Fallback for legacy/single image messages
+    // Fallback for legacy/single image messages (skip PDFs — those render in .pdf-files-container)
     if ((message as any)?.imageLink) {
-      return [(message as any).imageLink];
+      return isPdfEntry((message as any).imageLink) ? [] : [(message as any).imageLink];
     }
     if ((message as any)?.imageData) {
-      return [(message as any).imageData];
+      return isPdfEntry((message as any).imageData) ? [] : [(message as any).imageData];
     }
     return [];
   }, [message]);
