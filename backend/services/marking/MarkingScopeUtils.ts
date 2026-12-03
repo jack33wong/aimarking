@@ -598,7 +598,7 @@ export async function resolveUploadInstructionIntent(params: {
       `  "scopeLabel": "string"\n` +
       `}\n\n` +
       `RULES:\n` +
-      `1. Set "containsTypedAnswer": true if the student typed their own answer/explanation/working directly in the Student Instruction text (e.g. "my answer: ...", or a typed response they want graded), rather than only giving instructions about an uploaded handwritten script.\n` +
+      `1. Set "containsTypedAnswer": true ONLY if the student typed their own answer/explanation/working directly in the Student Instruction text (e.g. "my answer: ...", or a typed response they want graded), rather than only giving instructions about an uploaded script. Set "containsTypedAnswer": false if the text is ONLY a pasted exam question or prompt (e.g. "How does the writer present...", "In your answer, you should write about...", "(Total for Question 1 = 30 marks)") without the student's own written answer.\n` +
       `2. Set "action": "PAUSE_FOR_CHECK" ONLY if the student explicitly asks to:\n` +
       `   - check or confirm if their handwriting is readable/visible (e.g. "check hand written only", "confirm if u can see the handwriting", "is my writing clear?"), OR\n` +
       `   - wait before marking because they will send the mark scheme next, OR\n` +
@@ -632,7 +632,10 @@ export async function resolveUploadInstructionIntent(params: {
 
     const cleanJson = (llmRes.content || '').trim().replace(/^```json\s*/i, '').replace(/\s*```$/, '');
     const parsed = JSON.parse(cleanJson);
-    const containsTypedAnswer = deterministicTypedAnswer || parsed?.containsTypedAnswer === true;
+    const isPurePastedQuestionPrompt =
+      !deterministicTypedAnswer && Boolean(extractPastedQuestionPromptFromCustomText(trimmed));
+    const containsTypedAnswer =
+      deterministicTypedAnswer || (!isPurePastedQuestionPrompt && parsed?.containsTypedAnswer === true);
 
     if (
       !bypassPreCheckPause &&

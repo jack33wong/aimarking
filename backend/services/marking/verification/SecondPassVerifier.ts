@@ -146,7 +146,7 @@ ${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000)
       const resp = await ModelProvider.callGeminiChat(
         systemPrompt,
         userPrompt,
-        undefined as any,
+        [],
         input.model || 'fast',
         true,
         input.tracker,

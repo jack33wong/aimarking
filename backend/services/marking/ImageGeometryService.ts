@@ -260,7 +260,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 8. paper_total_marks_hint (integer | null): Total mark for the WHOLE paper ONLY if explicitly printed (usually on cover, e.g. "Total mark for this paper is 80" -> 80). Ignore per-question marks. Else null.
 9. is_cover_page (boolean): true ONLY for an official exam front cover / title page with candidate details and NO Question 1 content.
 9b. is_reference_insert (boolean): true ONLY for standalone exam formulae sheets, data booklets, periodic tables, or reading/reference inserts with NO exam questions and NO student answers.
-10. has_handwriting (boolean): true if visible student handwritten/typed answers or working are present (excluding cover page name).
+10. has_handwriting (boolean): true if ANY visible student answer, essay, or working is present — including BOTH handwritten work AND cleanly typed/word-processed student essays or responses (e.g. exported Google Docs/Word paragraphs with no printed exam question header). Exclude cover page candidate name and printed exam questions/mark schemes.
 11. has_printed_questions (boolean): true if printed exam question text/prompts are visible; false for cover/blank pages, formulae sheets/data booklets/reference inserts, or lined-paper answers-only sheets.
 12. booklet_page_number (integer | null): Printed booklet page number (1–60) in margin/footer/barcode, else null.
 13. first_question_number (integer | null): Lowest main printed question number (1–60) visible on this page, else null.

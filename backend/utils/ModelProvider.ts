@@ -200,7 +200,8 @@ export class ModelProvider {
       const { GoogleGenAI, HarmCategory, HarmBlockThreshold, ThinkingLevel } = await import('@google/genai');
       const ai = new GoogleGenAI({});
       
-      const images = Array.isArray(imageData) ? imageData : [imageData];
+      const images = (Array.isArray(imageData) ? imageData : imageData ? [imageData] : [])
+        .filter((img): img is string => typeof img === 'string' && img.length > 0);
       const imageParts = images.map(img => {
         const cleanImageData = img.includes('base64,') ? img.split('base64,')[1] : img;
         return {
@@ -370,7 +371,8 @@ export class ModelProvider {
     let userContent: any[] = [{ type: 'text', text: userPrompt }];
 
     if (imageData) {
-      const images = Array.isArray(imageData) ? imageData : [imageData];
+      const images = (Array.isArray(imageData) ? imageData : imageData ? [imageData] : [])
+        .filter((img): img is string => typeof img === 'string' && img.length > 0);
       images.forEach(img => {
         if (img && img.trim() !== '') {
           const cleanImageData = img.includes('base64,') ? img.split('base64,')[1] : img;

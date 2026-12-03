@@ -2214,30 +2214,46 @@ export class MarkingPipelineService {
                 // typed their own answer directly in `customText` (e.g. "my answer: ... mark /6"), grade their typed
                 // answer directly using the uploaded image(s) as visual question context instead of running OCR on a
                 // blank worksheet or rejecting for a missing mark scheme.
+                const hasPrintedQuestionImage = nonSchemeGeoEntries.some(({ g }) => g?.has_printed_questions === true);
                 if (
                     intentResult.containsTypedAnswer &&
                     handwrittenPages.length === 0 &&
+                    hasPrintedQuestionImage &&
                     nonSchemeGeoEntries.some(({ g }) => g?.detected_subject !== 'NON_ACADEMIC')
                 ) {
+                    const schemeGeoEntries = geometryResults
+                        .map((g, idx) => ({ g, oneBasedPage: idx + 1 }))
+                        .filter(({ g }) => Boolean(g && g.is_marking_scheme && g.is_acceptable_quality !== false));
                     console.log(
-                        `📝 [TYPED ANSWER + QUESTION IMAGE] Detected typed student answer in customText alongside ${nonSchemeGeoEntries.length} printed question page(s) (0 handwritten pages). Grading typed answer directly with visual question context.`
+                        `📝 [TYPED ANSWER + QUESTION IMAGE] Detected typed student answer in customText alongside ${nonSchemeGeoEntries.length} printed question page(s) and ${schemeGeoEntries.length} mark scheme page(s) (0 handwritten pages). Grading typed answer directly with visual context.`
                     );
                     progressCallback(createProgressData(6, 'Grading your typed answer...', MULTI_IMAGE_STEPS));
 
-                    const referenceImages = nonSchemeGeoEntries
+                    const questionRefImages = nonSchemeGeoEntries
                         .slice(0, 4)
                         .map(({ oneBasedPage }) => {
                             const idx = oneBasedPage - 1;
                             return lightweightPages[idx]?.imageData || standardizedPages[idx]?.imageData;
                         })
                         .filter((img): img is string => typeof img === 'string' && img.length > 0);
+                    const schemeRefImages = schemeGeoEntries
+                        .slice(0, 4)
+                        .map(({ oneBasedPage }) => {
+                            const idx = oneBasedPage - 1;
+                            return standardizedPages[idx]?.imageData || lightweightPages[idx]?.imageData;
+                        })
+                        .filter((img): img is string => typeof img === 'string' && img.length > 0);
+                    const referenceImages = [...questionRefImages, ...schemeRefImages];
 
                     const { ModelProvider } = await import('../../utils/ModelProvider.js');
+                    const schemeInstruction = schemeRefImages.length > 0
+                        ? `2. The student also attached an official mark scheme (${schemeRefImages.length} image(s) after the question image(s)). Grade the student's **typed answer** strictly against the exact Assessment Objectives (AOs), mark allocations, and level descriptors shown in the attached mark scheme.\n`
+                        : `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board rubric (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n`;
                     const typedMarkingSystemPrompt =
                         `You are an expert exam marker and tutor. The student has uploaded a printed question sheet/source image (with no handwritten work on the image) and typed their own answer in the message.\n\n` +
                         `YOUR TASK:\n` +
                         `1. Identify the exact question the student is answering from their message and the attached question image(s).\n` +
-                        `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board rubric (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n` +
+                        schemeInstruction +
                         `3. Clearly evaluate **each point/reason** the student wrote (indicating clearly which points earn a mark ✅ and which are too vague, repetitive, or incorrect ❌).\n` +
                         `4. State the **final score** prominently (e.g. **Score: 3 / 6**), acknowledging if the student intentionally only wrote partial points.\n` +
                         `5. Give concise, actionable advice and concrete examples of additional valid points needed to reach full marks.\n` +

@@ -744,7 +744,7 @@ export class SVGOverlayService {
     // --- CALCULATE SYMBOL LINE (LINE 1) ---
     let cleanCodeText = (text && text.trim()) ? text.trim() : '';
     const isEnglishAoBadge =
-      /\[?AO\d|L[1-4]\]?/i.test(cleanCodeText) ||
+      /\[?AO\d|L[1-5]\]?|\bLevel\s*[0-5]\b/i.test(cleanCodeText) ||
       (symbol === '⭕' && /^\[?(?:SPaG|Flaw|Gap)\]?$/i.test(cleanCodeText));
     if (isEnglishAoBadge) {
       // Strip outer square brackets to save ~25px horizontal width (e.g. [AO5 L3] -> AO5 L3, [SPaG] -> SPaG)
@@ -874,10 +874,10 @@ export class SVGOverlayService {
     }
 
     // Clamp standard symbol X-coordinates inside the printable content frame (pageWidth * 0.90),
-    // while allowing compact essay/rubric margin pills (AO/Level/SPaG) to sit in the right margin (up to 97.5%)
+    // while allowing compact essay/rubric margin pills (AO/Level/SPaG) to sit in the right margin (up to 99.2%)
     // so they don't get shoved back on top of full-width student prose.
     const pageRightLimit = isEnglishAoBadge
-      ? Math.round(actualWidth * 0.975)
+      ? Math.round(actualWidth * 0.992)
       : Math.round(actualWidth * 0.90);
 
     // Always place tick/cross and mark code on the right-hand side of student work (never flip to left)

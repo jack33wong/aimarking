@@ -267,6 +267,55 @@ describe('1. Scope-Aware Blank Question Page Handling', () => {
 
     spy.mockRestore();
   });
+
+  it('never misclassifies a pasted exam question prompt (without student answer) as containsTypedAnswer=true even if preFlight LLM hallucinates it', async () => {
+    const pastedIgcseQuestion =
+      'English language A question: How does the writer present the importance of money and possessions in The Necklace?\n' +
+      'In your answer, you should write about:\n' +
+      'how money and possessions are described\n' +
+      'how the people in the story are affected by money and possessions\n' +
+      'the use of language and structure.\n' +
+      'You should support your answer with close reference to the story, including brief quotations.\n' +
+      '(30)\n' +
+      '(Total for Question 1 = 30 marks)';
+
+    expect(hasTypedStudentAnswerInText(pastedIgcseQuestion)).toBe(false);
+
+    // Simulate preFlight LLM falsely returning containsTypedAnswer: true when the uploaded essay PDF has 0 handwritten pages
+    const spy = jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+      content: JSON.stringify({
+        action: 'MARK_NOW',
+        checkType: null,
+        checkReply: '',
+        containsTypedAnswer: true,
+        scopeMode: 'FULL_PAPER',
+        includePages: [],
+        includeQuestions: [],
+        excludeQuestions: [],
+        scopeLabel: ''
+      }),
+      usageTokens: 120
+    } as any);
+
+    const res = await resolveUploadInstructionIntent({
+      customText: pastedIgcseQuestion,
+      geometrySummary: {
+        totalPages: 1,
+        handwrittenPageCount: 0,
+        handwrittenOneBasedPages: [],
+        acceptableQualityPageCount: 1,
+        detectedSubjectName: 'English Literature',
+        fileNames: ['Untitled document (1).pdf', 'Screenshot 2026-12-03 at 09.25.37.png'],
+        hasUploadedMarkingScheme: true,
+        requiresExternalMarkingScheme: false
+      }
+    });
+
+    expect(res.action).toBe('MARK_NOW');
+    expect(res.containsTypedAnswer).toBe(false);
+
+    spy.mockRestore();
+  });
 });
 
 describe('2. Neutral UX for Unattempted Questions', () => {
