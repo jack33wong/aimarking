@@ -839,7 +839,19 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
     });
   };
 
-  const isPastPaperWithBoundaries = sortedBoundariesDesc.length > 0;
+  const hasRecognizedExamInfo = Boolean(
+    examInfo &&
+    !examInfo.isModified &&
+    examInfo.examBoard &&
+    !/^(unknown|n\/a)$/i.test(String(examInfo.examBoard)) &&
+    sanitizePaperCodeForDisplay(examInfo.examCode) &&
+    !/^(generic question|unknown|n\/a)$/i.test(sanitizePaperCodeForDisplay(examInfo.examCode))
+  );
+  const isGeneralEstimatedOnly =
+    grading?.boundariesSource === 'estimated' &&
+    !hasRecognizedExamInfo &&
+    (!markingSource?.type || markingSource.type === 'general');
+  const isPastPaperWithBoundaries = sortedBoundariesDesc.length > 0 && !isGeneralEstimatedOnly;
   const maxBoundaryMark = sortedBoundariesDesc[0]?.mark || 0;
   const isPartialPaper = isPastPaperWithBoundaries && score.totalMarks > 0 && score.totalMarks < maxBoundaryMark * 0.65;
   const isFullMarksOverall = score.totalMarks > 0 && score.awardedMarks >= score.totalMarks;

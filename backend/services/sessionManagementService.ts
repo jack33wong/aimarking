@@ -1654,7 +1654,8 @@ export class SessionManagementService {
     if (examInfo) {
       promptData += `EXAM INFO: ${examInfo.examBoard || ''} | ${examInfo.subject || ''} | ${examInfo.examCode || ''} | ${examInfo.examSeries || ''} | ${examInfo.tier || ''}\n`;
     }
-    if (!hasDbBoundaries && preTotalMarks > 0) {
+    const canEstimateExamBoundaries = !hasDbBoundaries && Boolean(examInfo) && !examInfo?.isModified && preTotalMarks > 0;
+    if (canEstimateExamBoundaries) {
       promptData += `DB_GRADE_BOUNDARIES: MISSING (Estimate realistic official raw-mark grade boundaries out of ${preTotalMarks} marks for this paper and populate "estimatedGrading.boundaries")\n`;
     }
     if (handwritingAnalysis && !handwritingAnalysis.summary.isTyped && handwritingAnalysis.summary.source !== 'vision_llm') {
@@ -1853,10 +1854,10 @@ export class SessionManagementService {
       let resolvedPredictedGrade = predictedGrade;
 
       // 🎓 [LLM GRADE BOUNDARY FALLBACK]:
-      // When grade boundaries are not in the database (e.g. Biology, Chemistry, Physics, History, Geography, or a new series),
-      // use the LLM's estimated boundaries from `aiParsed.estimatedGrading.boundaries` (or a calibrated UK exam board scale)
-      // and deterministically compute the student's achieved grade from `awardedMarks`.
-      if (!examInfo?.isModified && !resolvedBoundaries && totalMarks > 0 && (examInfo || allQuestionResults.length >= 3)) {
+      // Only estimate grade boundaries for identified real exam papers (`examInfo` present and not modified)
+      // when official boundaries are not in the database (e.g. Biology, Chemistry, Physics, History, Geography, or a new series).
+      // Never synthesize grade boundaries for non-exam homework sheets, worksheets, or generic uploads.
+      if (Boolean(examInfo) && !examInfo?.isModified && !resolvedBoundaries && totalMarks > 0) {
         const rawEst = aiParsed?.estimatedGrading?.boundaries;
         const sanitizedEst: Record<string, number> = {};
         if (rawEst && typeof rawEst === 'object') {

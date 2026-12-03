@@ -487,4 +487,47 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(cropImg).toBeInTheDocument();
     expect(cropImg.src).toContain('data:image/jpeg;base64,');
   });
+
+  it('hides estimated grade boundaries and grade badge for non-exam homework sheets marked with General Mark Scheme', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'ALEVEL',
+      headline: 'Outstanding mastery of curve sketching, intercepts, and algebraic transformations across all questions.',
+      examInfo: null,
+      markingSource: { type: 'general', label: 'General Mark Scheme' },
+      score: {
+        awardedMarks: 154,
+        totalMarks: 159,
+        percentage: 97,
+        questionsTotal: 16,
+        questionsFullMarks: 12,
+        questionsAttempted: 16,
+      },
+      // Legacy saved session payload with synthetic estimated boundaries
+      grading: {
+        grade: 'A*',
+        predictedGrade: 'A*',
+        boundaries: { 'A*': 135, A: 115, B: 95, C: 76, D: 57, E: 38 },
+        boundariesSource: 'estimated',
+      },
+      radar: [],
+      mastered: [{ q: 'Q1', text: 'Factorising and sketching negative cubics' }],
+      focusNext: [{ q: 'Q12', marksLost: 2, text: 'Specify stretch scale factor precisely' }],
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    expect(screen.getByText('Marked with General Mark Scheme')).toBeInTheDocument();
+    expect(screen.getAllByText('97%').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Mark Required')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Estimated boundaries/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Highest grade band')).not.toBeInTheDocument();
+    expect(screen.queryByText('A*')).not.toBeInTheDocument();
+    expect(screen.getByText('Questions attempted')).toBeInTheDocument();
+  });
 });
