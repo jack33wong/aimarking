@@ -65,6 +65,72 @@ export interface AIMessageData {
   stepTimings?: any;
   standardizedPages?: import('../types/markingRouter.js').StandardizedPage[]; // NEW: For metadata sync
   precomputedPerformanceSummaryPromise?: Promise<{ summary: string | undefined; durationMs: number; startTime: number }>;
+  customText?: string;
+}
+
+/**
+ * Builds a concise direct chat reply when the user typed a custom marking instruction
+ * (e.g. asking for AO5/AO6 marks or short positive/improvement feedback) on a Level-of-Response
+ * essay/question, instead of replying with the generic "Marking completed - see results below".
+ */
+export function buildLoRCustomPromptSummary(
+  allQuestionResults: QuestionResult[],
+  customText?: string
+): string {
+  const prompt = String(customText || '').trim();
+  if (!prompt) return '';
+
+  const asksForBreakdownOrFeedback =
+    /\b(ao\s*[1-6]|mark\s*(?:out\s*of|breakdown|split)|sub[\s-]?score|feedback|positive|strength|improv|level|band)\b/i.test(
+      prompt
+    );
+  if (!asksForBreakdownOrFeedback) return '';
+
+  const lorResults = (allQuestionResults || []).filter((qr: any) => Boolean(qr?.rubricEvaluation));
+  if (lorResults.length === 0) return '';
+
+  const asksForFeedback = /\b(feedback|positive|strength|improv|weakness|better|advice|tip)\b/i.test(prompt);
+
+  const sections: string[] = [];
+  for (const qr of lorResults as any[]) {
+    const rubric = qr.rubricEvaluation;
+    const qNum = String(qr.questionNumber || '').trim();
+    const awarded = rubric.awardedMarks ?? qr.studentScore?.awardedMarks ?? 0;
+    const maxMarks = rubric.maxMarks ?? qr.studentScore?.totalMarks ?? 0;
+    const levelLabel = String(rubric.levelLabel || '').trim();
+
+    const lines: string[] = [];
+    const headerScore = maxMarks > 0 ? `${awarded}/${maxMarks}` : `${awarded}`;
+    lines.push(
+      qNum
+        ? `**Question ${qNum} — ${headerScore}**${levelLabel ? ` (${levelLabel})` : ''}`
+        : `**Score — ${headerScore}**${levelLabel ? ` (${levelLabel})` : ''}`
+    );
+
+    const aoBreakdown = Array.isArray(rubric.aoBreakdown) ? rubric.aoBreakdown : [];
+    for (const aoItem of aoBreakdown) {
+      if (!aoItem?.ao) continue;
+      const aoScore = `${aoItem.awardedMarks ?? 0}/${aoItem.maxMarks ?? 0}`;
+      const aoLevel = aoItem.levelLabel ? ` (${aoItem.levelLabel})` : (aoItem.level ? ` (Level ${aoItem.level})` : '');
+      lines.push(`- **${aoItem.ao}**: **${aoScore}**${aoLevel}`);
+    }
+
+    const coaching = rubric.coaching;
+    if (coaching && (asksForFeedback || aoBreakdown.length === 0)) {
+      if (coaching.rationale) {
+        const cleanPos = String(coaching.rationale).replace(/\s*\|\s*/g, '; ').trim();
+        lines.push(`- **What worked:** ${cleanPos}`);
+      }
+      if (coaching.nextLevelGap) {
+        const cleanImp = String(coaching.nextLevelGap).replace(/\s*\|\s*/g, '; ').trim();
+        lines.push(`- **To improve:** ${cleanImp}`);
+      }
+    }
+
+    sections.push(lines.join('\n'));
+  }
+
+  return sections.join('\n\n');
 }
 
 export class SessionManagementService {
@@ -1154,8 +1220,10 @@ export class SessionManagementService {
     }
 
 
-    // Use fallback text for content field (not the AI summary)
-    let aiContent = 'Marking completed - see results below';
+    // Use direct LoR summary when user explicitly asked for AO breakdown / short feedback in customText;
+    // otherwise use fallback text for content field (hidden by frontend when performanceSummary is shown)
+    const lorCustomSummary = buildLoRCustomPromptSummary(allQuestionResults, aiData.customText);
+    let aiContent = lorCustomSummary || 'Marking completed - see results below';
 
     if (questionOnlyResponses && questionOnlyResponses.length > 0) {
       aiContent += '\n\n' + questionOnlyResponses.join('\n\n');

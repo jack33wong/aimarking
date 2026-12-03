@@ -568,14 +568,71 @@ export const enrichAnnotationsWithPositions = (
                 }
 
                 if (matchedStart >= 0 && matchedLen > 0) {
-                    const lineLen = Math.max(1, fullLineText.length);
-                    const startRatio = Math.max(0, (matchedStart - 0.5) / lineLen);
-                    const widthRatio = Math.min(1 - startRatio, Math.max(0.10, (matchedLen + 1) / lineLen));
                     const [bx, by, bw, bh] = authorityBox;
+                    const bCenterY = by + bh / 2;
+
+                    // Detect gapped multi-word OCR blocks where interior words were emitted as separate
+                    // sibling OCR blocks on the same line (e.g. block text "bhab suceed and" spanning
+                    // "that [you MUST] suceed and" while "ya" and "MUST" sit inside [bx, bx+bw]).
+                    // Without this check, proportional slicing lands on the interior words instead of the target word.
+                    let adjustedBx = bx;
+                    let adjustedBw = bw;
+                    let adjustedStart = matchedStart;
+                    let adjustedLineLen = Math.max(1, fullLineText.length);
+
+                    if (matchedStart > 0 && Array.isArray(stepsDataForMapping) && stepsDataForMapping.length > 0) {
+                        const prefixBeforeMatch = fullLineText.slice(0, matchedStart).trim();
+                        if (prefixBeforeMatch.length > 0) {
+                            let interiorMaxRight = -1;
+                            for (const candidate of stepsDataForMapping) {
+                                if (!candidate || candidate.id === activePointer) continue;
+                                if (candidate.pageIndex !== undefined && candidate.pageIndex !== pageIndex) continue;
+                                if (candidate.isHandwritten === false) continue;
+                                const cText = String(candidate.text || candidate.cleanedText || '').trim();
+                                if (!cText || cText.includes('[DRAWING]') || cText.includes('[PRINTED_INSTRUCTION')) continue;
+                                if (lowerLine.includes(cText.toLowerCase())) continue;
+
+                                const cBox = toPixelBox(candidate);
+                                if (!cBox || cBox[2] <= 2 || cBox[3] <= 2) continue;
+                                const [cx, cy, cw, ch] = cBox;
+                                const vOverlap = Math.min(by + bh, cy + ch) - Math.max(by, cy);
+                                const minH = Math.max(1, Math.min(bh, ch));
+                                const cCenterY = cy + ch / 2;
+                                const sameYBand =
+                                    vOverlap >= minH * 0.4 ||
+                                    Math.abs(bCenterY - cCenterY) <= Math.max(bh, ch) * 0.55;
+
+                                // Strictly inside the horizontal span of the gapped parent block
+                                if (sameYBand && cx > bx + 4 && cx + cw < bx + bw - 4) {
+                                    if (cx + cw > interiorMaxRight) {
+                                        interiorMaxRight = cx + cw;
+                                    }
+                                }
+                            }
+
+                            if (interiorMaxRight > bx && interiorMaxRight < bx + bw - 20) {
+                                // Slice within the trailing segment after the interior sibling blocks
+                                const firstSpaceIdx = fullLineText.indexOf(' ');
+                                if (firstSpaceIdx > 0 && matchedStart > firstSpaceIdx) {
+                                    const trailingSegment = fullLineText.slice(firstSpaceIdx + 1);
+                                    const relStart = matchedStart - (firstSpaceIdx + 1);
+                                    if (relStart >= 0 && trailingSegment.length > 0) {
+                                        adjustedBx = interiorMaxRight;
+                                        adjustedBw = (bx + bw) - interiorMaxRight;
+                                        adjustedStart = relStart;
+                                        adjustedLineLen = trailingSegment.length;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    const startRatio = Math.max(0, adjustedStart / adjustedLineLen);
+                    const widthRatio = Math.min(1 - startRatio, Math.max(0.10, (matchedLen + 0.5) / adjustedLineLen));
                     authorityBox = [
-                        bx + bw * startRatio,
+                        adjustedBx + adjustedBw * startRatio,
                         by,
-                        Math.max(28, bw * widthRatio),
+                        Math.max(28, adjustedBw * widthRatio),
                         bh
                     ];
                 }
@@ -585,13 +642,22 @@ export const enrichAnnotationsWithPositions = (
         if (activePointer) {
             const match = findInData(activePointer);
             if (match) {
-                studentText = match.text || match.cleanedText || "";
-                classText = match.text || match.cleanedText || "";
-                if (studentText.includes('VISUAL') || studentText.includes('DRAWING')) {
+                const rawOcrText = match.text || match.cleanedText || "";
+                const isEnglishAoAnnotation = /^\[AO[1-6]\b/i.test(String(anno.text || '').trim());
+                const hasCleanAiSnippet =
+                    aiTargetSnippet.length > 0 &&
+                    !aiTargetSnippet.includes('VISUAL') &&
+                    !aiTargetSnippet.includes('DRAWING');
+
+                if (rawOcrText.includes('VISUAL') || rawOcrText.includes('DRAWING')) {
                     classText = "";
                     studentText = "[Drawing/Graph]";
                     method = "VISUAL_VALUE";
                 } else {
+                    // For English LoR/AO annotations, keep the AI's vision-verified verbatim snippet
+                    // instead of overwriting it with noisy raw OCR (e.g. "bhab suceed and", "E100", "robe ?").
+                    studentText = (isEnglishAoAnnotation && hasCleanAiSnippet) ? aiTargetSnippet : rawOcrText;
+                    classText = rawOcrText;
                     method = "POINTED_TEXT";
                 }
             }

@@ -689,15 +689,26 @@ router.post('/chat', optionalAuth, async (req, res) => {
       const currentMarkingContext = !isAuthenticated && req.body.markingContext ? req.body.markingContext : null;
 
       let lastMarkingMsg = null;
+      let lastAssistantMsg = null;
       if (isAuthenticated) {
         const existingSession = await FirestoreService.getUnifiedSession(currentSessionId);
-        lastMarkingMsg = [...(existingSession?.messages || [])].reverse().find(m => (m as any).markingContext);
+        const sessionMessages = existingSession?.messages || [];
+        lastMarkingMsg = [...sessionMessages].reverse().find(m => (m as any).markingContext);
+        lastAssistantMsg = [...sessionMessages].reverse().find(m => m.role === 'assistant');
       }
 
       const markingContextToUse = currentMarkingContext || (lastMarkingMsg ? (lastMarkingMsg as any).markingContext : null);
 
       if (markingContextToUse) {
-        const yourWorkSection = showWorkQuestionNumbers
+        const explicitlyRequestedWork = /\b(show|see|view|display|repeat)\b.*\b(my\s+)?(work|answer|script|annotations?)\b/i.test(message || '');
+        const prevAssistantContent = String(lastAssistantMsg?.content || '');
+        const questionsToDisplay = explicitlyRequestedWork
+          ? showWorkQuestionNumbers
+          : showWorkQuestionNumbers.filter(
+              qNum => !prevAssistantContent.includes(`:::your-work\nYOUR WORK:\n${qNum}\n`)
+            );
+
+        const yourWorkSection = questionsToDisplay
           .map(qNum => formatYourWork(markingContextToUse, qNum))
           .filter(Boolean)
           .join('\n');

@@ -714,5 +714,74 @@ describe('Subject-aware follow-up chat prompts and Question Mode subject resolut
       expect(savedAiMsg.content).not.toContain('[SHOW_WORK_Q:');
       expect(savedAiMsg.contextQuestionId).toBe('1');
     });
+
+    it('suppresses duplicate :::your-work block on consecutive turns for the same question unless student asks to see their work', async () => {
+      jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+        content: 'Here is the exact mark breakdown:\n\n[SHOW_WORK_Q:5]\n\n* **AO5: 14 / 24**\n* **AO6: 9 / 16**',
+        usageTokens: 120,
+        inputTokens: 90,
+        outputTokens: 30
+      } as any);
+
+      jest.spyOn(FirestoreService, 'getUnifiedSession').mockResolvedValue({
+        id: 'sub-1796318851298-81oqft',
+        userId: 'user-eng-q5',
+        messages: [
+          {
+            id: 'msg-marking-1',
+            role: 'assistant',
+            content: 'Marking completed',
+            markingContext: {
+              sessionType: 'Marking',
+              totalQuestionsMarked: 1,
+              overallScore: { awardedMarks: 23, totalMarks: 40, scoreText: '23/40', percentage: 58 },
+              questionResults: [
+                {
+                  number: '5',
+                  text: 'Write an article for a college website.',
+                  score: { awardedMarks: 23, totalMarks: 40, scoreText: '23/40' },
+                  parts: [
+                    {
+                      part: '',
+                      marks: [
+                        { code: '[AO5 L3]', icon: 'tick', reasoning: 'Clear headline establishing provocative stance', lineId: '1', work: 'TRENDY TOYS' }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              followUpHistory: []
+            }
+          },
+          {
+            id: 'msg-ai-turn1',
+            role: 'assistant',
+            content: 'Breakdown:\n\n:::your-work\nYOUR WORK:\n5\nTRENDY TOYS -- [AO5 L3] - Clear headline\n:::\n\nAO5 is 14/24 and AO6 is 9/16.'
+          }
+        ]
+      } as any);
+
+      const addedMessages: any[] = [];
+      jest.spyOn(FirestoreService, 'addMessageToUnifiedSession').mockImplementation((async (_sid: any, msg: any) => {
+        addedMessages.push(msg);
+      }) as any);
+
+      const res = await invokeChatRoute(
+        {
+          message: 'What marks out of 24 for AO5 and what for AO6?',
+          model: 'gemini-3.8-flash',
+          sessionId: 'sub-1796318851298-81oqft',
+          contextQuestionId: '5'
+        },
+        { uid: 'user-eng-q5', email: 'jen.c@hotmail.co.uk' }
+      );
+
+      expect(res.status).toBe(200);
+      const savedAiMsg = addedMessages.find(m => m?.role === 'assistant');
+      expect(savedAiMsg).toBeDefined();
+      expect(savedAiMsg.content).not.toContain('[SHOW_WORK_Q:');
+      expect(savedAiMsg.content).not.toContain(':::your-work');
+      expect(savedAiMsg.content).toContain('AO5: 14 / 24');
+    });
   });
 });

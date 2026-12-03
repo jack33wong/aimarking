@@ -250,7 +250,8 @@ export class MarkingPersistenceService {
                 markingContext: richMarkingContext,
                 usageTracker: usageTracker,
                 stepTimings: stepTimings,
-                precomputedPerformanceSummaryPromise
+                precomputedPerformanceSummaryPromise,
+                customText: options.customText
             });
 
             // Add suggested follow-ups

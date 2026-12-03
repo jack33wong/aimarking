@@ -1841,6 +1841,21 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
 
                 {isCardExpanded && (
                   <div className="coaching-card-body">
+                    {Array.isArray(qc.aoBreakdown) && qc.aoBreakdown.length > 0 && (
+                      <div className="coaching-ao-breakdown-row">
+                        {qc.aoBreakdown.map((aoItem, aoIdx) => (
+                          <span key={aoIdx} className="coaching-ao-pill">
+                            <strong>{aoItem.ao}</strong>
+                            <span className="coaching-ao-pill-score">
+                              {aoItem.awardedMarks}/{aoItem.maxMarks}
+                            </span>
+                            {aoItem.level ? (
+                              <span className="coaching-ao-pill-level">L{aoItem.level}</span>
+                            ) : null}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {/* 2-Column Grid */}
                     <div className="coaching-grid">
                       {/* Left Box (✅ What Worked) */}

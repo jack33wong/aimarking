@@ -1124,6 +1124,34 @@ html.dark .tmua-radar-sector {
   margin-top: 6px;
 }
 
+/* AO Sub-Score Breakdown Pills (e.g. AO5: 14/24 L3, AO6: 9/16 L3) */
+.coaching-ao-breakdown-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.coaching-ao-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-secondary, rgba(0, 0, 0, 0.04));
+  border: 1px solid var(--border-main, rgba(0, 0, 0, 0.1));
+  color: var(--text-primary);
+}
+
+.coaching-ao-pill-score {
+  font-weight: 600;
+}
+
+.coaching-ao-pill-level {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 /* 2-Column Scannable Grid */
 .coaching-grid {
   display: grid;

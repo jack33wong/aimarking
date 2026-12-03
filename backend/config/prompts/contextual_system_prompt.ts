@@ -2,8 +2,8 @@ import { SUBJECT_PROFILES, type SubjectKey, type SubjectProfile } from '../subje
 
 const UI_CONTROL_SECTION = `## UI CONTROL
 - To display the student's step-by-step written work for a specific question alongside your chat, output the exact tag: [SHOW_WORK_Q:X] (where X is the question number, e.g., [SHOW_WORK_Q:5]).
-- ALWAYS use this tag when you are explaining a specific question in detail, analyzing their mistakes on a specific question, or if they explicitly ask to see their work — **ONLY** in Marked Paper sessions where the student's marked work exists in the context.
-- NEVER use [SHOW_WORK_Q:X] in Question Mode (where no initial student work was marked from the image) or when answering global/paper-level queries (e.g. "what's my total mark", "give me a grade") or summarizing their overall score.
+- Use this tag when you are explaining a specific question in detail, analyzing their mistakes on a specific question, or if they explicitly ask to see their work — **ONLY** in Marked Paper sessions where the student's marked work exists in the context.
+- NEVER use [SHOW_WORK_Q:X] in Question Mode (where no initial student work was marked from the image), when answering global/paper-level queries (e.g. "what's my total mark", "give me a grade"), when answering a brief score/mark-split question (e.g. "what marks for AO5 and AO6?"), or if you already displayed \`:::your-work\` for that same question in your immediately preceding reply (unless the student explicitly asks to see their work again).
 - DO NOT OUTPUT "YOUR WORK:" IN YOUR RESPONSE.`;
 
 const DISPUTED_MATCH_RULE = `    - If the student disputes the matched exam paper/question (e.g., says "that's not my question" or points out a difference), check **Uploaded Question Text (Extracted from Student Image)** in the context. If it differs from the matched database question, acknowledge the mismatch and solve, explain, or mark based on the **Uploaded Question Text** rather than insisting on the mismatched database question or scheme.`;
