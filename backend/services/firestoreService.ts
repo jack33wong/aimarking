@@ -51,6 +51,193 @@ function sanitizeForFirestore(obj: any): any {
   return obj;
 }
 
+const FIRESTORE_SAFE_BYTE_LIMIT = 850000; // Leave headroom for Firestore protobuf overhead (1 MiB = 1,048,576 bytes)
+const LAST_MESSAGE_PREVIEW_MAX_CHARS = 500;
+
+/**
+ * Compact `detectedQuestion` for top-level session metadata so full question texts,
+ * marking schemes, and nested `detection` objects are not duplicated outside `unifiedMessages`.
+ */
+export function buildCompactDetectedQuestion(dq: any): any {
+  if (!dq || typeof dq !== 'object') return dq;
+  const compactQuestionItem = (q: any) => ({
+    questionNumber: q?.questionNumber,
+    marks: q?.marks,
+    totalMarks: q?.totalMarks,
+    awardedMarks: q?.awardedMarks,
+    pageIndex: q?.pageIndex,
+    sourceImageIndex: q?.sourceImageIndex,
+    ...(q?.detection !== undefined ? { detection: { found: Boolean(q.detection?.found) } } : {})
+  });
+  return {
+    ...dq,
+    ...(Array.isArray(dq.examPapers)
+      ? {
+          examPapers: dq.examPapers.map((ep: any) => ({
+            ...ep,
+            ...(Array.isArray(ep?.questions)
+              ? { questions: ep.questions.map(compactQuestionItem) }
+              : {})
+          }))
+        }
+      : {}),
+    ...(Array.isArray(dq.questions)
+      ? { questions: dq.questions.map(compactQuestionItem) }
+      : {})
+  };
+}
+
+/**
+ * Build a compact `lastMessagePreview` object (never duplicate a multi-KB full HTML response).
+ */
+export function buildLastMessagePreview(msg: any): { content: any; role: any; timestamp: string } {
+  const rawContent = msg?.content;
+  const previewContent =
+    typeof rawContent === 'string' && rawContent.length > LAST_MESSAGE_PREVIEW_MAX_CHARS
+      ? `${rawContent.slice(0, LAST_MESSAGE_PREVIEW_MAX_CHARS)}...`
+      : rawContent;
+  return {
+    content: previewContent,
+    role: msg?.role,
+    timestamp: msg?.timestamp || msg?.createdAt || new Date().toISOString()
+  };
+}
+
+/**
+ * Trim oversized Firestore session payloads (>850 KB) in-place and collect offloaded heavy fields.
+ * Handles both `createUnifiedSessionWithMessages` (full sessionDoc) and `addMessageToUnifiedSession`
+ * (updateData evaluated against the existing document size).
+ */
+export function trimFirestoreSessionPayload(
+  payload: any,
+  existingBaseBytes: number = 0
+): { byteSize: number; heavyData: Record<string, any>; strippedCount: number } {
+  const measureBytes = () => existingBaseBytes + Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  let byteSize = measureBytes();
+  const heavyData: Record<string, any> = {};
+  let strippedCount = 0;
+
+  if (byteSize <= FIRESTORE_SAFE_BYTE_LIMIT) {
+    return { byteSize, heavyData, strippedCount };
+  }
+
+  console.warn(`⚠️ Payload is ${byteSize} bytes! Offloading heavy fields to avoid Firestore crash.`);
+
+  // Pass 1: Strip heavy OCR arrays from nested messages
+  if (Array.isArray(payload.unifiedMessages)) {
+    payload.unifiedMessages.forEach((msg: any, idx: number) => {
+      if (msg.rawOcrBlocks || msg.stepsDataForMapping || msg.taggedOcrBlocks || msg.studentWork) {
+        heavyData[`msg_${idx}`] = {
+          rawOcrBlocks: msg.rawOcrBlocks,
+          stepsDataForMapping: msg.stepsDataForMapping,
+          taggedOcrBlocks: msg.taggedOcrBlocks,
+          studentWork: msg.studentWork
+        };
+        delete msg.rawOcrBlocks;
+        delete msg.stepsDataForMapping;
+        delete msg.taggedOcrBlocks;
+        delete msg.studentWork;
+        strippedCount++;
+      }
+    });
+  }
+
+  byteSize = measureBytes();
+
+  // Pass 2: Compact top-level detectedQuestion, preview, and heavy nested fields in messages
+  if (byteSize > FIRESTORE_SAFE_BYTE_LIMIT) {
+    if (payload.detectedQuestion) {
+      payload.detectedQuestion = buildCompactDetectedQuestion(payload.detectedQuestion);
+      strippedCount++;
+    }
+    if (payload.lastMessagePreview?.content && typeof payload.lastMessagePreview.content === 'string' && payload.lastMessagePreview.content.length > LAST_MESSAGE_PREVIEW_MAX_CHARS) {
+      payload.lastMessagePreview = buildLastMessagePreview(payload.lastMessagePreview);
+      strippedCount++;
+    }
+
+    if (Array.isArray(payload.unifiedMessages)) {
+      payload.unifiedMessages.forEach((msg: any, idx: number) => {
+        if (msg.markingContext?.questionResults && Array.isArray(msg.markingContext.questionResults)) {
+          heavyData[`msg_${idx}_markingContextSchemes`] = msg.markingContext.questionResults.map((qr: any) => ({
+            number: qr.number,
+            scheme: qr.scheme,
+            text: qr.text
+          }));
+          msg.markingContext.questionResults = msg.markingContext.questionResults.map((qr: any) => ({
+            ...qr,
+            scheme: typeof qr.scheme === 'string' && qr.scheme.length > 400 ? `${qr.scheme.slice(0, 400)}...` : qr.scheme,
+            text: typeof qr.text === 'string' && qr.text.length > 400 ? `${qr.text.slice(0, 400)}...` : qr.text
+          }));
+          strippedCount++;
+        }
+        if (Array.isArray(msg.detectedQuestion?.examPapers)) {
+          msg.detectedQuestion.examPapers = msg.detectedQuestion.examPapers.map((ep: any) => ({
+            ...ep,
+            ...(Array.isArray(ep?.questions)
+              ? {
+                  questions: ep.questions.map((q: any) => ({
+                    ...q,
+                    markingScheme: typeof q.markingScheme === 'string' && q.markingScheme.length > 500
+                      ? `${q.markingScheme.slice(0, 500)}...`
+                      : q.markingScheme
+                  }))
+                }
+              : {})
+          }));
+          strippedCount++;
+        }
+        if (Array.isArray(msg.detectedQuestion?.questions)) {
+          heavyData[`msg_${idx}_detectedQuestions`] = msg.detectedQuestion.questions;
+          msg.detectedQuestion.questions = msg.detectedQuestion.questions.map((q: any) => {
+            const { detection, ...rest } = q;
+            return {
+              ...rest,
+              ...(detection !== undefined ? { detection: { found: Boolean(detection?.found) } } : {}),
+              ...(typeof rest.markingScheme === 'string' && rest.markingScheme.length > 500
+                ? { markingScheme: `${rest.markingScheme.slice(0, 500)}...` }
+                : {}),
+              ...(typeof rest.questionText === 'string' && rest.questionText.length > 500
+                ? { questionText: `${rest.questionText.slice(0, 500)}...` }
+                : {}),
+              ...(typeof rest.extractedQuestionText === 'string' && rest.extractedQuestionText.length > 500
+                ? { extractedQuestionText: `${rest.extractedQuestionText.slice(0, 500)}...` }
+                : {})
+            };
+          });
+          strippedCount++;
+        }
+      });
+    }
+
+    byteSize = measureBytes();
+    console.warn(`📦 [FIRESTORE-FAILSAFE] Trimmed payload to ${byteSize} bytes.`);
+  }
+
+  // Pass 3 (last resort): If still above limit, compact message-level detectedQuestion.questions & markingContext text
+  if (byteSize > FIRESTORE_SAFE_BYTE_LIMIT && Array.isArray(payload.unifiedMessages)) {
+    payload.unifiedMessages.forEach((msg: any) => {
+      if (msg.detectedQuestion) {
+        msg.detectedQuestion = buildCompactDetectedQuestion(msg.detectedQuestion);
+        strippedCount++;
+      }
+      if (msg.markingContext?.questionResults && Array.isArray(msg.markingContext.questionResults)) {
+        msg.markingContext.questionResults = msg.markingContext.questionResults.map((qr: any) => ({
+          number: qr.number,
+          totalMarks: qr.totalMarks,
+          earnedMarks: qr.earnedMarks,
+          hasScheme: qr.hasScheme,
+          pageIndex: qr.pageIndex
+        }));
+        strippedCount++;
+      }
+    });
+    byteSize = measureBytes();
+    console.warn(`📦 [FIRESTORE-FAILSAFE] Deep-trimmed payload to ${byteSize} bytes.`);
+  }
+
+  return { byteSize, heavyData, strippedCount };
+}
+
 // Initialize Firebase Admin if not already initialized
 if (!admin.apps || admin.apps.length === 0) {
   try {
@@ -611,11 +798,7 @@ export class FirestoreService {
       // Add lastMessagePreview & imagesPreview for sidebar/library performance
       if (unifiedMessages.length > 0) {
         const lastMsg = unifiedMessages[unifiedMessages.length - 1];
-        sessionDoc.lastMessagePreview = {
-          content: lastMsg.content,
-          role: lastMsg.role,
-          timestamp: lastMsg.timestamp || lastMsg.createdAt || new Date().toISOString()
-        };
+        sessionDoc.lastMessagePreview = buildLastMessagePreview(lastMsg);
 
         // Extract image previews
         const images: any[] = [];
@@ -629,33 +812,6 @@ export class FirestoreService {
           }
         });
         sessionDoc.imagesPreview = images.slice(0, 5); // Keep top 5
-
-        // Extract lightweight metadata from messages (avoid duplicating full questionText/markingScheme at top-level)
-        const buildCompactDetectedQuestion = (dq: any) => {
-          if (!dq || typeof dq !== 'object') return dq;
-          return {
-            ...dq,
-            ...(Array.isArray(dq.examPapers)
-              ? {
-                  examPapers: dq.examPapers.map((ep: any) => ({
-                    ...ep,
-                    ...(Array.isArray(ep?.questions)
-                      ? {
-                          questions: ep.questions.map((q: any) => ({
-                            questionNumber: q.questionNumber,
-                            marks: q.marks,
-                            totalMarks: q.totalMarks,
-                            awardedMarks: q.awardedMarks,
-                            pageIndex: q.pageIndex,
-                            sourceImageIndex: q.sourceImageIndex
-                          }))
-                        }
-                      : {})
-                  }))
-                }
-              : {})
-          };
-        };
 
         const assistantMarkingMsg = unifiedMessages.find((m: any) => m.role === 'assistant' && (m.studentScore || m.detectedQuestion));
 
@@ -671,28 +827,7 @@ export class FirestoreService {
 
       // Explicit detectedQuestion override if provided (keep compact at top-level; full copy lives on the message)
       if (detectedQuestion) {
-        sessionDoc.detectedQuestion = {
-          ...detectedQuestion,
-          ...(Array.isArray(detectedQuestion.examPapers)
-            ? {
-                examPapers: detectedQuestion.examPapers.map((ep: any) => ({
-                  ...ep,
-                  ...(Array.isArray(ep?.questions)
-                    ? {
-                        questions: ep.questions.map((q: any) => ({
-                          questionNumber: q.questionNumber,
-                          marks: q.marks,
-                          totalMarks: q.totalMarks,
-                          awardedMarks: q.awardedMarks,
-                          pageIndex: q.pageIndex,
-                          sourceImageIndex: q.sourceImageIndex
-                        }))
-                      }
-                    : {})
-                }))
-              }
-            : {})
-        };
+        sessionDoc.detectedQuestion = buildCompactDetectedQuestion(detectedQuestion);
       }
 
       // Save complete session document to unifiedSessions collection
@@ -704,82 +839,15 @@ export class FirestoreService {
         // 1. Run the base64 stripper (applied across the entire session doc)
         let finalPayload = sanitizeForFirestore(sessionDoc);
 
-        // 2. Measure the actual byte size of the pure text/JSON
-        let byteSize = Buffer.byteLength(JSON.stringify(finalPayload), 'utf8');
-
-        // 3. 🛑 THE FAILSAFE (1MB limit = 1,048,576 bytes)
-        if (byteSize > 850000) { // Leave headroom for Firestore protobuf overhead
-          console.warn(`⚠️ Payload is ${byteSize} bytes! Offloading heavy fields to avoid Firestore crash.`);
-
-          const heavyData: any = {};
-          let strippedCount = 0;
-
-          // Strip heavy OCR arrays first
-          if (finalPayload.unifiedMessages && Array.isArray(finalPayload.unifiedMessages)) {
-            finalPayload.unifiedMessages.forEach((msg: any, idx: number) => {
-              if (msg.rawOcrBlocks || msg.stepsDataForMapping || msg.taggedOcrBlocks || msg.studentWork) {
-                heavyData[`msg_${idx}`] = {
-                  rawOcrBlocks: msg.rawOcrBlocks,
-                  stepsDataForMapping: msg.stepsDataForMapping,
-                  taggedOcrBlocks: msg.taggedOcrBlocks,
-                  studentWork: msg.studentWork
-                };
-                delete msg.rawOcrBlocks;
-                delete msg.stepsDataForMapping;
-                delete msg.taggedOcrBlocks;
-                delete msg.studentWork;
-                strippedCount++;
-              }
-            });
-          }
-
-          byteSize = Buffer.byteLength(JSON.stringify(finalPayload), 'utf8');
-
-          // Second pass: if still over 850KB (e.g. massive 40+ question paper), trim heavy scheme/text strings in messages
-          if (byteSize > 850000 && Array.isArray(finalPayload.unifiedMessages)) {
-            finalPayload.unifiedMessages.forEach((msg: any, idx: number) => {
-              if (msg.markingContext?.questionResults && Array.isArray(msg.markingContext.questionResults)) {
-                heavyData[`msg_${idx}_markingContextSchemes`] = msg.markingContext.questionResults.map((qr: any) => ({
-                  number: qr.number,
-                  scheme: qr.scheme,
-                  text: qr.text
-                }));
-                msg.markingContext.questionResults = msg.markingContext.questionResults.map((qr: any) => ({
-                  ...qr,
-                  scheme: typeof qr.scheme === 'string' && qr.scheme.length > 400 ? `${qr.scheme.slice(0, 400)}...` : qr.scheme,
-                  text: typeof qr.text === 'string' && qr.text.length > 400 ? `${qr.text.slice(0, 400)}...` : qr.text
-                }));
-                strippedCount++;
-              }
-              if (Array.isArray(msg.detectedQuestion?.examPapers)) {
-                msg.detectedQuestion.examPapers = msg.detectedQuestion.examPapers.map((ep: any) => ({
-                  ...ep,
-                  ...(Array.isArray(ep?.questions)
-                    ? {
-                        questions: ep.questions.map((q: any) => ({
-                          ...q,
-                          markingScheme: typeof q.markingScheme === 'string' && q.markingScheme.length > 500
-                            ? `${q.markingScheme.slice(0, 500)}...`
-                            : q.markingScheme
-                        }))
-                      }
-                    : {})
-                }));
-                strippedCount++;
-              }
-            });
-            byteSize = Buffer.byteLength(JSON.stringify(finalPayload), 'utf8');
-            console.warn(`📦 [FIRESTORE-FAILSAFE] Trimmed payload to ${byteSize} bytes.`);
-          }
-
-          if (strippedCount > 0) {
-            // Upload 'heavyData' to Google Cloud Storage as a .json file
-            const fileUrl = await ImageStorageService.uploadJson(heavyData, userId, sessionId);
-            finalPayload.heavyDataUrl = fileUrl; // Frontend can fetch this if needed
-          }
+        // 2. 🛑 THE FAILSAFE (1MB limit = 1,048,576 bytes)
+        const { heavyData, strippedCount } = trimFirestoreSessionPayload(finalPayload);
+        if (strippedCount > 0 && Object.keys(heavyData).length > 0) {
+          // Upload 'heavyData' to Google Cloud Storage as a .json file
+          const fileUrl = await ImageStorageService.uploadJson(heavyData, userId, sessionId);
+          finalPayload.heavyDataUrl = fileUrl; // Frontend can fetch this if needed
         }
 
-        // 4. Safe to save!
+        // 3. Safe to save!
         await db.collection(COLLECTIONS.UNIFIED_SESSIONS).doc(sessionId).set(finalPayload);
 
         // Verify the session was saved
@@ -1490,11 +1558,7 @@ export class FirestoreService {
         },
         'sessionStats.modelCost': newLlmCost,
         'sessionStats.mathpixCost': newMathpixCost,
-        lastMessagePreview: {
-          content: sanitizedMessage.content,
-          role: sanitizedMessage.role,
-          timestamp: sanitizedMessage.timestamp || sanitizedMessage.createdAt || new Date().toISOString()
-        },
+        lastMessagePreview: buildLastMessagePreview(sanitizedMessage),
         imagesPreview: updatedMessages
           .filter((msg: any) => msg.imageLink || (msg.imageDataArray && msg.imageDataArray.length > 0))
           .flatMap((msg: any) => {
@@ -1507,13 +1571,27 @@ export class FirestoreService {
         usageMode: preservedUsageMode
       };
 
-      // Denormalize studentScore and detectedQuestion to session level if present in the new message
+      // Denormalize studentScore and compact detectedQuestion to session level if present in the new message
       if (sanitizedMessage.role === 'assistant') {
         if (sanitizedMessage.studentScore) {
           (updateData as any).studentScore = sanitizedMessage.studentScore;
         }
         if (sanitizedMessage.detectedQuestion) {
-          (updateData as any).detectedQuestion = sanitizedMessage.detectedQuestion;
+          (updateData as any).detectedQuestion = buildCompactDetectedQuestion(sanitizedMessage.detectedQuestion);
+        }
+      }
+
+      // Apply Firestore 1MB failsafe on incremental updates too (measuring existing non-updated fields + updateData)
+      const { unifiedMessages: _oldMsgs, detectedQuestion: _oldDq, lastMessagePreview: _oldPrev, ...existingStaticFields } = sessionData || {};
+      const existingStaticBytes = Buffer.byteLength(JSON.stringify(existingStaticFields), 'utf8');
+      const { heavyData, strippedCount } = trimFirestoreSessionPayload(updateData, existingStaticBytes);
+      if (strippedCount > 0 && Object.keys(heavyData).length > 0 && sessionData?.userId) {
+        try {
+          const { ImageStorageService } = await import('./imageStorageService.js');
+          const fileUrl = await ImageStorageService.uploadJson(heavyData, sessionData.userId, sessionId);
+          (updateData as any).heavyDataUrl = fileUrl;
+        } catch (offloadErr) {
+          console.warn('⚠️ [FIRESTORE-FAILSAFE] Failed to upload offloaded heavyData during update:', offloadErr);
         }
       }
 

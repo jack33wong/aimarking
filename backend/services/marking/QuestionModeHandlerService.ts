@@ -531,14 +531,26 @@ INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide 
 
 
 
-    // Transform question detection result to match frontend DetectedQuestion structure
+    // Transform question detection result to match frontend DetectedQuestion structure.
+    // Strip heavy nested `detection` payloads (e.g. synthetic generic rubrics) before attaching to
+    // the persisted AI message, preserving only `{ found }` which downstream consumers check.
+    const compactPersistedQuestions = Array.isArray(questionDetection?.questions)
+      ? questionDetection.questions.map((q: any) => {
+          const { detection, ...rest } = q;
+          return {
+            ...rest,
+            ...(detection !== undefined ? { detection: { found: Boolean(detection?.found) } } : {})
+          };
+        })
+      : undefined;
+
     const transformedDetectedQuestion = questionDetection ? {
       found: questionDetection.found,
       multipleExamPapers: questionDetection.multipleExamPapers,
       multipleQuestions: questionDetection.multipleQuestions,
       totalMarks: questionDetection.totalMarks,
       examPapers: questionDetection.examPapers,
-      questions: questionDetection.questions // Ensure all individual questions are passed to frontend
+      questions: compactPersistedQuestions // Ensure all individual questions are passed to frontend without heavy rubric bloat
     } : undefined;
 
     const aiMessage = createAIMessage({
