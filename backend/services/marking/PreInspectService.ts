@@ -107,6 +107,7 @@ export interface PreInspectResponse {
   hasMarkScheme: boolean;
   requiresMarkScheme: boolean;
   hasHandwriting: boolean;
+  looksLikePastPaper?: boolean;
   bannerTitle: string;
   bannerMessage: string;
   perFileRoles: PreInspectFileSummary[];
@@ -522,6 +523,19 @@ export class PreInspectService {
           : entries.map(() => false);
 
         const summary = this.summarizeSingleFile(file.originalname || `file-${fileIdx + 1}`, pageCount, sampledPages, geos);
+        const sizeKb = file.buffer ? Math.max(1, Math.round(file.buffer.length / 1024)) : 0;
+        const obsList = geos
+          .map((g) => (g.visual_observations || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 2);
+        const snippetList = geos
+          .map((g) => (g.evidence_text_snippet || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 2);
+        const qNum = geos.map((g) => g.first_question_number).find((n) => n != null);
+        console.log(
+          `📄 [PRE-INSPECT FILE] ${summary.fileName} (${file.mimetype || 'unknown'}, ${sizeKb}KB, ${pageCount}p) | role=${summary.role} | subj=${summary.subject || 'N/A'} | hw=${Boolean(summary.hasHandwriting)} | printedQ=${summary.hasPrintedQuestions !== false} | firstQ=${qNum ?? 'N/A'}${obsList.length > 0 ? ` | obs="${obsList.join(' / ').slice(0, 160)}"` : ''}${snippetList.length > 0 ? ` | snippet="${snippetList.join(' / ').slice(0, 160)}"` : ''}`
+        );
         const cachedEntry: CachedPreInspectFileEntry = {
           sha256: fileHash,
           originalName: file.originalname || `file-${fileIdx + 1}`,
@@ -1142,11 +1156,22 @@ export class PreInspectService {
       }
     }
 
+    const hasExplicitExamIdentity = Boolean(
+      examBoard ||
+      paperCode ||
+      examSeries ||
+      nonSchemeGeos.some((g) => g.is_cover_page || g.booklet_page_number != null)
+    );
+    const hasNumberedExamAnswers = nonSchemeGeos.some((g) => g.first_question_number != null);
+    const looksLikePastPaper =
+      !isUnofficialPaper &&
+      (hasExplicitExamIdentity || hasPrintedQuestions || hasNumberedExamAnswers);
+
     if (!hasMarkScheme && needsMarkSchemeGeos.length > 0) {
       const subjLabel = distinctUnsupportedSubjects[0] || formatSubjectLabel(needsMarkSchemeGeos[0]) || subject || 'This subject';
       const titleLead = [displayBoard(examBoard), paperCode, subjLabel].filter(Boolean).join(' · ');
       const missingMsSuggestions: PreInspectSuggestionAction[] = [];
-      if (isAnswersOnlyWithoutQuestions || !paperCode) {
+      if (looksLikePastPaper && (isAnswersOnlyWithoutQuestions || !paperCode)) {
         missingMsSuggestions.push({
           id: 'select-paper',
           label: 'Select the past paper (loads official questions & mark scheme)',
@@ -1157,14 +1182,18 @@ export class PreInspectService {
         {
           id: 'attach-ms',
           label: isAnswersOnlyWithoutQuestions
-            ? 'Attach the question paper or mark scheme'
+            ? (looksLikePastPaper
+                ? 'Attach the question paper or mark scheme'
+                : 'Attach the question prompt or mark scheme (optional)')
             : 'Attach official mark scheme (recommended)',
           action: 'attach_file',
         },
         {
           id: 'generic-rubric',
           label: isAnswersOnlyWithoutQuestions
-            ? 'Mark anyway with AI General Rubric'
+            ? (looksLikePastPaper
+                ? 'Mark anyway with AI General Rubric'
+                : 'Mark now with AI General Rubric')
             : 'Mark now with AI General Rubric',
           action: 'submit_generic_rubric',
         },
@@ -1181,8 +1210,11 @@ export class PreInspectService {
           hasMarkScheme: false,
           requiresMarkScheme: true,
           hasHandwriting,
+          looksLikePastPaper,
           bannerTitle: isAnswersOnlyWithoutQuestions
-            ? `${titleLead} · Answers only — tell us which paper this is from to mark accurately`
+            ? (looksLikePastPaper
+                ? `${titleLead} · Answers only — tell us which paper this is from to mark accurately`
+                : `${titleLead} · Answers only — attach the question prompt or mark scheme, or mark with AI General Rubric`)
             : `${titleLead} — attach a mark scheme for official grading`,
           bannerMessage: '',
           suggestions: missingMsSuggestions,
@@ -1192,6 +1224,21 @@ export class PreInspectService {
 
     // 7. Answers only without printed questions & without a mark scheme (e.g. English Language essay/answers on lined paper)
     if (isAnswersOnlyWithoutQuestions) {
+      const answersOnlySuggestions: PreInspectSuggestionAction[] = [];
+      if (looksLikePastPaper) {
+        answersOnlySuggestions.push({
+          id: 'select-paper',
+          label: 'Select the past paper (loads official questions & mark scheme)',
+          action: 'select_paper',
+        });
+      }
+      answersOnlySuggestions.push({
+        id: 'attach-q-or-ms',
+        label: looksLikePastPaper
+          ? 'Attach the question paper or mark scheme'
+          : 'Attach the question prompt or mark scheme (optional)',
+        action: 'attach_file',
+      });
       return {
         decision: {
           overallStatus: 'action_needed',
@@ -1204,12 +1251,12 @@ export class PreInspectService {
           hasMarkScheme: false,
           requiresMarkScheme: false,
           hasHandwriting: true,
-          bannerTitle: `${labelPrefix} · Answers only — tell us which paper this is from to mark accurately`,
+          looksLikePastPaper,
+          bannerTitle: looksLikePastPaper
+            ? `${labelPrefix} · Answers only — tell us which paper this is from to mark accurately`
+            : `${labelPrefix} · Answers only — attach the question prompt or mark scheme if available`,
           bannerMessage: '',
-          suggestions: [
-            { id: 'select-paper', label: 'Select the past paper (loads official questions & mark scheme)', action: 'select_paper' },
-            { id: 'attach-q-or-ms', label: 'Attach the question paper or mark scheme', action: 'attach_file' },
-          ],
+          suggestions: answersOnlySuggestions,
         },
       };
     }

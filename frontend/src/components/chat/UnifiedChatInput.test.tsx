@@ -781,6 +781,96 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     expect(titleEl?.textContent).toContain('9701_s22_ms_22.pdf');
   });
 
+  test('auto-enables generic rubric on Send for non-past-paper missing_mark_scheme, but NOT for official past papers', async () => {
+    const { preInspectUploadedFiles, setPendingPreInspectContext } = require('../../services/preInspectService');
+    setPendingPreInspectContext.mockClear();
+
+    // Case 1: Non-past-paper ESL answers (looksLikePastPaper: false)
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-esl-non-pp',
+      overallStatus: 'action_needed',
+      docType: 'missing_mark_scheme',
+      isWarning: false,
+      subject: 'ESL',
+      markSchemeSource: 'none',
+      hasMarkScheme: false,
+      requiresMarkScheme: true,
+      hasHandwriting: true,
+      looksLikePastPaper: false,
+      bannerTitle: 'ESL · Answers only — attach the question prompt or mark scheme, or mark with AI General Rubric',
+      bannerMessage: '',
+      suggestions: [
+        { id: 'attach-ms', label: 'Attach the question prompt or mark scheme (optional)', action: 'attach_file' },
+        { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
+      ],
+      perFileRoles: [{ fileName: 'esl.jpg', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+    });
+
+    const { container, unmount } = renderInput();
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [createMockFile('esl.jpg', 'image/jpeg', 2048)] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/ESL · Answers only/i)).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+
+    expect(setPendingPreInspectContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preInspectToken: 'tok-esl-non-pp',
+        allowGenericSubjectMarking: true,
+      })
+    );
+    unmount();
+
+    // Case 2: Official past paper (looksLikePastPaper: true) -> must NOT auto-enable generic rubric on Send
+    setPendingPreInspectContext.mockClear();
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-bio-pp',
+      overallStatus: 'action_needed',
+      docType: 'missing_mark_scheme',
+      isWarning: false,
+      subject: 'Biology',
+      markSchemeSource: 'none',
+      hasMarkScheme: false,
+      requiresMarkScheme: true,
+      hasHandwriting: true,
+      looksLikePastPaper: true,
+      bannerTitle: 'Biology — attach a mark scheme for official grading',
+      bannerMessage: '',
+      suggestions: [
+        { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
+        { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
+      ],
+      perFileRoles: [{ fileName: 'bio.jpg', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+    });
+
+    const rendered2 = renderInput();
+    const fileInput2 = rendered2.container.querySelector('#unified-file-input') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(fileInput2, { target: { files: [createMockFile('bio.jpg', 'image/jpeg', 2048)] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Biology — attach a mark scheme/i)).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+
+    const bioSendCall = setPendingPreInspectContext.mock.calls.find(
+      (call: any[]) => call[0]?.preInspectToken === 'tok-bio-pp' && 'userConfirmedPaper' in call[0]
+    );
+    expect(bioSendCall).toBeDefined();
+    expect(bioSendCall[0].allowGenericSubjectMarking).toBeUndefined();
+  });
+
   test('allows text follow-up / explain at <= 0 credits on a marked session while keeping file upload and mode buttons disabled', async () => {
     const markedSession = {
       id: 'sub-1795947993379-66p1am',

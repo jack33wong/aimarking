@@ -130,6 +130,7 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(res.overallStatus).toBe('action_needed');
     expect(res.docType).toBe('missing_mark_scheme');
     expect(res.requiresMarkScheme).toBe(true);
+    expect(res.looksLikePastPaper).toBe(true);
     expect(res.suggestions.map((s) => s.action)).toEqual(['select_paper', 'attach_file', 'submit_generic_rubric']);
   });
 
@@ -527,5 +528,92 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(res.docType).toBe('reference_only');
     expect(res.isWarning).toBe(true);
     expect(res.bannerTitle).toContain('Formulae sheet / insert only');
+  });
+
+  it('does not ask which paper an upload is from for non-past-paper ESL answers and logs visual observations/snippet', async () => {
+    const eslImg = {
+      fieldname: 'files',
+      originalname: 'Screenshot 2026-12-04 133700.jpg',
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('fake-esl-answers-screenshot'),
+      size: 27,
+    } as Express.Multer.File;
+
+    jest.spyOn(ImageGeometryService, 'analyze').mockResolvedValue({
+      is_acceptable_quality: true,
+      needs_rotation: 0,
+      is_two_page_spread: false,
+      is_marking_scheme: false,
+      is_supported_doc: false,
+      detected_subject: 'UNSUPPORTED_SUBJECT',
+      unsupported_subject_name: 'ESL',
+      is_cover_page: false,
+      has_handwriting: true,
+      has_printed_questions: false,
+      visual_observations: 'Clear screenshot of typed ESL essay paragraph',
+      evidence_text_snippet: 'In my opinion learning a second language helps students communicate',
+    });
+
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await PreInspectService.inspectFiles({
+        files: [eslImg],
+        userId: 'guest:61.152.89.39',
+        digestSessionId: 'pre-inspect-esl-test',
+        usageTracker: new UsageTracker(),
+      });
+
+      expect(res.overallStatus).toBe('action_needed');
+      expect(res.docType).toBe('missing_mark_scheme');
+      expect(res.looksLikePastPaper).toBe(false);
+      expect(res.bannerTitle).not.toContain('tell us which paper this is from');
+      expect(res.suggestions.map((s) => s.action)).toEqual(['attach_file', 'submit_generic_rubric']);
+
+      const fileLogCall = logSpy.mock.calls.find((args) =>
+        String(args[0] || '').includes('[PRE-INSPECT FILE]')
+      );
+      expect(fileLogCall).toBeDefined();
+      expect(String(fileLogCall?.[0])).toContain('obs="Clear screenshot of typed ESL essay paragraph"');
+      expect(String(fileLogCall?.[0])).toContain('snippet="In my opinion learning a second language helps students communicate"');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('does not ask which paper an upload is from for general English essay answers without past-paper cues', async () => {
+    const essayImg = {
+      fieldname: 'files',
+      originalname: 'my-homework-essay.jpg',
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('fake-general-english-essay'),
+      size: 26,
+    } as Express.Multer.File;
+
+    jest.spyOn(ImageGeometryService, 'analyze').mockResolvedValue({
+      is_acceptable_quality: true,
+      needs_rotation: 0,
+      is_two_page_spread: false,
+      is_marking_scheme: false,
+      is_supported_doc: true,
+      detected_subject: 'ENGLISH_LANGUAGE',
+      is_cover_page: false,
+      has_handwriting: true,
+      has_printed_questions: false,
+      visual_observations: 'Handwritten English essay on lined notebook paper',
+    });
+
+    const res = await PreInspectService.inspectFiles({
+      files: [essayImg],
+      userId: 'user-general-essay',
+      digestSessionId: 'pre-inspect-general-essay',
+      usageTracker: new UsageTracker(),
+    });
+
+    expect(res.overallStatus).toBe('action_needed');
+    expect(res.docType).toBe('answers_without_questions');
+    expect(res.bannerTitle).not.toContain('tell us which paper this is from');
+    expect(res.suggestions.map((s) => s.action)).toEqual(['attach_file']);
   });
 });

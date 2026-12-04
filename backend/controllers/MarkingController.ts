@@ -1233,7 +1233,12 @@ export class MarkingController {
                     userAgent,
                     sessionTitle: result.bannerTitle || 'Pre-Inspect',
                     model: 'lite',
-                    userInput: files.map((f) => f.originalname).join(', '),
+                    userInput: files
+                        .map((f) => {
+                            const kb = f.buffer ? Math.max(1, Math.round(f.buffer.length / 1024)) : (f.size ? Math.max(1, Math.round(f.size / 1024)) : 0);
+                            return kb > 0 ? `${f.originalname} (${kb}KB)` : f.originalname;
+                        })
+                        .join(', '),
                     aiResponse: `[${result.overallStatus.toUpperCase()} | ${result.docType}] ${result.bannerTitle} — ${result.bannerMessage}`,
                     ...logs,
                 });
@@ -1253,7 +1258,12 @@ export class MarkingController {
                     sessionTitle: 'Pre-Inspect Error',
                     model: 'lite',
                     error,
-                    userInput: files.map((f) => f.originalname).join(', '),
+                    userInput: files
+                        .map((f) => {
+                            const kb = f.buffer ? Math.max(1, Math.round(f.buffer.length / 1024)) : (f.size ? Math.max(1, Math.round(f.size / 1024)) : 0);
+                            return kb > 0 ? `${f.originalname} (${kb}KB)` : f.originalname;
+                        })
+                        .join(', '),
                     ...logs,
                 });
             }

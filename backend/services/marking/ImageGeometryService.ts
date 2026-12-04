@@ -15,6 +15,7 @@ export interface GeometryAnalysisResult {
     unsupported_layout_reason?: string;
     is_marking_scheme: boolean;
     is_supported_doc?: boolean;
+    visual_observations?: string;
     evidence_text_snippet?: string;
     detected_subject?: 'MATHS' | 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE' | 'UNSUPPORTED_SUBJECT' | 'NON_ACADEMIC';
     unsupported_subject_name?: string;
@@ -443,6 +444,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                         : undefined,
                 is_marking_scheme: resolvedIsMarkingScheme,
                 is_supported_doc: isSupportedDoc,
+                visual_observations: parsed.visual_observations ? String(parsed.visual_observations).trim() : undefined,
                 evidence_text_snippet: parsed.evidence_text_snippet || undefined,
                 detected_subject: parsed.detected_subject || undefined,
                 unsupported_subject_name: cleanedUnsupportedSubject,

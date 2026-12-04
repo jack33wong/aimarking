@@ -83,6 +83,7 @@ export interface PreInspectResult {
   hasMarkScheme: boolean;
   requiresMarkScheme: boolean;
   hasHandwriting: boolean;
+  looksLikePastPaper?: boolean;
   bannerTitle: string;
   bannerMessage: string;
   perFileRoles: PreInspectFileSummary[];
@@ -551,6 +552,9 @@ export function recomputePreInspectFromSummaries(
     };
   }
 
+  const looksLikePastPaper =
+    !isUnofficialPaper && Boolean(examBoard || paperCode || examSeries || hasPrintedQuestions);
+
   const needsMarkSchemeFiles = nonSchemeFiles.filter((f) => f.requiresMarkScheme === true);
   if (!hasMarkScheme && needsMarkSchemeFiles.length > 0) {
     const subjLabel = needsMarkSchemeFiles[0]?.subject || subject || 'This subject';
@@ -562,6 +566,7 @@ export function recomputePreInspectFromSummaries(
       isWarning: false,
       subject: subjLabel,
       requiresMarkScheme: true,
+      looksLikePastPaper,
       bannerTitle: `${titleLead} — attach a mark scheme for official grading`,
       suggestions: [
         { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },

@@ -1729,10 +1729,16 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       preInspectAbortRef.current.abort();
       preInspectAbortRef.current = null;
     }
+    const shouldAutoGenericRubric =
+      preInspectResult?.docType === 'missing_mark_scheme' &&
+      preInspectResult?.looksLikePastPaper === false &&
+      !preInspectResult?.hasMarkScheme &&
+      !userConfirmedPaper;
     setPendingPreInspectContext({
       preInspectToken: lastPreInspectTokenRef.current || null,
       userConfirmedPaper,
       preInspectRejected,
+      ...(shouldAutoGenericRubric ? { allowGenericSubjectMarking: true } : {}),
     });
     setIsPreInspecting(false);
     setPreInspectTimedOut(false);
@@ -2740,6 +2746,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   )}
 
                   {(() => {
+                    const detectedSubjLower = (preInspectResult.subject || '').trim().toLowerCase();
+                    const hasCatalogSubjectMatch =
+                      !detectedSubjLower ||
+                      !Array.isArray(metadata.subjects) ||
+                      metadata.subjects.length === 0 ||
+                      metadata.subjects.some((s) => {
+                        const sl = s.toLowerCase();
+                        return sl === detectedSubjLower || sl.includes(detectedSubjLower) || detectedSubjLower.includes(sl);
+                      });
                     const visibleSuggestions = (preInspectResult.suggestions || []).filter((suggestion) => {
                       if (
                         effectiveMarkSchemeSource === 'db_official' &&
@@ -2747,6 +2762,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           suggestion.action === 'submit_generic_rubric' ||
                           suggestion.action === 'select_paper')
                       ) {
+                        return false;
+                      }
+                      if (suggestion.action === 'select_paper' && !hasCatalogSubjectMatch) {
                         return false;
                       }
                       return true;
