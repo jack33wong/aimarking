@@ -672,7 +672,7 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
 
     // While Pre-Inspect is in flight, Send must be held
     await waitFor(() => {
-      expect(screen.getByText(/Checking mark scheme/i)).toBeInTheDocument();
+      expect(screen.getByText(/Checking file/i)).toBeInTheDocument();
       expect(preInspectUploadedFiles).toHaveBeenCalledTimes(1);
     });
     expect(screen.getByTestId('send-button')).toBeDisabled();

@@ -2579,7 +2579,11 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               {isPreInspecting ? (
                 <div className="pre-inspect-loading-row">
                   <Sparkles size={13} className="pre-inspect-spin" />
-                  <span>{preInspectTimedOut ? 'Still checking mark scheme — you can send now' : 'Checking mark scheme…'}</span>
+                  <span>
+                    {preInspectTimedOut
+                      ? `Still checking ${attachedFilesList.length > 1 ? 'files' : 'file'} — you can send now`
+                      : `Checking ${attachedFilesList.length > 1 ? 'files' : 'file'}…`}
+                  </span>
                 </div>
               ) : preInspectResult ? (
                 <>
