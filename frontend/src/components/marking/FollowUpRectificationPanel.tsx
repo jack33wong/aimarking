@@ -55,8 +55,11 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
       return true;
     }
     const warning = (message as any)?.warning || session?.warning;
+    const isMarkSchemeOnlyPrompt =
+      (message as any)?.requiresStudentPaper === true ||
+      /uploaded a Marking Scheme without any exam questions or student answers/i.test(content || '');
     if (
-      (warning === 'CONTENT_REJECTED' && !(message as any)?.requiresMarkingScheme) ||
+      (warning === 'CONTENT_REJECTED' && !(message as any)?.requiresMarkingScheme && !isMarkSchemeOnlyPrompt) ||
       warning === 'NOT_MATHS_CONTENT' ||
       warning === 'COVER_PAGE_ONLY'
     ) {
@@ -169,8 +172,15 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
     return null;
   }
 
-  // Only render on marking messages or requiresMarkingScheme messages
-  if (!requiresMarkingScheme && !isGenericMarking && !hasOfficialExamMatch) {
+  const requiresStudentPaper = Boolean(
+    !isNonAcademicOrJunkRejection && (
+      (message as any)?.requiresStudentPaper === true ||
+      /uploaded a Marking Scheme without any exam questions or student answers/i.test(String(message.content || ''))
+    )
+  );
+
+  // Only render on marking messages, requiresMarkingScheme, or requiresStudentPaper messages
+  if (!requiresMarkingScheme && !requiresStudentPaper && !isGenericMarking && !hasOfficialExamMatch) {
     return null;
   }
 
@@ -195,11 +205,11 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
 
   // 0. STRICT MESSAGE TYPE GUARD: Never show on follow-up text chat responses or question-solver responses
   // (unless this message explicitly requires a marking scheme for an unsupported academic subject)
-  if (!requiresMarkingScheme && (message.type === 'chat' || message.type === 'question_response')) {
+  if (!requiresMarkingScheme && !requiresStudentPaper && (message.type === 'chat' || message.type === 'question_response')) {
     return null;
   }
 
-  if (isNonAcademicOrJunkRejection || (!requiresMarkingScheme && !isGenericMarking && !hasOfficialExamMatch && !hasCustomSchemeApplied)) {
+  if (isNonAcademicOrJunkRejection || (!requiresMarkingScheme && !requiresStudentPaper && !isGenericMarking && !hasOfficialExamMatch && !hasCustomSchemeApplied)) {
     return null;
   }
 
@@ -242,6 +252,21 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
           >
             <Paperclip size={15} />
             <span>Attach Marking Scheme</span>
+          </button>
+        </div>
+      )}
+
+      {/* CASE 1B: Mark Scheme Uploaded Without Student Paper / Questions */}
+      {requiresStudentPaper && (
+        <div className="limit-actions-row">
+          <button
+            type="button"
+            className="detected-paper-grade-btn"
+            disabled={isProcessing}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Paperclip size={15} />
+            <span>Attach Question Paper / Student Answers</span>
           </button>
         </div>
       )}

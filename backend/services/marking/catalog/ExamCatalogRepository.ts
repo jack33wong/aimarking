@@ -457,13 +457,15 @@ export class ExamCatalogRepository {
       if (existingSnap.exists) {
         const existingData = existingSnap.data();
         if (!isAutoPersistedDoc(existingData)) return;
-        if (this.isMathematicsOrEnglishLanguage(subject, paperCode)) return;
+        const isUpgradingQpOnly = existingData?.hasMarkingScheme === false;
+        if (!isUpgradingQpOnly && this.isMathematicsOrEnglishLanguage(subject, paperCode)) return;
         const existingQuestions: any[] = Array.isArray(existingData?.questions)
           ? existingData!.questions
           : Object.values(existingData?.questions || {});
         const existingSubCount = existingQuestions.reduce((s: number, q: any) => s + (q?.sub_questions?.length || 0), 0);
         const existingVersion = Number(existingData?.autoPersistVersion || 0);
         if (
+          !isUpgradingQpOnly &&
           existingVersion >= AUTO_PERSIST_SCHEMA_VERSION &&
           existingQuestions.length >= questionsArray.length &&
           existingSubCount >= totalSubQuestions
@@ -510,6 +512,7 @@ export class ExamCatalogRepository {
         totalQuestions: questionsArray.length,
         totalSubQuestions,
         totalMarks: totalPaperMarks,
+        hasMarkingScheme: true,
         autoPersistVersion: AUTO_PERSIST_SCHEMA_VERSION,
         persistenceType: 'auto',
         persistenceAudit: {
@@ -541,6 +544,157 @@ export class ExamCatalogRepository {
       );
     } catch (err) {
       console.warn('⚠️ [AUTO-CATALOG] Failed to save official exam paper questions to database:', err);
+    }
+  }
+
+  /**
+   * Persists a verified complete official Question Paper to `fullExamPapers` even when NO
+   * marking scheme exists in the DB or upload yet. Tagged with `hasMarkingScheme: false`
+   * so downstream consumers never assume a DB scheme exists, and upgraded automatically
+   * whenever a verified mark scheme is later cataloged.
+   */
+  static async saveStandaloneQuestionPaperToDatabase(params: {
+    board: string;
+    paperCode: string;
+    examSeries: string;
+    subject?: string;
+    qualification?: string;
+    tier?: string;
+    extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
+    questionMarksMap: Map<string, number>;
+    totalMarks: number;
+    extractedMarksSum: number;
+    auditContext?: AutoPersistenceAuditContext;
+  }): Promise<boolean> {
+    try {
+      const db = getFirestore();
+      if (!db) return false;
+
+      const {
+        board,
+        paperCode,
+        examSeries,
+        subject = 'General',
+        qualification = 'GCSE',
+        tier = 'N/A',
+        extractedQuestions,
+        questionMarksMap,
+        totalMarks,
+        extractedMarksSum,
+        auditContext,
+      } = params;
+
+      if (!board || !paperCode || !examSeries) return false;
+
+      const canonicalSitting = canonicalizeExamSeries(examSeries);
+      const displaySeries = canonicalSitting.displaySeries || examSeries;
+      const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const seriesSlug = slug(canonicalSitting.canonicalSittingKey || displaySeries);
+      const docId = `official_paper_${slug(board)}_${slug(paperCode)}_${seriesSlug}`;
+
+      const existingSnap = await db.collection('fullExamPapers').doc(docId).get();
+      if (existingSnap.exists) {
+        return false; // Never overwrite any existing paper (curated or already cataloged)
+      }
+
+      const questionsMap: Record<string, any> = {};
+
+      for (const q of extractedQuestions || []) {
+        const nk = normQuestionKey(String(q.questionNumber || ''));
+        if (!nk) continue;
+        const base = getBaseQuestionNumber(nk) || nk;
+        if (!/^\d+$/.test(base)) continue;
+
+        if (!questionsMap[base]) {
+          questionsMap[base] = {
+            question_number: base,
+            text: '',
+            marks: questionMarksMap.get(base) || undefined,
+            sub_questions: [] as any[],
+          };
+        }
+
+        const text = String(q.text || '').trim();
+        if (nk === base) {
+          if (text && !questionsMap[base].text) questionsMap[base].text = text;
+        } else {
+          if (q.parentText && !questionsMap[base].text) {
+            questionsMap[base].text = String(q.parentText).trim();
+          }
+          const partSuffix = nk.slice(base.length);
+          if (partSuffix && !questionsMap[base].sub_questions.some((s: any) => s.part === partSuffix)) {
+            questionsMap[base].sub_questions.push({
+              part: partSuffix,
+              text: text || `Question ${nk}`,
+              marks: questionMarksMap.get(nk) || undefined,
+            });
+          }
+        }
+      }
+
+      const questionsArray = Object.values(questionsMap)
+        .map((q: any) => ({
+          ...q,
+          sub_questions: (q.sub_questions || []).sort((a: any, b: any) =>
+            compareCanonicalQuestionKeys(`${q.question_number}${a.part}`, `${q.question_number}${b.part}`)
+          ),
+        }))
+        .sort((a: any, b: any) => compareCanonicalQuestionKeys(String(a.question_number), String(b.question_number)));
+
+      if (questionsArray.length < 3) return false;
+      const totalSubQuestions = questionsArray.reduce((s: number, q: any) => s + (q.sub_questions?.length || 0), 0);
+
+      const nowIso = new Date().toISOString();
+      const paperPartMatch = paperCode.match(/\/(\d+)/);
+      const paperNumStr = paperPartMatch ? `Paper ${paperPartMatch[1]}` : paperCode;
+      const paperTitle = `${board} ${qualification} ${subject} ${paperNumStr}${tier && tier !== 'N/A' ? ` (${tier})` : ''}`
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const metadataBlock = {
+        exam_board: board,
+        subject,
+        paper_title: paperTitle,
+        tier,
+        exam_code: paperCode,
+        qualification,
+        exam_series: examSeries,
+        canonicalSittingKey: canonicalSitting.canonicalSittingKey || undefined,
+        total_questions: questionsArray.length,
+        total_marks: totalMarks,
+      };
+
+      await db.collection('fullExamPapers').doc(docId).set({
+        metadata: metadataBlock,
+        questions: questionsArray,
+        totalQuestions: questionsArray.length,
+        totalSubQuestions,
+        totalMarks,
+        extractedMarksSum,
+        hasMarkingScheme: false,
+        autoPersistVersion: AUTO_PERSIST_SCHEMA_VERSION,
+        persistenceType: 'auto',
+        persistenceAudit: {
+          persistenceType: 'auto',
+          source: 'auto_catalog_qp_only',
+          persistedAt: nowIso,
+          triggeredByUserId: auditContext?.userId || null,
+          triggeredBySessionId: auditContext?.sessionId || null,
+          sourceFileName: auditContext?.sourceFileName || null,
+          extractionModel: 'gemini-3.7-flash',
+          completenessVerified: true,
+        },
+        createdAt: nowIso,
+      });
+
+      QuestionDetectionService.invalidatePapersCache();
+      console.log(
+        `📄 [AUTO-CATALOG QP-ONLY] Saved ${questionsArray.length} questions / ${totalSubQuestions} sub-questions (${totalMarks} paper marks, ${extractedMarksSum} extracted) to Firestore fullExamPapers/${docId} (hasMarkingScheme=false)!`
+      );
+      return true;
+    } catch (err) {
+      console.warn('⚠️ [AUTO-CATALOG QP-ONLY] Failed to save standalone official question paper:', err);
+      return false;
     }
   }
 

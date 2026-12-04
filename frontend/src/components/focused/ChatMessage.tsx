@@ -1325,7 +1325,23 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                 {((message as any).pdfContexts && (message as any).pdfContexts.length > 0) ? (
                   // MARKING MODE PDF RENDERING (Rasterized Pages)
                   (message as any).pdfContexts.map((pdf: any, idx: number) => (
-                    <div key={idx} className="chat-message-file-card" onClick={() => pdf.url && window.open(pdf.url, '_blank')}>
+                    <div key={idx} className="chat-message-file-card" onClick={() => {
+                      const targetUrl = pdf.url || (message as any).fileUrl || (message as any).imageLink;
+                      if (!targetUrl) return;
+                      if (typeof targetUrl === 'string' && targetUrl.startsWith('data:')) {
+                        try {
+                          const [header, b64] = targetUrl.split(',');
+                          const mime = header.match(/:(.*?);/)?.[1] || 'application/pdf';
+                          const bin = atob(b64);
+                          const bytes = new Uint8Array(bin.length);
+                          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                          const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+                          window.open(blobUrl, '_blank');
+                          return;
+                        } catch {}
+                      }
+                      window.open(targetUrl, '_blank');
+                    }}>
                       <div className="pdf-icon-wrapper">
                         <div className="pdf-icon" style={{ backgroundColor: 'rgb(250, 66, 62)' }}>
                            <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" className="pdf-icon-svg">
@@ -1343,7 +1359,20 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                   // QUESTION MODE PDF RENDERING (Raw Document)
                   <div className="chat-message-file-card" onClick={() => {
                     const fallbackUrl = (message as any).fileUrl || (message as any).imageLink || getImageSrc(message);
-                    if (fallbackUrl) window.open(fallbackUrl, '_blank');
+                    if (!fallbackUrl) return;
+                    if (typeof fallbackUrl === 'string' && fallbackUrl.startsWith('data:')) {
+                      try {
+                        const [header, b64] = fallbackUrl.split(',');
+                        const mime = header.match(/:(.*?);/)?.[1] || 'application/pdf';
+                        const bin = atob(b64);
+                        const bytes = new Uint8Array(bin.length);
+                        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+                        window.open(blobUrl, '_blank');
+                        return;
+                      } catch {}
+                    }
+                    window.open(fallbackUrl, '_blank');
                   }}>
                     <div className="pdf-icon-wrapper">
                       <div className="pdf-icon" style={{ backgroundColor: 'rgb(250, 66, 62)' }}>

@@ -230,15 +230,76 @@ async function prepareFileForPreInspect(file: File): Promise<File> {
   }
 }
 
+const MAX_CLIENT_SAMPLED_PDF_BYTES = 60 * 1024 * 1024; // 60 MB ceiling for safe browser pdf-lib slicing
+
+interface ClientSampledPdfMeta {
+  originalPageCount: number;
+  sampledPageIndices: number[];
+}
+
+function selectStrategicPdfPageIndicesClient(pageCount: number): number[] {
+  if (pageCount <= 1) return [0];
+  if (pageCount === 2) return [0, 1];
+  if (pageCount === 3) return [0, 1, 2];
+  const mid = Math.floor(pageCount / 2);
+  return Array.from(new Set<number>([0, 2, mid]))
+    .filter((i) => i >= 0 && i < pageCount)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * Lazily loads `pdf-lib` only when a PDF exceeds 20 MB and slices just the 1–3 strategic
+ * pages ([0, 2, mid]) into a tiny mini-PDF (<2 MB) so Pre-Inspect stays fast and well under
+ * Cloud Run's 32 MB HTTP request ceiling.
+ */
+async function sliceOversizedPdfForPreInspect(
+  file: File
+): Promise<{ file: File; meta: ClientSampledPdfMeta } | null> {
+  try {
+    const { PDFDocument } = await import('pdf-lib');
+    const arrayBuffer = await file.arrayBuffer();
+    const srcDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+    const originalPageCount = Math.max(1, srcDoc.getPageCount());
+    const sampledPageIndices = selectStrategicPdfPageIndicesClient(originalPageCount);
+
+    const outDoc = await PDFDocument.create();
+    const copiedPages = await outDoc.copyPages(srcDoc, sampledPageIndices);
+    copiedPages.forEach((p) => outDoc.addPage(p));
+    const miniBytes = await outDoc.save();
+    if (miniBytes.byteLength === 0 || miniBytes.byteLength > MAX_PREINSPECT_FILE_BYTES) {
+      return null;
+    }
+
+    const miniFile = new File([miniBytes], file.name || 'sampled.pdf', {
+      type: 'application/pdf',
+      lastModified: file.lastModified,
+    });
+    return {
+      file: miniFile,
+      meta: { originalPageCount, sampledPageIndices },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function preInspectUploadedFiles(
   files: File[],
   options?: { sessionId?: string | null; signal?: AbortSignal }
 ): Promise<PreInspectResult | null> {
   if (!files || files.length === 0) return null;
 
-  // Skip pre-inspect for oversized files (>20MB) so we don't slow down the browser
-  const eligibleFiles = files.filter((f) => f && f.size > 0 && f.size <= MAX_PREINSPECT_FILE_BYTES);
+  const eligibleFiles = files.filter((f) => f && f.size > 0);
   if (eligibleFiles.length === 0) return null;
+
+  // Reject oversized non-PDFs (>20 MB) or huge PDFs (>60 MB) cleanly so we never send an incomplete subset
+  const hasUnsliceableOversizedFile = eligibleFiles.some((f) => {
+    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+    return isPdf ? f.size > MAX_CLIENT_SAMPLED_PDF_BYTES : f.size > MAX_PREINSPECT_FILE_BYTES;
+  });
+  if (hasUnsliceableOversizedFile) {
+    return null;
+  }
 
   // Mirror backend loose-image sampling ([0, mid] for >= 3 images) so the exact 2 inspected images are compressed & uploaded
   const imageFileIndices: number[] = [];
@@ -260,21 +321,35 @@ export async function preInspectUploadedFiles(
   const createPlaceholderFile = (file: File) =>
     new File([new Uint8Array([0])], file.name || 'image.jpg', { type: file.type || 'image/jpeg' });
 
+  const sampledPdfMeta: Array<ClientSampledPdfMeta | null> = new Array(eligibleFiles.length).fill(null);
+  let slicingFailed = false;
+
   const [hashes, preparedFiles] = await Promise.all([
     Promise.all(eligibleFiles.map((f) => computeFileSha256Hex(f))),
     Promise.all(
-      eligibleFiles.map((f, idx) => {
+      eligibleFiles.map(async (f, idx) => {
         const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
-        if (isPdf) return Promise.resolve(f);
+        if (isPdf) {
+          if (f.size > MAX_PREINSPECT_FILE_BYTES) {
+            const sliced = await sliceOversizedPdfForPreInspect(f);
+            if (!sliced) {
+              slicingFailed = true;
+              return f;
+            }
+            sampledPdfMeta[idx] = sliced.meta;
+            return sliced.file;
+          }
+          return f;
+        }
         if (shouldCompressImageAtIdx[idx]) return prepareFileForPreInspect(f);
         // For images beyond the 2-image inspection quota, send a 1-byte placeholder instead of
         // compressing & uploading extra photos that the backend will not inspect during Pre-Inspect!
-        return Promise.resolve(createPlaceholderFile(f));
+        return createPlaceholderFile(f);
       })
     ),
   ]);
 
-  if (options?.signal?.aborted) return null;
+  if (slicingFailed || options?.signal?.aborted) return null;
 
   const formData = new FormData();
   const headers: Record<string, string> = {};
@@ -296,6 +371,9 @@ export async function preInspectUploadedFiles(
     formData.append('sessionId', options.sessionId);
   }
   formData.append('originalHashes', JSON.stringify(hashes));
+  if (sampledPdfMeta.some(Boolean)) {
+    formData.append('sampledPdfMeta', JSON.stringify(sampledPdfMeta));
+  }
   preparedFiles.forEach((f) => {
     formData.append('files', f, f.name);
   });

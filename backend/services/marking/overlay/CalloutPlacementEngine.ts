@@ -408,15 +408,17 @@ export class CalloutPlacementEngine {
             ? studentOverlapRatio > 0.02
               ? 12000 + studentOverlapRatio * 4000
               : studentOverlapRatio * 2000
-            : studentOverlapRatio * 500;
+            : studentOverlapRatio > 0.02
+              ? 4500 + studentOverlapRatio * 4000
+              : studentOverlapRatio * 1500;
 
           const inkPenalty = isEnglishAoOrSpag
             ? inkDensity > 0.10
               ? 3500 + inkDensity * 2500
               : inkDensity * 900
-            : inkDensity > 0.08
-              ? 2500 + inkDensity * 2000
-              : inkDensity * 850;
+            : inkDensity > 0.035
+              ? 2800 + inkDensity * 2200
+              : inkDensity * 900;
 
           const totalCost =
             placedCollisionPenalty +

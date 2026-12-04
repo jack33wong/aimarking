@@ -221,7 +221,10 @@ export async function executeMarkingForQuestion(
       .trim().length > 0;
     const isTaskCompletelyUnattempted = !hasClassificationWork && !hasHandwrittenOcr && !hasCleanedWorkText;
 
-    const schemeTotalMarks = Number(task.markingScheme?.totalMarks || 0);
+    const subScoresSum = Object.entries(task.markingScheme?.subQuestionMaxScores || {})
+      .filter(([k]) => k !== qIdStr && k.startsWith(qIdStr))
+      .reduce((sum, [, v]) => sum + (Number(v) || 0), 0);
+    const schemeTotalMarks = Number(task.markingScheme?.totalMarks || 0) || subScoresSum;
     if (isTaskCompletelyUnattempted && schemeTotalMarks > 0) {
       console.log(`⚪ [UNATTEMPTED-SHORTCIRCUIT] Q${questionId}: Zero student work detected. Short-circuiting to 0/${schemeTotalMarks} with neutral Not attempted pill.`);
       return buildUnattemptedQuestionResult(task, semanticZones, schemeTotalMarks);
@@ -798,19 +801,59 @@ export function buildUnattemptedQuestionResult(
   const annotations: any[] = [];
   const targets = subKeys.length > 0 ? subKeys : [questionId];
 
-  // First pass: resolve each sub-question's physical page using zone -> subQuestionPageMap -> defaultPage
+  const normKey = (s?: string) => String(s || '').replace(/^0+(?=\d)/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // Pre-index semanticZones and subQuestionPageMap by normalized key so "5ai" matches "5a.i" / "5a(i)"
+  const normalizedZonesMap = new Map<string, any[]>();
+  for (const [k, v] of Object.entries(semanticZones || {})) {
+    if (Array.isArray(v) && v.length > 0) {
+      const nk = normKey(k);
+      if (nk && !normalizedZonesMap.has(nk)) normalizedZonesMap.set(nk, v);
+    }
+  }
+  const normalizedPageMap = new Map<string, number[]>();
+  for (const [k, v] of Object.entries(task.subQuestionPageMap || {})) {
+    if (Array.isArray(v) && v.length > 0) {
+      const nk = normKey(k);
+      if (nk && !normalizedPageMap.has(nk)) normalizedPageMap.set(nk, v);
+    }
+  }
+
+  // First pass: resolve each sub-question's physical page using exact sub-question zone ->
+  // normalized subQuestionPageMap -> parent question zone -> defaultPage.
+  // Never let a parent figure-page zone (e.g. "5a" Figure 5 map on Page 12) override
+  // an explicit sub-question page mapping (e.g. "5a.i" on Page 13).
   const resolvedTargets = targets.map((label) => {
     const suffix = label.replace(/^\d+/, '');
     const dotStripped = suffix.replace(/^\./, '');
-    const zoneList = semanticZones?.[label] || semanticZones?.[suffix] || semanticZones?.[questionId] || [];
-    const zone = zoneList[0];
+    const nLabel = normKey(label);
+    const nSuffix = normKey(suffix);
+
+    const exactSubZoneList =
+      semanticZones?.[label] ||
+      semanticZones?.[suffix] ||
+      normalizedZonesMap.get(nLabel) ||
+      (nSuffix ? normalizedZonesMap.get(nSuffix) : undefined) ||
+      [];
     const mappedPages =
       task.subQuestionPageMap?.[label] ||
       task.subQuestionPageMap?.[suffix] ||
-      task.subQuestionPageMap?.[dotStripped];
+      task.subQuestionPageMap?.[dotStripped] ||
+      normalizedPageMap.get(nLabel) ||
+      (nSuffix ? normalizedPageMap.get(nSuffix) : undefined);
+
+    const mappedPage = Array.isArray(mappedPages) && mappedPages.length > 0 ? mappedPages[0] : undefined;
+    const parentZoneList = semanticZones?.[questionId] || normalizedZonesMap.get(normKey(questionId)) || [];
+
+    // Use exact sub-question zone first; only fall back to parent zone when no distinct sub-question page is mapped
+    const zone =
+      exactSubZoneList[0] ||
+      (mappedPage === undefined || parentZoneList[0]?.pageIndex === mappedPage ? parentZoneList[0] : undefined);
     const pIdx =
-      zone?.pageIndex ??
-      (Array.isArray(mappedPages) && mappedPages.length > 0 ? mappedPages[0] : defaultPage);
+      exactSubZoneList[0]?.pageIndex ??
+      mappedPage ??
+      parentZoneList[0]?.pageIndex ??
+      defaultPage;
     return { label, zone, pIdx };
   });
 
@@ -969,6 +1012,7 @@ export function normalizeUnattemptedSubQuestionAnnotations(
         text: 'Not attempted',
         reasoning: 'Not attempted',
         isUnattempted: true,
+        _needsZonelessSpacing: !zone && !hasValidBbox,
         scoreBadgeText: anno.scoreBadgeText || (subMax && subMax > 0 ? `0/${subMax}` : undefined),
         bbox,
         snappedBbox: bbox
@@ -976,6 +1020,32 @@ export function normalizeUnattemptedSubQuestionAnnotations(
     } else {
       result.push(anno);
     }
+  }
+
+  // Space out multiple zoneless unattempted pills on the same page so they never stack on identical coordinates
+  const zonelessPerPage = new Map<number, any[]>();
+  for (const r of result) {
+    if (r._needsZonelessSpacing) {
+      const list = zonelessPerPage.get(r.pageIndex) || [];
+      list.push(r);
+      zonelessPerPage.set(r.pageIndex, list);
+    }
+  }
+  for (const [pIdx, pills] of zonelessPerPage.entries()) {
+    const dims = pageDimensions?.get(pIdx) || (pageDimensions ? Array.from(pageDimensions.values())[0] : undefined);
+    const pw = dims?.width || 1650;
+    const ph = dims?.height || 2339;
+    pills.forEach((pill, slotIdx) => {
+      delete pill._needsZonelessSpacing;
+      if (pills.length <= 1) return;
+      const yFrac = Math.min(0.84, 0.64 + slotIdx * (0.18 / Math.max(1, pills.length - 1)));
+      const spacedBbox = [Math.round(pw * 0.16), Math.round(ph * yFrac), Math.round(pw * 0.18), Math.round(ph * 0.022)];
+      pill.bbox = spacedBbox;
+      pill.snappedBbox = spacedBbox;
+      if (pill.subQuestion && pill.scoreBadgeText && !pill.scoreBadgeText.includes('·')) {
+        pill.scoreBadgeText = `${pill.subQuestion} · ${pill.scoreBadgeText}`;
+      }
+    });
   }
 
   return result;

@@ -286,10 +286,11 @@ export class PreInspectService {
     userPlan?: string;
     digestSessionId: string;
     originalHashes?: string[];
+    sampledPdfMeta?: Array<{ originalPageCount: number; sampledPageIndices: number[] } | null>;
     usageTracker: UsageTracker;
   }): Promise<PreInspectResponse> {
     const startTime = Date.now();
-    const { files, userId, userPlan, digestSessionId, originalHashes = [], usageTracker } = params;
+    const { files, userId, userPlan, digestSessionId, originalHashes = [], sampledPdfMeta = [], usageTracker } = params;
     const pageLimits = resolvePageLimits(userId, userPlan);
 
     this.sweepExpiredCache();
@@ -307,7 +308,10 @@ export class PreInspectService {
       }
       try {
         const pdfDoc = await PDFDocument.load(file.buffer, { ignoreEncryption: true });
-        const count = Math.max(1, pdfDoc.getPageCount());
+        const clientMeta = sampledPdfMeta[i];
+        const count = clientMeta?.originalPageCount
+          ? Math.max(1, clientMeta.originalPageCount)
+          : Math.max(1, pdfDoc.getPageCount());
         preScannedPageCounts.push(count);
         if (!pdfDoc.isEncrypted) {
           PdfProcessingService.validateNoContinuousScrollPages(pdfDoc);
@@ -411,15 +415,26 @@ export class PreInspectService {
             // Non-fatal: fall back to standard strategic page sampling
           }
 
-          sampledPages = isVerifiedDigitalMarkScheme ? [0] : selectStrategicPdfPageIndices(pageCount);
+          const clientMeta = sampledPdfMeta[fileIdx];
+          const isClientSampled = Boolean(clientMeta && clientMeta.sampledPageIndices.length > 0);
+          sampledPages = isVerifiedDigitalMarkScheme
+            ? [0]
+            : isClientSampled
+              ? clientMeta!.sampledPageIndices
+              : selectStrategicPdfPageIndices(pageCount);
+          const localIndicesToRender = isVerifiedDigitalMarkScheme
+            ? [0]
+            : isClientSampled
+              ? clientMeta!.sampledPageIndices.map((_, idx) => idx)
+              : sampledPages;
           console.log(
-            `📄 [PRE-INSPECT] PDF "${file.originalname}" (${pageCount} page(s)${isVerifiedDigitalMarkScheme ? ', digital Mark Scheme detected' : ''}) -> sampling page indices [${sampledPages.join(', ')}] at 96 DPI`
+            `📄 [PRE-INSPECT] PDF "${file.originalname}" (${pageCount} page(s)${isClientSampled ? ', client-sampled' : ''}${isVerifiedDigitalMarkScheme ? ', digital Mark Scheme detected' : ''}) -> sampling page indices [${sampledPages.join(', ')}] at 96 DPI`
           );
 
           try {
             const renderedPages = await PdfProcessingService.convertPdfToImages(file.buffer, {
               density: 96,
-              selectedPageIndices: sampledPages,
+              selectedPageIndices: localIndicesToRender,
             });
 
             await Promise.all(

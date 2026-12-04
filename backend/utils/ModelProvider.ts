@@ -254,13 +254,18 @@ export class ModelProvider {
       });
 
       const content = response.text;
-      
+      const finishReason = response.candidates?.[0]?.finishReason;
+      const blockReason = (response as any)?.promptFeedback?.blockReason;
+
       if (!content) {
-         throw new Error(`Gemini API error: No content in response`);
+         const details = [
+           finishReason ? `finishReason=${finishReason}` : null,
+           blockReason ? `blockReason=${blockReason}` : null
+         ].filter(Boolean).join(', ');
+         throw new Error(`Gemini API error: No content in response${details ? ` (${details})` : ''}`);
       }
 
       // --- NEW TELEMETRY ---
-      const finishReason = response.candidates?.[0]?.finishReason;
       if (finishReason !== 'STOP' && finishReason !== undefined) {
           console.warn(`⚠️ [GEMINI FINISH REASON] Abnormal termination detected: ${finishReason}`);
       }

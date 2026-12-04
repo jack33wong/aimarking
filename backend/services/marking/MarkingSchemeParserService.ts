@@ -57,9 +57,14 @@ function toPositiveInt(v: any): number | null {
  */
 export function flattenBlankPageQuestionsResponse(
     rawQuestions: any[]
-): Array<{ questionNumber: string; text: string; parentText?: string }> {
-    const flattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+): Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> {
+    const flattened: Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> = [];
     if (!Array.isArray(rawQuestions)) return flattened;
+
+    const toMarks = (v: any): number | undefined => {
+        const n = Number(v);
+        return Number.isInteger(n) && n >= 1 && n <= 60 ? n : undefined;
+    };
 
     const visitSubQuestions = (subs: any[], prefixKey: string, inheritedParentText: string) => {
         if (!Array.isArray(subs)) return;
@@ -71,6 +76,7 @@ export function flattenBlankPageQuestionsResponse(
                 .replace(/^\.+/, '')
                 .replace(/([a-z])\.([a-z])/gi, '$1$2');
             const subText = String(sq.text ?? sq.question_text ?? '').trim();
+            const subMarks = toMarks(sq.marks ?? sq.maxMarks);
             const nestedSubs = Array.isArray(sq.subQuestions)
                 ? sq.subQuestions
                 : Array.isArray(sq.sub_questions)
@@ -95,7 +101,8 @@ export function flattenBlankPageQuestionsResponse(
                     flattened.push({
                         questionNumber: combinedKey,
                         text: subText,
-                        ...(inheritedParentText ? { parentText: inheritedParentText } : {})
+                        ...(inheritedParentText ? { parentText: inheritedParentText } : {}),
+                        ...(subMarks ? { marks: subMarks } : {})
                     });
                 }
                 visitSubQuestions(nestedSubs, combinedKey, nextParentText);
@@ -103,7 +110,8 @@ export function flattenBlankPageQuestionsResponse(
                 flattened.push({
                     questionNumber: combinedKey,
                     text: subText,
-                    ...(inheritedParentText ? { parentText: inheritedParentText } : {})
+                    ...(inheritedParentText ? { parentText: inheritedParentText } : {}),
+                    ...(subMarks ? { marks: subMarks } : {})
                 });
             }
         }
@@ -113,8 +121,13 @@ export function flattenBlankPageQuestionsResponse(
         const baseNum = String(q?.questionNumber ?? q?.question_number ?? '').trim();
         if (!baseNum) continue;
         const parentText = String(q?.text ?? q?.question_text ?? '').trim();
+        const parentMarks = toMarks(q?.marks ?? q?.maxMarks);
         if (parentText) {
-            flattened.push({ questionNumber: baseNum, text: parentText });
+            flattened.push({
+                questionNumber: baseNum,
+                text: parentText,
+                ...(parentMarks ? { marks: parentMarks } : {})
+            });
         }
         const subs = Array.isArray(q?.subQuestions)
             ? q.subQuestions
@@ -1056,27 +1069,83 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 }
                 console.log(`⚡ [MarkingSchemeParser] Splitting ${lightweightSchemeImages.length} pages into ${chunks.length} parallel batches (max ${MAX_CONCURRENT_CHUNKS} concurrent)...`);
 
-                const parseChunkWithRetry = async (chunkImages: string[], idx: number): Promise<any | null> => {
-                    for (let attempt = 1; attempt <= 2; attempt++) {
+                const callChunkOnce = async (
+                    images: string[],
+                    label: string,
+                    conciseParaphrase: boolean = false
+                ): Promise<any | null> => {
+                    const paraphraseNote = conciseParaphrase
+                        ? ' IMPORTANT: Summarize and paraphrase all marking criteria, indicative content, and examiner notes concisely in your own words (do NOT copy long verbatim paragraphs) while preserving every question number, sub-question, exact mark allocation, and key grading point.'
+                        : '';
+                    const res = await ModelProvider.callGeminiChat(
+                        prompt,
+                        `Extract the marking scheme data from these images (${label}) into the requested JSON format.${paraphraseNote}`,
+                        images,
+                        PARSER_MODEL,
+                        true, // forceJsonResponse
+                        tracker,
+                        'markingScheme'
+                    );
+                    const parsed = JSON.parse(stripJsonCodeFences(res.content));
+                    return parsed && typeof parsed === 'object' ? parsed : null;
+                };
+
+                let hasIncompleteSplit = false;
+
+                const parseSliceResilient = async (
+                    slice: string[],
+                    label: string,
+                    depth: number
+                ): Promise<any | null> => {
+                    // Attempt 1: standard extraction (or concise paraphrase if already split deep)
+                    try {
+                        const parsed = await callChunkOnce(slice, label, depth >= 2);
+                        if (parsed) return parsed;
+                    } catch (err) {
+                        console.warn(`⚠️ [MarkingSchemeParser] ${label} attempt 1 failed:`, err);
+                    }
+
+                    // Attempt 2 on smaller slices (<= 6 pages): retry with concise/paraphrased instruction
+                    // to bypass Gemini RECITATION blocks on published exam board mark scheme tables.
+                    if (slice.length <= 6) {
                         try {
-                            const res = await ModelProvider.callGeminiChat(
-                                prompt,
-                                `Extract the marking scheme data from these images (batch ${idx + 1} of ${chunks.length}) into the requested JSON format.`,
-                                chunkImages,
-                                PARSER_MODEL,
-                                true, // forceJsonResponse
-                                tracker,
-                                'markingScheme'
-                            );
-                            const parsed = JSON.parse(stripJsonCodeFences(res.content));
-                            if (parsed && typeof parsed === 'object') {
+                            const parsed = await callChunkOnce(slice, label, true);
+                            if (parsed) {
+                                console.log(`✅ [MarkingSchemeParser] ${label} recovered via concise/paraphrased retry.`);
                                 return parsed;
                             }
                         } catch (err) {
-                            console.warn(`⚠️ [MarkingSchemeParser] Batch ${idx + 1}/${chunks.length} attempt ${attempt} failed:`, err);
+                            console.warn(`⚠️ [MarkingSchemeParser] ${label} attempt 2 (paraphrased) failed:`, err);
                         }
                     }
+
+                    // Adaptive 2-way split (up to depth 2: e.g. 12 -> 6+7 -> 3+4 pages)
+                    if (slice.length >= 4 && depth < 2) {
+                        const mid = Math.ceil(slice.length / 2);
+                        const leftSlice = slice.slice(0, mid);
+                        const rightSlice = slice.slice(Math.max(0, mid - 1));
+                        console.log(`🔀 [MarkingSchemeParser] Splitting failed ${label} (${slice.length} pages) into 2 sub-batches (${leftSlice.length} + ${rightSlice.length} pages)...`);
+
+                        const [leftObj, rightObj] = await Promise.all([
+                            parseSliceResilient(leftSlice, `${label}, part A`, depth + 1),
+                            parseSliceResilient(rightSlice, `${label}, part B`, depth + 1),
+                        ]);
+
+                        if (leftObj && rightObj) {
+                            console.log(`✅ [MarkingSchemeParser] ${label} recovered via 2-way split.`);
+                            return mergeParsedSchemeChunks([leftObj, rightObj]);
+                        }
+                        hasIncompleteSplit = true;
+                        console.warn(`⚠️ [MarkingSchemeParser] ${label} split recovery incomplete (partA=${Boolean(leftObj)}, partB=${Boolean(rightObj)}).`);
+                        // Preserve whichever half succeeded for marking, while `hasIncompleteSplit` keeps completeness=false
+                        return leftObj || rightObj || null;
+                    }
+
                     return null;
+                };
+
+                const parseChunkWithRetry = async (chunkImages: string[], idx: number): Promise<any | null> => {
+                    return parseSliceResilient(chunkImages, `batch ${idx + 1} of ${chunks.length}`, 0);
                 };
 
                 const chunkObjects: Array<any | null> = new Array(chunks.length).fill(null);
@@ -1090,10 +1159,11 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 const workerCount = Math.min(MAX_CONCURRENT_CHUNKS, chunks.length);
                 await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
-                // A batch succeeds when it returns valid parsed JSON without error.
+                // A batch succeeds when it returns valid parsed JSON without error and no split half failed.
                 // Edge batches (first batch = cover/intro/shared grids; last batch = copyright/blank page)
                 // may legitimately contain 0 questions on long Literature/Humanities mark schemes.
                 allChunksSucceeded =
+                    !hasIncompleteSplit &&
                     chunkObjects.length === chunks.length &&
                     chunkObjects.every((c, idx) => {
                         if (!c || typeof c !== 'object') return false;
@@ -1118,8 +1188,10 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     isComplete: false,
                     reason: 'One or more parallel mark scheme chunks failed to parse'
                 };
+                console.warn(`⚠️ [MarkingSchemeParser] Partially parsed custom scheme (one or more parallel batches failed).`);
+            } else {
+                console.log(`✅ [MarkingSchemeParser] Successfully parsed custom scheme.`);
             }
-            console.log(`✅ [MarkingSchemeParser] Successfully parsed custom scheme.`);
 
             if (allChunksSucceeded && parsedObj && parsedObj.questions && Object.keys(parsedObj.questions).length > 0) {
                 if (this.memoryCache.size > 100) {
@@ -1307,32 +1379,47 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
      */
     static async extractQuestionsFromBlankPages(
         pagesToExtract: BlankMappedPageForCatalog[]
-    ): Promise<Array<{ questionNumber: string; text: string; parentText?: string }>> {
+    ): Promise<Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }>> {
         if (!Array.isArray(pagesToExtract) || pagesToExtract.length === 0) return [];
 
-        const systemPrompt = `You extract printed exam question text from unattempted exam paper pages.
+        const systemPrompt = `Role: You are an advanced Exam Data Extraction AI. Your task is to accurately transcribe printed exam questions from unattempted exam paper pages into a valid JSON object.
+
 Return ONLY valid JSON matching this exact schema:
 {
   "questions": [
     {
       "questionNumber": "13",
-      "text": "Printed parent/introductory stem for question 13 (or empty string if none)",
+      "text": "Verbatim introductory stem ONLY + [Diagram: ...] if present (or empty string \\"\\" if none)",
+      "marks": null,
       "subQuestions": [
-        { "part": "ai", "text": "Printed text for part (a)(i)" },
-        { "part": "aii", "text": "Printed text for part (a)(ii)" },
-        { "part": "b", "text": "Printed text for part (b)" }
+        { "part": "ai", "text": "Verbatim text for part (a)(i) + [Diagram: ...] if present", "marks": 1 },
+        { "part": "aii", "text": "Verbatim text for part (a)(ii)", "marks": 2 },
+        { "part": "b", "text": "Verbatim text for part (b)", "marks": 4 }
       ]
     }
   ]
 }
-Rules:
-- Transcribe ONLY the printed exam question text (ignore page headers, footers, copyright notices, and blank dotted answer lines).
-- Preserve all sub-question parts (e.g. a, b, a.i, a.ii, 1, 2) accurately.
-- If a question has no sub-questions, set "subQuestions": [] and put the full printed question in "text".`;
+
+Strict Extraction Guidelines:
+1. Question Hierarchy & Marks:
+   - Single-Part Questions: If a question has NO sub-labels, set "subQuestions": [] and put the verbatim question text and integer "marks" at the root.
+   - Multi-Part Questions: Put ONLY the introductory stem/context in root "text", and put each part inside "subQuestions" with its integer "marks" (e.g. "(4)" or "[4]" -> 4). Leave root "marks" as null or the exact sum of its sub-questions.
+   - Combine nested labels into a single string for "part" WITHOUT the main question number (e.g. Question 7, (a), (i) -> "part": "ai").
+2. Absolute Data Integrity (Prohibition of Synthesis):
+   - No Summary Text: Strictly forbidden from generating summary headings, titles, or descriptions that do not exist in the source text.
+   - Zero-Filler Rule: If a parent question goes straight to part (a) with no introductory text, set root "text" to "".
+   - Literal Transcription: 100% verbatim match of the printed exam question text (ignore page headers, footers, copyright notices, and blank dotted answer lines). No placeholders like "[cite ...]".
+3. Non-Textual Elements (Self-Contained Descriptions for Regeneration):
+   - If a question contains a diagram, graph, plot, geometry figure, probability tree, chart, or table, embed a 100% self-contained technical description directly inside the "text" field using the format: [Diagram: detailed_description] (or [Table: detailed_description]).
+   - CRITICAL: The description must contain EVERYTHING a secondary AI or plotting program needs to recreate the image from scratch without reading the rest of the question text.
+   - Graphs/Plots: Explicitly include exact equations/functions (e.g. y = 2x^2 + 3x - 9), axis limits, intercepts, axis labels, and key coordinates inside the brackets, even if already stated in the question text.
+   - Geometry/Shapes: Include all side lengths, angles, parallel/right-angle markers, vertices (A, B, C), and spatial relationships directly in the description.
+   - BAD: [Diagram: A parabola opening upwards on a grid from x=-3 to x=3.]
+   - GOOD: [Diagram: A Cartesian coordinate grid showing the graph of the quadratic equation y = 2x^2 + 3x - 9. The x-axis ranges from -3 to 3, and the y-axis ranges from -10 to 11. The parabola opens upwards, crossing the y-axis at (0, -9).]`;
 
         const extractBatch = async (
             batchPages: BlankMappedPageForCatalog[]
-        ): Promise<Array<{ questionNumber: string; text: string; parentText?: string }>> => {
+        ): Promise<Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }>> => {
             const lightweightImages = await Promise.all(
                 batchPages.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
             );
@@ -1367,7 +1454,7 @@ Rules:
             batches.push(pagesToExtract.slice(i, i + BLANK_EXTRACT_BATCH_SIZE));
         }
 
-        const flattened: Array<{ questionNumber: string; text: string; parentText?: string }> = [];
+        const flattened: Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> = [];
         for (let i = 0; i < batches.length; i += MAX_CONCURRENT_BATCHES) {
             const wave = batches.slice(i, i + MAX_CONCURRENT_BATCHES);
             const waveResults = await Promise.all(wave.map(b => extractBatch(b)));
@@ -1377,6 +1464,155 @@ Rules:
         }
 
         return flattened;
+    }
+
+    /**
+     * Targeted, cost-capped background enrichment for brand-new Maths papers in `fullExamPapers`:
+     * Only inspects attempted pages whose extracted question text references a printed visual
+     * (diagram, graph, grid, triangle, circle, histogram, tree diagram, etc.) AND lacks an inline
+     * `[Diagram: ...]` tag. Produces self-contained technical descriptions so DiagramBridgeService
+     * can redraw the diagram in model answers.
+     */
+    static async enrichMathDiagramDescriptionsForCatalog<
+        T extends { questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }
+    >(params: {
+        subject?: string;
+        paperCode?: string;
+        extractedQuestions: T[];
+        attemptedQuestionPages?: BlankMappedPageForCatalog[];
+        label?: string;
+    }): Promise<T[]> {
+        const { subject, paperCode, extractedQuestions, attemptedQuestionPages = [], label = 'Maths paper' } = params;
+        if (!Array.isArray(extractedQuestions) || extractedQuestions.length === 0 || attemptedQuestionPages.length === 0) {
+            return extractedQuestions;
+        }
+
+        const isMathPaper =
+            /\bmath/i.test(String(subject || '')) ||
+            /^(?:1MA1|8300|J560|9MA0|8MA0|7357|7356|H240|H230|0580|0606|4MA1|9709|WMA|WME|WST|WFM)/i.test(String(paperCode || '').trim());
+        if (!isMathPaper) {
+            return extractedQuestions;
+        }
+
+        const DIAGRAM_CUE_REGEX =
+            /\b(?:diagram|graph|grid|figure|triangle|circle|polygon|quadrilateral|parallelogram|trapezium|pentagon|hexagon|prism|cylinder|cone|sphere|pyramid|sector|chord|tangent|parallel|angle|bearing|histogram|bar\s+chart|pie\s+chart|box\s+plot|scatter\s+graph|cumulative\s+frequency|frequency\s+polygon|tree\s+diagram|venn\s+diagram|number\s+line|coordinate|axes|sketch|plot|table\s+shows|shown\s+(?:below|above|opposite))\b/i;
+        const HAS_DIAGRAM_TAG_REGEX = /\[(?:Type:\s*)?(?:Diagram|Graph|Table|Figure)\s*:/i;
+
+        const normQ = (s?: string | null) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        const getBase = (s: string) => s.match(/^(\d+)/)?.[1] || s;
+
+        // Identify base questions that reference a visual and do NOT already have a [Diagram: ...] tag
+        const basesWithTag = new Set<string>();
+        const basesNeedingDiagram = new Set<string>();
+        for (const q of extractedQuestions) {
+            const nk = normQ(q.questionNumber);
+            if (!nk) continue;
+            const base = getBase(nk);
+            const combined = `${q.parentText || ''} ${q.text || ''}`;
+            if (HAS_DIAGRAM_TAG_REGEX.test(combined)) {
+                basesWithTag.add(base);
+            } else if (DIAGRAM_CUE_REGEX.test(combined)) {
+                basesNeedingDiagram.add(base);
+            }
+        }
+        basesWithTag.forEach(b => basesNeedingDiagram.delete(b));
+
+        if (basesNeedingDiagram.size === 0) {
+            return extractedQuestions;
+        }
+
+        const pagesToInspect = attemptedQuestionPages.filter(p => {
+            if (!p?.imageData || !Array.isArray(p.questionNumbers) || p.questionNumbers.length === 0) return false;
+            return p.questionNumbers.some(qn => basesNeedingDiagram.has(getBase(normQ(qn))));
+        });
+
+        if (pagesToInspect.length === 0) {
+            return extractedQuestions;
+        }
+
+        const systemPrompt = `Role: You are an advanced Maths Exam Diagram Extraction AI.
+For each requested question on the provided exam pages, inspect ONLY the printed mathematical diagram, graph, grid, geometric figure, probability tree, chart, or table (IGNORE all student handwriting/markings).
+
+Return ONLY valid JSON:
+{
+  "diagrams": [
+    {
+      "questionNumber": "7",
+      "description": "[Diagram: A Cartesian coordinate grid showing the graph of y = 2x^2 + 3x - 9. The x-axis ranges from -3 to 3, and the y-axis ranges from -10 to 11. The parabola opens upwards, crossing the y-axis at (0, -9).]"
+    }
+  ]
+}
+
+Strict Rules:
+- Only output entries for questions that ACTUALLY have a printed diagram, graph, grid, chart, tree, or table. Omit questions with no printed visual.
+- Every "description" MUST start with "[Diagram: " (or "[Table: ") and end with "]".
+- CRITICAL (100% Self-Contained): The description must contain EVERYTHING a secondary AI or plotting program needs to recreate the image from scratch without reading the rest of the question text.
+  * Graphs/Plots: Explicitly include exact functions/equations, axis limits, intercepts, axis labels, and key coordinates inside the brackets.
+  * Geometry/Shapes: Include all side lengths, angles, parallel/right-angle markers, vertices (A, B, C), and spatial relationships directly in the description.
+  * BAD: [Diagram: A parabola opening upwards on a grid from x=-3 to x=3.]
+  * GOOD: [Diagram: A Cartesian coordinate grid showing the graph of y = 2x^2 + 3x - 9. The x-axis ranges from -3 to 3, and the y-axis ranges from -10 to 11. The parabola opens upwards, crossing the y-axis at (0, -9).]
+- No placeholders like "[cite ...]".`;
+
+        try {
+            console.log(`📐 [AUTO-CATALOG] Extracting self-contained [Diagram: ...] descriptions from ${pagesToInspect.length} Maths page(s) for Q${Array.from(basesNeedingDiagram).join(', ')} (${label})...`);
+            const diagramByKey = new Map<string, string>();
+            const BATCH_SIZE = 6;
+            for (let i = 0; i < pagesToInspect.length; i += BATCH_SIZE) {
+                const batch = pagesToInspect.slice(i, i + BATCH_SIZE);
+                const lightweightImages = await Promise.all(
+                    batch.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
+                );
+                const targetHints = batch
+                    .map((p, idx) => `Image ${idx + 1} (Page ${p.pageIndex + 1}): Q${p.questionNumbers.filter(qn => basesNeedingDiagram.has(getBase(normQ(qn)))).join(', ')}`)
+                    .join('\n');
+                const response = await ModelProvider.callGeminiChat(
+                    systemPrompt,
+                    `Extract self-contained [Diagram: ...] descriptions for the printed visuals on these Maths exam page(s):\n${targetHints}`,
+                    lightweightImages,
+                    'gemini-3.7-flash',
+                    true,
+                    undefined,
+                    'markingScheme'
+                );
+                const parsed = JSON.parse(stripJsonCodeFences(response.content));
+                const list = Array.isArray(parsed?.diagrams) ? parsed.diagrams : [];
+                for (const item of list) {
+                    const qk = normQ(item?.questionNumber);
+                    let desc = String(item?.description || '').trim();
+                    if (!qk || !desc) continue;
+                    if (!HAS_DIAGRAM_TAG_REGEX.test(desc)) {
+                        desc = `[Diagram: ${desc.replace(/^\[|\]$/g, '').trim()}]`;
+                    }
+                    if (!diagramByKey.has(qk)) {
+                        diagramByKey.set(qk, desc);
+                    }
+                }
+            }
+
+            if (diagramByKey.size === 0) return extractedQuestions;
+
+            // Attach each extracted [Diagram: ...] tag once to the matching question (exact key first, else first entry of that base question)
+            const attachedBases = new Set<string>();
+            return extractedQuestions.map(q => {
+                const nk = normQ(q.questionNumber);
+                if (!nk) return q;
+                const base = getBase(nk);
+                const exactDesc = diagramByKey.get(nk);
+                const baseDesc = !attachedBases.has(base) ? diagramByKey.get(base) : undefined;
+                const chosenDesc = exactDesc || baseDesc;
+                if (!chosenDesc) return q;
+                const existingText = String(q.text || '').trim();
+                if (HAS_DIAGRAM_TAG_REGEX.test(existingText)) return q;
+                attachedBases.add(base);
+                return {
+                    ...q,
+                    text: existingText ? `${existingText} ${chosenDesc}` : chosenDesc
+                };
+            });
+        } catch (err) {
+            console.warn(`⚠️ [AUTO-CATALOG] Maths diagram description enrichment failed for ${label}:`, err);
+            return extractedQuestions;
+        }
     }
 
     /**
@@ -1396,6 +1632,7 @@ Rules:
         isUnofficialOrPracticePaper?: boolean;
         documentEvidenceText?: string;
         blankMappedPages?: BlankMappedPageForCatalog[];
+        attemptedQuestionPages?: BlankMappedPageForCatalog[];
         hasSeparateOfficialSchemeUpload?: boolean;
     }): Promise<{ persisted: boolean; schemePersisted?: boolean; paperPersisted?: boolean; report?: CompletenessReport }> {
         const {
@@ -1406,6 +1643,7 @@ Rules:
             isUnofficialOrPracticePaper,
             documentEvidenceText,
             blankMappedPages,
+            attemptedQuestionPages,
             hasSeparateOfficialSchemeUpload = false
         } = params;
         try {
@@ -1532,6 +1770,13 @@ Rules:
                 if (paperBlockedByCurated) {
                     console.log(`🛡️ [AUTO-CATALOG] Skipped Maths/English exam paper "${label}" — already exists in fullExamPapers. Curated data preserved.`);
                 } else {
+                    effectiveExtractedQuestions = await this.enrichMathDiagramDescriptionsForCatalog({
+                        subject: parsedScheme.examDetails?.subject,
+                        paperCode,
+                        extractedQuestions: effectiveExtractedQuestions,
+                        attemptedQuestionPages,
+                        label,
+                    });
                     const paperCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: report };
                     await this.saveOfficialExamPaperQuestionsToDatabase(parsedScheme, effectiveExtractedQuestions, paperCtx);
                     paperPersisted = true;
@@ -1554,6 +1799,153 @@ Rules:
         } catch (err) {
             console.warn('⚠️ [AUTO-CATALOG] Completeness-gated persistence failed:', err);
             return { persisted: false, schemePersisted: false, paperPersisted: false };
+        }
+    }
+
+    /**
+     * Auto-Catalog V2 (QP-only): Persists a verified complete official Question Paper to `fullExamPapers`
+     * even when NO marking scheme exists in the DB or upload yet.
+     *
+     * Cost-aware early gating (zero LLM calls unless ALL pre-conditions pass):
+     * 1. Verified official provenance (board + paperCode + 4-digit year series from cover/headers, not mock/lined).
+     * 2. Not already present in `fullExamPapers`.
+     * 3. Front-page total marks (or front-page question count) is known AND mapped base questions are contiguous Q1..Qn.
+     * 4. Only then runs background blank-page extraction for unattempted pages (reusing the same single-pass prompt with marks).
+     * 5. Persists ONLY if extracted marks match front-page total (exact match for compulsory papers, or full contiguous
+     *    coverage with extractedTotal > frontPageTotal for multi-option papers). Tagged `hasMarkingScheme: false`.
+     */
+    static async persistStandaloneQuestionPaperIfComplete(params: {
+        board?: string;
+        paperCode?: string;
+        examSeries?: string;
+        subject?: string;
+        qualification?: string;
+        tier?: string;
+        hasCoverVerifiedMetadata?: boolean;
+        extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
+        paperStatedTotal?: number | null;
+        paperStatedQuestionCount?: number | null;
+        isUnofficialOrPracticePaper?: boolean;
+        documentEvidenceText?: string;
+        blankMappedPages?: BlankMappedPageForCatalog[];
+        attemptedQuestionPages?: BlankMappedPageForCatalog[];
+        auditContext?: AutoPersistenceAuditContext;
+    }): Promise<{ persisted: boolean; reasons?: string[]; warnings?: string[] }> {
+        const {
+            board,
+            paperCode,
+            examSeries,
+            subject,
+            qualification,
+            tier,
+            hasCoverVerifiedMetadata = false,
+            extractedQuestions,
+            paperStatedTotal,
+            paperStatedQuestionCount,
+            isUnofficialOrPracticePaper = false,
+            documentEvidenceText = '',
+            blankMappedPages = [],
+            attemptedQuestionPages = [],
+            auditContext
+        } = params;
+
+        try {
+            if (!hasCoverVerifiedMetadata || !board || !paperCode || !examSeries) {
+                return { persisted: false, reasons: ['Missing cover-verified board, paperCode, or examSeries'] };
+            }
+
+            if (isUnofficialOrPracticePaper || hasUnofficialPaperIndicators(documentEvidenceText)) {
+                return { persisted: false, reasons: ['Flagged as unofficial/practice/lined paper'] };
+            }
+
+            const printedStems = (extractedQuestions || [])
+                .flatMap(q => [q?.text || '', q?.parentText || ''])
+                .filter(Boolean)
+                .join(' ');
+            if (hasUnofficialPaperIndicators(printedStems)) {
+                return { persisted: false, reasons: ['Printed stems indicate unofficial/practice paper'] };
+            }
+
+            if (!paperStatedTotal && !paperStatedQuestionCount) {
+                return { persisted: false, reasons: ['No front-page total marks or question count detected'] };
+            }
+
+            const label = `${board} ${paperCode} ${examSeries}`.trim();
+
+            // Zero-LLM-cost DB check FIRST: never re-extract or overwrite existing papers
+            const alreadyExists = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
+            if (alreadyExists) {
+                return { persisted: false, reasons: ['Already exists in fullExamPapers'] };
+            }
+
+            // Zero-LLM-cost contiguity gate BEFORE extracting blank/unattempted pages
+            const blankSelection = CatalogCompletenessValidator.selectBlankPagesForStandaloneQuestionPaper(
+                extractedQuestions,
+                blankMappedPages
+            );
+            if (!blankSelection.canComplete) {
+                return { persisted: false, reasons: ['Uploaded pages do not cover a contiguous Q1..Qn paper'] };
+            }
+
+            let effectiveQuestions = extractedQuestions;
+            if (blankSelection.pagesToExtract.length > 0) {
+                try {
+                    console.log(`📚 [AUTO-CATALOG QP-ONLY] Extracting printed text & marks from ${blankSelection.pagesToExtract.length} unattempted page(s) for missing Q${blankSelection.missingBases.join(', ')} (${label})...`);
+                    const blankExtracted = await this.extractQuestionsFromBlankPages(blankSelection.pagesToExtract);
+                    if (blankExtracted.length > 0) {
+                        effectiveQuestions = CatalogCompletenessValidator.mergeExtractedBlankPageQuestions(
+                            effectiveQuestions,
+                            blankExtracted
+                        );
+                    }
+                } catch (blankErr) {
+                    console.warn(`⚠️ [AUTO-CATALOG QP-ONLY] Background blank-page extraction failed for ${label}:`, blankErr);
+                    return { persisted: false, reasons: ['Blank-page extraction failed'] };
+                }
+            }
+
+            const report = CatalogCompletenessValidator.assessStandaloneQuestionPaperCompleteness({
+                extractedQuestions: effectiveQuestions,
+                paperStatedTotal,
+                paperStatedQuestionCount,
+                subject,
+                paperCode,
+                coverEvidenceText: documentEvidenceText,
+            });
+
+            if (!report.isComplete) {
+                console.log(`🚫 [AUTO-CATALOG QP-ONLY] Skipped persisting ${label} — incomplete: ${report.reasons.join('; ')}`);
+                return { persisted: false, reasons: report.reasons, warnings: report.warnings };
+            }
+
+            report.warnings.forEach(w => console.warn(`⚠️ [AUTO-CATALOG QP-ONLY] ${label}: ${w}`));
+
+            effectiveQuestions = await this.enrichMathDiagramDescriptionsForCatalog({
+                subject,
+                paperCode,
+                extractedQuestions: effectiveQuestions,
+                attemptedQuestionPages,
+                label,
+            });
+
+            const saved = await ExamCatalogRepository.saveStandaloneQuestionPaperToDatabase({
+                board,
+                paperCode,
+                examSeries,
+                subject,
+                qualification,
+                tier,
+                extractedQuestions: effectiveQuestions,
+                questionMarksMap: report.questionMarksMap,
+                totalMarks: report.expectedTotalMarks || report.extractedTotalMarks,
+                extractedMarksSum: report.extractedTotalMarks,
+                auditContext,
+            });
+
+            return { persisted: saved, warnings: report.warnings };
+        } catch (err) {
+            console.warn('⚠️ [AUTO-CATALOG QP-ONLY] Unexpected error during standalone QP persistence:', err);
+            return { persisted: false };
         }
     }
 

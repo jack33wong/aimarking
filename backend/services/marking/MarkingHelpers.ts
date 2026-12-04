@@ -1301,7 +1301,8 @@ function resolveQuestionTotalMarks(qr: QuestionResult): number {
  */
 export function calculateOverallScore(
   allQuestionResults: QuestionResult[],
-  scopeLabel?: string
+  scopeLabel?: string,
+  authoritativePaperTotalMarks?: number | null
 ): {
   overallScore: number;
   totalPossibleScore: number;
@@ -1324,9 +1325,20 @@ export function calculateOverallScore(
     }
   });
 
-  const totalPossibleScore = Array.from(questionToTotalMarks.values()).reduce((sum, marks) => sum + marks, 0);
-  // console.log(`[TOTAL TRAP] Grand Total Possible Score: ${totalPossibleScore}`);
+  const rawTotalPossibleScore = Array.from(questionToTotalMarks.values()).reduce((sum, marks) => sum + marks, 0);
   const trimmedScope = scopeLabel?.trim();
+  const capTotal = Number(authoritativePaperTotalMarks || 0);
+  // Full-paper optional-question guard: when grading a full paper that contains optional sections
+  // (e.g. Geography/History papers where students answer Q8 OR Q9 and Q10 OR Q11), summing every
+  // question exceeds the printed paper maximum. Cap at the authoritative printed paper total.
+  const totalPossibleScore =
+    !trimmedScope &&
+    capTotal > 0 &&
+    rawTotalPossibleScore > capTotal &&
+    overallScore <= capTotal
+      ? capTotal
+      : rawTotalPossibleScore;
+  // console.log(`[TOTAL TRAP] Grand Total Possible Score: ${totalPossibleScore}`);
   const overallScoreText = trimmedScope
     ? `${overallScore}/${totalPossibleScore} (${trimmedScope})`
     : `${overallScore}/${totalPossibleScore}`;

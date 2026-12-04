@@ -1169,6 +1169,27 @@ export class MarkingController {
             }
         }
 
+        let sampledPdfMeta: Array<{ originalPageCount: number; sampledPageIndices: number[] } | null> = [];
+        if (req.body?.sampledPdfMeta) {
+            try {
+                const parsed = typeof req.body.sampledPdfMeta === 'string'
+                    ? JSON.parse(req.body.sampledPdfMeta)
+                    : req.body.sampledPdfMeta;
+                if (Array.isArray(parsed)) {
+                    sampledPdfMeta = parsed.map((m: any) =>
+                        m && Number.isInteger(Number(m.originalPageCount)) && Array.isArray(m.sampledPageIndices)
+                            ? {
+                                originalPageCount: Math.max(1, Number(m.originalPageCount)),
+                                sampledPageIndices: m.sampledPageIndices.map((n: any) => Number(n)).filter((n: number) => Number.isInteger(n) && n >= 0),
+                            }
+                            : null
+                    );
+                }
+            } catch {
+                // Ignore malformed optional sampledPdfMeta
+            }
+        }
+
         const usageTracker = new UsageTracker();
         let capturedLogs: { logsText: string; lineCount: number; durationMs: number; truncated: boolean } | null = null;
 
@@ -1182,6 +1203,7 @@ export class MarkingController {
                         userPlan,
                         digestSessionId,
                         originalHashes,
+                        sampledPdfMeta,
                         usageTracker,
                     });
                     if (usageTracker.getTotalRequests() > 0) {

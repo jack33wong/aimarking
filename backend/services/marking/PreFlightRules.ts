@@ -349,7 +349,7 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
       if (snippetCandidates.length > 0) {
         const { QuestionDetectionService } = await import('./questionDetectionService.js');
         const qds = QuestionDetectionService.getInstance();
-        const allPapers = await qds.getExamPapersList();
+        const allPapers = (await qds.getExamPapersList()).filter((p: any) => p?.hasMarkingScheme !== false);
         const hintYear = examSeriesHint?.match(/\b(20\d{2})\b/)?.[1];
 
         const collectPaperText = (paper: any): string => {

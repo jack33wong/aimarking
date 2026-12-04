@@ -334,10 +334,303 @@ export class CatalogCompletenessValidator {
     return { canComplete: true, pagesToExtract, missingBases };
   }
 
+  static extractPrintedMarksFromText(text?: string): number | null {
+    const raw = String(text || '').trim();
+    if (!raw) return null;
+
+    // 1. Explicit "(Total for Question X = 8 marks)" / "(Total 8 marks)"
+    const totalMatch = raw.match(/\(\s*total(?:\s+for\s+question\s+\d+[a-z]?)?\s*(?:=|:|is)?\s*(\d{1,2})\s*marks?\s*\)/i);
+    if (totalMatch) {
+      const n = parseInt(totalMatch[1], 10);
+      if (n >= 1 && n <= 60) return n;
+    }
+
+    // 2. Explicit "[4 marks]" / "(4 marks)" / "[1 mark]"
+    const explicitMarks = Array.from(raw.matchAll(/[[(]\s*(\d{1,2})\s*marks?\s*[\])]/gi));
+    if (explicitMarks.length > 0) {
+      const n = parseInt(explicitMarks[explicitMarks.length - 1][1], 10);
+      if (n >= 1 && n <= 60) return n;
+    }
+
+    // 3. Trailing "(4)" or "[4]" at the end of a question/sub-question stem
+    const trailingMatch = raw.match(/(?:^|\s)[\[(]\s*(\d{1,2})\s*[\])]\s*$/);
+    if (trailingMatch) {
+      const n = parseInt(trailingMatch[1], 10);
+      if (n >= 1 && n <= 50) return n;
+    }
+
+    return null;
+  }
+
+  static selectBlankPagesForStandaloneQuestionPaper(
+    extractedQuestions: Array<{ questionNumber?: string | null; text?: string; marks?: number | null }>,
+    blankMappedPages?: BlankMappedPageForCatalog[]
+  ): {
+    canComplete: boolean;
+    pagesToExtract: BlankMappedPageForCatalog[];
+    missingBases: string[];
+    allMappedBases: string[];
+  } {
+    const allBaseSet = new Set<string>();
+    const basesWithText = new Set<string>();
+
+    for (const q of extractedQuestions || []) {
+      const nk = normQuestionKey(String(q.questionNumber || ''));
+      const base = nk ? getBaseQuestionNumber(nk) || nk : '';
+      if (!base || !/^\d+$/.test(base)) continue;
+      allBaseSet.add(base);
+      if (String(q.text || '').trim().length > 0) {
+        basesWithText.add(base);
+      }
+    }
+
+    for (const p of blankMappedPages || []) {
+      for (const qn of p.questionNumbers || []) {
+        const nk = normQuestionKey(String(qn || ''));
+        const base = nk ? getBaseQuestionNumber(nk) || nk : '';
+        if (base && /^\d+$/.test(base)) allBaseSet.add(base);
+      }
+    }
+
+    const baseNums = Array.from(allBaseSet)
+      .map((b) => parseInt(b, 10))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => a - b);
+
+    if (baseNums.length < 3 || baseNums[0] !== 1) {
+      return { canComplete: false, pagesToExtract: [], missingBases: [], allMappedBases: baseNums.map(String) };
+    }
+
+    // Contiguity gate BEFORE spending any LLM tokens on blank-page extraction
+    const maxBase = baseNums[baseNums.length - 1];
+    const baseNumSet = new Set(baseNums);
+    for (let i = 1; i <= maxBase; i++) {
+      if (!baseNumSet.has(i)) {
+        return { canComplete: false, pagesToExtract: [], missingBases: [], allMappedBases: baseNums.map(String) };
+      }
+    }
+
+    const missingBases = baseNums.map(String).filter((b) => !basesWithText.has(b));
+    if (missingBases.length === 0) {
+      return { canComplete: true, pagesToExtract: [], missingBases: [], allMappedBases: baseNums.map(String) };
+    }
+
+    const coveredBases = new Set<string>();
+    const pagesToExtract: BlankMappedPageForCatalog[] = [];
+    for (const page of blankMappedPages || []) {
+      if (!page?.imageData || !Array.isArray(page.questionNumbers) || page.questionNumbers.length === 0) continue;
+      const pageBases = new Set(
+        page.questionNumbers
+          .map((q) => {
+            const nk = normQuestionKey(String(q || ''));
+            return nk ? getBaseQuestionNumber(nk) || nk : '';
+          })
+          .filter(Boolean)
+      );
+      if (missingBases.some((b) => pageBases.has(b))) {
+        pagesToExtract.push(page);
+        missingBases.forEach((b) => {
+          if (pageBases.has(b)) coveredBases.add(b);
+        });
+      }
+    }
+
+    const allCovered = missingBases.every((b) => coveredBases.has(b));
+    return {
+      canComplete: allCovered && pagesToExtract.length > 0,
+      pagesToExtract: allCovered ? pagesToExtract : [],
+      missingBases,
+      allMappedBases: baseNums.map(String),
+    };
+  }
+
+  static assessStandaloneQuestionPaperCompleteness(params: {
+    extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
+    paperStatedTotal?: number | null;
+    paperStatedQuestionCount?: number | null;
+    subject?: string;
+    paperCode?: string;
+    coverEvidenceText?: string;
+  }): {
+    isComplete: boolean;
+    reasons: string[];
+    warnings: string[];
+    extractedTotalMarks: number;
+    expectedTotalMarks: number | null;
+    baseQuestionCount: number;
+    subQuestionCount: number;
+    questionMarksMap: Map<string, number>;
+  } {
+    const {
+      extractedQuestions,
+      paperStatedTotal,
+      paperStatedQuestionCount,
+      subject,
+      paperCode,
+      coverEvidenceText = '',
+    } = params;
+
+    const reasons: string[] = [];
+    const warnings: string[] = [];
+    const expectedTotalMarks = toPositiveInt(paperStatedTotal);
+    const expectedQuestionCount = toPositiveInt(paperStatedQuestionCount);
+
+    // Group extracted items by base question, keeping text + resolved marks per key without double-counting
+    const byBase = new Map<
+      string,
+      {
+        parentText: string;
+        parentMarks: number | null;
+        subs: Map<string, { text: string; marks: number | null }>;
+      }
+    >();
+
+    for (const q of extractedQuestions || []) {
+      const nk = normQuestionKey(String(q.questionNumber || ''));
+      if (!nk) continue;
+      const base = getBaseQuestionNumber(nk) || nk;
+      if (!/^\d+$/.test(base)) continue;
+
+      if (!byBase.has(base)) {
+        byBase.set(base, { parentText: '', parentMarks: null, subs: new Map() });
+      }
+      const entry = byBase.get(base)!;
+      const text = String(q.text || '').trim();
+      const explicitMarks = toPositiveInt(q.marks) ?? this.extractPrintedMarksFromText(text);
+
+      if (nk === base) {
+        if (text && !entry.parentText) entry.parentText = text;
+        if (explicitMarks && !entry.parentMarks) entry.parentMarks = explicitMarks;
+      } else {
+        const existingSub = entry.subs.get(nk);
+        entry.subs.set(nk, {
+          text: existingSub?.text || text,
+          marks: existingSub?.marks ?? explicitMarks,
+        });
+        if (q.parentText && !entry.parentText) {
+          entry.parentText = String(q.parentText).trim();
+        }
+      }
+    }
+
+    const baseNums = Array.from(byBase.keys())
+      .map((b) => parseInt(b, 10))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => a - b);
+
+    if (baseNums.length < 3) {
+      reasons.push(`Too few questions extracted (${baseNums.length}; minimum 3 required for standalone QP cataloging)`);
+    }
+    if (baseNums.length > 0 && baseNums[0] !== 1) {
+      reasons.push(`Questions do not start at Q1 (starts at Q${baseNums[0]})`);
+    }
+
+    const missingBases: number[] = [];
+    if (baseNums.length > 0) {
+      const baseSet = new Set(baseNums);
+      const maxBase = baseNums[baseNums.length - 1];
+      for (let i = 1; i <= maxBase; i++) {
+        if (!baseSet.has(i)) missingBases.push(i);
+      }
+    }
+    if (missingBases.length > 0) {
+      reasons.push(`Missing question number(s): ${missingBases.join(', ')}`);
+    }
+
+    // Compute double-count-safe marks per base question:
+    // If leaf sub-questions have marks, sum ONLY leaf sub-questions; otherwise use parentMarks.
+    const questionMarksMap = new Map<string, number>();
+    let extractedTotalMarks = 0;
+    let subQuestionCount = 0;
+    const missingTextBases: string[] = [];
+    const missingMarksBases: string[] = [];
+
+    for (const num of baseNums) {
+      const base = String(num);
+      const entry = byBase.get(base)!;
+      subQuestionCount += entry.subs.size;
+
+      const hasAnySubText = Array.from(entry.subs.values()).some((s) => s.text.length > 0);
+      if (!entry.parentText && !hasAnySubText) {
+        missingTextBases.push(base);
+      }
+
+      let baseMarks = 0;
+      if (entry.subs.size > 0) {
+        let leafSum = 0;
+        for (const [subKey, sub] of entry.subs.entries()) {
+          if (sub.marks && sub.marks > 0) {
+            questionMarksMap.set(subKey, sub.marks);
+            leafSum += sub.marks;
+          }
+        }
+        // Prefer leaf sum to prevent double-counting with parent "(Total for Question X = N marks)"
+        baseMarks = leafSum > 0 ? leafSum : entry.parentMarks || 0;
+      } else {
+        baseMarks = entry.parentMarks || 0;
+      }
+
+      if (baseMarks > 0) {
+        questionMarksMap.set(base, baseMarks);
+        extractedTotalMarks += baseMarks;
+      } else {
+        missingMarksBases.push(base);
+      }
+    }
+
+    if (missingTextBases.length > 0) {
+      reasons.push(`Missing question text for Q${missingTextBases.join(', ')}`);
+    }
+
+    const isOptionalPaper =
+      this.isMultiOptionPaperSubject(subject, paperCode) ||
+      /\b(?:choose\s+(?:one|two|three)|answer\s+(?:one|two|either)|either\s+question|optional\s+(?:section|question))\b/i.test(
+        coverEvidenceText
+      );
+
+    if (expectedQuestionCount && baseNums.length !== expectedQuestionCount) {
+      reasons.push(`Extracted question count (${baseNums.length}) does not match front-page question count (${expectedQuestionCount})`);
+    }
+
+    if (!expectedTotalMarks) {
+      if (expectedQuestionCount && baseNums.length === expectedQuestionCount && missingMarksBases.length === 0) {
+        warnings.push(`Verified by front-page question count (${expectedQuestionCount} questions, ${extractedTotalMarks} extracted marks)`);
+      } else {
+        reasons.push('Cannot verify standalone QP completeness: front-page total marks not detected');
+      }
+    } else if (extractedTotalMarks === expectedTotalMarks) {
+      // Exact match!
+    } else if (
+      isOptionalPaper &&
+      extractedTotalMarks > expectedTotalMarks &&
+      missingMarksBases.length === 0 &&
+      missingBases.length === 0
+    ) {
+      warnings.push(
+        `Multi-option question paper verified: sum of all Q1–Q${baseNums[baseNums.length - 1]} marks (${extractedTotalMarks}) exceeds candidate paper total (${expectedTotalMarks})`
+      );
+    } else {
+      reasons.push(
+        `Extracted question marks sum (${extractedTotalMarks}) does not match front-page total (${expectedTotalMarks})`
+      );
+    }
+
+    return {
+      isComplete: reasons.length === 0,
+      reasons,
+      warnings,
+      extractedTotalMarks,
+      expectedTotalMarks,
+      baseQuestionCount: baseNums.length,
+      subQuestionCount,
+      questionMarksMap,
+    };
+  }
+
   static mergeExtractedBlankPageQuestions(
-    existingQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>,
-    blankPageQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>
-  ): Array<{ questionNumber?: string | null; text?: string; parentText?: string }> {
+    existingQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>,
+    blankPageQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>
+  ): Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }> {
     const merged = (existingQuestions || []).map((q) => ({ ...q }));
     const indexByNormKey = new Map<string, number>();
     merged.forEach((q, idx) => {
@@ -356,7 +649,10 @@ export class CatalogCompletenessValidator {
             ...merged[existingIdx],
             text,
             ...(bq.parentText && !merged[existingIdx].parentText ? { parentText: bq.parentText } : {}),
+            ...(bq.marks && !merged[existingIdx].marks ? { marks: bq.marks } : {}),
           };
+        } else if (bq.marks && !merged[existingIdx].marks) {
+          merged[existingIdx] = { ...merged[existingIdx], marks: bq.marks };
         }
       } else {
         indexByNormKey.set(nk, merged.length);
@@ -364,6 +660,7 @@ export class CatalogCompletenessValidator {
           questionNumber: bq.questionNumber,
           text,
           ...(bq.parentText ? { parentText: bq.parentText } : {}),
+          ...(bq.marks ? { marks: bq.marks } : {}),
         });
       }
     }

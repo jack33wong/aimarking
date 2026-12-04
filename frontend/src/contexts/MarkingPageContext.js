@@ -1650,7 +1650,7 @@ export const MarkingPageProvider = ({
       !extraParams?.isPaperGroupSubset &&
       !hasCompletedMarkingBeforeMerge &&
       sessionMsgsBeforeMerge.some(
-        m => m?.role === 'assistant' && (m?.requiresMarkingScheme === true || m?.isPreCheckPause === true || m?.canStartMarkingFromPreCheck === true)
+        m => m?.role === 'assistant' && (m?.requiresMarkingScheme === true || m?.requiresStudentPaper === true || m?.isPreCheckPause === true || m?.canStartMarkingFromPreCheck === true)
       );
 
     // If the student already uploaded an unmarked paper in this session (e.g. paused / awaiting mark scheme)
@@ -1968,7 +1968,7 @@ export const MarkingPageProvider = ({
     const allMsgs = liveSession?.messages || chatMessages || [];
     const existingAssistantMsg = [...allMsgs]
       .reverse()
-      .find(m => m.role === 'assistant' && (m.performanceSummary || m.studentScore || m.requiresMarkingScheme));
+      .find(m => m.role === 'assistant' && (m.performanceSummary || m.studentScore || m.requiresMarkingScheme || m.requiresStudentPaper));
     const snapshotMsg = existingAssistantMsg ? JSON.parse(JSON.stringify(existingAssistantMsg)) : null;
     const targetAiMessageId = existingAssistantMsg?.id || createAIMessageId(`remark-${Date.now()}`);
 
@@ -2090,7 +2090,10 @@ export const MarkingPageProvider = ({
       ? userMsg.imageDataArray
       : (existingAssistantMsg?.imageDataArray || []);
 
-    const isEarlyRejectedUnsupportedSubject = Boolean(existingAssistantMsg?.requiresMarkingScheme === true);
+    const isEarlyRejectedUnsupportedSubject = Boolean(
+      existingAssistantMsg?.requiresMarkingScheme === true ||
+      existingAssistantMsg?.requiresStudentPaper === true
+    );
 
     if (!isEarlyRejectedUnsupportedSubject && targetSessionId && !targetSessionId.startsWith('temp-')) {
       const targetAiMessageId = existingAssistantMsg?.id || createAIMessageId(`remark-scheme-${Date.now()}`);
@@ -2207,9 +2210,17 @@ export const MarkingPageProvider = ({
       seenKeys.add(key);
       return true;
     });
+    const schemeNote = `Attached Marking Scheme (${schemeFiles.map(f => f.name).join(', ')}) for grading.`;
+    const originalUserPrompt = (userMsg?.content || '').trim();
+    const isGenericUploadPrompt =
+      !originalUserPrompt ||
+      /^(?:uploaded\s+\d*\s*(?:document|file|image|pdf)s?\s+for\s+analysis|attached\s+marking\s+scheme)/i.test(originalUserPrompt);
+    const combinedPrompt = isGenericUploadPrompt
+      ? schemeNote
+      : `${originalUserPrompt}\n\n${schemeNote}`;
     return handleMultiImageAnalysis(
       mergedFiles,
-      `Attached Marking Scheme (${schemeFiles.map(f => f.name).join(', ')}) for grading.`
+      combinedPrompt
     );
   }, [currentSession?.id, currentSession?.messages, chatMessages, selectedModel, startProcessing, stopProcessing, handleError, apiProcessor, loadSession, handleMultiImageAnalysis]);
 
