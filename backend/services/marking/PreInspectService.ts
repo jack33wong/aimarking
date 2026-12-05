@@ -1111,6 +1111,7 @@ export class PreInspectService {
           geometryResults: nonSchemeGeos,
           unsupportedPages: needsMarkSchemeGeos,
           distinctUnsupportedSubjects,
+          fileNames: nonSchemeFiles.map((f) => f.fileName),
           allowAllSubjects: true,
         }),
         new Promise<{ catalogedScheme: null; skippedUnofficial: false }>((resolve) => {

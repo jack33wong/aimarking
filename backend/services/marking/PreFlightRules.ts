@@ -237,13 +237,14 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
   unsupportedPages: GeometryAnalysisResult[];
   distinctUnsupportedSubjects: string[];
   customText?: string;
+  fileNames?: string[];
   allowAllSubjects?: boolean;
 }): Promise<{
   catalogedScheme: any | null;
   skippedUnofficial: boolean;
   matchedVia?: 'code_series' | 'snippet_containment' | 'strict_question_detect';
 }> {
-  const { geometryResults, unsupportedPages, distinctUnsupportedSubjects, customText, allowAllSubjects = false } = params;
+  const { geometryResults, unsupportedPages, distinctUnsupportedSubjects, customText, fileNames, allowAllSubjects = false } = params;
   const candidatePaperCodes = findDistinctFullPaperCodes(
     geometryResults.filter((g): g is GeometryAnalysisResult => Boolean(g && !g.is_marking_scheme)).map((g) => g.paper_code_hint)
   );
@@ -295,11 +296,20 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
       }
     }
 
-    const fullSeriesMatch = combinedGeoHints.match(
-      /\b((?:May\/June|Oct\/Nov|May\/Jun|Oct\/November|June|May|Summer|November|Nov|Autumn|January|Jan|Winter)\s+20\d{2})\b/i
-    );
-    const yearOnlyMatch = combinedGeoHints.match(/\b(20\d{2})\b/);
-    const examSeriesHint = fullSeriesMatch?.[1] || yearOnlyMatch?.[1];
+    const explicitGeoSeries = geometryResults
+      .filter((g): g is GeometryAnalysisResult => Boolean(g && !g.is_marking_scheme && g.exam_series && g.exam_series.trim()))
+      .map((g) => g.exam_series!.trim())
+      .find(Boolean);
+    const seriesPattern = /\b((?:May\/June|Oct\/Nov|May\/Jun|Oct\/November|June|May|Summer|November|Nov|Autumn|January|Jan|Winter)\s+20\d{2})\b/i;
+    const fileNamesText = (fileNames || []).filter(Boolean).join(' ');
+    const explicitNonSnippetHints = [explicitGeoSeries || '', fileNamesText, customText || ''].filter(Boolean).join(' ');
+    const fullSeriesMatch =
+      explicitNonSnippetHints.match(seriesPattern) ||
+      combinedGeoHints.match(seriesPattern);
+    const yearOnlyMatch =
+      explicitNonSnippetHints.match(/\b(20\d{2})\b/) ||
+      combinedGeoHints.match(/\b(20\d{2})\b/);
+    const examSeriesHint = explicitGeoSeries || fullSeriesMatch?.[1] || yearOnlyMatch?.[1];
     const detectedPaperCodes = findDistinctFullPaperCodes(candidatePages.map((g) => g.paper_code_hint));
 
     const { MarkingSchemeParserService } = await import('./MarkingSchemeParserService.js');
@@ -506,8 +516,15 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
         const topTextScoreMatch = topAudit?.scoreBreakdown?.match(/Txt:([0-9.]+)/);
         const topTextScore = detectRes.match?.textSimilarity ?? (topTextScoreMatch ? parseFloat(topTextScoreMatch[1]) : 0);
         const matchConfidence = detectRes.match?.confidence || 0;
+        const hintYearTier3 = examSeriesHint?.match(/\b(20\d{2})\b/)?.[1];
+        const tier3SeriesConflict = Boolean(
+          hintYearTier3 &&
+          detectRes?.match?.examSeries &&
+          !String(detectRes.match.examSeries).includes(hintYearTier3)
+        );
         if (
           detectRes?.found &&
+          !tier3SeriesConflict &&
           detectRes.match?.paperCode &&
           detectRes.match?.markingScheme &&
           matchConfidence >= 0.85 &&

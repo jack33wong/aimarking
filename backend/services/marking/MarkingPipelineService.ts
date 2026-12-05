@@ -361,12 +361,64 @@ export function assertNoEarlyMultiCoverPdf(params: {
         standardizedPages.length > 0 &&
         standardizedPages.every(isPdfPage);
 
-    const coverIndices: number[] = [];
+    const SOURCE_OR_INSERT_COVER_RE = /\b(source\s+booklet|reading\s+insert|extract\s+booklet|data\s+booklet|formulae?\s+(?:sheet|booklet)|insert\s+for\s+use|do\s+not\s+return\s+this\s+booklet)\b/i;
+    const normalizeCoverCode = (code?: string) =>
+        String(code || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+    const extractCoverYear = (series?: string) =>
+        String(series || '').match(/\b(20\d{2})\b/)?.[1] || '';
+
+    const rawCoverIndices: number[] = [];
     (geometryResults || []).forEach((g, idx) => {
-        if (g?.is_cover_page && !g?.is_marking_scheme) {
+        if (!g?.is_cover_page || g?.is_marking_scheme || g?.is_reference_insert) {
+            return;
+        }
+        const coverText = [g?.visual_observations, g?.evidence_text_snippet].filter(Boolean).join(' ');
+        if (SOURCE_OR_INSERT_COVER_RE.test(coverText)) {
+            return;
+        }
+        rawCoverIndices.push(idx);
+    });
+
+    // Exclude companion Source Booklet / Insert cover pages appended at the end of the SAME exam paper
+    // (e.g. Edexcel IAL Economics WEC11/01 Question Paper + 3-page Source Booklet with the same paper code & year).
+    const coverIndices: number[] = [];
+    if (rawCoverIndices.length > 0) {
+        const firstIdx = rawCoverIndices[0];
+        const firstGeo = geometryResults[firstIdx];
+        const firstCode = normalizeCoverCode(firstGeo?.paper_code_hint);
+        const firstYear = extractCoverYear(firstGeo?.exam_series);
+        coverIndices.push(firstIdx);
+
+        for (let i = 1; i < rawCoverIndices.length; i++) {
+            const idx = rawCoverIndices[i];
+            const g = geometryResults[idx];
+            const code = normalizeCoverCode(g?.paper_code_hint);
+            const year = extractCoverYear(g?.exam_series);
+            const samePaperCode = Boolean(firstCode && code && firstCode === code);
+            const conflictingYear = Boolean(firstYear && year && firstYear !== year);
+            const subsequentGeos = (geometryResults || []).slice(idx + 1);
+            const hasSubsequentHandwriting = subsequentGeos.some(
+                (sg) => sg?.has_handwriting === true && !sg?.is_cover_page && !sg?.is_marking_scheme
+            );
+            const hasSubsequentPrintedQuestions = subsequentGeos.some(
+                (sg) => sg?.has_printed_questions === true && !sg?.is_cover_page && !sg?.is_marking_scheme && !sg?.is_reference_insert
+            );
+            const remainingPages = standardizedPages.length - idx;
+            const isTrailingCompanionInsert =
+                samePaperCode &&
+                !conflictingYear &&
+                !hasSubsequentHandwriting &&
+                (!hasSubsequentPrintedQuestions || remainingPages <= 6);
+
+            if (isTrailingCompanionInsert) {
+                console.log(
+                    `📄 [COVER-CHECK] Ignoring companion insert/source-booklet cover at index ${idx} (same paper "${code}", ${remainingPages} trailing page(s), no subsequent handwriting).`
+                );
+                continue;
+            }
             coverIndices.push(idx);
         }
-    });
+    }
 
     if (
         isSingleStudentPdf &&
@@ -1974,7 +2026,8 @@ export class MarkingPipelineService {
                     geometryResults,
                     unsupportedPages: unsupportedPageResults,
                     distinctUnsupportedSubjects,
-                    customText: options.customText
+                    customText: options.customText,
+                    fileNames: files.map((f) => f?.originalname || '').filter(Boolean)
                 });
                 if (skippedUnofficial) {
                     console.log(
@@ -2794,6 +2847,14 @@ export class MarkingPipelineService {
                 deferredSchemePdfFiles,
                 files
             });
+
+            // If PaperSplitterService pruned a redundant blank Reference QP PDF from a single-paper upload,
+            // sync the active page arrays so downstream cover checks, page gating, and grading only process the student script.
+            if (paperBuckets.length === 1 && paperBuckets[0].standardizedPages.length < standardizedPages.length) {
+                standardizedPages = paperBuckets[0].standardizedPages;
+                lightweightPages = paperBuckets[0].lightweightPages;
+                geometryResults = paperBuckets[0].geometryResults;
+            }
 
             // Early multi-cover-page rejection for single combined student PDFs (even when paired with a separate MS PDF)
             assertNoEarlyMultiCoverPdf({

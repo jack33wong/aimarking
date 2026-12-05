@@ -1638,7 +1638,10 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
               });
               const hasScoredRow = resolvedRows.some(r => typeof r.awarded === 'number');
               const sumMax = resolvedRows.reduce((acc, r) => acc + r.max, 0);
-              const maxTotalMarks = sumMax > 0 ? sumMax : (score.totalMarks || 0);
+              const maxTotalMarks =
+                score.totalMarks > 0 && sumMax > score.totalMarks
+                  ? score.totalMarks
+                  : (sumMax > 0 ? sumMax : (score.totalMarks || 0));
               const sumAwarded = resolvedRows.reduce((acc, r) => acc + (typeof r.awarded === 'number' ? r.awarded : 0), 0);
               const totalAwardedMarks = hasScoredRow ? (sumAwarded || score.awardedMarks || 0) : 0;
 

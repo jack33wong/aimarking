@@ -303,6 +303,12 @@ function isOpeningQuestionStemOnPage(q: any): string {
         .replace(/total for question[^\n]*marks/gi, ' ')
         .replace(/blank page/gi, ' ')
         .replace(/context:\s*based on[^\n]*/gi, ' ')
+        .replace(/indicate which question you are answering[^\n.]*\.?/gi, ' ')
+        .replace(/if you change your mind[^\n.]*\.?/gi, ' ')
+        .replace(/chosen question number[^\n]*/gi, ' ')
+        .replace(/write your answers? (?:here|in the spaces? provided)[^\n.]*\.?/gi, ' ')
+        .replace(/put a cross in (?:the|one) box[^\n.]*\.?/gi, ' ')
+        .replace(/answer (?:one|all) questions? from this section[^\n.]*\.?/gi, ' ')
         .trim();
 
     if (rawText.length < 20) return '';
@@ -467,7 +473,10 @@ export class PaperSplitterService {
         }
 
         const stemsByBaseQ = new Map<string, Array<{ pageIndex: number; normalizedQNum: string; tokens: Set<string> }>>();
-        const subPartsByBaseQAndPage = new Map<string, Map<number, { subParts: Set<string>; hasOpeningStem: boolean }>>();
+        const subPartsByBaseQAndPage = new Map<
+            string,
+            Map<number, { subParts: Set<string>; hasOpeningStem: boolean; hasStudentWork: boolean; openingStemTokens: Set<string> }>
+        >();
         const allSeenBaseQNumbers = new Set<string>();
 
         for (const entry of allClassificationResults || []) {
@@ -486,24 +495,35 @@ export class PaperSplitterService {
                 // Collect sub-parts per (baseQ, pageIndex) for sub-question reset detection
                 const extractedSubParts = extractPageSubPartsForBase(q, baseQ);
                 const stem = isOpeningQuestionStemOnPage(q);
+                const stemTokens = stem ? tokenizeQuestionStem(stem) : new Set<string>();
+                const hasWork = collectStudentWorkText(q).trim().length > 0;
                 if (extractedSubParts.length > 0) {
                     if (!subPartsByBaseQAndPage.has(baseQ)) {
                         subPartsByBaseQAndPage.set(baseQ, new Map());
                     }
                     const pageMap = subPartsByBaseQAndPage.get(baseQ)!;
-                    const existingPageInfo = pageMap.get(pageIndex) || { subParts: new Set<string>(), hasOpeningStem: false };
+                    const existingPageInfo = pageMap.get(pageIndex) || {
+                        subParts: new Set<string>(),
+                        hasOpeningStem: false,
+                        hasStudentWork: false,
+                        openingStemTokens: new Set<string>()
+                    };
                     for (const sp of extractedSubParts) {
                         existingPageInfo.subParts.add(sp);
                     }
                     if (stem.length >= 20) {
                         existingPageInfo.hasOpeningStem = true;
+                        stemTokens.forEach(t => existingPageInfo.openingStemTokens.add(t));
+                    }
+                    if (hasWork) {
+                        existingPageInfo.hasStudentWork = true;
                     }
                     pageMap.set(pageIndex, existingPageInfo);
                 }
 
                 if (!stem) continue;
 
-                const tokens = tokenizeQuestionStem(stem);
+                const tokens = stemTokens;
                 if (tokens.size < 4) continue;
 
                 const list = stemsByBaseQ.get(baseQ) || [];
@@ -573,7 +593,9 @@ export class PaperSplitterService {
                 .map(([pageIndex, info]) => ({
                     pageIndex,
                     subParts: Array.from(info.subParts),
-                    hasOpeningStem: info.hasOpeningStem
+                    hasOpeningStem: info.hasOpeningStem,
+                    hasStudentWork: info.hasStudentWork,
+                    openingStemTokens: info.openingStemTokens
                 }));
 
             const pagesWithOpeningSubPart = sortedPages.filter(p => p.subParts.some(isOpeningSubPart));
@@ -581,12 +603,14 @@ export class PaperSplitterService {
                 return;
             }
 
-            // Out-of-order / continuation / hierarchical-child guard:
+            // Out-of-order / continuation / hierarchical-child / reprinted-prompt guard:
             // 1. A genuine duplicate-question reset on part (a) / (i) / (1) must have a real printed
             //    opening stem (>= 20 chars, non-continuation) on the subsequent page.
             // 2. If the earlier page had parent part "a" (intro/diagram for 3(a) without nested "ai"/"i")
             //    and the subsequent page has nested Roman child parts ("ai"/"i", "aii"/"ii") without bare "a",
             //    that is hierarchical progression (3(a) intro -> 3(a)(i), 3(a)(ii)), NEVER a reset!
+            // 3. Edexcel IAL / A-Level overview-page pattern: Page N lists all sub-parts (e.g. 12a-12e, no student work),
+            //    and Page N+1 reprints the SAME 12(a) stem above the lined answer space — same question, NEVER a reset!
             const firstOpeningPage = pagesWithOpeningSubPart[0];
             const firstHasBareAWithoutNested =
                 firstOpeningPage.subParts.includes('a') &&
@@ -599,6 +623,26 @@ export class PaperSplitterService {
                     !p.subParts.includes('a') &&
                     p.subParts.some(isNestedUnderPartA);
                 if (isHierarchicalRomanContinuationOfA) {
+                    return false;
+                }
+                // Check if subsequent page reprints the SAME opening stem (e.g. overview page -> answer page)
+                if (firstOpeningPage.openingStemTokens.size >= 3 && p.openingStemTokens.size >= 3) {
+                    let shared = 0;
+                    p.openingStemTokens.forEach(t => {
+                        if (firstOpeningPage.openingStemTokens.has(t)) shared++;
+                    });
+                    const overlap = shared / Math.min(firstOpeningPage.openingStemTokens.size, p.openingStemTokens.size);
+                    if (overlap >= 0.30) {
+                        return false;
+                    }
+                }
+                // Adjacent question-only overview page (listing >= 2 sub-parts with no student work) -> immediate answer page for part (a)
+                if (
+                    p.pageIndex === firstOpeningPage.pageIndex + 1 &&
+                    firstOpeningPage.subParts.length >= 2 &&
+                    !firstOpeningPage.hasStudentWork &&
+                    p.subParts.length === 1
+                ) {
                     return false;
                 }
                 return true;
@@ -962,6 +1006,90 @@ export class PaperSplitterService {
         const orderedEntries = studentPdfSourceIndices
             .map(srcIdx => bucketsBySource.get(srcIdx))
             .filter((v): v is NonNullable<typeof v> => Boolean(v && v.std.length > 0));
+
+        // Single-Exam Reference QP PDF Handling (2 non-MS PDFs: 1 handwritten student PDF + 1 blank Reference QP PDF):
+        // Users frequently attach the official blank Question Paper PDF alongside their child's completed exam script
+        // (and mark scheme). Never split that into 2 student buckets (which breaks mark-scheme pairing and doubles page count).
+        if (orderedEntries.length === 2) {
+            const inspectPdfEntry = (entry: typeof orderedEntries[number]) => {
+                const hasHandwriting = entry.geo.some(
+                    g => g?.has_handwriting === true && !g?.is_cover_page && !g?.is_marking_scheme
+                );
+                const printedQuestionPages = entry.geo.filter(
+                    g => g?.has_printed_questions === true && !g?.is_cover_page && !g?.is_marking_scheme && !g?.is_reference_insert
+                ).length;
+                const codeHint = resolveBucketCodeHint(entry.std, entry.geo) || '';
+                const subjHint = getMajoritySubjectHint(entry.geo) || '';
+                const yearHint =
+                    entry.geo
+                        .map(g => String(g?.exam_series || '').match(/\b(20\d{2})\b/)?.[1])
+                        .find(Boolean) || '';
+                const fileName = entry.std[0]?.originalFileName || 'document.pdf';
+                return { entry, hasHandwriting, printedQuestionPages, codeHint, subjHint, yearHint, fileName };
+            };
+
+            const [infoA, infoB] = orderedEntries.map(inspectPdfEntry);
+            const studentInfo = infoA.hasHandwriting && !infoB.hasHandwriting
+                ? infoA
+                : infoB.hasHandwriting && !infoA.hasHandwriting
+                    ? infoB
+                    : null;
+            const blankQpInfo = studentInfo === infoA ? infoB : studentInfo === infoB ? infoA : null;
+
+            if (studentInfo && blankQpInfo && blankQpInfo.printedQuestionPages >= 1) {
+                const hasConflictingCode = Boolean(
+                    studentInfo.codeHint && blankQpInfo.codeHint && studentInfo.codeHint !== blankQpInfo.codeHint
+                );
+                const hasConflictingSubject = Boolean(
+                    studentInfo.subjHint && blankQpInfo.subjHint && studentInfo.subjHint !== blankQpInfo.subjHint
+                );
+                const hasConflictingYear = Boolean(
+                    studentInfo.yearHint && blankQpInfo.yearHint && studentInfo.yearHint !== blankQpInfo.yearHint
+                );
+
+                if (!hasConflictingCode && !hasConflictingSubject && !hasConflictingYear) {
+                    const resolvedCode = studentInfo.codeHint || blankQpInfo.codeHint || undefined;
+                    const resolvedSubj = studentInfo.subjHint || blankQpInfo.subjHint || undefined;
+
+                    // Case 2A: Student PDF already contains printed exam questions + handwriting -> drop redundant blank QP PDF
+                    if (studentInfo.printedQuestionPages >= 1) {
+                        console.log(
+                            `🧹 [PAPER-SPLITTER] Dropping redundant blank Reference Question Paper PDF "${blankQpInfo.fileName}" (${blankQpInfo.entry.std.length}p) — student PDF "${studentInfo.fileName}" (${studentInfo.entry.std.length}p) already contains printed questions + handwriting for the same exam.`
+                        );
+                        return [{
+                            paperIndex: 0,
+                            paperLabel: resolvedCode || 'Paper 1',
+                            paperCodeHint: resolvedCode,
+                            subjectHint: resolvedSubj,
+                            standardizedPages: studentInfo.entry.std.map((p, i) => ({ ...p, pageIndex: i })),
+                            lightweightPages: studentInfo.entry.light.map((p, i) => ({ ...p, pageIndex: i })),
+                            geometryResults: studentInfo.entry.geo,
+                            interceptedSchemeImages: normalizedSchemes.map(s => s.imageData),
+                            deferredSchemePdfFiles
+                        }];
+                    }
+
+                    // Case 2B: Student PDF is handwritten answers-only (0 printed question pages) -> merge with blank QP PDF for stem harvesting
+                    console.log(
+                        `📑 [PAPER-SPLITTER] Merging 1 blank Reference Question Paper PDF "${blankQpInfo.fileName}" (${blankQpInfo.entry.std.length}p) + 1 handwritten answers-only PDF "${studentInfo.fileName}" (${studentInfo.entry.std.length}p) into a single bucket for separate-answer stem harvesting.`
+                    );
+                    const mergedStd = [...blankQpInfo.entry.std, ...studentInfo.entry.std].map((p, i) => ({ ...p, pageIndex: i }));
+                    const mergedLight = [...blankQpInfo.entry.light, ...studentInfo.entry.light].map((p, i) => ({ ...p, pageIndex: i }));
+                    const mergedGeo = [...blankQpInfo.entry.geo, ...studentInfo.entry.geo];
+                    return [{
+                        paperIndex: 0,
+                        paperLabel: resolvedCode || 'Paper 1',
+                        paperCodeHint: resolvedCode,
+                        subjectHint: resolvedSubj,
+                        standardizedPages: mergedStd,
+                        lightweightPages: mergedLight,
+                        geometryResults: mergedGeo,
+                        interceptedSchemeImages: normalizedSchemes.map(s => s.imageData),
+                        deferredSchemePdfFiles
+                    }];
+                }
+            }
+        }
 
         const builtBuckets = orderedEntries.map((entry, bIdx) => {
             const codeHint = resolveBucketCodeHint(entry.std, entry.geo) || undefined;

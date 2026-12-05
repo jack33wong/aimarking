@@ -877,10 +877,23 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
                   (sum, q) => sum + (q.hasResults && q.awardedMarks !== null ? q.awardedMarks : 0),
                   0
                 );
-                const totalMax = groupedQuestions.reduce(
+                const rawTotalMax = groupedQuestions.reduce(
                   (sum, q) => sum + (q.totalMarks || 0),
                   0
                 );
+                const messageWithScore = [...(currentSession?.messages || chatMessages || [])]
+                  .reverse()
+                  .find((m: any) => Number(m?.studentScore?.totalMarks) > 0);
+                const authoritativeTotalMax = Number(
+                  (lastMarkingMessage as any)?.studentScore?.totalMarks ||
+                  (messageWithScore as any)?.studentScore?.totalMarks ||
+                  (currentSession as any)?.sessionStats?.totalMarks ||
+                  0
+                );
+                const totalMax =
+                  authoritativeTotalMax > 0 && rawTotalMax > authoritativeTotalMax
+                    ? authoritativeTotalMax
+                    : rawTotalMax;
                 const messageWithGrade = (currentSession?.messages || chatMessages || []).find(
                   (m: any) => m.grade && m.grade !== 'N/A' && m.grade !== 'Partial Paper'
                 );

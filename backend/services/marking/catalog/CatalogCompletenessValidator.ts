@@ -61,11 +61,11 @@ export class CatalogCompletenessValidator {
     const scores = new Map<string, number>();
     for (const [k, v] of Object.entries(parsedScheme?.subQuestionMaxScores || {})) {
       const nk = normQuestionKey(k);
-      if (nk) scores.set(nk, Number(v) || 0);
+      if (nk && /\d/.test(nk)) scores.set(nk, Number(v) || 0);
     }
     for (const [k, v] of Object.entries(parsedScheme?.questions || {})) {
       const nk = normQuestionKey(k);
-      if (!nk || scores.has(nk)) continue;
+      if (!nk || !/\d/.test(nk) || scores.has(nk)) continue;
       scores.set(nk, sumSchemeMarkWeights((v as any)?.marks) || 0);
     }
     return scores;

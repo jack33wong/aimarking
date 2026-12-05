@@ -708,12 +708,15 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         }
 
         const cleanKey = (k: string) => String(k || '').trim().replace(/^0+(?=\d)/, '');
+        // Drop non-numeric LLM rubric/grid artifacts (e.g. "evaluation_grid", "assessment_grid", "spag_grid")
+        // which are generic tables rather than numbered exam questions and would inflate scheme totals / block auto-cataloging.
+        const isNumberedQuestionKey = (ck: string) => Boolean(ck && /\d/.test(ck));
 
         if (parsedObj.subQuestionMaxScores && typeof parsedObj.subQuestionMaxScores === 'object') {
             const normalizedScores: Record<string, number> = {};
             for (const [k, v] of Object.entries(parsedObj.subQuestionMaxScores)) {
                 const ck = cleanKey(k);
-                if (ck) normalizedScores[ck] = Number(v) || 0;
+                if (isNumberedQuestionKey(ck)) normalizedScores[ck] = Number(v) || 0;
             }
             parsedObj.subQuestionMaxScores = normalizedScores;
         }
@@ -730,7 +733,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             const normalizedQuestions: Record<string, any> = {};
             for (const [k, v] of Object.entries(parsedObj.questions)) {
                 const ck = cleanKey(k);
-                if (!ck) continue;
+                if (!isNumberedQuestionKey(ck)) continue;
                 if (v && typeof v === 'object') {
                     const qObj: any = { ...(v as any), questionNumber: ck };
 
