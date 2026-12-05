@@ -204,4 +204,95 @@ describe('MarkingJobContext', () => {
       })
     );
   });
+
+  it('marks stuck processing assistant message as failed when pollOnce receives status=failed with no saved session', async () => {
+    mockPathname = '/app/sess-oom';
+    window.history.pushState({}, '', '/app/sess-oom');
+    (simpleSessionService.getCurrentSession as jest.Mock).mockReturnValue({
+      id: 'sess-oom',
+      messages: [
+        { id: 'u1', role: 'user', content: 'Uploaded PDF' },
+        {
+          id: 'ai-1',
+          role: 'assistant',
+          content: '',
+          isProcessing: true,
+          progressData: { currentStepDescription: 'Processing...', allSteps: ['Step 1'], currentStepIndex: 0, isComplete: false },
+        },
+      ],
+    });
+    (simpleSessionService.getSession as jest.Mock).mockResolvedValueOnce({
+      status: 'failed',
+      stale: true,
+      error: 'Processing was interrupted unexpectedly. Please try again.',
+    });
+
+    let ctx!: ReturnType<typeof useMarkingJob>;
+    render(
+      <MarkingJobProvider>
+        <TestHarness onReady={(c) => { ctx = c; }} />
+      </MarkingJobProvider>
+    );
+
+    act(() => {
+      ctx.registerJob({ sessionId: 'sess-oom' });
+    });
+
+    await act(async () => {
+      ctx.startPollingJob('sess-oom');
+      await Promise.resolve();
+    });
+
+    expect(simpleSessionService.updateMessageInCurrentSession).toHaveBeenCalledWith(
+      'ai-1',
+      expect.objectContaining({
+        isProcessing: false,
+        processingError: 'Processing was interrupted unexpectedly. Please try again.',
+      }),
+      'sess-oom'
+    );
+    expect(simpleSessionService.stopAIThinking).toHaveBeenCalledWith('sess-oom');
+    expect(simpleSessionService.stopProcessing).toHaveBeenCalledWith('sess-oom');
+  });
+
+  it('marks stuck processing assistant message as failed when pollOnce receives 404', async () => {
+    mockPathname = '/app/sess-404';
+    window.history.pushState({}, '', '/app/sess-404');
+    (simpleSessionService.getCurrentSession as jest.Mock).mockReturnValue({
+      id: 'sess-404',
+      messages: [
+        { id: 'ai-404', role: 'assistant', content: '', isProcessing: true },
+      ],
+    });
+    (simpleSessionService.getSession as jest.Mock).mockRejectedValueOnce({
+      response: { status: 404 },
+    });
+
+    let ctx!: ReturnType<typeof useMarkingJob>;
+    render(
+      <MarkingJobProvider>
+        <TestHarness onReady={(c) => { ctx = c; }} />
+      </MarkingJobProvider>
+    );
+
+    act(() => {
+      ctx.registerJob({ sessionId: 'sess-404' });
+    });
+
+    await act(async () => {
+      ctx.startPollingJob('sess-404');
+      await Promise.resolve();
+    });
+
+    expect(simpleSessionService.updateMessageInCurrentSession).toHaveBeenCalledWith(
+      'ai-404',
+      expect.objectContaining({
+        isProcessing: false,
+        processingError: expect.stringContaining('interrupted'),
+      }),
+      'sess-404'
+    );
+    expect(simpleSessionService.stopAIThinking).toHaveBeenCalledWith('sess-404');
+    expect(simpleSessionService.stopProcessing).toHaveBeenCalledWith('sess-404');
+  });
 });

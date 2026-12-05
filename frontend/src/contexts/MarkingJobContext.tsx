@@ -337,6 +337,24 @@ export const MarkingJobProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
   }, [clearAutoDismissTimerForSession, clearTimerForSession, commitJobs]);
 
+  const markProcessingMessageFailed = useCallback((sessionId: string, errorMessage: string) => {
+    const liveSession = simpleSessionService.getCurrentSession() as any;
+    if (liveSession?.id !== sessionId || !Array.isArray(liveSession.messages)) return;
+    const processingMsg = [...liveSession.messages].reverse().find((m: any) => m.isProcessing);
+    if (!processingMsg) return;
+    (simpleSessionService.updateMessageInCurrentSession as any)(
+      processingMsg.id,
+      {
+        isProcessing: false,
+        processingError: errorMessage,
+        progressData: processingMsg.progressData
+          ? { ...processingMsg.progressData, isComplete: true }
+          : undefined
+      },
+      sessionId
+    );
+  }, []);
+
   const pollOnce = useCallback(async (sessionId: string) => {
     if (!mountedRef.current || !sessionId || sessionId.startsWith('temp-')) return;
     if (pollInFlightRef.current.has(sessionId)) return;
@@ -422,7 +440,8 @@ export const MarkingJobProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       if (res?.status === 'failed') {
-        failJob(sessionId, res.error || 'Marking failed');
+        const failureMsg = res.error || 'Marking failed. Please try again.';
+        failJob(sessionId, failureMsg);
         const liveSession = simpleSessionService.getCurrentSession() as any;
         const isViewing =
           liveSession?.id === sessionId ||
@@ -441,6 +460,8 @@ export const MarkingJobProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           );
         } else if (res.session && isViewing) {
           simpleSessionService.setCurrentSession(res.session);
+        } else if (isViewing) {
+          markProcessingMessageFailed(sessionId, failureMsg);
         }
         simpleSessionService.stopAIThinking(sessionId);
         simpleSessionService.stopProcessing(sessionId);
@@ -450,13 +471,23 @@ export const MarkingJobProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (!mountedRef.current) return;
       const status = err?.response?.status;
       if (status === 404 || status === 403) {
-        dismissJob(sessionId);
+        if (status === 404) {
+          const notFoundMsg = 'Processing was interrupted before it could finish. Please try again.';
+          failJob(sessionId, notFoundMsg);
+          markProcessingMessageFailed(sessionId, notFoundMsg);
+        } else {
+          dismissJob(sessionId);
+        }
+        simpleSessionService.stopAIThinking(sessionId);
+        simpleSessionService.stopProcessing(sessionId);
         return;
       }
       const nextAttempts = (pollAttemptsRef.current[sessionId] || 0) + 1;
       pollAttemptsRef.current[sessionId] = nextAttempts;
       if (nextAttempts >= MAX_CONSECUTIVE_POLL_ERRORS) {
-        failJob(sessionId, 'Lost connection while checking marking status.');
+        const lostConnMsg = 'Lost connection while checking marking status. Please try again.';
+        failJob(sessionId, lostConnMsg);
+        markProcessingMessageFailed(sessionId, lostConnMsg);
         simpleSessionService.stopAIThinking(sessionId);
         simpleSessionService.stopProcessing(sessionId);
         return;
@@ -468,7 +499,7 @@ export const MarkingJobProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } finally {
       pollInFlightRef.current.delete(sessionId);
     }
-  }, [clearTimerForSession, completeJob, dismissJob, failJob, updateJobProgress]);
+  }, [clearTimerForSession, completeJob, dismissJob, failJob, markProcessingMessageFailed, updateJobProgress]);
 
   const startPollingJob = useCallback((sessionId: string) => {
     if (!sessionId || sessionId.startsWith('temp-')) return;

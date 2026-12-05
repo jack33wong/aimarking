@@ -1293,8 +1293,57 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
             </div>
           )}
 
+          {!isUser && !message.isProcessing && (message as any).processingError && (
+            <div
+              style={{
+                marginTop: '12px',
+                marginLeft: '12px',
+                marginRight: '12px',
+                padding: '12px 14px',
+                borderRadius: '8px',
+                background: 'rgba(239, 68, 68, 0.12)',
+                border: '1px solid rgba(239, 68, 68, 0.4)',
+                color: '#fca5a5',
+                fontSize: '13px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '10px'
+              }}
+            >
+              <span>⚠️ {(message as any).processingError}</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const retried = await retryFailedUpload?.();
+                  if (!retried) {
+                    navigate('/app', { replace: true });
+                  }
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid rgba(239, 68, 68, 0.5)',
+                  background: 'rgba(239, 68, 68, 0.2)',
+                  color: '#fecaca',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              >
+                <RefreshCw size={13} />
+                Try again
+              </button>
+            </div>
+          )}
+
           {/* Universal Conversational Follow-Up Bar (Attach Marking Scheme / Amend Paper & Question) */}
-          {!isUser && !message.isProcessing && (
+          {!isUser && !message.isProcessing && !(message as any).processingError && (
             <FollowUpRectificationPanel
               message={message}
               session={session}

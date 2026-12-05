@@ -298,7 +298,11 @@ export class PdfProcessingService {
     const targetWidth = Math.max(1, Math.round(rawTargetWidth * dimScale));
     const targetHeight = Math.max(1, Math.round(rawTargetHeight * dimScale));
 
-    const CHUNK_SIZE = 6; // Process 6 pages per sub-PDF chunk (halves Ghostscript + pdf-lib overhead while keeping RAM bounded)
+    // Use 3 pages per chunk for large/long PDFs (>10 pages or >5MB) to bound peak RAM on Cloud Run:
+    // Cloud Run's /tmp is RAM-backed (tmpfs), and a 23-page 11.9MB scanned PDF previously peaked at
+    // 4519 MiB with 6-page chunks (OOM-killing a 4Gi instance). Keep 6-page chunks for smaller PDFs.
+    const isLargePdf = pageCount > 10 || pdfBuffer.length > 5 * 1024 * 1024;
+    const CHUNK_SIZE = isLargePdf ? 3 : 6;
     const standardizedPages: StandardizedPage[] = [];
 
     const normalizedSelectedIndices: number[] | null =

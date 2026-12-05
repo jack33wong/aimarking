@@ -57,12 +57,15 @@ fi
 
 # Deploy to Cloud Run
 # This will automatically build the Dockerfile using Google Cloud Build and deploy it
+# Memory increased from 4Gi to 8Gi (Dec 2026): a 23-page, 11.9MB scanned PDF exceeded
+# 4096 MiB (peaking at 4519 MiB) during Ghostscript/pdf-lib chunked rasterization because
+# Cloud Run's /tmp is RAM-backed (tmpfs) and up to 5 concurrent requests share one instance.
 gcloud run deploy $SERVICE_NAME \
   --source . \
   --region $REGION \
   --project $PROJECT_ID \
   --allow-unauthenticated \
-  --memory 4Gi \
+  --memory 8Gi \
   --cpu 4 \
   --timeout 3600 \
   --concurrency 5 \

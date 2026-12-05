@@ -1119,11 +1119,31 @@ router.get('/session/:sessionId', optionalAuth, async (req, res) => {
     }
 
     const JOB_FRESHNESS_MS = 15 * 60 * 1000;
+    // MarkingController refreshes lastHeartbeatAt every 30s; 90s without a heartbeat
+    // means the worker container died (e.g. Cloud Run OOM) and will never finish.
+    const HEARTBEAT_STALE_MS = 90 * 1000;
     const isJobFresh = Boolean(
       job &&
       typeof job.updatedAt === 'number' &&
       (Date.now() - job.updatedAt) < JOB_FRESHNESS_MS
     );
+    const isHeartbeatStale = Boolean(
+      job &&
+      job.status === 'processing' &&
+      typeof job.lastHeartbeatAt === 'number' &&
+      (Date.now() - job.lastHeartbeatAt) >= HEARTBEAT_STALE_MS
+    );
+
+    if (isHeartbeatStale) {
+      return res.json({
+        success: true,
+        status: 'failed',
+        sessionId,
+        stale: true,
+        error: 'Processing was interrupted unexpectedly. Please try again.',
+        ...(session ? { session, messages: session.messages } : {})
+      });
+    }
 
     if (isJobFresh && job.status === 'processing') {
       return res.json({

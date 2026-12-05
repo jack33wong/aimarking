@@ -77,8 +77,14 @@ export class MarkingController {
 
         sendSseUpdate(res, { type: 'connected', message: 'Connection established', sessionId });
 
+        let remarkHeartbeatTick = 0;
         const heartbeat = setInterval(() => {
             res.write(':\n\n');
+            remarkHeartbeatTick += 1;
+            // Refresh Firestore heartbeat every 30s so polling clients detect dead/OOM containers quickly
+            if (remarkHeartbeatTick % 2 === 0 && !isRemarkJobFinished) {
+                void queueRemarkJobUpsert(sessionId, { lastHeartbeatAt: Date.now() });
+            }
         }, 15000);
 
         let capturedRemarkLogs: { logsText: string; lineCount: number; durationMs: number; truncated: boolean } | null = null;
@@ -125,6 +131,7 @@ export class MarkingController {
                 isRemark: true,
                 aiMessageId: resolvedRemarkAiMessageId,
                 startedAt: Date.now(),
+                lastHeartbeatAt: Date.now(),
                 progressData: {
                     currentStepDescription: 'Loading cached student work...',
                     allSteps: REMARK_PIPELINE_STEPS,
@@ -504,10 +511,16 @@ export class MarkingController {
         sendSseUpdate(res, { type: 'connected', message: 'Connection established', sessionId: submissionId });
 
         // 👇 KEEP-ALIVE HEARTBEAT 👇
+        let heartbeatTick = 0;
         const heartbeat = setInterval(() => {
             // Sending a colon and newlines is an SSE comment. 
             // The frontend fetch reader will completely ignore it, but GCP stays awake.
-            res.write(':\n\n'); 
+            res.write(':\n\n');
+            heartbeatTick += 1;
+            // Refresh Firestore heartbeat every 30s so polling clients detect dead/OOM containers quickly
+            if (heartbeatTick % 2 === 0 && !isJobFinished) {
+                void queueJobUpsert(submissionId, { lastHeartbeatAt: Date.now() });
+            }
         }, 15000); // Ping every 15 seconds
 
         let capturedMarkingLogs: { logsText: string; lineCount: number; durationMs: number; truncated: boolean } | null = null;
@@ -535,6 +548,7 @@ export class MarkingController {
                 isRemark: false,
                 aiMessageId,
                 startedAt: Date.now(),
+                lastHeartbeatAt: Date.now(),
                 progressData: {
                     currentStepDescription: 'Processing started...',
                     allSteps: MARKING_PIPELINE_STEPS,
