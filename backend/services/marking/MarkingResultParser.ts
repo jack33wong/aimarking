@@ -1,5 +1,6 @@
 import type { NormalizedMarkingScheme } from '../../types/marking.js';
 import JSON5 from 'json5';
+import { computeBucketEffectiveMarkValues } from '../../domain/curriculum/index.js';
 
 /**
  * Service dedicated to parsing and sanitizing the output from the AI marking model.
@@ -284,6 +285,11 @@ export class MarkingResultParser {
                 scoreText: `${rubricAwarded}/${authoritativeTotal}`
             };
         } else if (parsedResponse.studentScore) {
+            const rawStatedAwarded = Number(parsedResponse.studentScore?.awardedMarks);
+            if (Number.isFinite(rawStatedAwarded)) {
+                (parsedResponse as any)._rawAiStatedAwardedMarks = rawStatedAwarded;
+            }
+
             const normSubKey = (k: string) => String(k || '').trim().toLowerCase().replace(/^q/i, '').replace(/[()\s]/g, '').replace(/^0+(?=\d)/, '');
             const subRubricMap = new Map<string, any>();
             if (parsedResponse.subQuestionRubrics && typeof parsedResponse.subQuestionRubrics === 'object') {
@@ -302,63 +308,64 @@ export class MarkingResultParser {
                 awarded += contentAwarded + spagAwarded;
             }
 
+            const subMaxMap: Record<string, number> = (normalizedScheme as any)?.subQuestionMaxScores || {};
+            const lookupSubBudget = (subQ: string): number => {
+                if (!subQ || subQ === '__main__') return 99;
+                const cleanSubQ = String(subQ).trim().replace(/^0+(?=\d)/, '');
+                const suffix = cleanSubQ.replace(/^\d+/, '');
+                const dotStripped = suffix.replace(/^\./, '');
+                const explicit =
+                    subMaxMap[subQ] ??
+                    subMaxMap[cleanSubQ] ??
+                    subMaxMap[suffix] ??
+                    subMaxMap[dotStripped];
+                if (typeof explicit === 'number' && explicit > 0) return explicit;
+                // Fallback normalized lookup
+                const targetNorm = normSubKey(subQ);
+                for (const [k, v] of Object.entries(subMaxMap)) {
+                    if (normSubKey(k) === targetNorm && Number(v) > 0) return Number(v);
+                }
+                return 99;
+            };
+
+            const subBuckets = new Map<string, any[]>();
             parsedResponse.annotations.forEach((anno: any) => {
                 // Skip annotations belonging to a sub-question scored via subQuestionRubrics
                 if (anno.subQuestion && subRubricMap.has(normSubKey(anno.subQuestion))) {
                     return;
                 }
-                const text = (anno.text || '').trim();
-                const action = (anno.action || '').toLowerCase();
-                const isUnattempted = action === 'not_attempted' || anno.isUnattempted === true;
+                const bucketKey = anno.subQuestion ? String(anno.subQuestion).trim() : '__main__';
+                if (!subBuckets.has(bucketKey)) subBuckets.set(bucketKey, []);
+                subBuckets.get(bucketKey)!.push(anno);
+            });
 
-                const isPositive = !isUnattempted && action !== 'circle' && text && (action === 'tick' || action === 'mark' || !action.includes('cross'));
+            for (const [bucketKey, bucketAnns] of subBuckets.entries()) {
+                const subBudget = lookupSubBudget(bucketKey);
+                const hasExplicitSubBudget = subBudget > 0 && subBudget < 99;
+                const effectiveMap = computeBucketEffectiveMarkValues(bucketAnns, subBudget, {
+                    bypassSubGuillotineForGeneric: !hasExplicitSubBudget
+                });
+                let bucketAwarded = 0;
 
-                if (isPositive) {
-                    // CHECK 1: IS IT MATH/LATEX?
-                    // If the WHOLE string contains LaTeX syntax or math operators, we stop immediately.
-                    // We assume it is a "visual tick" worth 1 mark.
-                    if (/[\\{}=\^_\(\)]/.test(text) || text.includes('sqrt') || text.includes('frac')) {
-                        awarded += 1;
-                    }
-                    else {
-                        // CHECK 2: PARSE AS CODES (strip AO/L tags so AO2 is never read as 2 marks)
-                        const cleanedText = text.replace(/\b(?:AO|L)\d+\b/gi, ' ').trim();
-                        const tokens = cleanedText.split(/[\s,|]+/).filter((t: string) => t.length > 0);
-                        let foundCode = false;
-                        let lineScore = 0;
+                for (const anno of bucketAnns) {
+                    const text = (anno.text || '').trim();
+                    const action = (anno.action || '').toLowerCase();
+                    const isUnattempted = action === 'not_attempted' || anno.isUnattempted === true;
+                    const isPositive = !isUnattempted && action !== 'circle' && text && (action === 'tick' || action === 'mark' || !action.includes('cross'));
 
-                        tokens.forEach((token: string) => {
-                            const plusMatch = token.match(/^\+(\d+)$/);
-                            if (plusMatch) {
-                                lineScore += parseInt(plusMatch[1], 10);
-                                foundCode = true;
-                                return;
-                            }
-                            const clean = token.replace(/[^a-zA-Z0-9]/g, ''); // strip punctuation
-
-                            // Regex for standard codes: M1, A2, B3, or integers like 1, 2
-                            if (/^[BMAPC][1-9]\d*$/i.test(clean)) {
-                                // CASE A: Explicit Mark Code (e.g. B2, M1) - TRUST THE NUMBER
-                                const val = parseInt(clean.match(/\d+$/)?.[0] || '1', 10);
-                                lineScore += val;
-                                foundCode = true;
-                            } else if (/^[1-9]\d*$/.test(clean)) {
-                                // CASE B: Raw Number (e.g. 27). 
-                                // To avoid "Total Trap", we treat raw isolation numbers as 1 mark (standard tick).
-                                lineScore += 1;
-                                foundCode = true;
-                            }
-                        });
-
-                        if (foundCode) {
-                            awarded += lineScore;
+                    if (isPositive) {
+                        if (effectiveMap.has(anno)) {
+                            bucketAwarded += effectiveMap.get(anno)!;
+                        } else if (/[\\{}=\^_\(\)]/.test(text) || text.includes('sqrt') || text.includes('frac')) {
+                            bucketAwarded += 1;
                         } else {
-                            // If it's just text "Correct", "AO1", or "Good", count as 1 mark
-                            awarded += 1;
+                            bucketAwarded += 1;
                         }
                     }
                 }
-            });
+
+                awarded += hasExplicitSubBudget ? Math.min(bucketAwarded, subBudget) : bucketAwarded;
+            }
 
             const systemMax = normalizedScheme?.totalMarks || 0;
             const aiScoreTotal = Number(parsedResponse.studentScore?.totalMarks || 0);

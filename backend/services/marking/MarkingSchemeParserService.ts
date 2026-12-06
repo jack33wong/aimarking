@@ -558,7 +558,9 @@ You must output a single JSON object matching the schema below exactly.
 CRITICAL EXTRACTION RULES FOR 100% MARKING ACCURACY:
 1. QUESTION KEYS & BUDGETS ("subQuestionMaxScores" & "questions"):
    - Normalize question keys by removing spaces and parentheses: e.g., "1(a)(i)" -> "1ai", "Question 2 (b)" -> "2b", "03.4" -> "3.4" or "3d" (keep alphanumeric labels consistent with the paper, e.g. "1a", "1b", "2").
-   - Every key in "questions" MUST have its exact integer maximum score recorded in "subQuestionMaxScores".
+   - Every key in "questions" MUST have its exact integer maximum score recorded in "subQuestionMaxScores", matching the printed Marks column total for that sub-question.
+   - **STRICT ROW-BOUNDARY ALIGNMENT (CRITICAL)**: Match every mark row STRICTLY to its own Question column cell — NEVER let a formula/method row from one sub-question (e.g. \`5(c)\`'s \`C1: n = 1 / sin c\`) bleed into the next sub-question (e.g. \`5(d)(i)\`). Double-check that the sum of sub-question max scores within each parent question equals the printed question total (e.g. \`Total: 8\`).
+   - **CIE COMPENSATORY CODES (\`C1\` + \`A2\`/\`A3\`/\`A4\`)**: In CIE Science/Physics schemes, \`A2\`/\`A3\`/\`A4\` is a cumulative final-answer mark that INCLUDES the preceding \`C1\` compensatory mark(s) (e.g. \`C1\` + \`A2\` = 2 marks total, \`C1\` + \`C1\` + \`A3\` = 3 marks total). Always set \`subQuestionMaxScores[key]\` to the printed sub-question total (e.g. \`2\`, NOT \`1 + 2 = 3\`).
 
 2. THREE GRADING PARADIGMS (Classify each question/sub-question via "paradigm") & NATIVE MARK CODES:
    - **NEVER INVENT OR HARDCODE MATHS MARK CODES (\`B1\`/\`B2\`) FOR NON-MATHS SUBJECTS!** Preserve the EXACT mark notation printed in the uploaded mark scheme:

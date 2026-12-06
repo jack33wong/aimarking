@@ -27,6 +27,8 @@ export interface SecondPassVerificationInput {
   questionText?: string;
   studentWorkText?: string;
   markingScheme?: any;
+  firstPassAnnotations?: any[];
+  firstPassFeedback?: string;
   model?: any;
   tracker?: UsageTracker;
   forceEnableInTest?: boolean;
@@ -106,7 +108,8 @@ Audit whether the First-Pass Examiner's awarded score is strictly justified by t
 Rules:
 1. Confirm the first-pass mark ("confirmed": true) UNLESS there is a clear band inflation/deflation error, AO/SPaG arithmetic mismatch, or missed valid point.
 2. For Level-of-Response essays, check: (a) register/audience sustainment, (b) depth vs generic assertions, (c) SPaG accuracy if separately weighted. Never shift by more than 1 band unless clearly off-topic.
-3. Return ONLY valid JSON:
+3. For point-based multi-part questions (Trigger: disputed_frq), audit EACH sub-question strictly against its own max score and mark scheme. NEVER award marks to a sub-question whose answer fails the mark scheme criteria (e.g. circular reasoning or missing required scientific/mathematical point), and NEVER exceed any sub-question's max score. Remember that in CIE schemes (e.g. C1 + A2), A2 is a cumulative 2-mark total (NOT 1 + 2 = 3).
+4. Return ONLY valid JSON:
 {
   "confirmed": boolean,
   "adjustedAwardedMarks": number,
@@ -116,16 +119,36 @@ Rules:
   "auditNote": "Concise 1-sentence moderator note"
 }`;
 
-      const schemeSummary = JSON.stringify(
-        {
-          totalMarks: input.totalMarks,
-          levels: input.markingScheme?.levels,
-          guidance: input.markingScheme?.guidance,
-          marks: Array.isArray(input.markingScheme?.marks) ? input.markingScheme.marks.slice(0, 15) : undefined,
-        },
-        null,
-        2
-      ).slice(0, 3500);
+      const rawScheme = input.markingScheme || {};
+      const schemePayload: Record<string, any> = {
+        totalMarks: input.totalMarks,
+        levels: rawScheme.levels,
+        guidance: rawScheme.guidance,
+      };
+      if (rawScheme.subQuestionMaxScores && Object.keys(rawScheme.subQuestionMaxScores).length > 0) {
+        schemePayload.subQuestionMaxScores = rawScheme.subQuestionMaxScores;
+      }
+      if (rawScheme.subQuestionTexts && Object.keys(rawScheme.subQuestionTexts).length > 0) {
+        schemePayload.subQuestionTexts = rawScheme.subQuestionTexts;
+      }
+      if (rawScheme.subQuestionMarks && Object.keys(rawScheme.subQuestionMarks).length > 0) {
+        schemePayload.subQuestionMarks = rawScheme.subQuestionMarks;
+      } else if (Array.isArray(rawScheme.marks) && rawScheme.marks.length > 0) {
+        schemePayload.marks = rawScheme.marks.slice(0, 25);
+      }
+      const schemeSummary = JSON.stringify(schemePayload, null, 2).slice(0, 5000);
+
+      const firstPassAnnoSummary = Array.isArray(input.firstPassAnnotations) && input.firstPassAnnotations.length > 0
+        ? input.firstPassAnnotations
+            .map((a: any) => {
+              const sym = a.action === 'cross' ? '✗' : a.action === 'tick' ? '✓' : '•';
+              const sub = a.subQuestion ? `[${a.subQuestion}] ` : '';
+              const reason = a.reasoning ? ` (${String(a.reasoning).slice(0, 120)})` : '';
+              return `${sub}${sym} ${a.text || ''}${reason}`;
+            })
+            .join('\n')
+            .slice(0, 2000)
+        : 'N/A';
 
       const userPrompt = `Question ${input.questionId} (Max ${input.totalMarks} marks, Trigger: ${check.reason})
 Question Stem:
@@ -140,6 +163,10 @@ ${studentText.slice(0, 5000)}
 First-Pass Score: ${input.firstPassAwardedMarks}/${input.totalMarks}${
         typeof input.rawAiStatedAwardedMarks === 'number' ? ` (Raw AI stated: ${input.rawAiStatedAwardedMarks})` : ''
       }
+First-Pass Annotations:
+${firstPassAnnoSummary}
+First-Pass Feedback:
+${String(input.firstPassFeedback || 'N/A').slice(0, 800)}
 First-Pass Rubric Evaluation:
 ${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000) : 'N/A'}`;
 

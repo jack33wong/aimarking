@@ -595,16 +595,24 @@ export async function executeMarkingForQuestion(
     }
 
     // Second-Pass Chief-Examiner Verification (High-Tariff LoR >= 12m & Disputed Multi-Mark FRQs >= 6m)
+    const trueRawAiStatedAwarded =
+      typeof (markingResult as any)._rawAiStatedAwardedMarks === 'number' &&
+      Number.isFinite((markingResult as any)._rawAiStatedAwardedMarks)
+        ? (markingResult as any)._rawAiStatedAwardedMarks
+        : rawFirstPassParsedScore.awardedMarks;
+
     const secondPassResult = await SecondPassVerifier.verifyIfEligible({
       questionId,
       isLoRQuestion,
       totalMarks: parsedScore.totalMarks,
       firstPassAwardedMarks: parsedScore.awardedMarks,
-      rawAiStatedAwardedMarks: rawFirstPassParsedScore.awardedMarks,
+      rawAiStatedAwardedMarks: trueRawAiStatedAwarded,
       rubricEvaluation: reconciledRubricEval,
       questionText: sanitizedQuestionText,
       studentWorkText: ocrTextForPrompt || rawOcrText,
       markingScheme: task.markingScheme,
+      firstPassAnnotations: finalAnnotationsForSorting,
+      firstPassFeedback: (markingResult as any).overallFeedback || (markingResult as any).overallPerformanceSummary,
       model,
       tracker,
     });

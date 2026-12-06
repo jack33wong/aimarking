@@ -602,25 +602,37 @@ export function logAnnotationSummary(allQuestionResults: QuestionResult[], marki
 
         const subMarks = subs.get(key)!.join(', ');
 
-        // Calc awarded (detect sequential CIE ordinal labels like M1 + M2 = 1 mark each)
-        const subAwarded = countAwardedMarksFromAnnotationTexts(subs.get(key)!);
+        // Calc total from scheme (prefer explicit subQuestionMaxScores before falling back to summing scheme.marks)
         let subTotal = 0;
-
-        // Calc total from scheme
         const scheme = (result as any).markingScheme || (markingTasks.find(t => String(t.questionNumber) === String(result.questionNumber))?.markingScheme);
         if (scheme) {
-          let allMarks: any[] = [];
-          if (Array.isArray(scheme)) allMarks = scheme;
-          else if (scheme.marks) allMarks = scheme.marks;
-          else if (scheme.questionMarks?.marks) allMarks = scheme.questionMarks.marks;
-
           const normKey = ZoneUtils.normalizeLabel(key).replace(/^0+(?=\d)/, '');
-          const subSchemeMarks = allMarks.filter((m: any) => {
-            const mSub = ZoneUtils.normalizeLabel(m.subQuestion || "").replace(/^0+(?=\d)/, '');
-            return mSub === normKey || mSub === `${result.questionNumber}${normKey}`;
-          });
-          subTotal = subSchemeMarks.reduce((acc: number, m: any) => acc + (m.mark ? parseInt(m.mark.match(/(\d+)$/)?.[1] || '1') : 1), 0);
+          const subMaxScores = scheme.subQuestionMaxScores || scheme.questionMarks?.subQuestionMaxScores;
+          if (subMaxScores && typeof subMaxScores === 'object') {
+            for (const [mk, mv] of Object.entries(subMaxScores)) {
+              const mNorm = ZoneUtils.normalizeLabel(mk).replace(/^0+(?=\d)/, '');
+              if ((mNorm === normKey || mNorm === `${result.questionNumber}${normKey}`) && Number(mv) > 0) {
+                subTotal = Number(mv);
+                break;
+              }
+            }
+          }
+          if (subTotal <= 0) {
+            let allMarks: any[] = [];
+            if (Array.isArray(scheme)) allMarks = scheme;
+            else if (scheme.marks) allMarks = scheme.marks;
+            else if (scheme.questionMarks?.marks) allMarks = scheme.questionMarks.marks;
+
+            const subSchemeMarks = allMarks.filter((m: any) => {
+              const mSub = ZoneUtils.normalizeLabel(m.subQuestion || "").replace(/^0+(?=\d)/, '');
+              return mSub === normKey || mSub === `${result.questionNumber}${normKey}`;
+            });
+            subTotal = subSchemeMarks.reduce((acc: number, m: any) => acc + (m.mark ? parseInt(m.mark.match(/(\d+)$/)?.[1] || '1') : 1), 0);
+          }
         }
+
+        // Calc awarded (detect sequential CIE ordinal labels like M1 + M2 or compensatory C1 + A2 on a 2-mark budget)
+        const subAwarded = countAwardedMarksFromAnnotationTexts(subs.get(key)!, subTotal > 0 ? subTotal : undefined);
         const subScoreStr = subTotal > 0 ? `${subAwarded}/${subTotal}` : `${subAwarded}`;
 
         // Calculate Sub Status
@@ -1365,7 +1377,10 @@ export interface BaseQuestionScore {
  * Count awarded marks from annotation badge texts (e.g., "B1", "M1", "A2", "+1", "1", "0", "B0", "Not attempted").
  * Handles leading "+" prefixes (e.g., "+1") and sequential CIE ordinal labels (e.g., M1 + M2 = 1 mark each).
  */
-export function countAwardedMarksFromAnnotationTexts(texts: Array<string | undefined | null>): number {
+export function countAwardedMarksFromAnnotationTexts(
+  texts: Array<string | undefined | null>,
+  subBudget?: number
+): number {
   let awarded = 0;
   const subTokens = (texts || []).map(t =>
     String(t || '')
@@ -1375,12 +1390,21 @@ export function countAwardedMarksFromAnnotationTexts(texts: Array<string | undef
   );
 
   const letterNums = new Map<string, Set<number>>();
+  let rawAwardedSum = 0;
+  let nonEmptyCount = 0;
   subTokens.forEach(tok => {
+    if (tok) nonEmptyCount++;
     const m = tok.match(/^([MABPC])(\d+)$/i);
     if (m) {
       const l = m[1].toUpperCase();
+      const num = parseInt(m[2], 10);
       if (!letterNums.has(l)) letterNums.set(l, new Set());
-      letterNums.get(l)!.add(parseInt(m[2], 10));
+      letterNums.get(l)!.add(num);
+      if (num > 0) rawAwardedSum += num;
+    } else if (/^[MABPC]$/i.test(tok)) {
+      rawAwardedSum += 1;
+    } else if (/^[1-9]\d*$/.test(tok)) {
+      rawAwardedSum += parseInt(tok, 10);
     }
   });
   const ordinalLetters = new Set<string>();
@@ -1388,11 +1412,20 @@ export function countAwardedMarksFromAnnotationTexts(texts: Array<string | undef
     if (nums.has(1) && Array.from(nums).some(n => n >= 2)) ordinalLetters.add(l);
   });
 
+  // CIE compensatory/ordinal overflow guard (e.g. C1 + A2 on a 2-mark budget = 1 + 1 = 2, not 3)
+  const hasExplicitBudget = typeof subBudget === 'number' && subBudget > 0 && subBudget < 99;
+  const treatBucketCodesAsOrdinal = Boolean(
+    hasExplicitBudget &&
+      nonEmptyCount >= 2 &&
+      nonEmptyCount <= subBudget! &&
+      rawAwardedSum > subBudget!
+  );
+
   subTokens.forEach(firstPart => {
     if (/^[MABPC][0-9]?$/i.test(firstPart) && !firstPart.endsWith('0')) {
       const m = firstPart.match(/^([MABPC])(\d+)$/i);
       if (m) {
-        awarded += ordinalLetters.has(m[1].toUpperCase()) ? 1 : parseInt(m[2], 10);
+        awarded += (ordinalLetters.has(m[1].toUpperCase()) || treatBucketCodesAsOrdinal) ? 1 : parseInt(m[2], 10);
       } else {
         awarded += 1;
       }
@@ -1401,7 +1434,7 @@ export function countAwardedMarksFromAnnotationTexts(texts: Array<string | undef
     }
   });
 
-  return awarded;
+  return hasExplicitBudget ? Math.min(awarded, subBudget!) : awarded;
 }
 
 function normalizeSubQuestionKeyForSplit(raw: string): string {
@@ -1567,7 +1600,7 @@ export function calculateQuestionFirstPageScores(
             allMatched = false;
             return;
           }
-          const awardedForSub = countAwardedMarksFromAnnotationTexts(grp.texts);
+          const awardedForSub = countAwardedMarksFromAnnotationTexts(grp.texts, maxForSub);
           if (awardedForSub < 0 || awardedForSub > maxForSub) {
             allMatched = false;
             return;
