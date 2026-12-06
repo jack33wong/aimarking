@@ -203,11 +203,46 @@ export function combineQuestionAndPart(base: string, part: string): string {
  */
 export function getBaseQuestionNumber(questionNumber: string | null | undefined): string {
   if (!questionNumber) return '';
-  const qNumStr = String(questionNumber).trim().replace(/^p\d+[·.\-]\s*/i, '');
+  const qNumStr = String(questionNumber).trim().replace(/^[ps]\d+[·.\-]\s*/i, '');
   // Extract leading digits, optionally skipping a 'Q' or 'q' prefix, and strip leading zeros (e.g. "01" -> "1")
-  // Examples: "12ii" -> "12", "2a" -> "2", "Q12ii" -> "12", "P1·12a" -> "12", "02" -> "2"
+  // Examples: "12ii" -> "12", "2a" -> "2", "Q12ii" -> "12", "P1·12a" -> "12", "S2-4a" -> "4", "02" -> "2"
   const match = qNumStr.match(/^(?:q|question)?\s*(\d+)/i);
   return match ? match[1].replace(/^0+(?=\d)/, '') : '';
+}
+
+/**
+ * Extract the scope prefix from a scoped question key (e.g. "S2-4a" -> "S2-", "P4-2b" -> "P4-", "4a" -> "").
+ */
+export function extractQuestionScopePrefix(questionNumber: string | null | undefined): string {
+  if (!questionNumber) return '';
+  const match = String(questionNumber).trim().match(/^([ps]\d+[·\-]\s*)/i);
+  return match ? match[1].replace(/\s+/g, '').toUpperCase() : '';
+}
+
+/**
+ * Strip any scope prefix from a question number (e.g. "S2-4a" -> "4a", "P4-2(b)" -> "2(b)").
+ */
+export function stripQuestionScopePrefix(questionNumber: string | null | undefined): string {
+  if (!questionNumber) return '';
+  return String(questionNumber).trim().replace(/^[ps]\d+[·\-]\s*/i, '');
+}
+
+/**
+ * Extract the scoped base question number, preserving any section/pack scope prefix ("S2-", "P4-", "P1·").
+ * Examples:
+ * - "4a" -> "4"
+ * - "04(a)(i)" -> "4"
+ * - "S2-4a" -> "S2-4"
+ * - "P4-2b" -> "P4-2"
+ * - "P1·12a" -> "P1·12"
+ */
+export function getScopedBaseQuestionNumber(questionNumber: string | null | undefined): string {
+  if (!questionNumber) return '';
+  const trimmed = String(questionNumber).trim();
+  const prefix = extractQuestionScopePrefix(trimmed);
+  const base = getBaseQuestionNumber(trimmed);
+  if (!base) return prefix ? `${prefix}${stripQuestionScopePrefix(trimmed)}` : '';
+  return `${prefix}${base}`;
 }
 
 /**

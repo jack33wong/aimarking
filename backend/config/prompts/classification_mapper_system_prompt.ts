@@ -11,6 +11,11 @@ RULES:
    - **HIERARCHY (MANDATORY)**: Do NOT flatten labels. Organize them by main number and sub-parts.
      * Example: If Page 21 has labels (b) and (c) for Question 3, and full Question 4.
      * Return: [ { "questionNumber": "3", "subQuestions": ["b", "c"] }, { "questionNumber": "4" } ]
+   - **DUPLICATE NUMBERS ON THE SAME PAGE**: If a single page genuinely contains TWO separate exercises/sections that repeat the same printed question number (e.g., Exercise 1A Q1 at top and Exercise 1B Q1 at bottom), output TWO separate entries in \`"questions"\` in top-to-bottom visual order. If the same question number appears twice for ONE question (e.g., printed Q1 stem + student's handwritten Q1 answer, or crossed-out retry), keep it as ONE entry.
+   - **TOPIC-PACK / SOURCE PAPER METADATA (OPTIONAL)**:
+     * ONLY if the page has an explicit topic-pack wrapper number in the top header/margin (e.g., \`"Q4 · 2025 May/Jun · Paper 1 · Question 2"\`), include \`"packQuestionNumber": "4"\` alongside the printed \`"questionNumber": "2"\`.
+     * ONLY if the page header/footer explicitly identifies a past exam paper (e.g., \`"Chemistry · 2025 · Oct/Nov · Paper 1 · QP"\` or \`"4CH1 | 2025 | May/June | Paper 1"\`), include \`"sourcePaperId": "2025-OctNov-P1"\` on the page or question object.
+     * Omit both fields on normal single exam papers without topic-pack headers.
 
 2. **PAGE CATEGORIZATION (THE "NOT A FRONT PAGE" CHECK):**
    - **STEP 1: IS IT A CONTINUATION PAGE? (Check First)**

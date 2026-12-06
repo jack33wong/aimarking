@@ -50,7 +50,8 @@ import UsageTracker from '../../utils/UsageTracker.js';
 import { UserFacingError, type DetectedPaperGroup } from '../../utils/UserFacingError.js';
 
 import type { MarkingSessionContext, QuestionSessionContext } from '../../types/sessionManagement.js';
-import { getBaseQuestionNumber, extractQuestionNumberFromFilename, formatRejectionTitle } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionNumberFromFilename, formatRejectionTitle } from '../../utils/TextNormalizationUtils.js';
+import { resolveDuplicateMarkSchemeMapping } from './DuplicateQuestionScopeService.js';
 import { formatMarkingSchemeAsBullets } from '../../config/prompts.js';
 
 import { resolveModelTier, resolveExecutionPlan, getDefaultModel } from '../../config/aiModels.js';
@@ -1705,7 +1706,14 @@ export class MarkingPipelineService {
             // Before burning 50+ individual preFlight Semantic Geometry calls (~$0.12), sample ONLY the first
             // 10 pages (1 Mapper batch, ~$0.011) to reject topic packs / duplicate-question PDFs immediately.
             // (Bundled Exam+MarkScheme PDFs have unique questions in pages 0..9, so they pass through cleanly.)
-            if (deferVisionUntilAfterPageGate && lightweightPages.length > effectiveMaxPages) {
+            const earlyAllowGenericOrMultiFileScheme = Boolean(
+                options.allowGenericSubjectMarking ||
+                req.body?.allowGenericSubjectMarking === true ||
+                req.body?.allowGenericSubjectMarking === 'true' ||
+                files.length >= 2 ||
+                Boolean(inputMarkingScheme)
+            );
+            if (deferVisionUntilAfterPageGate && lightweightPages.length > effectiveMaxPages && !earlyAllowGenericOrMultiFileScheme) {
                 const earlySamplePages = lightweightPages.slice(0, 10)
                     .filter(p => Boolean(p.imageData))
                     .map(p => ({
@@ -3190,6 +3198,19 @@ export class MarkingPipelineService {
                 console.log(`🎯 [MARKING-SCOPE] Parsed explicit user scope: ${markingScope.label}`);
             }
 
+            const allowDuplicateQuestionScoping = Boolean(
+                options.allowGenericSubjectMarking ||
+                req.body?.allowGenericSubjectMarking === true ||
+                req.body?.allowGenericSubjectMarking === 'true' ||
+                deferredSchemePdfFiles.length > 0 ||
+                interceptedSchemeImages.length > 0 ||
+                geometryResults.some(g => g?.is_marking_scheme === true) ||
+                (Boolean(inputMarkingScheme) && !inputMarkingSchemeCameFromDb) ||
+                (options as any).bypassDuplicateQuestionGuard ||
+                req.body?.bypassDuplicateQuestionGuard === true ||
+                req.body?.bypassDuplicateQuestionGuard === 'true'
+            );
+
             // Classify ALL images at once for better cross-page context (solves continuation page question number detection)
             // 🛑 CRITICAL: We pass the lightweightPages (Tier 2) which was already generated before Semantic Geometry
             // This prevents Gemini from doing massive inference on 2000px Mathpix images.
@@ -3200,7 +3221,8 @@ export class MarkingPipelineService {
                 usageTracker,  // Pass tracker for auto-recording
                 subjectProfile.ocrStrategy === 'VISION_VERBATIM',
                 undefined,
-                markingScope
+                markingScope,
+                allowDuplicateQuestionScoping
             );
 
             logClassificationComplete();
@@ -3830,9 +3852,8 @@ export class MarkingPipelineService {
 
                         // Only merge if questionNumber exists and is not null/undefined
                         if (qNum && qNum !== 'null' && qNum !== 'undefined') {
-                            // Extract the entire base number (e.g. '12' from '12.1' or '12a')
-                            const numMatch = String(qNum).match(/^(\d+)/);
-                            const baseNumStr = numMatch ? numMatch[1] : String(qNum);
+                            // Extract the scoped base number (e.g. '12' from '12.1'/'12a', 'S2-4' from 'S2-4a', 'P4-2' from 'P4-2a')
+                            const baseNumStr = getScopedBaseQuestionNumber(String(qNum)) || String(qNum);
                             
                             if (!questionsByNumber.has(baseNumStr)) {
                                 questionsByNumber.set(baseNumStr, []);
@@ -4965,6 +4986,19 @@ export class MarkingPipelineService {
                     }
                     // Fall back to explicit typed hint if present, otherwise full unrestricted global detection
                     effectiveExamPaperHint = validatedCustomHint || undefined;
+                }
+            }
+
+            // Phase 2: Resolve scoped duplicate / topic-pack student questions to their exact BYOMS Mark Scheme blocks
+            // (3-tier resolver: 1. Pack/Source Paper ID -> 2. Sub-part + Marks + Keyword Fingerprint -> 3. Flash tie-breaker)
+            if (inputMarkingScheme && !inputMarkingSchemeCameFromDb && (inputMarkingScheme as any)?.questions) {
+                const msResolution = await resolveDuplicateMarkSchemeMapping(
+                    individualQuestions,
+                    inputMarkingScheme,
+                    { tracker: usageTracker, model: 'fast' }
+                );
+                if (msResolution.didResolve) {
+                    inputMarkingScheme = msResolution.resolvedMarkingScheme;
                 }
             }
 

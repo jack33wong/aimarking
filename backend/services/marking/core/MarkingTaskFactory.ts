@@ -1,5 +1,5 @@
 
-import { getBaseQuestionNumber, combineQuestionAndPart } from '../../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, combineQuestionAndPart } from '../../../utils/TextNormalizationUtils.js';
 import { MarkingTask } from '../../../types/index.js';
 import { MarkingZoneService } from '../MarkingZoneService.js';
 import { CoordinateAuditLogger } from '../../../utils/LoggerUtils.js';
@@ -28,7 +28,7 @@ export class MarkingTaskFactory {
         // PHASE 1: GROUPING & TRUTH TRACKING
         // =========================================================================
         for (const q of classificationResult.questions) {
-            const baseQNum = getBaseQuestionNumber(String(q.questionNumber || ''));
+            const baseQNum = getScopedBaseQuestionNumber(String(q.questionNumber || ''));
             if (!baseQNum) continue;
 
             const groupingKey = baseQNum;
@@ -196,7 +196,7 @@ export class MarkingTaskFactory {
         // =========================================================================
         const masterLandmarks: any[] = [];
         for (const q of classificationResult.questions) {
-            const qBase = getBaseQuestionNumber(String(q.questionNumber || ''));
+            const qBase = getScopedBaseQuestionNumber(String(q.questionNumber || ''));
             if (!qBase) continue;
 
             const targetPageIndex = q.sourceImageIndex ?? q.pageIndex ?? 0;
@@ -270,7 +270,7 @@ export class MarkingTaskFactory {
 
         const globalExpectedQuestions: Array<{ label: string; text: string; targetPages?: number[] }> = [];
         for (const q of classificationResult.questions) {
-            const basePrefix = getBaseQuestionNumber(String(q.questionNumber || ''));
+            const basePrefix = getScopedBaseQuestionNumber(String(q.questionNumber || ''));
             if (!basePrefix) continue;
             const nodes = this.flattenQuestionTree(q);
             nodes.forEach(node => {

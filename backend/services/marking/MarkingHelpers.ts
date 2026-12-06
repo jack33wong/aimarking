@@ -10,6 +10,7 @@ import { formatMarkingSchemeAsBullets } from '../../config/prompts.js';
 import type { QuestionResult } from '../../types/marking.js';
 import {
   getBaseQuestionNumber,
+  getScopedBaseQuestionNumber,
   normalizeSubQuestionPart,
   generateGenericTitleFromText,
   sanitizePaperCodeForTitle,
@@ -1495,7 +1496,7 @@ export function calculateQuestionFirstPageScores(
 
   // 1. Group Question Data
   allQuestionResults.forEach(qr => {
-    const baseQNum = getBaseQuestionNumber(String(qr.questionNumber || ''));
+    const baseQNum = getScopedBaseQuestionNumber(String(qr.questionNumber || ''));
 
     // Determine earliest page index for THIS specific result
     let minPageForThisPart = Infinity;
@@ -1668,7 +1669,7 @@ export function calculatePerPageScores(
       pageBaseQuestionToTotalMarks.set(pageIndex, new Map<string, number>());
     }
 
-    const baseQNum = getBaseQuestionNumber(String(qr.questionNumber || ''));
+    const baseQNum = getScopedBaseQuestionNumber(String(qr.questionNumber || ''));
     const pageBaseQMap = pageBaseQuestionToTotalMarks.get(pageIndex)!;
     if (!pageBaseQMap.has(baseQNum)) {
       const qTotalMarks = resolveQuestionTotalMarks(qr);

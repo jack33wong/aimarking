@@ -2,6 +2,7 @@ import type { StandardizedPage, PageOcrResult } from '../../types/markingRouter.
 import type { GeometryAnalysisResult } from './ImageGeometryService.js';
 import type { QuestionResult } from '../../types/marking.js';
 import { UserFacingError } from '../../utils/UserFacingError.js';
+import { getScopedBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
 
 export interface InterceptedSchemeImageMeta {
     imageData: string;
@@ -486,9 +487,8 @@ export class PaperSplitterService {
 
             for (const q of questions) {
                 const rawQNum = String(q?.questionNumber ?? '').trim().replace(/^q/i, '');
-                const baseMatch = rawQNum.match(/^(\d+)/);
-                if (!baseMatch) continue;
-                const baseQ = baseMatch[1].replace(/^0+(?=\d)/, '');
+                const baseQ = getScopedBaseQuestionNumber(rawQNum);
+                if (!baseQ) continue;
                 allSeenBaseQNumbers.add(baseQ);
                 const normalizedQNum = rawQNum.toLowerCase().replace(/[().\s]/g, '').replace(/^0+(?=\d)/, '');
 

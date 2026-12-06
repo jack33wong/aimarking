@@ -9,7 +9,7 @@
 
 import { logDetectionAudit, getQuestionSortValue, cleanSubjectAndQualification } from './MarkingHelpers.js';
 import { questionDetectionService } from './questionDetectionService.js';
-import { getBaseQuestionNumber, normalizeSubQuestionPart, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, normalizeSubQuestionPart, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
 import {
   resolveSubjectProfile,
   buildUniversalEnglishRubricFallback,
@@ -234,7 +234,7 @@ export class MarkingSchemeOrchestrationService {
           if (!cleanQuestionsMap.has(qNum)) {
             cleanQuestionsMap.set(qNum, q.text);
           }
-          const baseNum = getBaseQuestionNumber(qNum);
+          const baseNum = getScopedBaseQuestionNumber(qNum);
           if (!parentTextMap.has(baseNum)) {
             parentTextMap.set(baseNum, q.text);
           }
@@ -260,7 +260,7 @@ export class MarkingSchemeOrchestrationService {
     const questionGroups = new Map<string, typeof individualQuestions>();
 
     for (const q of individualQuestions) {
-      const baseNum = getBaseQuestionNumber(q.questionNumber) || 'General';
+      const baseNum = getScopedBaseQuestionNumber(q.questionNumber) || 'General';
 
       if (q.questionNumber) {
         // A. SMART SWAP
@@ -410,7 +410,7 @@ export class MarkingSchemeOrchestrationService {
         let parentTotalMarks = 0;
         const subScores = inputMarkingScheme.subQuestionMaxScores || {};
         const matchingScoreEntries = Object.entries(subScores).filter(([key]) => {
-          const keyBase = getBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
+          const keyBase = getScopedBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
           return keyBase === baseNum;
         });
         const hasChildScoreKeys = matchingScoreEntries.some(([key]) => key.trim().replace(/^0+(?=\d)/, '') !== baseNum);
@@ -578,7 +578,7 @@ export class MarkingSchemeOrchestrationService {
       if (dr.detectionResult.found && dr.detectionResult.match) {
         const match = dr.detectionResult.match;
         const targetId = `${match.paperTitle || match.paperCode}_${match.questionNumber}`;
-        const groupKey = getBaseQuestionNumber(dr.question.questionNumber) || String(dr.question.questionNumber);
+        const groupKey = getScopedBaseQuestionNumber(dr.question.questionNumber) || String(dr.question.questionNumber);
         const currentBest = targetClaims.get(targetId);
         
         if (!currentBest || match.confidence > currentBest.score) {
@@ -595,7 +595,7 @@ export class MarkingSchemeOrchestrationService {
       if (dr.detectionResult.found && dr.detectionResult.match) {
         const match = dr.detectionResult.match;
         const targetId = `${match.paperTitle || match.paperCode}_${match.questionNumber}`;
-        const groupKey = getBaseQuestionNumber(dr.question.questionNumber) || String(dr.question.questionNumber);
+        const groupKey = getScopedBaseQuestionNumber(dr.question.questionNumber) || String(dr.question.questionNumber);
         const bestClaim = targetClaims.get(targetId);
         
         if (bestClaim && bestClaim.groupKey !== groupKey) {
@@ -751,7 +751,7 @@ export class MarkingSchemeOrchestrationService {
       }
 
       for (const dr of detectionResults) {
-        const baseNum = getBaseQuestionNumber(dr.question.questionNumber);
+        const baseNum = getScopedBaseQuestionNumber(dr.question.questionNumber);
         const needsRescue = (dr.detectionResult.match?.paperTitle !== dominantPaper || !dr.detectionResult.found);
         const notProcessed = !processedGroups.has(baseNum);
 
@@ -782,7 +782,7 @@ export class MarkingSchemeOrchestrationService {
           // This allows the loop to try the NEXT sub-question in the group if this one failed.
           if (rescuedResult.found && rescuedResult.match?.paperTitle === dominantPaper) {
             processedGroups.add(baseNum);
-            detectionResults.filter(d => getBaseQuestionNumber(d.question.questionNumber) === baseNum)
+            detectionResults.filter(d => getScopedBaseQuestionNumber(d.question.questionNumber) === baseNum)
               .forEach(d => {
                 d.detectionResult = cloneAndExtractSubQuestionMatch(d.question, rescuedResult, baseNum, true);
                 if (detectionStats.hintInfo?.rescuedQuestions && d.question.questionNumber) {
@@ -795,7 +795,7 @@ export class MarkingSchemeOrchestrationService {
             }
           } else if (rescuedResult.isModifiedQuestion) {
             processedGroups.add(baseNum);
-            detectionResults.filter(d => getBaseQuestionNumber(d.question.questionNumber) === baseNum)
+            detectionResults.filter(d => getScopedBaseQuestionNumber(d.question.questionNumber) === baseNum)
               .forEach(d => {
                 if (d.detectionResult) {
                   d.detectionResult.isModifiedQuestion = true;
@@ -965,7 +965,7 @@ export class MarkingSchemeOrchestrationService {
     for (const { question, detectionResult } of detectionResults) {
       const actualQuestionNumber = detectionResult.match.questionNumber;
       const questionNumberForGrouping = question.questionNumber || actualQuestionNumber;
-      const baseQuestionNumber = getBaseQuestionNumber(questionNumberForGrouping);
+      const baseQuestionNumber = getScopedBaseQuestionNumber(questionNumberForGrouping);
       const board = detectionResult.match.board || 'Unknown';
       const code = detectionResult.match.paperCode || 'Unknown';
       const groupKey = `${baseQuestionNumber}_${board}_${code}`;
@@ -1196,7 +1196,7 @@ export class MarkingSchemeOrchestrationService {
         const specificParts = Array.from(new Set(
           group
             .map(item => String(item.question.questionNumber || ''))
-            .filter(q => getBaseQuestionNumber(q) === baseQuestionNumber)
+            .filter(q => getScopedBaseQuestionNumber(q) === baseQuestionNumber)
             .map(partOf)
             .filter(p => p !== '')
         ));

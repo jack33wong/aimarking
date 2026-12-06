@@ -4,7 +4,8 @@ import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
 import { QuestionDetectionService } from './questionDetectionService.js';
-import { getBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix } from '../../utils/TextNormalizationUtils.js';
+import { normalizePackQuestionNumber, normalizeSourcePaperId } from './DuplicateQuestionScopeService.js';
 import {
     cleanSubjectAndQualification,
     hasUnofficialPaperIndicators,
@@ -232,12 +233,79 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
 
     const mergedQuestions: Record<string, any> = {};
     const mergedSubQuestionMaxScores: Record<string, number> = {};
+    const questionBlockMeta: Record<string, { printedQuestionNumber: string; packQuestionNumber?: string; sourcePaperId?: string }> = {};
+    const lastChunkIdxByBase = new Map<string, number>();
+    const occurrenceCountByRawBase = new Map<string, number>();
 
-    for (const chunk of validChunks) {
+    const extractEntryTokens = (entry: any): Set<string> => {
+        const parts: string[] = [];
+        if (typeof entry?.answer === 'string') parts.push(entry.answer);
+        if (Array.isArray(entry?.marks)) {
+            for (const m of entry.marks) {
+                if (m?.answer) parts.push(String(m.answer));
+            }
+        }
+        const tokens = new Set<string>();
+        for (const m of parts.join(' ').toLowerCase().match(/[a-z0-9]+/g) || []) {
+            if (m.length >= 2) tokens.add(m);
+        }
+        return tokens;
+    };
+
+    const hasDistinctAnswerConflict = (existing: any, incoming: any): boolean => {
+        const tA = extractEntryTokens(existing);
+        const tB = extractEntryTokens(incoming);
+        if (tA.size < 2 || tB.size < 2) return false;
+        let inter = 0;
+        tA.forEach(t => { if (tB.has(t)) inter++; });
+        const overlap = inter / Math.min(tA.size, tB.size);
+        return overlap < 0.25;
+    };
+
+    validChunks.forEach((chunk, chunkIdx) => {
+        // Detect if any unscoped base question in this chunk is actually a NEW distinct question
+        // colliding with an earlier chunk (e.g. GradeMax topic pack where Chunk 0 and Chunk 2 both have "Question 2").
+        const remapPrefixByRawBase = new Map<string, string>();
+        if (chunk.questions && typeof chunk.questions === 'object') {
+            const entriesByRawBase = new Map<string, Array<{ nk: string; qEntry: any }>>();
+            for (const [rawKey, qEntry] of Object.entries(chunk.questions)) {
+                const nk = normQuestionKey(rawKey);
+                if (!nk || !qEntry || typeof qEntry !== 'object') continue;
+                if (extractQuestionScopePrefix(nk)) continue;
+                const rawBase = getBaseQuestionNumber(nk);
+                if (!rawBase) continue;
+                if (!entriesByRawBase.has(rawBase)) entriesByRawBase.set(rawBase, []);
+                entriesByRawBase.get(rawBase)!.push({ nk, qEntry });
+            }
+
+            for (const [rawBase, items] of entriesByRawBase.entries()) {
+                const prevChunkIdx = lastChunkIdxByBase.get(rawBase);
+                if (prevChunkIdx === undefined) continue;
+                const isNonAdjacent = chunkIdx - prevChunkIdx >= 2;
+                const hasOverlapConflict = items.some(({ nk, qEntry }) =>
+                    mergedQuestions[nk] && hasDistinctAnswerConflict(mergedQuestions[nk], qEntry)
+                );
+                if (isNonAdjacent || hasOverlapConflict) {
+                    const nextOcc = (occurrenceCountByRawBase.get(rawBase) || 1) + 1;
+                    occurrenceCountByRawBase.set(rawBase, nextOcc);
+                    remapPrefixByRawBase.set(rawBase, `S${nextOcc}-`);
+                }
+            }
+        }
+
+        const resolveChunkKey = (rawKey: string): string => {
+            const nk = normQuestionKey(rawKey);
+            if (!nk) return '';
+            if (extractQuestionScopePrefix(nk)) return nk;
+            const rawBase = getBaseQuestionNumber(nk);
+            const remapPrefix = rawBase ? remapPrefixByRawBase.get(rawBase) : undefined;
+            return remapPrefix ? `${remapPrefix}${nk}` : nk;
+        };
+
         const chunkScores: Record<string, number> = {};
         if (chunk.subQuestionMaxScores && typeof chunk.subQuestionMaxScores === 'object') {
             for (const [rawKey, rawScore] of Object.entries(chunk.subQuestionMaxScores)) {
-                const nk = normQuestionKey(rawKey);
+                const nk = resolveChunkKey(rawKey);
                 if (!nk) continue;
                 chunkScores[nk] = Number(rawScore) || 0;
                 if (chunkScores[nk] > 0) {
@@ -250,8 +318,24 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
 
         if (chunk.questions && typeof chunk.questions === 'object') {
             for (const [rawKey, qEntry] of Object.entries(chunk.questions)) {
-                const nk = normQuestionKey(rawKey);
+                const nk = resolveChunkKey(rawKey);
                 if (!nk || !qEntry || typeof qEntry !== 'object') continue;
+
+                const scopedBase = getScopedBaseQuestionNumber(nk);
+                const rawBase = getBaseQuestionNumber(nk);
+                if (rawBase && !extractQuestionScopePrefix(nk)) {
+                    lastChunkIdxByBase.set(rawBase, chunkIdx);
+                    if (!occurrenceCountByRawBase.has(rawBase)) occurrenceCountByRawBase.set(rawBase, 1);
+                }
+
+                const packNum = normalizePackQuestionNumber((qEntry as any).packQuestionNumber);
+                const srcPaper = normalizeSourcePaperId((qEntry as any).sourcePaperId);
+                if (scopedBase && (packNum || srcPaper || extractQuestionScopePrefix(nk))) {
+                    const existingMeta = questionBlockMeta[scopedBase] || { printedQuestionNumber: rawBase || scopedBase };
+                    if (packNum && !existingMeta.packQuestionNumber) existingMeta.packQuestionNumber = packNum;
+                    if (srcPaper && !existingMeta.sourcePaperId) existingMeta.sourcePaperId = srcPaper;
+                    questionBlockMeta[scopedBase] = existingMeta;
+                }
 
                 const existing = mergedQuestions[nk];
                 if (!existing) {
@@ -282,6 +366,12 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
                 }
             }
         }
+    });
+
+    const hasScopedMultiBlocks = Object.keys(mergedQuestions).some(k => Boolean(extractQuestionScopePrefix(k)));
+    if (hasScopedMultiBlocks) {
+        // Compiled topic packs / multi-section schemes must never be auto-cataloged into the single-paper official DB
+        examDetails.isUnofficialOrPractice = true;
     }
 
     // Prune redundant bare parent keys (e.g. "6") when child sub-questions (e.g. "6a", "6b", "6c")
@@ -350,7 +440,8 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
         questions: mergedQuestions,
         generalMarkingGuidance,
         ...(mergedSharedLevelGrids.length > 0 ? { sharedLevelGrids: mergedSharedLevelGrids } : {}),
-        ...(duplicateQuestionNumbers.length > 0 ? { duplicateQuestionNumbers } : {})
+        ...(Object.keys(questionBlockMeta).length > 0 ? { questionBlockMeta } : {}),
+        ...(duplicateQuestionNumbers.length > 0 && !hasScopedMultiBlocks ? { duplicateQuestionNumbers } : {})
     };
 }
 
@@ -372,8 +463,8 @@ export function pruneRedundantParentQuestionKeys(
     const childrenByBase = new Map<string, string[]>();
     for (const key of allKeys) {
         const clean = String(key || '').trim().replace(/^0+(?=\d)/, '');
-        if (!clean || /^\d+$/.test(clean)) continue;
-        const base = getBaseQuestionNumber(clean);
+        if (!clean || /^(?:[PS]\d+-)?\d+$/i.test(clean)) continue;
+        const base = getScopedBaseQuestionNumber(clean);
         if (!base || base === clean) continue;
         if (!childrenByBase.has(base)) childrenByBase.set(base, []);
         childrenByBase.get(base)!.push(key);
@@ -521,6 +612,17 @@ export function detectDuplicateQuestionsInParsedSchemeChunks(chunks: any[]): str
 
 export function assertNoDuplicateQuestionsInMarkScheme(parsedObj: any, sourceFileName?: string): void {
     if (!parsedObj || typeof parsedObj !== 'object') return;
+    // If duplicate blocks have already been cleanly separated into scoped keys (e.g. P4-2a, S2-4a),
+    // allow them through to the 3-tier QP<->MS resolver instead of rejecting.
+    const hasScopedKeys = Boolean(
+        parsedObj.questions &&
+        typeof parsedObj.questions === 'object' &&
+        Object.keys(parsedObj.questions).some(k => Boolean(extractQuestionScopePrefix(k)))
+    );
+    if (hasScopedKeys) {
+        console.log(`🏷️  [MarkingSchemeParser] Scoped multi-block mark scheme detected — allowing through for 3-tier QP<->MS resolution.`);
+        return;
+    }
     const rawList = Array.isArray(parsedObj.duplicateQuestionNumbers) ? parsedObj.duplicateQuestionNumbers : [];
     const normalized = Array.from(
         new Set<string>(
@@ -670,8 +772,15 @@ Output JSON Schema:
     }
   },
   "generalMarkingGuidance": "Any paper-wide marking rules (e.g. list rule, significant figures, rounding, equations).",
-  "duplicateQuestionNumbers": ["ONLY if this document is a topic pack, compiled worksheet, or combined multi-paper mark scheme where the SAME base question number appears more than once for DIFFERENT questions (e.g. two separate Q1s from different papers), list those duplicated base question numbers here (e.g. '1', '2'). Otherwise return []. Do NOT include sub-parts like 1(a), 1(b) or '(continued)' pages of the same question."]
+  "duplicateQuestionNumbers": ["ONLY if this document is a topic pack, compiled worksheet, or combined multi-paper mark scheme where you could NOT separate duplicate base question numbers using scoped prefixes. Otherwise return []."]
 }
+
+**TOPIC PACKS / MULTI-SECTION MARK SCHEMES (DUPLICATE PRINTED QUESTION NUMBERS):**
+- If the mark scheme is a normal single exam paper with unique question numbers, use standard keys like "1a", "2b", "2ci" with NO prefix.
+- If the SAME printed question number appears more than once for DIFFERENT questions (e.g. a GradeMax / PMT / SaveMyExams topic pack with multiple "Question 2"s, or a 2-section quiz resetting at Q1):
+  1. If a topic-pack wrapper header gives a pack question number (e.g. "Q4 · 2025 May/Jun · Paper 1 · Question 2"), prefix all keys for that question with \`P<packNum>-\` (e.g. \`"P4-2a"\`, \`"P4-2b"\`, \`"P4-2ci"\`) and include optional \`"packQuestionNumber": "4"\` and \`"sourcePaperId": "2025-MayJun-P1"\` on those question entries.
+  2. If there is NO wrapper pack number, keep the first occurrence standard (\`"2a"\`) and prefix subsequent distinct occurrences with \`S2-\`, \`S3-\`, etc. (\`"S2-2a"\`, \`"S3-2a"\`), including \`"sourcePaperId"\` if printed in the page header/footer.
+  3. Apply the EXACT SAME prefixed keys in both \`"questions"\` and \`"subQuestionMaxScores"\`.
 
 Do not include markdown blocks, just the raw JSON object. Ensure all max scores in "subQuestionMaxScores" are integers.`;
     }

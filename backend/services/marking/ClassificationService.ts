@@ -5,7 +5,8 @@ import { getPrompt } from '../../config/prompts.js';
 import * as path from 'path';
 import { getModelConfig, validateModel } from '../../config/aiModels.js';
 import { ErrorHandler } from '../../utils/errorHandler.js';
-import { getBaseQuestionNumber, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { scopeDuplicateMapperPages, bindScopedQuestionNumbersOnPage } from './DuplicateQuestionScopeService.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { type MarkingScope, isPageInScope, isQuestionInScope } from './MarkingScopeUtils.js';
@@ -56,10 +57,11 @@ export class ClassificationService {
     modelKey: string,
     isVerbatimProse: boolean,
     hasPageMaps: boolean,
-    scopeLabel: string = ''
+    scopeLabel: string = '',
+    allowDuplicateQuestionScoping: boolean = false
   ): string {
     const hash = crypto.createHash('sha256');
-    hash.update(`cls_v2:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:`);
+    hash.update(`cls_v2:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}:`);
     for (let i = 0; i < images.length; i++) {
       const img = images[i]?.imageData || '';
       hash.update(`${i}:${img.length}:`);
@@ -101,7 +103,8 @@ export class ClassificationService {
     tracker?: UsageTracker,  // UsageTracker (optional)
     pageMapsOrVerbatim?: Array<{ pageIndex: number; questions: string[]; category?: "frontPage" | "questionAnswer" | "questionOnly" }> | boolean,
     isVerbatimProseArg?: boolean,
-    markingScope?: MarkingScope | null
+    markingScope?: MarkingScope | null,
+    allowDuplicateQuestionScoping: boolean = false
   ): Promise<Array<{ pageIndex: number; mapperCategory?: string; result: ClassificationResult }>> {
     if (images.length === 0) return [];
 
@@ -110,7 +113,7 @@ export class ClassificationService {
 
     // 1. Check fast in-memory retry cache, then 2. Firestore persistent SHA-256 cache (72h TTL)
     const validatedModelForCache = validateModel(model);
-    const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, Boolean(pageMaps), markingScope?.label || '');
+    const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, Boolean(pageMaps), markingScope?.label || '', allowDuplicateQuestionScoping);
     const memEntry = this.classificationMemoryCache.get(cacheKey);
     if (memEntry) {
       if (Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS && memEntry.data.length === images.length) {
@@ -220,6 +223,14 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         );
       }
 
+      if (allowDuplicateQuestionScoping && Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0) {
+        const scopedResult = scopeDuplicateMapperPages(resolvedPageMaps as any);
+        if (scopedResult.didScope) {
+          resolvedPageMaps = scopedResult.pageMaps as any;
+          console.log(`🏷️  [CLASSIFICATION] Scoped ${scopedResult.scopedCount} duplicate/multi-section question entry(s) across ${resolvedPageMaps.length} page(s).`);
+        }
+      }
+
       // --- NEW: CONNECTED COMPONENTS GROUPING (WITH DENSE NOTEBOOK GUARD) ---
       // We group questions that share pages into a single "Classification Task"
       // to avoid redundant token usage and coordinate collisions.
@@ -241,8 +252,7 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         if (map.category === 'questionAnswer' && Array.isArray(map.questions)) {
           map.questions.forEach(qObj => {
             const qNum = typeof qObj === 'string' ? qObj : qObj.questionNumber;
-            const match = String(qNum || '').match(/^(\d+)/);
-            const baseQ = match ? match[1] : String(qNum || '').replace(/[a-z]+$/i, '').trim();
+            const baseQ = getScopedBaseQuestionNumber(qNum) || String(qNum || '').replace(/[a-z]+$/i, '').trim();
             if (baseQ) answeredBaseQsInMapper.add(baseQ);
           });
         }
@@ -267,8 +277,7 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         ) {
           const hasAnsweredQOnThisPage = map.questions.some(qObj => {
             const qNum = typeof qObj === 'string' ? qObj : qObj.questionNumber;
-            const match = String(qNum || '').match(/^(\d+)/);
-            const baseQ = match ? match[1] : String(qNum || '').replace(/[a-z]+$/i, '').trim();
+            const baseQ = getScopedBaseQuestionNumber(qNum) || String(qNum || '').replace(/[a-z]+$/i, '').trim();
             return baseQ && answeredBaseQsInMapper.has(baseQ);
           });
 
@@ -281,8 +290,7 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         if (map.questions && Array.isArray(map.questions)) {
           map.questions.forEach(qObj => {
             const qNum = typeof qObj === 'string' ? qObj : qObj.questionNumber;
-            const match = qNum.match(/^(\d+)/);
-            const baseQ = match ? match[1] : qNum.replace(/[a-z]+$/i, '').trim();
+            const baseQ = getScopedBaseQuestionNumber(qNum) || String(qNum || '').replace(/[a-z]+$/i, '').trim();
             if (!baseQ) return;
 
             if (!baseQToPages.has(baseQ)) baseQToPages.set(baseQ, new Set());
@@ -552,11 +560,16 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
               return `Page ${idx + 1}: [${partsOnThisPage.join(', ')}]`;
             }).join('\n');
 
+            const hasScopedTargets = qList.some((bq: string) => Boolean(extractQuestionScopePrefix(bq)));
+            const scopedHint = hasScopedTargets
+              ? `\n**SCOPED QUESTION NUMBER RULE**: Some question labels above carry a section/pack prefix (such as "S2-4" or "P4-2") to distinguish duplicate printed numbers across sections/papers. Keep the exact scoped prefix in \`questionNumber\` (e.g., for printed Question 4 assigned as "S2-4", output \`"S2-4"\` / \`"S2-4a"\`). If a single page contains two separate exercises with the same printed number, output them as separate objects in top-to-bottom order.`
+              : '';
+
             taskSystemPrompt += `\n\nIMPORTANT: You are analyzing specific pages for Question(s): ${qList.join(', ')}. 
 Focus ONLY on extracting these specific questions and their parts assigned to each page:
 ${pageHints}
 
-**PAGE ASSIGNMENT RULE**: You MUST assign each sub-question part (e.g., "3b") to the EXACT page listed above. Do NOT pull a sub-question onto a preceding page just because its header is visible there.`;
+**PAGE ASSIGNMENT RULE**: You MUST assign each sub-question part (e.g., "3b") to the EXACT page listed above. Do NOT pull a sub-question onto a preceding page just because its header is visible there.${scopedHint}`;
 
             taskUserPrompt = `Extract Question(s) ${qList.join(', ')} and their parts from these pages following the provided mapping.`;
           }
@@ -764,6 +777,12 @@ ${pageHints}
             // Apply to all questions
             processedQuestions.forEach(q => injectPageIndex(q));
 
+            // Deterministically enforce scoped question prefixes (e.g. S2-4, P4-2) assigned by the post-mapper pass
+            const pageMapForBinding = resolvedPageMaps?.find(m => m.pageIndex === globalPageIndex) || resolvedPageMaps?.[globalPageIndex];
+            if (allowDuplicateQuestionScoping && pageMapForBinding) {
+              bindScopedQuestionNumbersOnPage(processedQuestions, pageMapForBinding as any);
+            }
+
             // 🛡️ CONTINUATION PAGE QUESTION NUMBER BINDING:
             // When a task targets a single base question (e.g. Q3 across pages [4, 5], or a multi-page unnumbered essay task),
             // a lined continuation page has no printed question number header.
@@ -775,7 +794,7 @@ ${pageHints}
               processedQuestions.forEach((q: any) => {
                 if (!q || typeof q !== 'object') return;
                 const currentQNum = String(q.questionNumber || '').trim();
-                const currentBaseQ = currentQNum.match(/^(\d+)/)?.[1] || '';
+                const currentBaseQ = getScopedBaseQuestionNumber(currentQNum) || '';
                 if (!currentQNum || currentQNum === 'null' || currentQNum === 'undefined' || (isVerbatimProse && currentBaseQ !== targetBaseQ)) {
                   q.questionNumber = targetBaseQ;
                 }

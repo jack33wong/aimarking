@@ -182,10 +182,14 @@ export function computeIsScrambledPdf(params: {
   return { majorQuestionInversions, hasDisplacedFrontCover, isScrambledPdf };
 }
 
+import { getScopedBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
+
 export function extractLeadingBaseQNum(qNum: unknown): string {
   if (qNum === null || qNum === undefined) return '';
   const str = String(qNum).trim();
   if (!str) return '';
+  const scoped = getScopedBaseQuestionNumber(str);
+  if (scoped) return scoped;
   const cleaned = str.replace(/^(?:question|q)[.\s:]*/i, '');
   const match = cleaned.match(/^(\d+)/);
   return match ? match[1] : '';

@@ -9,10 +9,15 @@ export interface PageMap {
     questions: Array<{
         questionNumber: string;
         subQuestions?: string[];
+        packQuestionNumber?: string;
+        sourcePaperId?: string;
+        printedQuestionNumber?: string;
     }>;
     category?: "frontPage" | "questionAnswer" | "questionOnly" | "metadata";
     flatQuestions?: string[]; // For backward compatibility in Pass 2
     isStandaloneNewAnswer?: boolean; // True when an unnumbered questionAnswer page starts a fresh separate essay/question
+    packQuestionNumber?: string;
+    sourcePaperId?: string;
 }
 
 export class ClassificationMapper {
@@ -97,8 +102,10 @@ export class ClassificationMapper {
 
                 // Parsing Logic (Standard)
                 const rawQuestions = Array.isArray(p.questions) ? p.questions : [];
-                const structuredQuestions: Array<{ questionNumber: string; subQuestions?: string[] }> = [];
+                const structuredQuestions: PageMap['questions'] = [];
                 const flatQuestions: string[] = [];
+                const pagePackQ = typeof p.packQuestionNumber === 'string' ? p.packQuestionNumber.trim() : undefined;
+                const pageSourcePaperId = typeof p.sourcePaperId === 'string' ? p.sourcePaperId.trim() : undefined;
 
                 const cleanQStr = (s: string) => String(s || '').trim().replace(/^0+(?=\d)/, '');
 
@@ -117,16 +124,33 @@ export class ClassificationMapper {
                             } else {
                                 structuredQuestions.push({
                                     questionNumber: base,
-                                    subQuestions: part ? [part] : undefined
+                                    subQuestions: part ? [part] : undefined,
+                                    ...(pagePackQ ? { packQuestionNumber: pagePackQ } : {}),
+                                    ...(pageSourcePaperId ? { sourcePaperId: pageSourcePaperId } : {})
                                 });
                             }
                         } else if (cleaned) {
-                            structuredQuestions.push({ questionNumber: cleaned });
+                            structuredQuestions.push({
+                                questionNumber: cleaned,
+                                ...(pagePackQ ? { packQuestionNumber: pagePackQ } : {}),
+                                ...(pageSourcePaperId ? { sourcePaperId: pageSourcePaperId } : {})
+                            });
                         }
                         if (cleaned) flatQuestions.push(cleaned);
                     } else if (typeof q === 'object' && q !== null && q.questionNumber) {
                         const baseQ = cleanQStr(String(q.questionNumber));
-                        const normalizedQObj = { ...q, questionNumber: baseQ };
+                        const qPack = typeof q.packQuestionNumber === 'string' && q.packQuestionNumber.trim()
+                            ? q.packQuestionNumber.trim()
+                            : pagePackQ;
+                        const qSource = typeof q.sourcePaperId === 'string' && q.sourcePaperId.trim()
+                            ? q.sourcePaperId.trim()
+                            : pageSourcePaperId;
+                        const normalizedQObj: PageMap['questions'][number] = {
+                            ...q,
+                            questionNumber: baseQ,
+                            ...(qPack ? { packQuestionNumber: qPack } : {}),
+                            ...(qSource ? { sourcePaperId: qSource } : {})
+                        };
                         structuredQuestions.push(normalizedQObj);
                         if (q.subQuestions && q.subQuestions.length > 0) {
                             q.subQuestions.forEach((sq: any) => {
@@ -163,7 +187,9 @@ export class ClassificationMapper {
                     questions: structuredQuestions,
                     category: normalizedCategory,
                     flatQuestions: flatQuestions,
-                    ...(p.isStandaloneNewAnswer === true ? { isStandaloneNewAnswer: true } : {})
+                    ...(p.isStandaloneNewAnswer === true ? { isStandaloneNewAnswer: true } : {}),
+                    ...(pagePackQ ? { packQuestionNumber: pagePackQ } : {}),
+                    ...(pageSourcePaperId ? { sourcePaperId: pageSourcePaperId } : {})
                 };
                 results.push(result);
 
@@ -242,27 +268,64 @@ export class ClassificationMapper {
                             new Set([...(existing.flatQuestions || []), ...(res.flatQuestions || [])])
                         ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
 
-                        // Union structured questions and their subQuestions
-                        const qMap = new Map<string, Set<string>>();
-                        const ingestQuestions = (qList: PageMap['questions']) => {
-                            (qList || []).forEach(q => {
-                                const qNum = String(q.questionNumber || '').trim();
-                                if (!qNum) return;
-                                if (!qMap.has(qNum)) qMap.set(qNum, new Set());
-                                (q.subQuestions || []).forEach(sq => qMap.get(qNum)!.add(sq));
-                            });
+                        // Union structured questions and their subQuestions (preserving same-page duplicates & topic-pack metadata)
+                        const hasSamePageDup = (list?: PageMap['questions']) => {
+                            if (!Array.isArray(list) || list.length < 2) return false;
+                            const seen = new Set<string>();
+                            for (const item of list) {
+                                const k = String(item.questionNumber || '').trim();
+                                if (k && seen.has(k)) return true;
+                                if (k) seen.add(k);
+                            }
+                            return false;
                         };
-                        ingestQuestions(existing.questions);
-                        ingestQuestions(res.questions);
 
-                        const mergedQuestions: PageMap['questions'] = Array.from(qMap.entries())
-                            .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))
-                            .map(([questionNumber, subSet]) => {
-                                const subs = Array.from(subSet).sort((a, b) =>
-                                    a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
-                                );
-                                return subs.length > 0 ? { questionNumber, subQuestions: subs } : { questionNumber };
-                            });
+                        let mergedQuestions: PageMap['questions'];
+                        if (hasSamePageDup(existing.questions) || hasSamePageDup(res.questions)) {
+                            // Preserve distinct top-to-bottom duplicate entries on the same page
+                            const richer = (res.questions?.length || 0) >= (existing.questions?.length || 0)
+                                ? res.questions
+                                : existing.questions;
+                            mergedQuestions = (richer || []).map(q => ({ ...q }));
+                        } else {
+                            const qMap = new Map<string, { subSet: Set<string>; packQuestionNumber?: string; sourcePaperId?: string }>();
+                            const ingestQuestions = (qList: PageMap['questions']) => {
+                                (qList || []).forEach(q => {
+                                    const qNum = String(q.questionNumber || '').trim();
+                                    if (!qNum) return;
+                                    if (!qMap.has(qNum)) {
+                                        qMap.set(qNum, {
+                                            subSet: new Set(),
+                                            packQuestionNumber: q.packQuestionNumber,
+                                            sourcePaperId: q.sourcePaperId
+                                        });
+                                    }
+                                    const entry = qMap.get(qNum)!;
+                                    if (!entry.packQuestionNumber && q.packQuestionNumber) entry.packQuestionNumber = q.packQuestionNumber;
+                                    if (!entry.sourcePaperId && q.sourcePaperId) entry.sourcePaperId = q.sourcePaperId;
+                                    (q.subQuestions || []).forEach(sq => entry.subSet.add(sq));
+                                });
+                            };
+                            ingestQuestions(existing.questions);
+                            ingestQuestions(res.questions);
+
+                            mergedQuestions = Array.from(qMap.entries())
+                                .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))
+                                .map(([questionNumber, info]) => {
+                                    const subs = Array.from(info.subSet).sort((a, b) =>
+                                        a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+                                    );
+                                    return {
+                                        questionNumber,
+                                        ...(subs.length > 0 ? { subQuestions: subs } : {}),
+                                        ...(info.packQuestionNumber ? { packQuestionNumber: info.packQuestionNumber } : {}),
+                                        ...(info.sourcePaperId ? { sourcePaperId: info.sourcePaperId } : {})
+                                    };
+                                });
+                        }
+
+                        const mergedPackQ = existing.packQuestionNumber || res.packQuestionNumber;
+                        const mergedSourcePaperId = existing.sourcePaperId || res.sourcePaperId;
 
                         results[existingIdx] = {
                             pageIndex: existing.pageIndex,
@@ -276,7 +339,9 @@ export class ClassificationMapper {
                             ),
                             ...((existing.isStandaloneNewAnswer || res.isStandaloneNewAnswer) && mergedFlat.length === 0
                                 ? { isStandaloneNewAnswer: true }
-                                : {})
+                                : {}),
+                            ...(mergedPackQ ? { packQuestionNumber: mergedPackQ } : {}),
+                            ...(mergedSourcePaperId ? { sourcePaperId: mergedSourcePaperId } : {})
                         };
                     }
                 });
