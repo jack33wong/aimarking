@@ -905,12 +905,18 @@ export class OCRService {
         };
       }).filter(step => step !== null && step.text.trim().length > 0);
       cleanedOcrText = JSON.stringify({ steps });
-      const { OCRDataUtils } = await import('../../utils/OCRDataUtils.js');
-      cleanDataForMarking = OCRDataUtils.extractDataForMarking(cleanedOcrText);
-      if (cleanDataForMarking.steps && Array.isArray(cleanDataForMarking.steps)) {
-        for (const step of cleanDataForMarking.steps) {
-          if (step.unified_line_id && step.bbox && Array.isArray(step.bbox) && step.bbox.length === 4) {
-            unifiedLookupTable[step.unified_line_id] = { bbox: step.bbox, cleanedText: step.cleanedText || '' };
+      if (steps.length === 0) {
+        // Drawing/graph-only or blank pages legitimately yield 0 OCR text blocks; do not log as an error.
+        console.log('ℹ️ [OCR] 0 text steps extracted (drawing/graph/blank page) — continuing without OCR text steps.');
+        cleanDataForMarking = { question: '', steps: [] };
+      } else {
+        const { OCRDataUtils } = await import('../../utils/OCRDataUtils.js');
+        cleanDataForMarking = OCRDataUtils.extractDataForMarking(cleanedOcrText);
+        if (cleanDataForMarking.steps && Array.isArray(cleanDataForMarking.steps)) {
+          for (const step of cleanDataForMarking.steps) {
+            if (step.unified_line_id && step.bbox && Array.isArray(step.bbox) && step.bbox.length === 4) {
+              unifiedLookupTable[step.unified_line_id] = { bbox: step.bbox, cleanedText: step.cleanedText || '' };
+            }
           }
         }
       }

@@ -49,6 +49,7 @@ export interface DetectionStatistics {
     hasMarkingScheme: boolean;
     matchedPaperTitle?: string;
   }>;
+  skippedReason?: string;
   hintInfo?: {
     hintUsed: string;
     matchedPapersCount: number;
@@ -178,15 +179,22 @@ export class MarkingSchemeOrchestrationService {
     guardContaminatedStems?: boolean,
     subjectProfile?: SubjectProfile,
     subjectGate?: SubjectGate | null,
-    coverMeta?: { examBoard?: string; examSeries?: string; subject?: string }
+    coverMeta?: { examBoard?: string; examSeries?: string; subject?: string },
+    orchestrationOptions?: { skipDbDetectionReason?: string }
   ): Promise<MarkingSchemeOrchestrationResult> {
     const markingSchemesMap: Map<string, any> = new Map();
+    const skipDbDetectionReason = !inputMarkingScheme ? orchestrationOptions?.skipDbDetectionReason : undefined;
+    if (skipDbDetectionReason) {
+      console.log(`⚡ [QUESTION DETECTION SKIPPED] ${skipDbDetectionReason} — proceeding directly to Generic Rubric Mode (${individualQuestions.length} question(s)).`);
+    }
     // Only enforce the subject gate when upstream page evidence is confident.
     const subjectGateKey = (subjectGate?.confident && subjectGate.key) ? subjectGate.key : null;
-    if (subjectGateKey) {
-      console.log(`🛡️ [SUBJECT-GATE] DB detection restricted to ${subjectGateKey} papers (${subjectGate!.reason})`);
-    } else if (subjectGate && !subjectGate.confident) {
-      console.log(`🛡️ [SUBJECT-GATE] Not enforced: ${subjectGate.reason}`);
+    if (!skipDbDetectionReason) {
+      if (subjectGateKey) {
+        console.log(`🛡️ [SUBJECT-GATE] DB detection restricted to ${subjectGateKey} papers (${subjectGate!.reason})`);
+      } else if (subjectGate && !subjectGate.confident) {
+        console.log(`🛡️ [SUBJECT-GATE] Not enforced: ${subjectGate.reason}`);
+      }
     }
 
 
@@ -447,7 +455,12 @@ export class MarkingSchemeOrchestrationService {
         };
       } else {
         // Normal Database Path
-        if (combinedAnchor.includes('MANUAL_REVIEW_REQUIRED_JSON_ERROR')) {
+        if (skipDbDetectionReason) {
+          groupDetectionResult = {
+            found: false,
+            message: skipDbDetectionReason
+          };
+        } else if (combinedAnchor.includes('MANUAL_REVIEW_REQUIRED_JSON_ERROR')) {
           // If the AI parsing completely failed, do NOT attempt to find a marking scheme
           // because searching the error message will lead to random/false positive matches.
           groupDetectionResult = { found: false };
@@ -1368,10 +1381,17 @@ export class MarkingSchemeOrchestrationService {
     }
     // ===============================================================================
 
+    if (skipDbDetectionReason) {
+      detectionStats.skippedReason = skipDbDetectionReason;
+    }
     return { markingSchemesMap, detectionStats, updatedClassificationResult: classificationResult, detectionResults };
   }
 
   static logDetectionStatistics(detectionStats: DetectionStatistics, detectionResults?: any[]): void {
+    if (detectionStats.skippedReason) {
+      console.log(`⚡ [QUESTION DETECTION] Skipped: ${detectionStats.skippedReason} (${detectionStats.totalQuestions} question(s) routed to Generic Rubric Mode)`);
+      return;
+    }
     if (detectionResults) logDetectionAudit(detectionResults);
     console.log(`\n📊 [QUESTION DETECTION STATISTICS]`);
     console.log(`   Total questions: ${detectionStats.totalQuestions}`);

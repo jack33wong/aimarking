@@ -576,15 +576,24 @@ export function recomputePreInspectFromSummaries(
   }
 
   if (hasHandwriting && !hasPrintedQuestions && !hasMarkScheme && contentFiles.length > 0) {
+    const isMathsAnswersOnly = contentFiles.every((f) =>
+      /^(?:mathematics|maths|further\s+math)/i.test((f.subject || subject || '').trim())
+    );
+    const suggestions: PreInspectSuggestionAction[] = [
+      { id: 'attach-q-or-ms', label: 'Attach question paper or mark scheme for official grading', action: 'attach_file' },
+    ];
+    if (isMathsAnswersOnly) {
+      suggestions.push({ id: 'mark-answers-only', label: 'Check my working anyway', action: 'submit' });
+    }
     return {
       ...base,
       overallStatus: 'action_needed',
       docType: 'answers_without_questions',
       isWarning: true,
-      bannerTitle: `${labelPrefix} · Answers only (no questions detected) — generic mark scheme will be used`,
-      suggestions: [
-        { id: 'attach-q-or-ms', label: 'Attach question paper or mark scheme for official grading', action: 'attach_file' },
-      ],
+      bannerTitle: isMathsAnswersOnly
+        ? `${labelPrefix} · Answers only (no questions) — attach the question paper for official grading, or press Send to check your working`
+        : `${labelPrefix} · Answers only (no questions detected) — generic mark scheme will be used`,
+      suggestions,
     };
   }
 

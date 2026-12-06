@@ -1223,8 +1223,14 @@ export class PreInspectService {
       };
     }
 
-    // 7. Answers only without printed questions & without a mark scheme (e.g. English Language essay/answers on lined paper)
+    // 7. Answers only without printed questions & without a mark scheme
+    //    - Maths answer-only booklets (self-contained equations/working): confident to check working if user proceeds
+    //      after seeing the reminder (or clicks "Check my working anyway" / Send).
+    //    - Non-Maths (e.g. English Language essay/answers on lined paper): remind user to identify/attach the paper.
     if (isAnswersOnlyWithoutQuestions) {
+      const isMathsAnswersOnly =
+        contentNonSchemeGeos.length > 0 &&
+        contentNonSchemeGeos.every((g) => g.detected_subject === 'MATHS');
       const answersOnlySuggestions: PreInspectSuggestionAction[] = [];
       if (looksLikePastPaper) {
         answersOnlySuggestions.push({
@@ -1240,6 +1246,20 @@ export class PreInspectService {
           : 'Attach the question prompt or mark scheme (optional)',
         action: 'attach_file',
       });
+      if (isMathsAnswersOnly) {
+        answersOnlySuggestions.push({
+          id: 'mark-answers-only',
+          label: 'Check my working anyway',
+          action: 'submit',
+        });
+      }
+      const bannerTitle = isMathsAnswersOnly
+        ? (looksLikePastPaper
+            ? `${labelPrefix} · Answers only (no questions) — select/attach the paper for official grading, or press Send to check your working`
+            : `${labelPrefix} · Answers only (no questions) — attach the question paper for best accuracy, or press Send to check your working`)
+        : (looksLikePastPaper
+            ? `${labelPrefix} · Answers only — tell us which paper this is from to mark accurately`
+            : `${labelPrefix} · Answers only — attach the question prompt or mark scheme if available`);
       return {
         decision: {
           overallStatus: 'action_needed',
@@ -1253,9 +1273,7 @@ export class PreInspectService {
           requiresMarkScheme: false,
           hasHandwriting: true,
           looksLikePastPaper,
-          bannerTitle: looksLikePastPaper
-            ? `${labelPrefix} · Answers only — tell us which paper this is from to mark accurately`
-            : `${labelPrefix} · Answers only — attach the question prompt or mark scheme if available`,
+          bannerTitle,
           bannerMessage: '',
           suggestions: answersOnlySuggestions,
         },

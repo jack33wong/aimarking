@@ -314,6 +314,22 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         }
     }
 
+    // ⚡ [ANSWER-ONLY FAST-PATH]: When every non-cover/non-scheme content page has handwritten work
+    // and NO printed questions (and no attached MS / user-confirmed paper / paper code hint),
+    // skip global DB question detection to avoid wasted queries and false-positive equation matches.
+    const contentGeoResults = geometryResults.filter(
+        (g) => g && !g.is_marking_scheme && !g.is_cover_page && !g.is_reference_insert
+    );
+    const isAnswerOnlyWithoutPrintedQuestions =
+        contentGeoResults.length > 0 &&
+        contentGeoResults.some((g) => g.has_handwriting === true) &&
+        contentGeoResults.every((g) => g.has_printed_questions === false);
+    const shouldSkipDbDetectionForAnswerOnly =
+        isAnswerOnlyWithoutPrintedQuestions &&
+        !inputMarkingScheme &&
+        !effectiveExamPaperHint &&
+        !userConfirmedPaper;
+
     // Orchestrate marking scheme lookup (reuse pre-resolved DB match if available, otherwise run lookup)
     const orchestrationResult = preResolvedOrchestrationResult || await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
         individualQuestions,
@@ -323,7 +339,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
         subjectProfile,
         subjectGate,
-        coverMeta
+        coverMeta,
+        shouldSkipDbDetectionForAnswerOnly
+            ? { skipDbDetectionReason: 'Answer-only submission (no printed questions detected)' }
+            : undefined
     );
 
     const markingSchemesMap = orchestrationResult.markingSchemesMap;
@@ -848,7 +867,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     const detectionRate = detectionStats.totalQuestions > 0
         ? (detectionStats.detected / detectionStats.totalQuestions) * 100
         : 0;
-    if (detectionRate < 20 && detectionStats.totalQuestions > 5) {
+    if (!shouldSkipDbDetectionForAnswerOnly && detectionRate < 20 && detectionStats.totalQuestions > 5) {
         console.log(`\n⚠️  \x1b[33m[WARNING] Suspected Missing Exam Paper in Database\x1b[0m`);
         console.log(`   Detection rate is very low (${detectionRate.toFixed(0)}%).`);
         console.log(`   This usually indicates that the exam paper is not in the database.`);

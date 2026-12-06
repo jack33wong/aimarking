@@ -253,6 +253,7 @@ export function scopeDuplicateMapperPages(
             const lastActiveBase = lastActiveRawBaseByCat.get(catGroup);
 
             let shouldStartNewSection = false;
+            let isInsertedContinuationSheet = false;
             if (rawBasesOnThisPage.has(rawBase)) {
                 // Same-page duplicate entry in mapper output (e.g. Ex 1A Q1 + Ex 1B Q1)
                 shouldStartNewSection = true;
@@ -261,7 +262,29 @@ export function scopeDuplicateMapperPages(
                     lastActiveBase === rawBase &&
                     pm.pageIndex <= prevSeen.pageIndex + 1;
 
-                if (!isImmediateContinuation) {
+                // Dedicated single-question continuation/graph sheet immediately following the page
+                // where that question appeared (e.g. Page 5 has Q5 + Q6a-c, Page 6 is Q5's graph paper).
+                // Do not falsely bump currentSection (which would rename Q5 -> S2-5 and every later Q).
+                const isAdjacentContinuationSheet =
+                    pm.questions.length === 1 &&
+                    pm.pageIndex === prevSeen.pageIndex + 1 &&
+                    subParts.length === 0 &&
+                    rawBase !== '1' &&
+                    (globalOrderPos - prevSeen.orderPos) <= 2;
+
+                // Non-opening, non-overlapping sub-part continuation (e.g. Q6d on Page 7 continuing Q6a-c from Page 5
+                // after an inserted graph sheet for Q5 on Page 6) is a continuation, never a new section.
+                const isNonOpeningSubPartContinuation =
+                    subParts.length > 0 &&
+                    !subParts.some(isOpeningSubPart) &&
+                    prevSeen.subParts.length > 0 &&
+                    !subParts.some(sp => prevSeen.subParts.includes(sp));
+
+                if (isAdjacentContinuationSheet) {
+                    isInsertedContinuationSheet = true;
+                }
+
+                if (!isImmediateContinuation && !isAdjacentContinuationSheet && !isNonOpeningSubPartContinuation) {
                     // Intervening questions appeared between prevSeen and now (e.g. Q1..Q6 -> Q1..Q9)
                     const interveningQuestions = globalOrderPos - prevSeen.orderPos > 1;
                     // Or sub-parts explicitly reset back to opening part (a)/(i)/(1) on a later page
@@ -288,7 +311,9 @@ export function scopeDuplicateMapperPages(
                 orderPos: globalOrderPos
             });
             globalOrderPos++;
-            lastActiveRawBaseByCat.set(catGroup, rawBase);
+            if (!isInsertedContinuationSheet) {
+                lastActiveRawBaseByCat.set(catGroup, rawBase);
+            }
             rawBasesOnThisPage.add(rawBase);
 
             if (currentSection > 1) {

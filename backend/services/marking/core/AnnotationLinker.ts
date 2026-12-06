@@ -9,6 +9,39 @@ const DEBUG_VETO_REJECT = false;
 export class AnnotationLinker {
 
     /**
+     * Resolves a step in `stepsDataForMapping` by exact `line_id` / `globalBlockId`,
+     * with a deterministic suffix fallback when the LLM hallucinates the page prefix
+     * (e.g. outputs `p0_q1_line_15` with `pageIndex: 1` when the actual step is `p2_q1_line_15`).
+     */
+    static findStepByLineId(
+        stepsDataForMapping: any[],
+        lineId: string | undefined | null,
+        preferredPageIndex?: number
+    ): any | undefined {
+        if (!lineId || !Array.isArray(stepsDataForMapping) || stepsDataForMapping.length === 0) {
+            return undefined;
+        }
+        const exact = stepsDataForMapping.find(s => s.line_id === lineId || s.globalBlockId === lineId);
+        if (exact) return exact;
+
+        const pagePrefixMatch = String(lineId).match(/^p\d+_(.+)$/);
+        if (!pagePrefixMatch) return undefined;
+
+        const suffix = pagePrefixMatch[1];
+        const suffixMatches = stepsDataForMapping.filter(s => {
+            const sLine = typeof s.line_id === 'string' ? s.line_id.replace(/^p\d+_/, '') : '';
+            const sGlobal = typeof s.globalBlockId === 'string' ? s.globalBlockId.replace(/^p\d+_/, '') : '';
+            return sLine === suffix || sGlobal === suffix;
+        });
+
+        if (suffixMatches.length === 1) return suffixMatches[0];
+        if (suffixMatches.length > 1 && preferredPageIndex !== undefined) {
+            return suffixMatches.find(s => s.pageIndex === preferredPageIndex) || suffixMatches[0];
+        }
+        return undefined;
+    }
+
+    /**
      * Faithfully migrates the "Splitting" and "Initial Sanitization" logic.
      * Prevents logic drift by ensuring compound marks (e.g. "M1, A1") are exploded early.
      */
@@ -96,7 +129,7 @@ export class AnnotationLinker {
                 }
             }
 
-            const sourceStep = stepsDataForMapping.find(s => s.line_id === lineId || s.globalBlockId === lineId);
+            const sourceStep = this.findStepByLineId(stepsDataForMapping, lineId, primaryPage);
             const rawStudentText = anno.student_text || anno.studentText || "";
             const realStudentContent = sourceStep ? sourceStep.text : (rawStudentText || anno.text || "");
             const isMcqSelection =
@@ -287,10 +320,15 @@ export class AnnotationLinker {
         const unmatchedLineUsage: Record<string, number> = {};
 
         return annotations.map(anno => {
-            const currentId = sanitizeAiLineId(anno.line_id || anno.lineId || "");
+            let currentId = sanitizeAiLineId(anno.line_id || anno.lineId || "");
             anno.line_id = currentId;
 
-            const sourceStep = stepsDataForMapping.find(s => s.line_id === currentId || s.globalBlockId === currentId);
+            const sourceStep = this.findStepByLineId(stepsDataForMapping, currentId, anno.pageIndex);
+            if (sourceStep && sourceStep.line_id && sourceStep.line_id !== currentId) {
+                console.log(` 🔧 [LINE-ID-RESCUE] Repaired mis-prefixed line_id "${currentId}" -> "${sourceStep.line_id}" (page ${sourceStep.pageIndex})`);
+                currentId = sourceStep.line_id;
+                anno.line_id = currentId;
+            }
 
             const isDrawingLine = sourceStep?.text === '[DRAWING]' || (sourceStep as any)?.content === '[DRAWING]' || (sourceStep as any)?.source === 'system-injection';
 
