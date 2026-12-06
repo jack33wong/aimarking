@@ -40,7 +40,7 @@ describe('Mark scheme duplicate question number detection', () => {
         expect(caught.userMessage).toMatch(/single unique marking scheme/i);
     });
 
-    it('detects conflicting duplicate question numbers across multi-chunk mark schemes in mergeParsedSchemeChunks', () => {
+    it('detects conflicting duplicate question numbers across multi-chunk mark schemes and scopes them for 3-tier QP-MS resolution', () => {
         const chunk1 = {
             examDetails: { board: 'AQA', subject: 'Mathematics', paperCode: 'Uploaded' },
             subQuestionMaxScores: { '1': 2, '2': 3 },
@@ -98,8 +98,13 @@ describe('Mark scheme duplicate question number detection', () => {
         expect(duplicates).toEqual(['1', '2']);
 
         const merged = mergeParsedSchemeChunks([chunk1, chunk2, chunk3]);
-        expect(merged.duplicateQuestionNumbers).toEqual(['1', '2']);
-        expect(() => assertNoDuplicateQuestionsInMarkScheme(merged, 'compiled-ms.pdf')).toThrow(UserFacingError);
+        // Subsequent distinct occurrences in chunk3 are preserved under S2- scoped keys and flagged unofficial
+        expect(merged.examDetails.isUnofficialOrPractice).toBe(true);
+        expect(merged.questions['1'].answer).toBe('x = 4');
+        expect(merged.questions['S2-1'].answer).toBe('37.7 cm');
+        expect(merged.questions['2'].answer).toBe('(x - 2)(x - 7)');
+        expect(merged.questions['S2-2'].answer).toBe('x = 3, y = 4');
+        expect(() => assertNoDuplicateQuestionsInMarkScheme(merged, 'compiled-ms.pdf')).not.toThrow();
     });
 
     it('does NOT flag normal adjacent-chunk overlap in a single-paper mark scheme', () => {

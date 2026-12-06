@@ -10,6 +10,17 @@ import { buildUnattemptedQuestionResult } from '../services/marking/MarkingExecu
 import { MarkingInstructionService } from '../services/marking/MarkingInstructionService.js';
 import { resolveAnnotationSubQuestionLabel } from '../domain/curriculum/index.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
+import {
+  scopeDuplicateMapperPages,
+  bindScopedQuestionNumbersOnPage,
+  resolveDuplicateMarkSchemeMapping,
+} from '../services/marking/DuplicateQuestionScopeService.js';
+import { PaperSplitterService } from '../services/marking/PaperSplitterService.js';
+import { mergeParsedSchemeChunks, assertNoDuplicateQuestionsInMarkScheme } from '../services/marking/MarkingSchemeParserService.js';
+import { MarkingZoneService } from '../services/marking/MarkingZoneService.js';
+import { MarkingTaskFactory } from '../services/marking/core/MarkingTaskFactory.js';
+import { ZoneUtils } from '../utils/ZoneUtils.js';
+import { calculateQuestionFirstPageScores, calculatePerPageScores, getQuestionSortValue } from '../services/marking/MarkingHelpers.js';
 
 const GOLDEN_ROOT = path.resolve(process.cwd(), 'tests/fixtures/golden');
 const MATHS_DIGEST_PATH = path.join(GOLDEN_ROOT, 'maths/session-digest-sub-1795390231825-m9nhnf.txt');
@@ -109,6 +120,9 @@ describe('Golden 3-Paper Offline Replay Regression Suite ($0 External LLM/OCR Co
       path.join(GOLDEN_ROOT, 'eng/original-1795986364589-vx7iq90b0.jpg'),
       path.join(GOLDEN_ROOT, 'eng/pdf-1796035615088-jha5424a7.pdf'),
       path.join(GOLDEN_ROOT, 'computer/pdf-1796158108531-lihg83g56.pdf'),
+      path.join(GOLDEN_ROOT, 'same-page-duplicated/pdf-1795007673019-0guui38gb.pdf'),
+      path.join(GOLDEN_ROOT, 'same-page-duplicated/pdf-1795007673261-uzlkkxxbr.pdf'),
+      path.join(GOLDEN_ROOT, 'section-duplicated/pdf-1796479452838-fgrhwvpr5.pdf'),
     ];
     for (const mediaPath of optionalMediaPaths) {
       if (fs.existsSync(mediaPath)) {
@@ -410,6 +424,240 @@ describe('Golden 3-Paper Offline Replay Regression Suite ($0 External LLM/OCR Co
         {}
       );
       expect(linked.length).toBeGreaterThan(0);
+      expect(geminiChatSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Golden Paper 4 (same-page-duplicated): GradeMax Edexcel IGCSE Chemistry 4CH1 Topic Pack (QP + MS)', () => {
+    it('scopes repeated printed Question 2/3/4 blocks (P1-1..P6-2), resolves multi-chunk 4CH1 Mark Scheme at $0 cost, and keeps Stage-3 physical zones isolated', async () => {
+      // Mirrors GradeMax 4CH1 Topic Pack attempted pages: Q1 (p1-2), Q2..Q6 all printed as "2" (p3-11)
+      const mapperPages = [
+        { pageIndex: 0, category: 'frontPage' as const, questions: [] },
+        { pageIndex: 1, category: 'questionAnswer' as const, questions: [{ questionNumber: '1', subQuestions: ['a', 'b', 'c'], packQuestionNumber: '1', sourcePaperId: '4CH1 | 2023 | Oct/Nov | Paper 2' }] },
+        { pageIndex: 3, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['ai', 'aii', 'aiii', 'b'], packQuestionNumber: '2', sourcePaperId: '4CH1 | 2025 | Oct/Nov | Paper 1' }] },
+        { pageIndex: 4, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['ci', 'cii'], sourcePaperId: '4CH1 | 2025 | Oct/Nov | Paper 1' }] },
+        { pageIndex: 5, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['ai', 'aii', 'aiii', 'aiv', 'b'], packQuestionNumber: '3', sourcePaperId: '4CH1 | 2021 | Jan | Paper 2' }] },
+        { pageIndex: 6, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['a', 'b', 'ci', 'cii', 'd'], packQuestionNumber: '4', sourcePaperId: '4CH1 | 2025 | May/Jun | Paper 1' }] },
+        { pageIndex: 8, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['ai', 'aii', 'b', 'c'], packQuestionNumber: '5', sourcePaperId: '4CH1 | 2023 | Oct/Nov | Paper 2C' }] },
+        { pageIndex: 10, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['a', 'b', 'c'], packQuestionNumber: '6', sourcePaperId: '4CH1 | 2022 | Jan | Paper 2' }] },
+      ];
+
+      const scoped = scopeDuplicateMapperPages(mapperPages as any);
+      expect(scoped.didScope).toBe(true);
+      expect(scoped.pageMaps.filter((p) => p.questions.length > 0).map((p) => p.questions[0].questionNumber)).toEqual([
+        'P1-1',
+        'P2-2',
+        'P2-2', // continuation page 4 inherits P2-2 via sourcePaperId!
+        'P3-2',
+        'P4-2',
+        'P5-2',
+        'P6-2',
+      ]);
+
+      // Multi-chunk MS merge across GradeMax 39-page mark scheme
+      const msChunks = [
+        {
+          examDetails: { board: 'Edexcel', qualification: 'IGCSE', subject: 'Chemistry', paperCode: '4CH1' },
+          subQuestionMaxScores: { 'P1-1a': 2, 'P2-2ai': 1, 'P2-2ci': 2, 'P3-2ai': 1 },
+          questions: {
+            'P1-1a': { answer: 'simple distillation / fractional distillation', packQuestionNumber: '1', sourcePaperId: '2023-octnov-p2' },
+            'P2-2ai': { answer: 'nitrogen (78%)', packQuestionNumber: '2', sourcePaperId: '2025-octnov-p1' },
+            'P2-2ci': { answer: '93 - 77 = 16; 16/93 * 100 = 17.2%', packQuestionNumber: '2', sourcePaperId: '2025-octnov-p1' },
+            'P3-2ai': { answer: 'nitrogen', packQuestionNumber: '3', sourcePaperId: '2021-jan-p2' },
+          },
+        },
+        {
+          examDetails: { board: 'Edexcel', qualification: 'IGCSE', subject: 'Chemistry', paperCode: '4CH1' },
+          subQuestionMaxScores: { 'P4-2a': 2, 'P4-2ci': 3, 'P5-2ai': 1, 'P6-2a': 2 },
+          questions: {
+            'P4-2a': { answer: 'effervescence / fizzing / lithium floats and moves', packQuestionNumber: '4', sourcePaperId: '2025-mayjun-p1' },
+            'P4-2ci': { answer: 'blue / purple, alkaline, pH 11-14', packQuestionNumber: '4', sourcePaperId: '2025-mayjun-p1' },
+            'P5-2ai': { answer: 'bright white flame / white powder', packQuestionNumber: '5', sourcePaperId: '2023-octnov-p2c' },
+            'P6-2a': { answer: 'shared pair of electrons between nuclei', packQuestionNumber: '6', sourcePaperId: '2022-jan-p2' },
+          },
+        },
+      ];
+
+      const mergedMs = mergeParsedSchemeChunks(msChunks);
+      expect(mergedMs.examDetails.isUnofficialOrPractice).toBe(true); // Never pollutes official single-paper Auto-Catalog DB
+      expect(() => assertNoDuplicateQuestionsInMarkScheme(mergedMs, 'pdf-1795007673019-0guui38gb.pdf')).not.toThrow();
+
+      const studentQuestions = [
+        { questionNumber: 'P2-2ai', text: 'State the most abundant gas in clean dry air.', studentWork: 'Nitrogen', marks: 1, packQuestionNumber: '2', sourcePaperId: '2025-octnov-p1', sourceImageIndex: 3 },
+        { questionNumber: 'P2-2ci', text: 'Calculate the percentage of oxygen in the air using 93 mm and 77 mm.', studentWork: '17.2%', marks: 2, packQuestionNumber: '2', sourcePaperId: '2025-octnov-p1', sourceImageIndex: 4 },
+        { questionNumber: 'P4-2a', text: 'Give two observations when a piece of lithium is added to water.', studentWork: 'Floats and fizzes', marks: 2, packQuestionNumber: '4', sourcePaperId: '2025-mayjun-p1', sourceImageIndex: 6 },
+      ];
+
+      const resolved = await resolveDuplicateMarkSchemeMapping(studentQuestions, mergedMs, { disableLlmTieBreaker: true });
+      expect(resolved.didResolve).toBe(true);
+      expect(resolved.mapping['P2-2']).toBe('P2-2');
+      expect(resolved.mapping['P4-2']).toBe('P4-2');
+
+      // Stage 3 Zone Segmentation: printed blocks on pages 3, 4, 6 only say "2 ..." (NOT "P2-2" or "P4-2")!
+      const dims = new Map<number, { width: number; height: number }>([
+        [3, { width: 2000, height: 2800 }],
+        [4, { width: 2000, height: 2800 }],
+        [6, { width: 2000, height: 2800 }],
+      ]);
+      const ocrBlocks = [
+        { id: 'b_p3_hdr', pageIndex: 3, text: '2 The table gives percentages of gases in clean dry air. (a)(i) State the most abundant gas.', coordinates: [140, 260, 1500, 90] },
+        { id: 'b_p4_hdr', pageIndex: 4, text: '(c)(i) Calculate the percentage of oxygen in the air using 93 mm and 77 mm.', coordinates: [140, 240, 1500, 90] },
+        { id: 'b_p6_hdr', pageIndex: 6, text: '2 (a) Give two observations when a piece of lithium is added to water.', coordinates: [140, 280, 1500, 90] },
+      ];
+
+      const zones = MarkingZoneService.detectSemanticZones(ocrBlocks, dims, [
+        { label: 'P2-2ai', text: 'State the most abundant gas in clean dry air.', targetPages: [3] },
+        { label: 'P2-2ci', text: 'Calculate the percentage of oxygen in the air using 93 mm and 77 mm.', targetPages: [4] },
+        { label: 'P4-2a', text: 'Give two observations when a piece of lithium is added to water.', targetPages: [6] },
+      ]);
+
+      // Zones MUST be keyed under "P2-2" and "P4-2" (never collapsed into "" or "2"!)
+      expect(zones['']).toBeUndefined();
+      expect(zones['P2-2']?.map((z) => z.pageIndex)).toEqual(expect.arrayContaining([3, 4]));
+      expect(zones['P4-2']?.map((z) => z.pageIndex)).toEqual([6]);
+      expect(ZoneUtils.findMatchingZone('P4-2a', zones as any, 'P4-2')?.pageIndex).toBe(6);
+      expect(ZoneUtils.findMatchingZone('P2-2ai', zones as any, 'P2-2')?.pageIndex).toBe(3);
+
+      // Per-question first-page & per-page score badges must keep P2-2 and P4-2 independent
+      const mockResults: any[] = [
+        { questionNumber: 'P2-2', score: { awardedMarks: 3, totalMarks: 3, scoreText: '3/3' }, pageIndex: 3, annotations: [{ pageIndex: 3 }, { pageIndex: 4 }] },
+        { questionNumber: 'P4-2', score: { awardedMarks: 2, totalMarks: 2, scoreText: '2/2' }, pageIndex: 6, annotations: [{ pageIndex: 6 }] },
+      ];
+      const mockClassification = { questions: studentQuestions };
+      const firstPageScores = calculateQuestionFirstPageScores(mockResults, mockClassification);
+      expect(firstPageScores.get(3)?.[0]?.awarded).toBe(3);
+      expect(firstPageScores.get(6)?.[0]?.awarded).toBe(2);
+
+      const perPageScores = calculatePerPageScores(mockResults, mockClassification);
+      expect(perPageScores[6]?.total).toBe(2);
+      expect(geminiChatSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Golden Paper 5 (section-duplicated): AS Cambridge 9700 Biology 14-Page Quiz (Section 1 Structured Q1-Q6 + Section 2 Same-Page MCQs Q1-Q9)', () => {
+    it('scopes Section 2 MCQs (S2-1..S2-9), builds non-overlapping same-page zones on pages 11-14, and prevents cross-section/same-page annotation bleed', () => {
+      // Exact 14-page structure of section-duplicated/pdf-1796479452838-fgrhwvpr5.pdf
+      const mapperPages = [
+        { pageIndex: 0, category: 'frontPage' as const, questions: [] },
+        { pageIndex: 1, category: 'questionAnswer' as const, questions: [{ questionNumber: '1', subQuestions: ['a'] }] },
+        { pageIndex: 2, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['a', 'b'] }] },
+        { pageIndex: 3, category: 'questionAnswer' as const, questions: [{ questionNumber: '2', subQuestions: ['c', 'd'] }] },
+        { pageIndex: 4, category: 'questionAnswer' as const, questions: [{ questionNumber: '3', subQuestions: ['bi', 'biii'] }] },
+        { pageIndex: 5, category: 'questionAnswer' as const, questions: [{ questionNumber: '4', subQuestions: ['ai', 'aii', 'aiii'] }] },
+        { pageIndex: 6, category: 'questionAnswer' as const, questions: [{ questionNumber: '5', subQuestions: ['b'] }] },
+        { pageIndex: 7, category: 'questionAnswer' as const, questions: [{ questionNumber: '5', subQuestions: ['c'] }] },
+        { pageIndex: 8, category: 'questionAnswer' as const, questions: [{ questionNumber: '6', subQuestions: ['ai', 'aii', 'aiii'] }] },
+        { pageIndex: 9, category: 'questionAnswer' as const, questions: [{ questionNumber: '6', subQuestions: ['bi', 'bii', 'biii'] }] },
+        // Pages 11-14 (0-indexed 10..13): Section 2 Multiple Choice Questions 1..9 (2-3 MCQs per page!)
+        { pageIndex: 10, category: 'questionAnswer' as const, questions: [{ questionNumber: '1' }, { questionNumber: '2' }] },
+        { pageIndex: 11, category: 'questionAnswer' as const, questions: [{ questionNumber: '3' }, { questionNumber: '4' }] },
+        { pageIndex: 12, category: 'questionAnswer' as const, questions: [{ questionNumber: '5' }, { questionNumber: '6' }, { questionNumber: '7' }] },
+        { pageIndex: 13, category: 'questionAnswer' as const, questions: [{ questionNumber: '8' }, { questionNumber: '9' }] },
+      ];
+
+      const { pageMaps, didScope } = scopeDuplicateMapperPages(mapperPages as any);
+      expect(didScope).toBe(true);
+      expect(pageMaps[1].questions[0].questionNumber).toBe('1');
+      expect(pageMaps[9].questions[0].questionNumber).toBe('6');
+      expect(pageMaps[10].questions.map((q) => q.questionNumber)).toEqual(['S2-1', 'S2-2']);
+      expect(pageMaps[11].questions.map((q) => q.questionNumber)).toEqual(['S2-3', 'S2-4']);
+      expect(pageMaps[12].questions.map((q) => q.questionNumber)).toEqual(['S2-5', 'S2-6', 'S2-7']);
+      expect(pageMaps[13].questions.map((q) => q.questionNumber)).toEqual(['S2-8', 'S2-9']);
+
+      // Bind Pass-2 classification outputs on Page 11 (pageIndex 10) where printed numbers are "1" and "2"
+      const page10Pass2 = [
+        { questionNumber: '1', text: 'The diagram shows the sizes of Mimivirus and Pandoravirus compared with bacteria.', studentWork: 'B' },
+        { questionNumber: '2', text: 'Using a stage micrometer scale and eyepiece graticule, calculate the actual width of the chloroplast.', studentWork: 'C' },
+      ];
+      bindScopedQuestionNumbersOnPage(page10Pass2, pageMaps[10]);
+      expect(page10Pass2.map((q) => q.questionNumber)).toEqual(['S2-1', 'S2-2']);
+
+      // Single-paper guard must accept the scoped 14-page quiz PDF
+      const classificationForGuard = [
+        { pageIndex: 1, result: { questions: [{ questionNumber: '1', text: 'Complete Table 1.1 to compare organelles in a mammalian liver cell.' }] } },
+        { pageIndex: 2, result: { questions: [{ questionNumber: '2', text: 'Fig. 2.1 is a transmission electron micrograph of epithelial microvilli.' }] } },
+        { pageIndex: 10, result: { questions: page10Pass2 } },
+      ];
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(classificationForGuard as any, { isPdf: true, pageCount: 14 })
+      ).not.toThrow();
+
+      // Sort order must place all Section 1 questions (1..6) BEFORE Section 2 questions (S2-1..S2-9)
+      const labels = ['S2-2', '1', 'S2-9', '6', 'S2-1', '2'];
+      labels.sort((a, b) => getQuestionSortValue(a) - getQuestionSortValue(b));
+      expect(labels).toEqual(['1', '2', '6', 'S2-1', 'S2-2', 'S2-9']);
+
+      // Stage 3 Semantic Zones: Page 2 has Structured Q1; Page 11 (pageIndex 10) has BOTH S2-1 (top) and S2-2 (bottom)!
+      const dims = new Map<number, { width: number; height: number }>([
+        [1, { width: 2000, height: 2800 }],
+        [10, { width: 2000, height: 2800 }],
+      ]);
+      const ocrBlocks = [
+        { id: 'p1_q1', pageIndex: 1, text: '1 (a) Complete Table 1.1 to compare organelles in a mammalian liver cell.', coordinates: [120, 220, 1600, 90] },
+        { id: 'p10_q1', pageIndex: 10, text: '1 The diagram shows the sizes of Mimivirus and Pandoravirus compared with bacteria.', coordinates: [120, 260, 1600, 90] },
+        { id: 'p10_q2', pageIndex: 10, text: '2 Using a stage micrometer scale and eyepiece graticule, calculate the actual width.', coordinates: [120, 1520, 1600, 90] },
+      ];
+
+      const zones = MarkingZoneService.detectSemanticZones(ocrBlocks, dims, [
+        { label: '1', text: 'Complete Table 1.1 to compare organelles in a mammalian liver cell.', targetPages: [1] },
+        { label: 'S2-1', text: 'The diagram shows the sizes of Mimivirus and Pandoravirus compared with bacteria.', targetPages: [10] },
+        { label: 'S2-2', text: 'Using a stage micrometer scale and eyepiece graticule, calculate the actual width.', targetPages: [10] },
+      ]);
+
+      expect(zones['']).toBeUndefined();
+      expect(zones['1']?.[0]?.pageIndex).toBe(1);
+      expect(zones['S2-1']?.[0]?.pageIndex).toBe(10);
+      expect(zones['S2-2']?.[0]?.pageIndex).toBe(10);
+      // Same-page separation on Page 11 (pageIndex 10): S2-1 ends where S2-2 starts (Y = 1520)!
+      expect(zones['S2-1'][0].endY).toBeLessThanOrEqual(1520);
+      expect(zones['S2-2'][0].startY).toBeGreaterThanOrEqual(1520);
+
+      // Scope isolation in ZoneUtils: looking up unscoped "1" MUST return Page 2 (pageIndex 1), NEVER S2-1 on Page 11!
+      expect(ZoneUtils.findMatchingZone('1', zones as any, '1')?.pageIndex).toBe(1);
+      expect(ZoneUtils.findMatchingZone('S2-1', zones as any, 'S2-1')?.pageIndex).toBe(10);
+      expect(ZoneUtils.findMatchingZone('S2-2', zones as any, 'S2-2')?.pageIndex).toBe(10);
+
+      // Stage 3 Task Factory: generates independent tasks for "1", "S2-1", and "S2-2" in exact section order
+      const tasks = MarkingTaskFactory.createTasksFromClassification(
+        {
+          questions: [
+            {
+              questionNumber: '1',
+              text: 'Complete Table 1.1 to compare organelles in a mammalian liver cell.',
+              sourceImageIndex: 1,
+              studentWorkLines: [{ text: 'Ribosome: present', position: { x: 15, y: 30, width: 30, height: 4 } }],
+            },
+            {
+              questionNumber: 'S2-1',
+              text: 'The diagram shows the sizes of Mimivirus and Pandoravirus compared with bacteria.',
+              sourceImageIndex: 10,
+              studentWorkLines: [{ text: 'B', position: { x: 20, y: 35, width: 5, height: 4 } }],
+            },
+            {
+              questionNumber: 'S2-2',
+              text: 'Using a stage micrometer scale and eyepiece graticule, calculate the actual width.',
+              sourceImageIndex: 10,
+              studentWorkLines: [{ text: 'C', position: { x: 20, y: 72, width: 5, height: 4 } }],
+            },
+          ],
+        },
+        [
+          { pageIndex: 1, blocks: [ocrBlocks[0]] },
+          { pageIndex: 10, blocks: [ocrBlocks[1], ocrBlocks[2]] },
+        ] as any,
+        new Map<string, any>([
+          ['1', { totalMarks: 6, isGeneric: true }],
+          ['S2-1', { totalMarks: 1, isGeneric: true }],
+          ['S2-2', { totalMarks: 1, isGeneric: true }],
+        ]),
+        dims,
+        [
+          { pageIndex: 1, imageData: 'data:image/jpeg;base64,AAAA' },
+          { pageIndex: 10, imageData: 'data:image/jpeg;base64,BBBB' },
+        ]
+      );
+
+      expect(tasks.map((t) => String(t.questionNumber))).toEqual(['1', 'S2-1', 'S2-2']);
       expect(geminiChatSpy).not.toHaveBeenCalled();
     });
   });

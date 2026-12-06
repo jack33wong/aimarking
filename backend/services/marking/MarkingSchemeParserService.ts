@@ -253,6 +253,12 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
     };
 
     const hasDistinctAnswerConflict = (existing: any, incoming: any): boolean => {
+        const normAns = (s: any) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const ansA = normAns(existing?.answer);
+        const ansB = normAns(incoming?.answer);
+        if (ansA.length >= 2 && ansB.length >= 2 && (ansA === ansB || ansA.includes(ansB) || ansB.includes(ansA))) {
+            return false;
+        }
         const tA = extractEntryTokens(existing);
         const tB = extractEntryTokens(incoming);
         if (tA.size < 2 || tB.size < 2) return false;

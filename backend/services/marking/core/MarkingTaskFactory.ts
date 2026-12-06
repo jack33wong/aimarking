@@ -1,5 +1,6 @@
 
 import { getBaseQuestionNumber, getScopedBaseQuestionNumber, combineQuestionAndPart } from '../../../utils/TextNormalizationUtils.js';
+import { getQuestionSortValue } from '../MarkingHelpers.js';
 import { MarkingTask } from '../../../types/index.js';
 import { MarkingZoneService } from '../MarkingZoneService.js';
 import { CoordinateAuditLogger } from '../../../utils/LoggerUtils.js';
@@ -302,13 +303,11 @@ export class MarkingTaskFactory {
             });
         }
 
-        // 🏰 [RESTORED]: Sort Numerically (1, 2, 2a, 10, 11...)
-        // We MUST process questions in numerical order for the UI and AI context.
-        // This ensures the pipeline flow is logical (Q1 -> Q2 -> Q3).
+        // 🏰 [RESTORED]: Sort Numerically & Scope-Sequentially (1, 2, 2a, 6, S2-1, S2-2... / P1-1, P2-2, P3-2...)
+        // We MUST process questions in logical section/pack + numerical order for the UI, sequential zone cursor, and AI context.
         globalExpectedQuestions.sort((a, b) => {
-            const numA = parseInt(a.label.match(/\d+/)?.[0] || '0');
-            const numB = parseInt(b.label.match(/\d+/)?.[0] || '0');
-            if (numA !== numB) return numA - numB;
+            const sortDiff = getQuestionSortValue(a.label) - getQuestionSortValue(b.label);
+            if (Number.isFinite(sortDiff) && sortDiff !== 0) return sortDiff;
             return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
         });
 
@@ -343,9 +342,9 @@ export class MarkingTaskFactory {
         // PHASE 2: TASK GENERATION
         // =========================================================================
         const sortedQuestionGroups = Array.from(questionGroups.entries()).sort((a, b) => {
-            const numA = parseInt(String(a[0]).replace(/\D/g, '')) || 0;
-            const numB = parseInt(String(b[0]).replace(/\D/g, '')) || 0;
-            return numA - numB;
+            const sortDiff = getQuestionSortValue(a[0]) - getQuestionSortValue(b[0]);
+            if (Number.isFinite(sortDiff) && sortDiff !== 0) return sortDiff;
+            return String(a[0]).localeCompare(String(b[0]), undefined, { numeric: true, sensitivity: 'base' });
         });
 
         // 🔗 [SIBLING CONTEXT INHERITANCE FOR MODIFIED / GENERIC QUESTIONS]:

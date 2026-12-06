@@ -1,0 +1,880 @@
+import { MarkingInstructionService } from '../MarkingInstructionService.js';
+import { verifyCandidatePaperAgainstExtractedQuestions } from '../PreFlightRules.js';
+import { createProgressData } from '../../../utils/sseUtils.js';
+import { resolveDuplicateMarkSchemeMapping } from '../DuplicateQuestionScopeService.js';
+import type { StandardizedPage } from '../../../types/markingRouter.js';
+import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
+import { hasValidMappedQuestions } from '../MarkingScopeUtils.js';
+import { resolveSubjectProfile } from '../../../config/subjectProfiles.js';
+import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers } from './IntakePreFlightStage.js';
+import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
+import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+
+export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
+    let {
+        req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, logStep,
+        userId, subject, level, examBoard, paper, year,
+        inputMarkingScheme, userConfirmedPaper, preInspectDbCandidate, inputMarkingSchemeCameFromDb,
+        isPdf, isMultiplePdfs, standardizedPages, geometryResults, interceptedSchemeImages,
+        allPagesOcrData, pageDimensionsMap, deferredSchemePdfFiles,
+        geoSubjectVote, geoPaperCodeHint, uploadedFileNames, subjectProfile, markingScope,
+        allClassificationResults, subjectGate, allQuestions, classificationResult, globalQuestionText,
+        validatedCustomHint, effectiveExamPaperHint, coverMeta, individualQuestions,
+        hasGeometryUnofficialFlag, preResolvedOrchestrationResult, schemeParserPromise
+    } = ctx;
+    // ========================= START: ADD QUESTION DETECTION STAGE =========================
+    progressCallback(createProgressData(4, 'Detecting questions and fetching schemes...', MULTI_IMAGE_STEPS));
+
+    // Collect full OCR text for reliable metadata extraction (e.g. Total Marks)
+    const extractedOcrText = allPagesOcrData.map((p: any) => p.ocrData.text).join('\n\n');
+
+    // ⏳ Resolve the concurrently-running custom scheme parser (if not already satisfied by fast DB pre-check)
+    const parsedCustomScheme = await schemeParserPromise;
+
+    // Call question detection for each individual question (started after custom scheme parsing completes so timings don't overlap)
+    const logQuestionDetectionComplete = logStep('Question Detection', 'question-detection');
+    if (parsedCustomScheme) {
+        inputMarkingScheme = parsedCustomScheme;
+        const parsedSchemeSubject = (parsedCustomScheme as any)?.examDetails?.subject;
+        const parsedSchemePaperCode = (parsedCustomScheme as any)?.examDetails?.paperCode;
+        if (parsedSchemeSubject || parsedSchemePaperCode) {
+            const schemeResolvedProfile = resolveSubjectProfile({
+                detectedSubject: geoSubjectVote,
+                subject: parsedSchemeSubject,
+                paperCode: geoPaperCodeHint || parsedSchemePaperCode,
+                customText: options.customText,
+                fileNames: uploadedFileNames
+            });
+            if (schemeResolvedProfile.key !== subjectProfile.key || schemeResolvedProfile.displayName !== subjectProfile.displayName) {
+                console.log(
+                    `🧭 [SUBJECT-ROUTER] Refined from Uploaded Scheme (subject="${parsedSchemeSubject || 'N/A'}") -> Profile="${schemeResolvedProfile.key}" | Display="${schemeResolvedProfile.displayName}"`
+                );
+                subjectProfile = schemeResolvedProfile;
+            }
+        }
+    }
+
+    // Decoupled auto-catalog:
+    // - Complete official mark schemes are persisted to `markingSchemes` even on lined-paper/notebook uploads
+    //   (where individualQuestions may be < 3 or lack printed question text).
+    // - Later Question Paper uploads (matching a cataloged official scheme in `inputMarkingScheme`) still
+    //   run through `persistOfficialPastPaperIfComplete` to enrich `fullExamPapers`.
+    const schemeForPersistence = parsedCustomScheme || (
+        inputMarkingScheme &&
+        typeof inputMarkingScheme === 'object' &&
+        (inputMarkingScheme as any)?.examDetails?.paperCode &&
+        individualQuestions.length >= 3
+            ? inputMarkingScheme
+            : null
+    );
+
+    if (schemeForPersistence) {
+        // Snapshot BEFORE orchestration: orchestrateMarkingSchemeLookup mutates q.text in place ("smart swap"),
+        // and this save runs asynchronously, so passing the live objects races with that mutation.
+        const questionsSnapshot = individualQuestions.map(q => ({
+            questionNumber: q.questionNumber,
+            text: q.text,
+            parentText: q.parentText
+        }));
+
+        // Paper total printed on the QUESTION PAPER cover (e.g. "The maximum mark for this paper is 100"),
+        // detected by the pre-flight geometry pass. Most frequent value across non-scheme pages wins.
+        const totalVotes = new Map<number, number>();
+        geometryResults
+            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
+            .forEach(g => totalVotes.set(g!.paper_total_marks_hint!, (totalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
+        const paperStatedTotal = Array.from(totalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+
+        // 🛡️ COMPLETENESS GATE: Official mark schemes are cataloged whenever complete; `fullExamPapers` is enriched
+        // independently whenever the uploaded question paper is also complete. Unofficial practice papers are ignored.
+        // Exclude raw student handwriting (`extractedOcrText`) from `uploadEvidenceText` so student essays/notes
+        // mentioning words like "mock exam" never poison official past-paper provenance!
+        const uploadEvidenceText = [
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
+            options.customText || ''
+        ].filter(Boolean).join(' ');
+
+        const blankMappedPages = (allClassificationResults || [])
+            .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage || (r.result as any)?._excludedByScope)
+            .map(r => {
+                const qNums = [
+                    ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                    ...(Array.isArray(r.result?.questions)
+                        ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                        : [])
+                ].filter(Boolean);
+                const img = standardizedPages[r.pageIndex]?.imageData || '';
+                return {
+                    pageIndex: r.pageIndex,
+                    questionNumbers: Array.from(new Set(qNums)),
+                    imageData: img
+                };
+            })
+            .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+        const attemptedQuestionPages = (allClassificationResults || [])
+            .filter(r => !(r.result as any)?._isBlankMappedPage && !(r.result as any)?._isBlankQuestionPage)
+            .map(r => {
+                const qNums = [
+                    ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                    ...(Array.isArray(r.result?.questions)
+                        ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                        : [])
+                ].filter(Boolean);
+                const img = standardizedPages[r.pageIndex]?.imageData || '';
+                return {
+                    pageIndex: r.pageIndex,
+                    questionNumbers: Array.from(new Set(qNums)),
+                    imageData: img
+                };
+            })
+            .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+        // Always delegate to `persistOfficialPastPaperIfComplete`: it validates `markingSchemes` against
+        // the mark scheme's OWN provenance (so an official Edexcel/CIE MS PDF is cataloged even when the student
+        // wrote on lined paper) while gating `fullExamPapers` strictly on question-paper provenance!
+        import('../MarkingSchemeParserService.js')
+            .then(({ MarkingSchemeParserService }) => {
+                void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+                    parsedScheme: schemeForPersistence,
+                    extractedQuestions: questionsSnapshot,
+                    paperStatedTotal,
+                    isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
+                    documentEvidenceText: uploadEvidenceText,
+                    blankMappedPages,
+                    attemptedQuestionPages,
+                    hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                    auditContext: {
+                        userId: userId || 'anonymous',
+                        sessionId: options.sessionId || submissionId,
+                        sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
+                    }
+                });
+            })
+            .catch(() => {});
+    } else if (!hasGeometryUnofficialFlag && individualQuestions.length >= 3) {
+        // 📄 [AUTO-CATALOG V2 QP-ONLY]: No marking scheme in DB or upload yet.
+        // Persist the official Question Paper to `fullExamPapers` (hasMarkingScheme=false)
+        // ONLY if cover metadata is verified, paper is not already in DB, and extracted marks
+        // (including unattempted blank pages) match the front-page total / question count.
+        const qpCoverMeta = extractCoverPaperMetadata({
+            geometryResults,
+            classificationReasoning: classificationResult?.reasoning || '',
+            uploadedFileNames: files?.map((f: any) => f.originalname).filter(Boolean) || [],
+        });
+
+        const qpTotalVotes = new Map<number, number>();
+        geometryResults
+            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
+            .forEach(g => qpTotalVotes.set(g!.paper_total_marks_hint!, (qpTotalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
+        const qpPaperStatedTotal = Array.from(qpTotalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+
+        const qpUploadEvidenceText = [
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.visual_observations || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
+        ].filter(Boolean).join(' ');
+
+        const qCountMatch = qpUploadEvidenceText.match(
+            /\b(?:there\s+are|answer\s+all|total\s+of)\s+(\d{1,2})\s+questions?\b/i
+        );
+        const qpStatedQuestionCount = qCountMatch ? parseInt(qCountMatch[1], 10) : null;
+
+        if (qpCoverMeta.hasCoverVerifiedMetadata && (qpPaperStatedTotal || qpStatedQuestionCount)) {
+            const qpQuestionsSnapshot = individualQuestions.map(q => ({
+                questionNumber: q.questionNumber,
+                text: q.text,
+                parentText: q.parentText,
+                marks: (q as any).marks ?? (q as any).maxMarks ?? null
+            }));
+
+            const qpBlankMappedPages = (allClassificationResults || [])
+                .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage || (r.result as any)?._excludedByScope)
+                .map(r => {
+                    const qNums = [
+                        ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                        ...(Array.isArray(r.result?.questions)
+                            ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                            : [])
+                    ].filter(Boolean);
+                    const img = standardizedPages[r.pageIndex]?.imageData || '';
+                    return {
+                        pageIndex: r.pageIndex,
+                        questionNumbers: Array.from(new Set(qNums)),
+                        imageData: img
+                    };
+                })
+                .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+            const qpAttemptedQuestionPages = (allClassificationResults || [])
+                .filter(r => !(r.result as any)?._isBlankMappedPage && !(r.result as any)?._isBlankQuestionPage)
+                .map(r => {
+                    const qNums = [
+                        ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                        ...(Array.isArray(r.result?.questions)
+                            ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                            : [])
+                    ].filter(Boolean);
+                    const img = standardizedPages[r.pageIndex]?.imageData || '';
+                    return {
+                        pageIndex: r.pageIndex,
+                        questionNumbers: Array.from(new Set(qNums)),
+                        imageData: img
+                    };
+                })
+                .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+            const detectedSubj = (geometryResults || []).find(g => g && !g.is_marking_scheme && g.detected_subject)?.detected_subject;
+            import('../MarkingSchemeParserService.js')
+                .then(({ MarkingSchemeParserService }) => {
+                    void MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
+                        board: qpCoverMeta.detectedBoard,
+                        paperCode: qpCoverMeta.detectedPaperCode,
+                        examSeries: qpCoverMeta.detectedExamSeries,
+                        subject: detectedSubj,
+                        hasCoverVerifiedMetadata: qpCoverMeta.hasCoverVerifiedMetadata,
+                        extractedQuestions: qpQuestionsSnapshot,
+                        paperStatedTotal: qpPaperStatedTotal,
+                        paperStatedQuestionCount: qpStatedQuestionCount,
+                        isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
+                        documentEvidenceText: qpUploadEvidenceText,
+                        blankMappedPages: qpBlankMappedPages,
+                        attemptedQuestionPages: qpAttemptedQuestionPages,
+                        auditContext: {
+                            userId: userId || 'anonymous',
+                            sessionId: options.sessionId || submissionId,
+                            sourceFileName: files?.[0]?.originalname
+                        }
+                    });
+                })
+                .catch(() => {});
+        }
+    }
+
+    // 🛡️ [PRE-INSPECT V2 — 1ms POST-OCR VERIFICATION GATE]:
+    // Before skipping global DB search or locking a DB-sourced candidate scheme/hint, verify 1–3 extracted
+    // questions (start, middle, end) against that single candidate paper in `fullExamPapers` (~1ms).
+    // Prevents any Pre-Inspect false positive (or misclicked user selection) from grading with the wrong scheme!
+    const hasPhysicalUserUploadedScheme = Boolean(
+        deferredSchemePdfFiles.length > 0 ||
+        interceptedSchemeImages.length > 0 ||
+        options.markingScheme
+    );
+    if (!preResolvedOrchestrationResult && !hasPhysicalUserUploadedScheme && preInspectDbCandidate && individualQuestions.length > 0) {
+        const hasPrintedQs = geometryResults.some(
+            (g) => g && !g.is_marking_scheme && !g.is_cover_page && g.has_printed_questions !== false
+        );
+        const verifyRes = await verifyCandidatePaperAgainstExtractedQuestions({
+            candidatePaper: preInspectDbCandidate.paper,
+            individualQuestions,
+            hasPrintedQuestions: hasPrintedQs,
+            isUserConfirmed: preInspectDbCandidate.source === 'user_confirmed',
+        });
+        const candLabel = preInspectDbCandidate.paper.displayLabel ||
+            [preInspectDbCandidate.paper.board, preInspectDbCandidate.paper.paperCode, preInspectDbCandidate.paper.examSeries].filter(Boolean).join(' ');
+
+        if (verifyRes.verified) {
+            if (preInspectDbCandidate.source === 'user_confirmed' && preInspectDbCandidate.scheme && !inputMarkingScheme) {
+                inputMarkingScheme = preInspectDbCandidate.scheme;
+                inputMarkingSchemeCameFromDb = true;
+                console.log(
+                    `⚡ [USER-CONFIRMED SCHEME] Verified "${candLabel}" (${verifyRes.matchedCount}/${verifyRes.probedCount}, ${verifyRes.reason}) — skipping global DB search!`
+                );
+            } else if (verifyRes.probedCount > 0) {
+                console.log(
+                    `✅ [PRE-INSPECT VERIFY] Confirmed "${candLabel}" (${verifyRes.matchedCount}/${verifyRes.probedCount} extracted questions matched)`
+                );
+            }
+        } else {
+            console.warn(
+                `⚠️ [PRE-INSPECT MISMATCH] Candidate paper "${candLabel}" matched 0/${verifyRes.probedCount} extracted questions — rejecting false positive and falling back to full DB detection!`
+            );
+            if (inputMarkingSchemeCameFromDb) {
+                inputMarkingScheme = undefined;
+                inputMarkingSchemeCameFromDb = false;
+            }
+            // Fall back to explicit typed hint if present, otherwise full unrestricted global detection
+            effectiveExamPaperHint = validatedCustomHint || undefined;
+        }
+    }
+
+    // Phase 2: Resolve scoped duplicate / topic-pack student questions to their exact BYOMS Mark Scheme blocks
+    // (3-tier resolver: 1. Pack/Source Paper ID -> 2. Sub-part + Marks + Keyword Fingerprint -> 3. Flash tie-breaker)
+    if (inputMarkingScheme && !inputMarkingSchemeCameFromDb && (inputMarkingScheme as any)?.questions) {
+        const msResolution = await resolveDuplicateMarkSchemeMapping(
+            individualQuestions,
+            inputMarkingScheme,
+            { tracker: usageTracker, model: 'fast' }
+        );
+        if (msResolution.didResolve) {
+            inputMarkingScheme = msResolution.resolvedMarkingScheme;
+        }
+    }
+
+    // Orchestrate marking scheme lookup (reuse pre-resolved DB match if available, otherwise run lookup)
+    const orchestrationResult = preResolvedOrchestrationResult || await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+        individualQuestions,
+        classificationResult,
+        effectiveExamPaperHint,
+        inputMarkingScheme,
+        subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
+        subjectProfile,
+        subjectGate,
+        coverMeta
+    );
+
+    const markingSchemesMap = orchestrationResult.markingSchemesMap;
+    const detectionResults = orchestrationResult.detectionResults;
+    const detectionStats = orchestrationResult.detectionStats;
+    classificationResult = orchestrationResult.updatedClassificationResult;
+    // ^^^ This object now holds the DB-verified Question Numbers
+
+    // Refine subjectProfile if DB Question Detection matched an exam paper
+    const firstMatch = detectionResults.find((dr: any) => dr?.detectionResult?.found && dr?.detectionResult?.match)?.detectionResult?.match;
+    if (firstMatch) {
+        const dbResolvedProfile = resolveSubjectProfile({
+            detectedSubject: geoSubjectVote,
+            subject: firstMatch.subject || firstMatch.qualification,
+            paperCode: firstMatch.paperCode || firstMatch.examCode,
+            paperTitle: firstMatch.paperTitle
+        });
+        if (dbResolvedProfile.key !== subjectProfile.key && subjectGate.confident && subjectGate.key === subjectProfile.key) {
+            // A single DB match must not override a confident page-vote subject.
+            console.log(
+                `🛡️ [SUBJECT-GATE] Ignored DB-match subject refinement "${firstMatch.paperCode || firstMatch.paperTitle}" -> ${dbResolvedProfile.key}; keeping confident ${subjectProfile.key}`
+            );
+        } else if (dbResolvedProfile.key !== subjectProfile.key) {
+            subjectProfile = dbResolvedProfile;
+            console.log(
+                `🧭 [SUBJECT-ROUTER] Refined from DB Match "${firstMatch.paperCode || firstMatch.paperTitle}" -> Profile="${subjectProfile.key}" | Paradigm="${subjectProfile.paradigm}"`
+            );
+        }
+    }
+
+    // Attach resolved subjectProfile & detected paperCode onto each scheme in markingSchemesMap so MarkingInstructionService & MarkingExecutor have direct access
+    if (markingSchemesMap && markingSchemesMap.size > 0) {
+        for (const schemeEntry of markingSchemesMap.values()) {
+            if (schemeEntry && typeof schemeEntry === 'object') {
+                schemeEntry.subjectProfile = subjectProfile;
+                if (geoPaperCodeHint && !schemeEntry.paperCode) {
+                    schemeEntry.paperCode = geoPaperCodeHint;
+                }
+                if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object') {
+                    schemeEntry.questionMarks.subjectProfile = subjectProfile;
+                    if (geoPaperCodeHint && !schemeEntry.questionMarks.paperCode) {
+                        schemeEntry.questionMarks.paperCode = geoPaperCodeHint;
+                    }
+                }
+            }
+        }
+    }
+
+    // 📊 [LOGGING] Print Detection Statistics BEFORE re-indexing starts
+    MarkingSchemeOrchestrationService.logDetectionStatistics(detectionStats, detectionResults);
+    logQuestionDetectionComplete(); // End the overall Question Detection timer
+
+    // 🛡️ [SIGNAL-BASED PAPER TYPE DETECTION]: 
+    // Detect A-Level vs GCSE using structural signals instead of guesswork (Bible Rule 8).
+    const isALevelPaper = allPagesOcrData.some((p: any) => {
+        const ocr = p.ocrData;
+        if (!ocr) return false;
+        const blocks = ocr.mathBlocks || [];
+        const pageHeight = ocr.dimensions?.height || 3500;
+        const textLen = blocks.reduce((sum: number, b: any) => sum + (b.googleVisionText || b.text || '').length, 0);
+        
+        // Signal 1: High Density (Question Text)
+        if (textLen < 300) return false;
+
+        // Signal 2: Large Empty Space (The Answer Box)
+        const sortedBlocks = [...blocks].sort((a: any, b: any) => (a.coordinates?.y || 0) - (b.coordinates?.y || 0));
+        let maxGap = 0;
+        
+        for (let i = 1; i < sortedBlocks.length; i++) {
+            const top = (sortedBlocks[i-1].coordinates?.y || 0) + (sortedBlocks[i-1].coordinates?.height || 0);
+            const bottom = sortedBlocks[i].coordinates?.y || 0;
+            const gap = bottom - top;
+            if (gap > maxGap) maxGap = gap;
+        }
+
+        // Also check the gap from the final block to the bottom of the page
+        if (sortedBlocks.length > 0) {
+            const lastBlock = sortedBlocks[sortedBlocks.length - 1];
+            const lastBottom = (lastBlock.coordinates?.y || 0) + (lastBlock.coordinates?.height || 0);
+            const bottomGap = pageHeight - lastBottom;
+            if (bottomGap > maxGap) maxGap = bottomGap;
+        }
+        
+        return maxGap > (pageHeight * 0.20); // Large vertical gap (at least 20% of page)
+    });
+
+    if (process.env.LOG_REINDEX_DEBUG === 'true') {
+        console.log(`\n🔄 [RE-INDEXING] 🛡️ Aligning physical pages... (Signal-Detected: ${isALevelPaper ? 'A-Level Type' : 'GCSE/Standard Type'})`);
+
+        // 🔍 [RE-INDEX PROBE]: Verify pointer sync integrity
+        classificationResult.questions.forEach((q: any) => {
+            if (q.questionNumber === '11' || q.questionNumber === '1' || q.questionNumber?.startsWith('11')) {
+                console.log(`🕵️ [PROBE] Q${q.questionNumber} | sourceImageIndex: ${q.sourceImageIndex} | text: ${q.text?.substring(0, 30)}...`);
+            }
+        });
+    }
+
+    // 1. Map pages to their Lowest VERIFIED Question Number (Sub-Question Aware)
+    // 🛡️ [MULTI-ANCHOR REUSE]: We check sourceImageIndices (plural) to see if a page belongs to a question.
+    // This preserves the existing logic for questions spanning multiple pages (like Q11 on P0/P23).
+    const pageSortMap = standardizedPages.map((page, originalIdx) => {
+        const matchedClassification = allClassificationResults.find(r => r.pageIndex === page.pageIndex) || allClassificationResults[originalIdx];
+        const rawResult = matchedClassification?.result;
+        const pageRawResult = rawResult || {
+            category: 'metadata',
+            questions: []
+        };
+        const physicalPageIndex = page.pageIndex;
+
+        // 🛡️ [METADATA IDENTITY]: DO NOT force minSortWeight = Infinity for meta-pages.
+        // ⚠️ [WARNING]: Cover pages MUST retain their question labels (identity) so the Zone Detector 
+        // can find top-of-page anchors. Physical sorting is handled by the 'isMeta' flag alone.
+        // Never add a page to [PIPELINE-META] if the Mapper assigned valid question number(s) to it
+        // (unless explicitly excluded by user scope).
+        const hasMappedQuestions = hasValidMappedQuestions(pageRawResult);
+        const isExcludedByScope = Boolean((pageRawResult as any)?._excludedByScope);
+        const isMeta = isExcludedByScope || ((pageRawResult?.category === 'metadata' || pageRawResult?.category === 'frontPage') && !hasMappedQuestions);
+
+        // Detect whether this page contains a printed question prompt vs continuation text only
+        const isContaminatedStemLocal = (q: any): boolean => {
+            if (!q || !q.text) return false;
+            const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const stem = norm(q.text);
+            if (stem.length < 15) return false;
+            const work = norm((q.studentWorkLines || []).map((l: any) => l?.t || '').join(' ') || q.studentWork || '');
+            return work.length > 0 && work.includes(stem.slice(0, 40));
+        };
+
+        const hasPrintedStem = Boolean(
+            pageRawResult?.questions?.some((q: any) => {
+                const t = (q.text || '').trim();
+                return t.length > 20 && !isContinuationHeaderOnly(t) && !isContaminatedStemLocal(q);
+            })
+        );
+
+        // 🏗️ TRUTH-FIRST: Look at database-verified questions and their SUB-SEQUENCES
+        const isIntroStem = hasPrintedStem || Boolean((pageRawResult as any)._isIntroStemPage);
+        const { minSortWeight, pageWeights, debugQList } = resolvePageMinSortWeight({
+            questions: pageRawResult.questions,
+            mapperHints: (pageRawResult as any).mapperHints,
+            isIntroStem
+        });
+
+        if (pageWeights.length > 0 && process.env.LOG_REINDEX_DEBUG === 'true') {
+            console.log(`   ⚖️ [PAGE-WEIGHT] Page ${originalIdx}: Weights=[${pageWeights.map(pw => `${pw.q}:${pw.w}`).join(', ')}] -> Selected: ${minSortWeight}`);
+        }
+
+        // Detect true Exam Front Cover so out-of-order loose image uploads never treat it as an interior blank page
+        const pageOcrBlocks = (allPagesOcrData.find(o => o.pageIndex === page.pageIndex) || allPagesOcrData[originalIdx])?.ocrData?.mathBlocks || [];
+        const pageOcrText = pageOcrBlocks.map((b: any) => b.googleVisionText || b.mathpixLatex || b.text || '').join(' ');
+        const pageGeo = geometryResults?.[originalIdx];
+        const isGeoCover = Boolean(pageGeo?.is_cover_page);
+        const geoTextSnippet = `${pageGeo?.evidence_text_snippet || ''} ${pageGeo?.visual_observations || ''} ${pageGeo?.unofficial_reason || ''}`;
+        const isFrontCover = detectIsFrontCover({
+            isGeoCover,
+            originalIdx,
+            isMeta,
+            pageOcrText,
+            mapperCategory: pageRawResult?.category,
+            geoTextSnippet
+        });
+        const hasVerifiedCoverEvidence = hasVerifiedFrontCoverEvidence({
+            isGeoCover,
+            pageOcrText,
+            geoTextSnippet
+        });
+
+        // Detect printed booklet page number from OCR first, falling back to preFlight geometry (essential for blank/meta pages skipped by Surgical OCR)
+        const baseQForBooklet = minSortWeight !== Infinity ? Math.floor(minSortWeight) : undefined;
+        const ocrBookletPage = extractBookletPageNumber(pageOcrBlocks, baseQForBooklet);
+        const geoBookletPage =
+            typeof pageGeo?.booklet_page_number === 'number' &&
+            pageGeo.booklet_page_number >= 1 &&
+            pageGeo.booklet_page_number <= 100
+                ? pageGeo.booklet_page_number
+                : null;
+        const bookletPage = ocrBookletPage ?? geoBookletPage;
+        const geoFirstQuestionNumber =
+            typeof pageGeo?.first_question_number === 'number' &&
+            pageGeo.first_question_number >= 1 &&
+            pageGeo.first_question_number <= 100
+                ? pageGeo.first_question_number
+                : null;
+
+        return {
+            originalIdx,
+            originalPageIndex: page.originalPageIndex,
+            filename: page.originalFileName,
+            minQ: minSortWeight === Infinity ? 999999 : minSortWeight,
+            hasPrintedStem,
+            bookletPage,
+            geoFirstQuestionNumber,
+            isMeta,
+            isFrontCover,
+            hasVerifiedCoverEvidence,
+            debugQ: [...new Set(debugQList)].join(', ')
+        };
+    });
+
+    // Guard against Mapper labeling multiple interior blank/continuation pages as 'frontPage':
+    // if >1 page claims to be a front cover, demote unverified mapper-only candidates so they
+    // can be rescued into their booklet position (or pushed to the end) instead of jumping before Q1.
+    demoteSpuriousFrontCovers(pageSortMap);
+
+    // Option A (Safe Hybrid): Anchor unresolved interior blank/continuation pages (e.g. blank "Question 13 continued"
+    // spreads skipped by Surgical OCR) using printed bookletPage interpolation and preFlight first_question_number.
+    anchorUnresolvedMetaPagesByBooklet(pageSortMap);
+
+    const { majorQuestionInversions: preBackfillInversions } = computeIsScrambledPdf({
+        pageSortMap,
+        isPdf: false,
+        isMultiplePdfs: false
+    });
+    const isSequentialLooseUpload = !isPdf && !isMultiplePdfs && preBackfillInversions === 0;
+
+    const isPastPaper = Array.from(markingSchemesMap.values()).some((m: any) => !m.isGeneric);
+    // 🛡️ [ORPHAN & INTERIOR BOOKLET PAGE RESCUE]: 
+    // Both GCSE and A-Level papers have unnumbered overflow/working pages, blank lined pages, or
+    // "There are no questions printed on this page" filler pages in the middle/end of the booklet.
+    // Rescue any page (including interior/trailing isMeta booklet pages) that follows a known question page
+    // by inheriting `prev.minQ + 0.0001` so it stays in its physical booklet position instead of jumping to Page 0!
+    // Leading cover pages (before any question appears, where prev.minQ === 999999) keep minQ = 999999 and stay at Page 0.
+    // CRITICAL: Never backfill a true Front Cover (or an out-of-order loose image meta page from a different file, or the left-half of a Q1 spread).
+    for (let i = 1; i < pageSortMap.length; i++) {
+        const current = pageSortMap[i];
+        const prev = pageSortMap[i - 1];
+        const next = pageSortMap[i + 1];
+        const isSpreadCoverBeforeQ1 = Boolean(
+            current.isMeta &&
+            next &&
+            next.filename === current.filename &&
+            next.minQ < 2
+        );
+        const isDifferentLooseFileMeta = Boolean(
+            current.isMeta &&
+            !isPdf &&
+            !isMultiplePdfs &&
+            !isSequentialLooseUpload &&
+            current.filename !== prev.filename
+        );
+        if (
+            current.minQ === 999999 &&
+            prev.minQ !== 999999 &&
+            !current.isFrontCover &&
+            !isSpreadCoverBeforeQ1 &&
+            !isDifferentLooseFileMeta
+        ) {
+            current.minQ = prev.minQ + 0.0001;
+        }
+    }
+    if (isPastPaper) {
+        for (let i = pageSortMap.length - 2; i >= 0; i--) {
+            const current = pageSortMap[i];
+            const next = pageSortMap[i + 1];
+            if (!current.isMeta && current.minQ === 999999 && next.minQ !== 999999) {
+                current.minQ = Math.max(0, next.minQ - 0.0001);
+            }
+        }
+    }
+
+    // 🔍 [DEBUG-PROBE] Dump the Sorting Decision Matrix
+    if (process.env.LOG_REINDEX_DEBUG === 'true') {
+        console.log('🔍 [RE-INDEX DEBUG] Sorting Decision Matrix:');
+        console.log('-----------------------------------------------------------------------------------------');
+        console.log('| OrigIdx | Filename             | IsMeta | MinQ   | Detected Qs                        |');
+        console.log('-----------------------------------------------------------------------------------------');
+        pageSortMap.forEach(p => {
+            const fName = p.filename.padEnd(20).slice(0, 20);
+            const qList = p.debugQ.padEnd(34).slice(0, 34);
+            console.log(`| ${String(p.originalIdx).padEnd(7)} | ${fName} | ${String(p.isMeta).padEnd(6)} | ${String(p.minQ).padEnd(6)} | ${qList} |`);
+        });
+        console.log('-----------------------------------------------------------------------------------------');
+    }
+
+    // 1.5 NON-DESTRUCTIVE ORPHAN FALLBACK:
+    // Any page that still has no question number after neighbor backfill (e.g., a trailing blank/lined page)
+    // is safely demoted to metadata so it preserves its physical sequence without crashing the pipeline.
+    const unresolvedPages = pageSortMap.filter(p => !p.isMeta && p.minQ === 999999);
+    if (unresolvedPages.length > 0) {
+        console.warn(`⚠️ [SORT FALLBACK] Pages ${unresolvedPages.map(p => p.originalIdx).join(', ')} have no question anchors after backfill. Demoting to metadata to preserve physical sequence.`);
+        unresolvedPages.forEach(p => {
+            p.isMeta = true;
+        });
+    }
+
+    // 2. LOGICAL SORT (The Straightener) - [IMAGES + SCRAMBLED PDFs]
+    // Loose images are always straightened. Sequential PDFs preserve their exact physical sequence,
+    // while PDFs generated from out-of-order phone photos (multiple question inversions or displaced cover)
+    // are automatically straightened into logical question order.
+    const {
+        majorQuestionInversions,
+        hasDisplacedFrontCover,
+        isScrambledPdf
+    } = computeIsScrambledPdf({ pageSortMap, isPdf, isMultiplePdfs });
+
+    if ((!isPdf && !isMultiplePdfs) || isScrambledPdf) {
+        if (isScrambledPdf) {
+            console.log(
+                `🔄 [PDF STRAIGHTENER] Detected out-of-order pages inside PDF (inversions=${majorQuestionInversions}, displacedCover=${hasDisplacedFrontCover}). Straightening into logical question order...`
+            );
+        }
+        pageSortMap.sort(comparePageSortEntries);
+    } else {
+        console.log('🛡️ [PDF INTEGRITY] Straightener bypassed. Maintaining exact physical sequence of the PDF.');
+    }
+
+    if (process.env.LOG_REINDEX_DEBUG === 'true') {
+        console.log(`\n🚀 [SORT-RESULT] Final Logical Order:`);
+        console.log('-----------------------------------------------------------------------------------------');
+        pageSortMap.forEach((p, i) => {
+            console.log(`| Seq ${i} | OrigIdx ${p.originalIdx} | isMeta: ${p.isMeta} | minQ: ${p.minQ} |`);
+        });
+        console.log('-----------------------------------------------------------------------------------------');
+    }
+
+    // 3. Create Index Lookups
+    const oldToNewIndex = new Map<number, number>();
+    const newToOldIndex = new Map<number, number>();
+    pageSortMap.forEach((item, newIdx) => {
+        oldToNewIndex.set(item.originalIdx, newIdx);
+        newToOldIndex.set(newIdx, item.originalIdx);
+    });
+
+    // 4. Re-build Arrays (Use immutable shallow clones to avoid in-loop index collision)
+    const reindexedStandardPages: StandardizedPage[] = [];
+    const reindexedOcrData: any[] = [];
+    const reindexedClassificationResults: any[] = [];
+
+    const snapshotOcrByPageIdx = new Map<number, any>();
+    allPagesOcrData.forEach(o => snapshotOcrByPageIdx.set(o.pageIndex, o));
+    const snapshotClsByPageIdx = new Map<number, any>();
+    allClassificationResults.forEach(c => snapshotClsByPageIdx.set(c.pageIndex, c));
+
+    for (let newIdx = 0; newIdx < pageSortMap.length; newIdx++) {
+        const oldIdx = newToOldIndex.get(newIdx)!;
+
+        const page = standardizedPages[oldIdx];
+        const prevPageIdx = page.pageIndex;
+        const ocr = snapshotOcrByPageIdx.get(prevPageIdx) || allPagesOcrData[oldIdx];
+        const cls = snapshotClsByPageIdx.get(prevPageIdx) || allClassificationResults[oldIdx];
+
+        const updatedPage = { ...page, pageIndex: newIdx };
+        const updatedOcr = ocr ? { ...ocr, pageIndex: newIdx } : undefined;
+        const updatedCls = cls ? { ...cls, pageIndex: newIdx } : undefined;
+
+        reindexedStandardPages.push(updatedPage);
+        if (updatedOcr) reindexedOcrData.push(updatedOcr);
+        if (updatedCls) reindexedClassificationResults.push(updatedCls);
+    }
+
+    // 5. UPDATE GLOBAL REFERENCES
+    standardizedPages = reindexedStandardPages;
+    allPagesOcrData = reindexedOcrData;
+    allClassificationResults = reindexedClassificationResults;
+
+    if (process.env.LOG_REINDEX_DEBUG === 'true') {
+        console.log(`✅ [RE-INDEXING] Completed. Pages have been straightened into Logical Order.`);
+    }
+
+    // 5. CRITICAL: Update Classification Result Indices to match New Integrity (DEEP FIX)
+    // We must update questions, sub-questions, AND studentWorkLines to match the new Physical Index.
+    // If we don't, the Zone Detector looks at Page 5 but ignores lines tagged as "Page 1".
+
+    // Create a lookup: PostSplitIdx (from after ModeSplit) -> NewIdx
+    const originalToNewIndexMap = new Map<number, number>();
+    pageSortMap.forEach((p, newIdx) => {
+        // The classification questions JSON was generated on the POST-split array (0 to N-1),
+        // so we MUST use originalIdx (the array index) rather than originalPageIndex (physical upload index).
+        originalToNewIndexMap.set(p.originalIdx, newIdx);
+    });
+
+    const updateNodeIndices = (node: any) => {
+        if (!node || typeof node !== 'object' || node._reindexed) return;
+        node._reindexed = true;
+
+        // Update Page Index if present
+        if (node.pageIndex !== undefined) {
+            node.pageIndex = originalToNewIndexMap.get(node.pageIndex) ?? node.pageIndex;
+        }
+
+        // Update Source Image Index (Legacy)
+        if (node.sourceImageIndex !== undefined) {
+            node.sourceImageIndex = originalToNewIndexMap.get(node.sourceImageIndex) ?? node.sourceImageIndex;
+        }
+
+        // Update Array of Indices
+        if (node.sourceImageIndices && Array.isArray(node.sourceImageIndices)) {
+            node.sourceImageIndices = node.sourceImageIndices
+                .map((idx: number) => originalToNewIndexMap.get(idx) ?? idx)
+                .sort((a, b) => a - b);
+        }
+
+        // CRITICAL: Update Student Work Lines
+        if (node.studentWorkLines && Array.isArray(node.studentWorkLines)) {
+            node.studentWorkLines.forEach((line: any) => {
+                if (!line || typeof line !== 'object' || line._reindexed) return;
+                line._reindexed = true;
+
+                if (line.pageIndex !== undefined) {
+                    const newPageIdx = originalToNewIndexMap.get(line.pageIndex) ?? line.pageIndex;
+                    line.pageIndex = newPageIdx;
+                    if (line.position && typeof line.position === 'object') {
+                        line.position.pageIndex = newPageIdx;
+                    }
+
+                    // 2. REWRITE THE ID STRING
+                    // We must change "p3_q1_line_1" to "p5_q1_line_1"
+                    // Otherwise, the detector parses "p3" and discards it.
+                    if (line.id && typeof line.id === 'string') {
+                        const oldId = line.id;
+                        line.id = line.id.replace(/^p\d+_/, `p${newPageIdx}_`);
+
+                        if (line.id !== oldId && Math.random() < 0.05) {
+                            console.log(`   🔧 [ID-REWRITE] ${oldId} -> ${line.id}`);
+                        }
+                    }
+                    if (line.globalBlockId) {
+                        line.globalBlockId = line.globalBlockId.replace(/^p\d+_/, `p${newPageIdx}_`);
+                    }
+                }
+            });
+        }
+
+        // Recurse into SubQuestions
+        if (node.subQuestions && Array.isArray(node.subQuestions)) {
+            node.subQuestions.forEach(updateNodeIndices);
+        }
+    };
+
+    if (classificationResult && classificationResult.questions) {
+        classificationResult.questions.forEach(updateNodeIndices);
+    }
+
+    // Update nested question nodes in allClassificationResults (Note: r.pageIndex itself was ALREADY set to newIdx in Step 4!)
+    allClassificationResults.forEach(r => {
+        if (r.result?.questions && Array.isArray(r.result.questions)) {
+            r.result.questions.forEach(updateNodeIndices);
+        }
+    });
+    if (process.env.LOG_REINDEX_DEBUG === 'true') {
+        console.log(`✅ [RE-INDEXING] Deep Pointer Update Complete. Lines now point to new physical pages.`);
+    }
+
+    // ========================= 7. REGENERATE OCR BLOCK IDs =========================
+    // CRITICAL FIX: The OCR blocks still carry IDs from their original page index (e.g. "p8_ocr_1").
+    // Since we moved the page to a new index (e.g. 10), we must rename the blocks to "p10_ocr_1".
+    // Otherwise, the Zone Detector thinks these blocks belong to a different page and discards them.
+
+    console.log(`\n🔄 [OCR RE-ID] Regenerating Global Block IDs to match new Page Indices...`);
+
+    allPagesOcrData.forEach(page => {
+        const newPageIndex = page.pageIndex; // This is already updated by the sort loop
+        let blockCounter = 1;
+
+        // 1. Update Math Blocks
+        if (page.ocrData?.mathBlocks) {
+            page.ocrData.mathBlocks.forEach((b: any) => {
+                // Generate new ID: p{NewIndex}_ocr_{Seq}
+                const newId = `p${newPageIndex}_ocr_${blockCounter++}`;
+
+                // Preserve the old ID in metadata if needed for debugging, but update the main ID
+                if (!b.metadata) b.metadata = {};
+                b.metadata.originalBlockId = b.globalBlockId || b.id;
+
+                b.globalBlockId = newId;
+                b.id = newId; // Ensure legacy ID field is also updated
+            });
+        }
+
+        // 2. Update Standard Blocks (if they exist)
+        if (page.ocrData?.blocks) {
+            page.ocrData.blocks.forEach((b: any) => {
+                const newId = `p${newPageIndex}_ocr_${blockCounter++}`;
+                b.globalBlockId = newId;
+                b.id = newId;
+            });
+        }
+    });
+    console.log(`✅ [OCR RE-ID] Completed. Blocks are now synchronized with physical pages.`);
+
+    // ========================= 8. REBUILD DIMENSIONS MAP =========================
+    // CRITICAL FIX: The pageDimensionsMap was built BEFORE re-indexing. 
+    // Now that pages have swapped indices, the old map keys point to the wrong physical page dimensions.
+    // We must rebuild it to ensure coordinate calculations use the correct width/height for the new page order.
+
+    pageDimensionsMap.clear(); // Clear old stale data
+    standardizedPages.forEach((page) => {
+        if (page.width && page.height && page.pageIndex != null) {
+            pageDimensionsMap.set(page.pageIndex, { width: page.width, height: page.height });
+        }
+    });
+    console.log(`✅ [DIMENSIONS REBUILD] Map refreshed for ${pageDimensionsMap.size} re-indexed pages.`);
+    // =============================================================================
+    // ===============================================================================
+    // =====================================================================================
+
+    // NEW: Extract dominant paper hint for consistent detection in mixed mode
+    let dominantPaperHint: string | null = null;
+    const paperCounts = new Map<string, number>();
+    detectionResults.forEach(res => {
+        if (res.detectionResult?.found && res.detectionResult?.match?.paperTitle) {
+            const title = res.detectionResult.match.paperTitle;
+            paperCounts.set(title, (paperCounts.get(title) || 0) + 1);
+        }
+    });
+
+    let maxCount = 0;
+    paperCounts.forEach((count, title) => {
+        if (count > maxCount) {
+            maxCount = count;
+            dominantPaperHint = title;
+        }
+    });
+
+    if (dominantPaperHint) {
+        // console.log(`📍 [PIPELINE] Detected consensus paper: "${dominantPaperHint}". Will use as hint for question-only pages.`);
+    }
+
+    // [LOG MOVED] Detection statistics are now logged BEFORE re-indexing for better clarity.
+
+    // Warn if suspected missing paper in database
+    const detectionRate = detectionStats.totalQuestions > 0
+        ? (detectionStats.detected / detectionStats.totalQuestions) * 100
+        : 0;
+    if (detectionRate < 20 && detectionStats.totalQuestions > 5) {
+        console.log(`\n⚠️  \x1b[33m[WARNING] Suspected Missing Exam Paper in Database\x1b[0m`);
+        console.log(`   Detection rate is very low (${detectionRate.toFixed(0)}%).`);
+        console.log(`   This usually indicates that the exam paper is not in the database.`);
+        console.log(`   Please verify that the correct paper is uploaded to Firestore.\n`);
+    }
+
+    // 🔍 DEBUG PROBE for Merge Mismatch
+    allPagesOcrData.forEach(page => {
+        const matches = allClassificationResults.filter(r => r.pageIndex === page.pageIndex);
+        if (matches.length === 0) {
+            console.error(`❌ [ZONE CRITICAL] Merge Mismatch! OCR Page ${page.pageIndex} has NO matching Classification Result.`);
+            console.log(`   - OCR Index: ${page.pageIndex}`);
+            console.log(`   - Available Class Indices: ${allClassificationResults.map(c => c.pageIndex).join(', ')}`);
+        } else {
+            // console.log(`✅ [ZONE OK] Page ${page.pageIndex} merged with ${matches.length} classification results.`);
+        }
+    });
+
+    progressCallback(createProgressData(4, `Detected ${markingSchemesMap.size} question scheme(s).`, MULTI_IMAGE_STEPS));
+    // ========================== END: ADD QUESTION DETECTION STAGE ==========================
+
+    Object.assign(ctx, {
+        actualModel, totalLLMTokens, inputMarkingScheme, subjectProfile,
+        standardizedPages, allPagesOcrData, allClassificationResults, classificationResult,
+        individualQuestions, pageDimensionsMap,
+        markingSchemesMap, detectionResults, pageSortMap, oldToNewIndex, dominantPaperHint
+    });
+    return {};
+}

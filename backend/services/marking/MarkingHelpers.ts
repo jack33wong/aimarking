@@ -1003,7 +1003,7 @@ export function getQuestionSortValue(questionNumber: string | number | null | un
   if (!questionNumber) return Infinity;
 
   const str = String(questionNumber).trim().toLowerCase();
-  const paperMatch = str.match(/^p(\d+)[·.\-]\s*q?/i);
+  const paperMatch = str.match(/^[ps](\d+)[·.\-]\s*q?/i);
   const paperOffset = paperMatch ? (parseInt(paperMatch[1], 10) - 1) * 1000 : 0;
   const cleanQStr = paperMatch ? str.slice(paperMatch[0].length).trim() : str;
 

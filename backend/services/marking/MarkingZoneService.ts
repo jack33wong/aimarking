@@ -1,6 +1,7 @@
 import { SimilarityService } from './SimilarityService.js';
 import { CoordinateTransformationService } from './CoordinateTransformationService.js';
 import { ZoneUtils } from '../../utils/ZoneUtils.js';
+import { stripQuestionScopePrefix } from '../../utils/TextNormalizationUtils.js';
 
 // 🛡️ [CRITICAL FIX] STRICT TEXT SANITIZER
 // Removes ALL numbers and symbols. Keeps ONLY words.
@@ -104,8 +105,9 @@ export class MarkingZoneService {
 
         // 4. "Smart Sub-Question Anchor" (OCR Block Fallback)
         if (offsetX === 0 && offsetY === 0 && rawOcrBlocks && rawOcrBlocks.length > 0) {
-            const subQ = String(inputQuestionNumber || '').replace(/^\d+/, '');
-            const baseQ = String(inputQuestionNumber || '').replace(/\D/g, '');
+            const printedQ = stripQuestionScopePrefix(String(inputQuestionNumber || ''));
+            const subQ = printedQ.replace(/^\d+/, '');
+            const baseQ = printedQ.replace(/\D/g, '');
             const subQRegex = new RegExp(`^\\(?${subQ}[).]?`, 'i');
             const baseQRegex = new RegExp(`^Q?${baseQ}[.:]?`, 'i');
 
@@ -690,11 +692,11 @@ export class MarkingZoneService {
                     }
 
                     // 🛡️ [PARENT-NUMBER-GUARD]: 
-                    // Only allow bridging if we are continuing the SAME question group (e.g. 2b -> 2c).
-                    // If the parent number changes (e.g. 2b -> 3), we MUST NOT bridge, because the gap 
+                    // Only allow bridging if we are continuing the SAME question group (e.g. 2b -> 2c, P4-2b -> P4-2c).
+                    // If the parent number changes (e.g. 2b -> 3, P4-2b -> P5-2a), we MUST NOT bridge, because the gap 
                     // likely belongs to the new question's preamble (e.g. Q3 Intro Text).
-                    const currentParent = current.key.match(/^\d+/)?.[0];
-                    const nextParent = next.key.match(/^\d+/)?.[0];
+                    const currentParent = ZoneUtils.getBaseNumber(current.key);
+                    const nextParent = ZoneUtils.getBaseNumber(next.key);
 
                     if (currentParent && nextParent && currentParent !== nextParent) {
                         // console.log(` 🛡️ [BRIDGE-VETO] ${current.key} (Child of ${currentParent}) -> ${next.key} (Child of ${nextParent}) cancelled. Mismatch Parent.`);
@@ -771,7 +773,7 @@ export class MarkingZoneService {
         claimedBlockIds?: Set<string>
     ): { block: any, similarity: number } | null {
 
-        const label = labelRaw.trim();
+        const label = stripQuestionScopePrefix(labelRaw).trim();
         const text = textRaw.trim();
         const targetFull = `${label} ${text}`.trim();
 
@@ -817,7 +819,8 @@ export class MarkingZoneService {
                     const blockNum = nextMatch[1].replace(/[Qq]/i, '');
                     const blockSeq = (nextMatch[2] || "").toLowerCase();
 
-                    const targetNextMatch = nextQuestionLabel.match(/^(\d+)([a-z]+)?/i);
+                    const strippedNext = stripQuestionScopePrefix(nextQuestionLabel).trim();
+                    const targetNextMatch = strippedNext.match(/^(\d+)([a-z]+)?/i);
                     const targetNextNum = targetNextMatch ? targetNextMatch[1] : null;
                     const targetNextSeq = targetNextMatch ? (targetNextMatch[2] || "").toLowerCase() : "";
 
@@ -916,8 +919,8 @@ export class MarkingZoneService {
 
                 const details = SimilarityService.calculateHybridScore(normalizedCandidate, targetFull, false);
 
-                // 🛡️ [SAFE-RESTORE]: Re-apply label boost, but only if the block starts with the label.
-                const isLabelMatch = MarkingZoneService.checkLabelMatch(normalizedCandidate, labelRaw);
+                // 🛡️ [SAFE-RESTORE]: Re-apply label boost, but only if the block starts with the printed label.
+                const isLabelMatch = MarkingZoneService.checkLabelMatch(normalizedCandidate, label);
                 let finalScore = details.total;
                 if (isLabelMatch) {
                     finalScore += 0.5;
@@ -1037,12 +1040,11 @@ export class MarkingZoneService {
             if (id) blockToIndex.set(id, idx);
         });
 
-        // Group landmarks by base question number
+        // Group landmarks by scoped base question number (e.g. "2", "P4-2", "S2-4")
         const groups = new Map<string, any[]>();
         landmarks.forEach(l => {
-            const baseMatch = l.label.match(/^(\d+)/);
-            if (baseMatch) {
-                const base = baseMatch[1];
+            const base = ZoneUtils.getBaseNumber(l.label);
+            if (base) {
                 if (!groups.has(base)) groups.set(base, []);
                 groups.get(base)!.push(l);
             }

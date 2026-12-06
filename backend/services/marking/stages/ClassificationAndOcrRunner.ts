@@ -1,0 +1,1609 @@
+import type { ModelType } from '../../../types/index.js';
+import PdfProcessingService from '../../pdf/PdfProcessingService.js';
+import { ImageUtils } from '../../../utils/ImageUtils.js';
+import { createProgressData } from '../../../utils/sseUtils.js';
+import { extractQuestionsFromClassification, hasUnofficialPaperIndicators, hasVerifiedUnofficialGeometryFlag } from '../MarkingHelpers.js';
+import UsageTracker from '../../../utils/UsageTracker.js';
+import { UserFacingError } from '../../../utils/UserFacingError.js';
+import type { MarkingSessionContext } from '../../../types/sessionManagement.js';
+import { getScopedBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
+import { resolveExecutionPlan } from '../../../config/aiModels.js';
+import type { StandardizedPage, PageOcrResult } from '../../../types/markingRouter.js';
+import { OCRService } from '../../ocr/OCRService.js';
+import { ClassificationService } from '../ClassificationService.js';
+import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
+import { PaperSplitterService } from '../PaperSplitterService.js';
+import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
+import { ModeSplitService } from '../ModeSplitService.js';
+import { parseMarkingScope, extractPastedQuestionPromptFromCustomText, applyScopeAndBlankPageHandling } from '../MarkingScopeUtils.js';
+import { hasExplicitWrittenQuestionNumber, matchUnnumberedSeparateAnswerToReferencePdf, type ReferenceQuestionCandidate } from '../SeparateAnswerMatcher.js';
+import { SessionManagementService } from '../../sessionManagementService.js';
+import { createAIMessage } from '../../../utils/messageUtils.js';
+import { resolveSubjectProfile, computeSubjectGate, type SubjectProfile, type SubjectGate } from '../../../config/subjectProfiles.js';
+import { isValidExamPaperHint, computeGeoSubjectVote } from './IntakePreFlightStage.js';
+import { extractLeadingBaseQNum, getInstanceMinWeight } from './ClassificationMappingStage.js';
+import { runFastDbPreCheck } from './SchemeCatalogStage.js';
+import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+
+export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
+    let {
+        req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep,
+        userId, isAuthenticated, model, subject, level, examBoard, paper, year,
+        inputMarkingScheme, userConfirmedPaper, preInspectRejected, preInspectReuse, preInspectDbCandidate,
+        inputMarkingSchemeCameFromDb, debugClassification,
+        isPdf, isMultiplePdfs, isMixedUpload, MAX_RAW_COMBINED_PAGES, getPageLimitErrorMessage, preFlightBucket,
+        standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
+        isUserSelectedPageChunk, pagesEjected, preUploadedOriginalFilesPromise, allPagesOcrData,
+        pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, sseThumbnailCache,
+        isExplicitMarkSchemePdfFile, deferredSchemePdfFiles,
+        hasUploadedMarkingScheme, bypassDuplicateQuestionGuard
+    } = ctx;
+    // --- Stage 2: Parallel OCR/Classify (Common for Multi-Page PDF & Multi-Image) ---
+
+    // --- 🧭 EARLY SUBJECT ROUTING (BEFORE CLASSIFICATION & STAGE 3 OCR) ---
+    const geoSubjectVote = computeGeoSubjectVote(geometryResults);
+    const geoUnsupportedSubjName = geometryResults
+        .filter(g => !g?.is_marking_scheme)
+        .map(g => g?.unsupported_subject_name)
+        .find(Boolean);
+    const customSchemeSubject = (inputMarkingScheme as any)?.examDetails?.subject || geoUnsupportedSubjName;
+    const bucketGeoHints = [...new Set(
+        geometryResults
+            .filter(g => g?.is_cover_page && g?.paper_code_hint)
+            .map(g => String(g?.paper_code_hint).trim())
+            .filter(Boolean)
+    )];
+    const geoPaperCodeHint = preFlightBucket?.paperCodeHint
+        || (bucketGeoHints.length > 0 ? bucketGeoHints.join(' ') : [...new Set(
+            geometryResults
+                .map(g => g?.paper_code_hint)
+                .filter((h): h is string => Boolean(h) && !/^P\d{5}A\d*$/i.test(String(h).trim()))
+                .map(h => String(h).trim())
+        )].join(' '));
+    const bucketFileNames = standardizedPages
+        .map(p => p?.originalFileName || '')
+        .filter(Boolean);
+    const uploadedFileNames = bucketFileNames.length > 0
+        ? bucketFileNames
+        : (Array.isArray(files) ? files.map(f => f?.originalname || '') : []);
+
+    let subjectProfile: SubjectProfile = resolveSubjectProfile({
+        detectedSubject: geoSubjectVote,
+        subject: customSchemeSubject,
+        paperCode: geoPaperCodeHint || (inputMarkingScheme as any)?.examDetails?.paperCode,
+        customText: options.customText,
+        fileNames: uploadedFileNames
+    });
+
+    progressCallback(createProgressData(3, `Running Classification on ${lightweightPages.length} pages...`, MULTI_IMAGE_STEPS));
+
+    // --- Perform Classification on ALL Images (Question & Student Work) ---
+    const logClassificationComplete = logStep('Classification', actualModel);
+
+    // Parse explicit user marking scope from Student Input early so Stage-2 Classification
+    // can skip out-of-scope pages/questions ($0 Stage-2 LLM cost) before meta-page filtering.
+    const markingScope = earlyPrunedPdfMarkingScope || resolvedLlmMarkingScope || parseMarkingScope(options.customText);
+    if (markingScope) {
+        console.log(`🎯 [MARKING-SCOPE] Parsed explicit user scope: ${markingScope.label}`);
+    }
+
+    const allowDuplicateQuestionScoping = !Boolean(
+        (options as any)?.disableDuplicateQuestionScoping ||
+        req.body?.disableDuplicateQuestionScoping === true ||
+        req.body?.disableDuplicateQuestionScoping === 'true'
+    );
+
+    // Classify ALL images at once for better cross-page context (solves continuation page question number detection)
+    // 🛑 CRITICAL: We pass the lightweightPages (Tier 2) which was already generated before Semantic Geometry
+    // This prevents Gemini from doing massive inference on 2000px Mathpix images.
+    let allClassificationResults = await ClassificationService.classifyMultipleImages(
+        lightweightPages,
+        actualModel as ModelType,  // Cast to ModelType
+        debugClassification,  // debug (controlled by ENV)
+        usageTracker,  // Pass tracker for auto-recording
+        subjectProfile.ocrStrategy === 'VISION_VERBATIM',
+        undefined,
+        markingScope,
+        allowDuplicateQuestionScoping
+    );
+
+    logClassificationComplete();
+
+    // Refine subjectProfile using extracted classification question text BEFORE Stage 3 OCR runs
+    if (subjectProfile.key === 'MATHS') {
+        const classTextSample = allClassificationResults
+            .flatMap(r => r.result?.questions || [])
+            .map((q: any) => `${q.text || ''} ${q.questionText || ''}`)
+            .join(' ')
+            .substring(0, 2000);
+        if (classTextSample.trim()) {
+            subjectProfile = resolveSubjectProfile({
+                detectedSubject: geoSubjectVote,
+                paperCode: geoPaperCodeHint,
+                customText: options.customText,
+                fileNames: uploadedFileNames,
+                rawTextHint: classTextSample
+            });
+        }
+    }
+
+    console.log(
+        `🧭 [SUBJECT-ROUTER] Paper="${geoPaperCodeHint || uploadedFileNames[0] || 'Upload'}" -> Profile="${subjectProfile.key}" | Paradigm="${subjectProfile.paradigm}" | OCR="${subjectProfile.ocrStrategy}"`
+    );
+
+    // 🛡️ [SUBJECT GATE]: Confidence-aware subject verdict from explicit per-page votes.
+    // Used to restrict DB question detection to papers of the same subject and to stop a single
+    // DB match from overriding the routed subject.
+    const subjectGate: SubjectGate = computeSubjectGate({
+        geometryResults,
+        resolvedProfileKey: subjectProfile.key,
+        paperCodeHint: geoPaperCodeHint,
+        hasUploadedMarkingScheme: Boolean((inputMarkingScheme as any)?.questions)
+    });
+    console.log(
+        `🛡️ [SUBJECT-GATE] ${subjectGate.confident ? `Confident=${subjectGate.key}` : 'Not confident'} | ${subjectGate.reason}`
+    );
+
+    // --- 🛡️ BLANK CONTINUATION / OVERFLOW PAGE FILTER ---
+    // 1. Collect all base question numbers (e.g. "15" from "15a") that have actual student work
+    const answeredBaseQuestions = new Set<string>();
+    for (const item of allClassificationResults) {
+        if (item.result?.category === 'questionAnswer' && Array.isArray(item.result?.questions)) {
+            for (const q of item.result.questions) {
+                const baseNum = extractLeadingBaseQNum(q.questionNumber);
+                if (baseNum) answeredBaseQuestions.add(baseNum);
+            }
+        }
+    }
+
+    // Helper to detect if extracted question text is just a "Question X continued" or English booklet "Extra space" stub
+    const isContinuationStubText = (text?: string): boolean => {
+        if (!text) return true;
+        let cleaned = text
+            .replace(/question\s*\d+[a-z0-9().\s]*continued\.?/gi, '')
+            .replace(/turn\s+over/gi, '')
+            .replace(/leave\s+blank/gi, '')
+            .replace(/do\s+not\s+write\s+(in\s+|outside\s+)?this\s+(area|box)/gi, '')
+            .replace(/total\s+for\s+question\s+\d+\s+is\s+\d+\s+marks?/gi, '');
+
+        for (const pattern of subjectProfile.overflowBoilerplatePatterns) {
+            cleaned = cleaned.replace(new RegExp(pattern.source, 'gi'), '');
+        }
+        cleaned = cleaned.trim();
+        // If nothing meaningful remains after stripping continuation boilerplate, it's a blank overflow sheet
+        return cleaned.length < 10;
+    };
+
+    // 2. Inspect questionOnly pages and reclassify blank overflow/continuation pages to 'metadata'
+    for (const item of allClassificationResults) {
+        if (item.result?.category === 'questionOnly') {
+            const questions = Array.isArray(item.result.questions) ? item.result.questions : [];
+
+            // Filter out individual question stubs that are just "Question X continued" or already answered on an earlier page
+            const realUnansweredQuestions = questions.filter((q: any) => {
+                const qText = q.text || q.questionText || '';
+                const subQuestions = Array.isArray(q.subQuestions) ? q.subQuestions : [];
+                const hasSubQuestionText = subQuestions.some((sq: any) => !isContinuationStubText(sq.text || sq.questionText));
+                const baseNum = extractLeadingBaseQNum(q.questionNumber);
+
+                // Preserve explicit blank-page unattempted stubs from Map Pass (e.g. Q22, Q23, Q24)
+                // as long as their base question was NOT already answered on an earlier page.
+                if (q.isUnattempted === true && baseNum && !answeredBaseQuestions.has(baseNum)) {
+                    return true;
+                }
+
+                const isStub = isContinuationStubText(qText) && !hasSubQuestionText;
+                const isAlreadyAnsweredBaseQ = Boolean(baseNum && answeredBaseQuestions.has(baseNum) && isStub);
+
+                return !isStub && !isAlreadyAnsweredBaseQ;
+            });
+
+            if (realUnansweredQuestions.length === 0) {
+                console.log(
+                    `🧹 [OVERFLOW-FILTER] Page ${item.pageIndex} classified as questionOnly has only continuation headers/stubs. Reclassifying to 'metadata'.`
+                );
+                item.result.category = 'metadata';
+                item.result.questions = [];
+            } else if (realUnansweredQuestions.length !== questions.length) {
+                item.result.questions = realUnansweredQuestions;
+            }
+        }
+    }
+
+    // --- 🌟 SEPARATE ANSWER & HYBRID DONOR STEM HARVESTING ---
+    // When a student writes answers on separate notebook pages (or partially on the booklet and
+    // partially on notebook pages), `questionOnly` pages contain the printed question stems and
+    // sub-question prompts for questions answered in `answeredBaseQuestions`.
+    // 1. Harvest printed stems & sub-question texts from `questionOnly` pages into `donatedStemsByQNum`.
+    // 2. If an entire uploaded source file has ZERO `questionAnswer` pages (a pure Reference Question Paper PDF)
+    //    while other files have student work, eject all pages of that Reference Question Paper from
+    //    `standardizedPages` and `allClassificationResults` so they are never OCR'd by Mathpix or rendered in output!
+    // 3. In multi-page exams (> 3 pages) that have student work, reclassify any remaining `questionOnly`
+    //    pages inside partially-answered booklets to `'metadata'` so `QuestionModeHandlerService` does not solve them.
+    const donatedStemsByQNum = new Map<string, {
+        text: string;
+        subQuestionsMap: Map<string, string>;
+        donorImageData?: string;
+    }>();
+    let ejectedPureReferenceFiles = false;
+
+    if (answeredBaseQuestions.size > 0) {
+        for (const item of allClassificationResults) {
+            if (item.result?.category === 'questionOnly' && Array.isArray(item.result?.questions)) {
+                const donorPage = standardizedPages.find(p => p.pageIndex === item.pageIndex);
+                for (const q of item.result.questions) {
+                    const baseNum = extractLeadingBaseQNum(q.questionNumber);
+                    if (!baseNum || !answeredBaseQuestions.has(baseNum)) continue;
+
+                    if (!donatedStemsByQNum.has(baseNum)) {
+                        donatedStemsByQNum.set(baseNum, {
+                            text: '',
+                            subQuestionsMap: new Map<string, string>(),
+                            donorImageData: donorPage?.imageData
+                        });
+                    }
+                    const entry = donatedStemsByQNum.get(baseNum)!;
+                    const qText = (q.text || (q as any).questionText || '').trim();
+                    if (qText && qText !== 'null' && qText.length > entry.text.length) {
+                        entry.text = qText;
+                    }
+
+                    const harvestSubQuestions = (subs: any[], prefix: string = '') => {
+                        if (!Array.isArray(subs)) return;
+                        for (const sq of subs) {
+                            const rawPart = String(sq.part || '').replace(/[()\s]/g, '').toLowerCase();
+                            const fullPart = prefix ? `${prefix}${rawPart}` : rawPart;
+                            const sqText = (sq.text || (sq as any).questionText || '').trim();
+                            if (fullPart && sqText && sqText !== 'null') {
+                                const existingSqText = entry.subQuestionsMap.get(fullPart) || '';
+                                if (sqText.length > existingSqText.length) {
+                                    entry.subQuestionsMap.set(fullPart, sqText);
+                                }
+                            }
+                            if (Array.isArray(sq.subQuestions)) {
+                                harvestSubQuestions(sq.subQuestions, fullPart);
+                            }
+                        }
+                    };
+                    harvestSubQuestions(q.subQuestions);
+                }
+            }
+        }
+
+        // Detect Pure Reference Question Paper files (files with >= 2 pages and 0 `questionAnswer` pages)
+        const getSourceFileKey = (p: StandardizedPage) =>
+            `${(p as any)._sourceIndex ?? 'img'}_${p.originalFileName || 'default'}`;
+
+        const fileAnswerCounts = new Map<string, { total: number; answered: number; questionOnly: number; isPdf: boolean; hasHandwriting: boolean; name: string }>();
+        for (const page of standardizedPages) {
+            const key = getSourceFileKey(page);
+            const isPdfFile = /\.pdf$/i.test(page.originalFileName || '');
+            const stat = fileAnswerCounts.get(key) || { total: 0, answered: 0, questionOnly: 0, isPdf: isPdfFile, hasHandwriting: false, name: page.originalFileName || 'default' };
+            stat.total++;
+            const geo = geometryResults[page.pageIndex];
+            if (geo?.has_handwriting === true && !geo?.is_cover_page) {
+                stat.hasHandwriting = true;
+            }
+            const cls = allClassificationResults.find(r => r.pageIndex === page.pageIndex);
+            if (cls?.result?.category === 'questionAnswer') {
+                stat.answered++;
+            } else if (cls?.result?.category === 'questionOnly') {
+                stat.questionOnly++;
+            }
+            fileAnswerCounts.set(key, stat);
+        }
+
+        const hasAnsweredFile = Array.from(fileAnswerCounts.values()).some(s => s.answered > 0);
+        const pureReferenceFileKeys = new Set<string>();
+        if (hasAnsweredFile && fileAnswerCounts.size >= 2) {
+            fileAnswerCounts.forEach((stat, key) => {
+                // Only eject genuine reference question papers (must have questionOnly pages, and when a
+                // markingScope is active, either donated stems OR confirmed blank PDF with 0 handwriting
+                // so out-of-scope student-work images skipped by markingScope are kept unmarked in output).
+                const isPureBlankReferencePdf = stat.isPdf && !stat.hasHandwriting;
+                if (
+                    stat.answered === 0 &&
+                    stat.total >= 2 &&
+                    stat.questionOnly > 0 &&
+                    (!markingScope || donatedStemsByQNum.size > 0 || isPureBlankReferencePdf)
+                ) {
+                    pureReferenceFileKeys.add(key);
+                    console.log(
+                        `📑 [SEPARATE-ANSWER DEMUX] Ejecting Reference Question Paper "${stat.name}" (${stat.total} pages, 0 student work) after harvesting ${donatedStemsByQNum.size} question stem(s).`
+                    );
+                }
+            });
+        }
+
+        if (pureReferenceFileKeys.size > 0) {
+            // --- 🎯 TIER 1 & TIER 2: UNNUMBERED LOOSE ANSWER STEM DISAMBIGUATION ---
+            // If the loose handwritten sheet(s) have NO printed question text and NO explicit written question number
+            // (so Classification defaulted them to a single fallback Q# like "1"), never blindly hydrate Q1 from the PDF.
+            // Instead, match student instruction + handwritten heading/opening lines against all Reference PDF questions;
+            // if still ambiguous, pause (0 credits) and ask the student for the question number.
+            if (answeredBaseQuestions.size === 1) {
+                const soleBaseQNum = Array.from(answeredBaseQuestions)[0];
+
+                // Harvest ALL questionOnly candidates from the pure Reference Question Paper file(s)
+                const refCandidatesMap = new Map<string, ReferenceQuestionCandidate>();
+                for (const item of allClassificationResults) {
+                    const donorPage = standardizedPages.find(p => p.pageIndex === item.pageIndex);
+                    if (!donorPage || !pureReferenceFileKeys.has(getSourceFileKey(donorPage))) continue;
+                    if (item.result?.category !== 'questionOnly' || !Array.isArray(item.result?.questions)) continue;
+
+                    for (const q of item.result.questions) {
+                        const baseNum = extractLeadingBaseQNum(q.questionNumber);
+                        if (!baseNum) continue;
+                        if (!refCandidatesMap.has(baseNum)) {
+                            refCandidatesMap.set(baseNum, {
+                                baseQNum: baseNum,
+                                text: '',
+                                subQuestionsMap: new Map<string, string>(),
+                                donorImageData: donorPage.imageData
+                            });
+                        }
+                        const entry = refCandidatesMap.get(baseNum)!;
+                        const qText = (q.text || (q as any).questionText || '').trim();
+                        if (qText && qText !== 'null' && qText.length > entry.text.length) {
+                            entry.text = qText;
+                        }
+                    }
+                }
+
+                const refCandidates = Array.from(refCandidatesMap.values()).filter(c => c.text.trim().length > 0);
+                if (refCandidates.length >= 2) {
+                    const looseStudentLines: string[] = [];
+                    let looseHasPrintedStem = false;
+                    for (const cls of allClassificationResults) {
+                        const page = standardizedPages.find(p => p.pageIndex === cls.pageIndex);
+                        if (!page || pureReferenceFileKeys.has(getSourceFileKey(page))) continue;
+                        if (cls.result?.category !== 'questionAnswer' || !Array.isArray(cls.result?.questions)) continue;
+                        for (const q of cls.result.questions) {
+                            const qText = (q.text || (q as any).questionText || '').trim();
+                            if (qText && qText !== 'null' && qText.length >= 15) {
+                                looseHasPrintedStem = true;
+                            }
+                            if (Array.isArray(q.studentWorkLines)) {
+                                for (const l of q.studentWorkLines) {
+                                    const txt = typeof l === 'string' ? l : (l?.text || '');
+                                    if (txt.trim()) looseStudentLines.push(txt.trim());
+                                }
+                            } else if (typeof (q as any).studentWork === 'string' && (q as any).studentWork.trim()) {
+                                looseStudentLines.push(...(q as any).studentWork.split('\n').map((s: string) => s.trim()).filter(Boolean));
+                            }
+                        }
+                    }
+
+                    const isUnnumberedLooseAnswer =
+                        !looseHasPrintedStem &&
+                        !hasExplicitWrittenQuestionNumber(looseStudentLines, soleBaseQNum);
+
+                    if (isUnnumberedLooseAnswer) {
+                        // Guard: prevent accidentally hydrating fallback Q1 from Page 2 onto an unnumbered essay
+                        donatedStemsByQNum.delete(soleBaseQNum);
+
+                        const matchRes = matchUnnumberedSeparateAnswerToReferencePdf({
+                            candidates: refCandidates,
+                            customText: options.customText || '',
+                            markingScope,
+                            studentLines: looseStudentLines,
+                            paperLabel: geoPaperCodeHint
+                        });
+
+                        if (matchRes.status === 'matched' && matchRes.matchedBaseQNum && matchRes.matchedCandidate) {
+                            const targetQNum = matchRes.matchedBaseQNum;
+                            console.log(
+                                `🎯 [SEPARATE-ANSWER MATCHER] Matched unnumbered loose answer -> Q${targetQNum} (confidence=${matchRes.confidence}, score=${matchRes.score} vs runnerUp=${matchRes.runnerUpScore})`
+                            );
+                            for (const cls of allClassificationResults) {
+                                const page = standardizedPages.find(p => p.pageIndex === cls.pageIndex);
+                                if (!page || pureReferenceFileKeys.has(getSourceFileKey(page))) continue;
+                                if (cls.result?.category !== 'questionAnswer' || !Array.isArray(cls.result?.questions)) continue;
+                                for (const q of cls.result.questions) {
+                                    q.questionNumber = targetQNum;
+                                }
+                            }
+                            answeredBaseQuestions.delete(soleBaseQNum);
+                            answeredBaseQuestions.add(targetQNum);
+                            donatedStemsByQNum.set(targetQNum, {
+                                text: matchRes.matchedCandidate.text,
+                                subQuestionsMap: matchRes.matchedCandidate.subQuestionsMap,
+                                donorImageData: matchRes.matchedCandidate.donorImageData
+                            });
+                        } else if (matchRes.status === 'ambiguous' && matchRes.clarificationReply && !preFlightBucket) {
+                            console.log(
+                                `⏸️ [SEPARATE-ANSWER PAUSE] Unnumbered loose answer is ambiguous across ${refCandidates.length} PDF questions (top=${matchRes.score}, runnerUp=${matchRes.runnerUpScore}). Pausing with 0 credits charged to ask user for question number.`
+                            );
+                            progressCallback(createProgressData(3, 'Waiting for question number confirmation...', MULTI_IMAGE_STEPS));
+
+                            const uploadResult = preUploadedOriginalFilesPromise
+                                ? await preUploadedOriginalFilesPromise
+                                : await SessionManagementService.uploadOriginalFiles(
+                                    files,
+                                    userId || 'anonymous',
+                                    submissionId,
+                                    !!userId,
+                                    pdfContext
+                                );
+                            const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
+                                files,
+                                isPdf,
+                                isMultiplePdfs || isMixedUpload,
+                                pdfContext
+                            );
+                            const userMessage = SessionManagementService.createUserMessageForDatabase(
+                                {
+                                    content: options.customText || 'Uploaded exam paper and handwritten answer',
+                                    files,
+                                    isPdf,
+                                    isMultiplePdfs: isMultiplePdfs || isMixedUpload,
+                                    sessionId: options.sessionId || submissionId,
+                                    model: actualModel,
+                                    pdfContext
+                                },
+                                structuredImageDataArray,
+                                structuredPdfContexts,
+                                uploadResult.originalImageLinks
+                            );
+
+                            const aiMessage: any = createAIMessage({
+                                content: matchRes.clarificationReply,
+                                messageId: req.body?.aiMessageId
+                            });
+                            aiMessage.isPreCheckPause = true;
+                            aiMessage.canStartMarkingFromPreCheck = true;
+                            aiMessage.detectedSubjectName = subjectProfile.displayName;
+                            if (geoPaperCodeHint) {
+                                aiMessage.paperCodeHint = geoPaperCodeHint;
+                            }
+
+                            const markingContext: MarkingSessionContext = {
+                                req,
+                                submissionId,
+                                startTime,
+                                userMessage,
+                                aiMessage,
+                                questionDetection: options.markingScheme,
+                                globalQuestionText: options.customText || (files && files[0] ? files[0].originalname : 'Question Clarification'),
+                                mode: 'Question',
+                                allQuestionResults: [],
+                                files,
+                                usageTokens: usageTracker.getTotalTokens(),
+                                apiRequests: usageTracker.getTotalRequests(),
+                                model: actualModel,
+                                mathpixCallCount: 0,
+                                totalCost: usageTracker.calculateCost(actualModel).total,
+                                detectionResults: []
+                            };
+
+                            const sessionResult = await SessionManagementService.persistMarkingSession(markingContext);
+                            const finalOutput = {
+                                success: true,
+                                submissionId,
+                                mode: 'Question',
+                                sessionId: sessionResult.sessionId,
+                                sessionTitle: sessionResult.sessionTitle,
+                                unifiedSession: sessionResult.unifiedSession,
+                                aiMessage,
+                                canStartMarkingFromPreCheck: true,
+                                annotatedOutput: [],
+                                results: [],
+                                warning: 'CONTENT_REJECTED', // Exempts from credit deduction in MarkingController
+                                processingStats: {
+                                    totalLLMTokens: usageTracker.getTotalTokens(),
+                                    mathpixCalls: 0
+                                },
+                                ...(pdfContext && {
+                                    originalFileType: pdfContext.originalFileType,
+                                    originalPdfLink: pdfContext.originalPdfLink,
+                                    originalPdfDataUrl: pdfContext.originalPdfDataUrl,
+                                    originalFileName: pdfContext.originalFileName,
+                                    ...(pdfContext.pdfContexts && {
+                                        pdfContexts: pdfContext.pdfContexts
+                                    })
+                                })
+                            };
+
+                            progressCallback({ type: 'complete', result: finalOutput });
+                            ctx.actualModel = actualModel; ctx.totalLLMTokens = totalLLMTokens; ctx.questionOnlyResult = questionOnlyResult;
+                            return { earlyReturn: finalOutput };
+                        }
+                    }
+                }
+            }
+
+            const keptPages: StandardizedPage[] = [];
+            const keptClassifications: typeof allClassificationResults = [];
+            const oldToCompactedIdx = new Map<number, number>();
+
+            for (const page of standardizedPages) {
+                if (!pureReferenceFileKeys.has(getSourceFileKey(page))) {
+                    const newIdx = keptPages.length;
+                    oldToCompactedIdx.set(page.pageIndex, newIdx);
+                    keptPages.push({ ...page, pageIndex: newIdx });
+                }
+            }
+
+            const remapNodePageIdx = (node: any, newIdx: number) => {
+                if (!node || typeof node !== 'object') return;
+                node.pageIndex = newIdx;
+                node.sourceImageIndex = newIdx;
+                node.sourceImageIndices = [newIdx];
+                if (Array.isArray(node.studentWorkLines)) {
+                    node.studentWorkLines.forEach((l: any) => {
+                        if (l && typeof l === 'object') {
+                            l.pageIndex = newIdx;
+                            if (l.position) l.position.pageIndex = newIdx;
+                        }
+                    });
+                }
+                if (Array.isArray(node.subQuestions)) {
+                    node.subQuestions.forEach((sq: any) => remapNodePageIdx(sq, newIdx));
+                }
+            };
+
+            for (const cls of allClassificationResults) {
+                const newIdx = oldToCompactedIdx.get(cls.pageIndex);
+                if (newIdx !== undefined) {
+                    if (Array.isArray(cls.result?.questions)) {
+                        cls.result.questions.forEach((q: any) => remapNodePageIdx(q, newIdx));
+                    }
+                    keptClassifications.push({
+                        ...cls,
+                        pageIndex: newIdx
+                    });
+                }
+            }
+
+            standardizedPages = keptPages;
+            allClassificationResults = keptClassifications;
+            ejectedPureReferenceFiles = true;
+        }
+    }
+
+    const hasMarkingSchemeForGuard = Boolean(
+        deferredSchemePdfFiles.length > 0 ||
+        interceptedSchemeImages.length > 0 ||
+        geometryResults.some(g => g?.is_marking_scheme === true) ||
+        Boolean(inputMarkingScheme)
+    );
+    const bypassDupGuardForClassification = Boolean(
+        (options as any).bypassDuplicateQuestionGuard ||
+        req.body?.bypassDuplicateQuestionGuard === true ||
+        req.body?.bypassDuplicateQuestionGuard === 'true'
+    );
+
+    PaperSplitterService.assertSinglePaperClassification(allClassificationResults, {
+        isPdf: standardizedPages.length > 0 && standardizedPages.every(p => /\.pdf$/i.test(p.originalFileName || '')),
+        pageCount: standardizedPages.length,
+        fileName: standardizedPages[0]?.originalFileName,
+        isUserSelectedPageChunk,
+        hasUploadedMarkingScheme: hasMarkingSchemeForGuard,
+        bypassDuplicateQuestionGuard: bypassDupGuardForClassification
+    });
+
+    // Apply explicit user marking scope (parsed above) and blank-page preservation before meta-page filtering
+    const hasAnyStudentWorkBeforeScope =
+        answeredBaseQuestions.size > 0 ||
+        allClassificationResults.some(r => r.result?.category === 'questionAnswer');
+
+    const { excludedPageIndices, preservedBlankQuestionPageIndices } = applyScopeAndBlankPageHandling({
+        allClassificationResults,
+        markingScope,
+        hasAnyStudentWork: hasAnyStudentWorkBeforeScope,
+        ejectedPureReferenceFiles
+    });
+
+    if (excludedPageIndices.length > 0) {
+        console.log(`✂️ [MARKING-SCOPE] Excluded out-of-scope page indices: ${excludedPageIndices.join(', ')} (${markingScope?.label})`);
+        // Narrow the frontend scanning thumbnails down to only the in-scope pages (e.g. "mark Q1, Q2" -> 1-2 pages instead of all 20)
+        try {
+            const excludedSet = new Set(excludedPageIndices);
+            const inScopeEntries = standardizedPages
+                .map((page, idx) => ({ page, idx }))
+                .filter(({ idx }) => !excludedSet.has(idx))
+                .slice(0, 25);
+            if (inScopeEntries.length > 0 && inScopeEntries.length < standardizedPages.length) {
+                const scopedThumbnails = await Promise.all(
+                    inScopeEntries.map(async ({ page, idx }) => {
+                        const cached = sseThumbnailCache.get(idx);
+                        if (cached) return cached;
+                        return ImageUtils.createLightweightCopy(page.imageData, 260);
+                    })
+                );
+                progressCallback({
+                    ...createProgressData(3, `Focusing on ${inScopeEntries.length} in-scope page(s)...`, MULTI_IMAGE_STEPS),
+                    convertedThumbnails: scopedThumbnails
+                } as any);
+            }
+        } catch (scopeThumbErr) {
+            console.warn('[PDF-THUMBNAILS] Failed to narrow SSE preview thumbnails to marking scope:', scopeThumbErr);
+        }
+    }
+    if (preservedBlankQuestionPageIndices.length > 0) {
+        console.log(`📋 [BLANK-QUESTION-KEEP] Preserved blank question page(s) [${preservedBlankQuestionPageIndices.join(', ')}] in Marking Mode so the total denominator reflects the full exam.`);
+    }
+
+    // ========================= CATEGORY OVERRIDE (BEFORE SPLIT) =========================
+    // [REMOVED] Override 1: Drawing-only pages → questionOnly
+    // User requested to preserve drawing detection even if text is minimal.
+    /*
+    const questionAnswerPages = allClassificationResults.filter(r => r.result?.category === 'questionAnswer');
+    if (questionAnswerPages.length > 0) {
+        const allWorkIsDrawingsOnly = questionAnswerPages.every(r => {
+            const questions = r.result?.questions || [];
+            return questions.every((q: any) => {
+                const hasDrawing = q.hasStudentDrawing === true;
+                // Summarize all work lines (top-level + sub-questions)
+                const workLines = [
+                    ...(q.studentWorkLines || []),
+                    ...(q.subQuestions?.flatMap((sq: any) => sq.studentWorkLines || []) || [])
+                ];
+                // Only override if there is a drawing but almost zero text work
+                const hasMinimalText = workLines.length < 2;
+                return hasDrawing && hasMinimalText;
+            });
+        });
+
+        if (allWorkIsDrawingsOnly) {
+            console.log('📐 [DRAWING OVERRIDE] All student work is drawings only, overriding to questionOnly');
+            questionAnswerPages.forEach(r => {
+                if (r.result) r.result.category = 'questionOnly';
+            });
+        }
+    }
+    */
+
+    // Override 3: 90% Student Work Rule
+    // If >= 90% of the document has student work, treat the remaining questionOnly pages (that actually contain questions) as student work too
+    // (Likely a neat drawing or subtle work the AI missed)
+    const hasPageQuestions = (r: any) =>
+        (Array.isArray(r.result?.questions) && r.result.questions.length > 0) ||
+        (Array.isArray((r.result as any)?.mapperHints) && (r.result as any).mapperHints.length > 0);
+
+    const nonMetadataPages = allClassificationResults.filter(r =>
+        r.result?.category !== 'metadata' &&
+        r.result?.category !== 'frontPage' &&
+        (r.result?.category === 'questionAnswer' || hasPageQuestions(r))
+    );
+    const studentWorkPages = nonMetadataPages.filter(r => r.result?.category === 'questionAnswer');
+
+    const hasQuestionOnlyToOverride = !markingScope && allClassificationResults.some(r => r.result?.category === 'questionOnly');
+    if (hasQuestionOnlyToOverride && nonMetadataPages.length > 5 && (studentWorkPages.length / nonMetadataPages.length) >= 0.9) {
+        console.log(`🚀 [OVERRIDE] 90% Rule Triggered: ${studentWorkPages.length}/${nonMetadataPages.length} pages have student work. Overriding questionOnly pages with questions to questionAnswer for consistency.`);
+        allClassificationResults.forEach(r => {
+            if (r.result?.category === 'questionOnly') {
+                r.result.category = hasPageQuestions(r) ? 'questionAnswer' : 'metadata';
+            }
+        });
+    } else if (hasQuestionOnlyToOverride && nonMetadataPages.length > 2 && (studentWorkPages.length / nonMetadataPages.length) > 0.5) {
+        // 50% Consistency Rule — preserve explicitly verified blank unattempted pages so we don't waste OCR/LLM calls on empty sheets
+        console.log(`🚀 [OVERRIDE] 50% Rule Triggered: ${studentWorkPages.length}/${nonMetadataPages.length} pages have student work. Overriding non-blank questionOnly pages with questions to questionAnswer.`);
+        allClassificationResults.forEach(r => {
+            if (r.result?.category === 'questionOnly') {
+                const geo = geometryResults?.[r.pageIndex];
+                const isExplicitlyBlankPage =
+                    Boolean((r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage) ||
+                    geo?.has_handwriting === false;
+                if (!isExplicitlyBlankPage) {
+                    r.result.category = hasPageQuestions(r) ? 'questionAnswer' : 'metadata';
+                }
+            }
+        });
+    }
+
+    // Override 2: FrontPage → questionOnly ONLY when the entire upload is frontPage/metadata (0 student work AND 0 questionOnly pages with questions)
+    const hasActualStudentWork = allClassificationResults.some(r => r.result?.category === 'questionAnswer');
+    const hasQuestionPagesWithContent = allClassificationResults.some(r => r.result?.category === 'questionOnly' && hasPageQuestions(r));
+    const hasFrontPages = allClassificationResults.some(r => r.result?.category === 'frontPage');
+
+    if (!hasActualStudentWork && !hasQuestionPagesWithContent && hasFrontPages) {
+        console.log('📄 [FRONTPAGE OVERRIDE] Pure cover/frontPage upload detected, converting frontPages to questionOnly for text-only response');
+        allClassificationResults.forEach(r => {
+            if (r.result?.category === 'frontPage') {
+                r.result.category = 'questionOnly';
+            }
+        });
+    }
+
+    // Save original results BEFORE split for mode detection
+    const originalClassificationResults = [...allClassificationResults];
+
+    // ========================= PERFECT SPLIT: USE MODE SPLIT SERVICE =========================
+    const splitResult = ModeSplitService.splitMixedContent(standardizedPages, allClassificationResults);
+
+    // Extract split structures for later use
+    const questionOnlyPages = splitResult.questionOnlyPages;
+    const questionOnlyClassificationResults = splitResult.questionOnlyClassificationResults;
+
+    // Use final structures for pipeline
+    standardizedPages = splitResult.finalPages;
+    allClassificationResults = splitResult.finalClassificationResults;
+    //=================================================================================================
+
+
+    // Combine questions from all images
+    // Merge questions with same questionNumber across pages (for multi-page questions like Q21)
+    const questionsByNumber = new Map<string, Array<{ question: any; pageIndex: number }>>();
+    const questionsWithoutNumber: Array<{ question: any; pageIndex: number }> = [];
+
+    allClassificationResults.forEach(({ pageIndex, result }) => {
+        if (result.questions && Array.isArray(result.questions)) {
+            result.questions.forEach((question: any) => {
+                const qNum = question.questionNumber;
+                const individualPageIndex = question.pageIndex !== undefined ? question.pageIndex : pageIndex;
+
+                // Only merge if questionNumber exists and is not null/undefined
+                if (qNum && qNum !== 'null' && qNum !== 'undefined') {
+                    // Extract the scoped base number (e.g. '12' from '12.1'/'12a', 'S2-4' from 'S2-4a', 'P4-2' from 'P4-2a')
+                    const baseNumStr = getScopedBaseQuestionNumber(String(qNum)) || String(qNum);
+                    
+                    if (!questionsByNumber.has(baseNumStr)) {
+                        questionsByNumber.set(baseNumStr, []);
+                    }
+                    questionsByNumber.get(baseNumStr)!.push({
+                        question,
+                        pageIndex: individualPageIndex
+                    });
+                } else {
+                    // No question number - can't merge, keep as separate entry
+                    questionsWithoutNumber.push({
+                        question,
+                        pageIndex: individualPageIndex
+                    });
+                }
+            });
+        }
+    });
+
+
+    // Merge questions with same questionNumber
+    const allQuestions: any[] = [];
+
+    // Helper to hydrate missing question & sub-question stems from donatedStemsByQNum
+    const hydrateQuestionWithDonatedStems = (qObj: any, baseQNum: string) => {
+        const donated = donatedStemsByQNum.get(baseQNum);
+        if (!donated) return qObj;
+
+        // Mark this question as residing on a separate handwritten answer sheet (no physical printed stem on page)
+        qObj.isSeparateAnswerSheet = true;
+
+        // 1. Hydrate main question stem if missing or contaminated/short (e.g. "You are advised to plan..." header on an answer page)
+        const currentText = (qObj.text && qObj.text !== 'null') ? String(qObj.text).trim() : '';
+        if (donated.text && (!currentText || currentText.length < 10 || donated.text.length > currentText.length * 1.5)) {
+            qObj.text = currentText && !donated.text.toLowerCase().includes(currentText.toLowerCase().slice(0, 25))
+                ? `${donated.text}\n${currentText}`
+                : donated.text;
+        }
+
+        // 2. Hydrate existing sub-questions and inject any sub-question texts from the donor PDF
+        const existingSubQs = Array.isArray(qObj.subQuestions) ? qObj.subQuestions : [];
+        const normalizePartKey = (p: string) =>
+            String(p || '').replace(new RegExp(`^0*${baseQNum}`, 'i'), '').replace(/[()\s]/g, '').toLowerCase();
+
+        existingSubQs.forEach((sq: any) => {
+            sq.isSeparateAnswerSheet = true;
+            const partKey = normalizePartKey(sq.part || '');
+            const donatedSqText = donated.subQuestionsMap.get(partKey);
+            const curSqText = (sq.text && sq.text !== 'null') ? String(sq.text).trim() : '';
+            if ((!curSqText || curSqText.length < 5) && donatedSqText) {
+                sq.text = donatedSqText;
+            }
+        });
+
+        // If the notebook question has no subQuestions array yet, but donatedStems has sub-question prompts,
+        // attach them to qObj.text so both Question Detection and the Marking AI see the full sub-question wording & marks
+        if (donated.subQuestionsMap.size > 0) {
+            const fullStemParts: string[] = [];
+            if (qObj.text && qObj.text !== 'null') fullStemParts.push(String(qObj.text).trim());
+            donated.subQuestionsMap.forEach((sqText, partKey) => {
+                const alreadyInMain = fullStemParts.some(p => p.toLowerCase().includes(sqText.toLowerCase().slice(0, 25)));
+                if (!alreadyInMain) {
+                    fullStemParts.push(`(${partKey}) ${sqText}`);
+                }
+            });
+            qObj.text = fullStemParts.join('\n');
+        }
+
+        return qObj;
+    };
+
+    const hasInstanceStudentWork = (q: any): boolean => {
+        if (!q) return false;
+        if (q.hasStudentDrawing === true) return true;
+        if (Array.isArray(q.studentWorkLines) && q.studentWorkLines.length > 0) return true;
+        if (q.studentWork && q.studentWork !== 'null' && String(q.studentWork).trim().length > 0) return true;
+        if (Array.isArray(q.subQuestions)) {
+            return q.subQuestions.some((sq: any) => hasInstanceStudentWork(sq));
+        }
+        return false;
+    };
+
+    // Process merged questions
+    questionsByNumber.forEach((questionInstances, questionNumber) => {
+        if (questionInstances.length === 1) {
+            // Single page - hydrate with donated stems if needed
+            const { question, pageIndex } = questionInstances[0];
+            hydrateQuestionWithDonatedStems(question, questionNumber);
+            const page = standardizedPages.find(p => p.pageIndex === pageIndex);
+            allQuestions.push({
+                ...question,
+                sourceImage: page?.originalFileName || 'unknown',
+                sourceImageIndex: pageIndex
+            });
+        } else {
+            // Multiple pages with same questionNumber - merge them
+            const isVerbatimProse = subjectProfile?.ocrStrategy === 'VISION_VERBATIM';
+            const isContaminatedStem = (q: any): boolean => {
+                if (!q || !q.text) return false;
+                const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                const stem = norm(q.text);
+                if (stem.length < 15) return false;
+                const work = norm((q.studentWorkLines || []).map((l: any) => l?.t || '').join(' ') || q.studentWork || '');
+                return work.length > 0 && work.includes(stem.slice(0, 40));
+            };
+
+            const sortedInstances = [...questionInstances].sort((a, b) => {
+                const textA = a.question.text || '';
+                const textB = b.question.text || '';
+
+                const isBlankA = textA.toUpperCase().includes('BLANK PAGE');
+                const isBlankB = textB.toUpperCase().includes('BLANK PAGE');
+                if (isBlankA && !isBlankB) return 1;
+                if (!isBlankA && isBlankB) return -1;
+
+                if (isVerbatimProse) {
+                    const cA = isContaminatedStem(a.question);
+                    const cB = isContaminatedStem(b.question);
+                    if (cA && !cB) return 1;
+                    if (!cA && cB) return -1;
+                }
+
+                const wA = getInstanceMinWeight(a.question, questionNumber);
+                const wB = getInstanceMinWeight(b.question, questionNumber);
+                if (Math.abs(wA - wB) > 0.00001) {
+                    return wA - wB;
+                }
+
+                return textB.length - textA.length;
+            });
+
+            const pageWithText = sortedInstances[0];
+
+            // 🛡️ ANCHOR FIX: Always anchor `sourceImageIndex` to the first page that has actual student work,
+            // NOT `pageWithText` (which may be a blank printed booklet page in hybrid mode).
+            const firstInstanceWithWork = questionInstances.find(inst => hasInstanceStudentWork(inst.question)) || pageWithText;
+            const anchorPageIndex = firstInstanceWithWork.pageIndex;
+
+            const combinedStudentWork = questionInstances
+                .map(({ question }) => question.studentWork)
+                .filter(sw => sw && sw !== 'null' && sw.trim().length > 0)
+                .join('\n');
+
+            const combinedParentLines: any[] = [];
+            questionInstances.forEach(({ question, pageIndex }) => {
+                if (question.studentWorkLines && Array.isArray(question.studentWorkLines)) {
+                    question.studentWorkLines.forEach((line: any) => {
+                        combinedParentLines.push({
+                            ...line,
+                            pageIndex: line.pageIndex !== undefined ? line.pageIndex : pageIndex
+                        });
+                    });
+                }
+            });
+
+            const mergedSubQuestionsMap = new Map<string, any>();
+            const subQuestionPageIndices = new Set<number>();
+
+            const mergeSubQuestionsRecursive = (existingMap: Map<string, any>, incomingSubQuestions: any[], pIdx: number) => {
+                incomingSubQuestions.forEach((subQ: any) => {
+                    const part = subQ.part || '';
+                    if (hasInstanceStudentWork(subQ)) {
+                        subQuestionPageIndices.add(pIdx);
+                    }
+
+                    if (!existingMap.has(part)) {
+                        existingMap.set(part, {
+                            ...subQ,
+                            pageIndex: pIdx,
+                            studentWorkLines: subQ.studentWorkLines || [],
+                            subQuestions: subQ.subQuestions ? [] : undefined
+                        });
+                    }
+
+                    const existing = existingMap.get(part)!;
+
+                    // Prefer anchoring sub-question pageIndex to the page that actually has student work
+                    if (hasInstanceStudentWork(subQ) && (!existing.studentWorkLines || existing.studentWorkLines.length === 0)) {
+                        existing.pageIndex = pIdx;
+                    }
+                    if (hasInstanceStudentWork(subQ)) {
+                        const existingIndices: number[] = Array.isArray(existing.sourceImageIndices)
+                            ? existing.sourceImageIndices
+                            : (existing.pageIndex !== undefined ? [existing.pageIndex] : []);
+                        existing.sourceImageIndices = [...new Set([...existingIndices, pIdx])].sort((a, b) => a - b);
+                    }
+
+                    if (subQ.text && subQ.text !== 'null' && !existing.text) {
+                        existing.text = subQ.text;
+                    }
+
+                    if (subQ.studentWork && subQ.studentWork !== 'null' && subQ.studentWork.trim().length > 0) {
+                        if (existing.studentWork && !existing.studentWork.includes(subQ.studentWork)) {
+                            existing.studentWork += '\n' + subQ.studentWork;
+                        } else if (!existing.studentWork) {
+                            existing.studentWork = subQ.studentWork;
+                        }
+                    }
+
+                    if (subQ.studentWorkLines && Array.isArray(subQ.studentWorkLines)) {
+                        subQ.studentWorkLines.forEach((newLine: any) => {
+                            const stampedLine = {
+                                ...newLine,
+                                pageIndex: newLine.pageIndex !== undefined ? newLine.pageIndex : pIdx
+                            };
+
+                            const isDuplicate = existing.studentWorkLines.some((l: any) =>
+                                l.text === stampedLine.text &&
+                                l.position?.x === stampedLine.position?.x &&
+                                l.position?.y === stampedLine.position?.y
+                            );
+                            if (!isDuplicate) existing.studentWorkLines.push(stampedLine);
+                        });
+                    }
+
+                    if (subQ.hasStudentDrawing) {
+                        existing.hasStudentDrawing = true;
+                        if (existing.studentWork && !existing.studentWork.includes('[DRAWING]')) {
+                            existing.studentWork += '\n[DRAWING]';
+                        } else if (!existing.studentWork) {
+                            existing.studentWork = '[DRAWING]';
+                        }
+                    }
+
+                    if (subQ.subQuestions && Array.isArray(subQ.subQuestions)) {
+                        if (!existing.subQuestionsMap) existing.subQuestionsMap = new Map<string, any>();
+                        mergeSubQuestionsRecursive(existing.subQuestionsMap, subQ.subQuestions, pIdx);
+                    }
+                });
+            };
+
+            const finalizeSubQuestions = (subQsMap: Map<string, any>): any[] => {
+                return Array.from(subQsMap.values()).map(subQ => {
+                    if (subQ.subQuestionsMap) {
+                        subQ.subQuestions = finalizeSubQuestions(subQ.subQuestionsMap);
+                        delete subQ.subQuestionsMap;
+                    }
+                    return subQ;
+                });
+            };
+
+            questionInstances.forEach(({ question, pageIndex }) => {
+                if (question.subQuestions && Array.isArray(question.subQuestions)) {
+                    mergeSubQuestionsRecursive(mergedSubQuestionsMap, question.subQuestions, pageIndex);
+                }
+            });
+
+            // Only include pages that actually contain student work in `sourceImageIndices` if at least one exists,
+            // EXCEPT always preserve pages containing distinct unattempted sub-questions (e.g. Q19b blank on its own page
+            // while Q19a is answered on another page) so the AI sees the blank sub-question image and marks it Not attempted.
+            const unattemptedSubQuestionPageIndices = new Set<number>();
+            const collectUnattemptedSubPages = (subQsMap: Map<string, any>) => {
+                subQsMap.forEach((subQ: any) => {
+                    if (subQ.subQuestionsMap && subQ.subQuestionsMap.size > 0) {
+                        collectUnattemptedSubPages(subQ.subQuestionsMap);
+                    } else if (!hasInstanceStudentWork(subQ) && typeof subQ.pageIndex === 'number') {
+                        unattemptedSubQuestionPageIndices.add(subQ.pageIndex);
+                    }
+                });
+            };
+            collectUnattemptedSubPages(mergedSubQuestionsMap);
+
+            const workPageIndices = questionInstances
+                .filter(inst => hasInstanceStudentWork(inst.question))
+                .map(inst => inst.pageIndex);
+            const basePageIndices = workPageIndices.length > 0
+                ? workPageIndices
+                : questionInstances.map(({ pageIndex }) => pageIndex);
+            const allPageIndices = [
+                ...new Set([
+                    ...basePageIndices,
+                    ...Array.from(subQuestionPageIndices),
+                    ...Array.from(unattemptedSubQuestionPageIndices)
+                ])
+            ].sort((a, b) => a - b);
+
+            const merged = {
+                ...pageWithText.question,
+                questionNumber: questionNumber,
+                text: pageWithText.question.text && pageWithText.question.text !== 'null'
+                    ? pageWithText.question.text
+                    : questionInstances[0].question.text,
+                studentWork: combinedStudentWork || firstInstanceWithWork.question.studentWork || null,
+                studentWorkLines: combinedParentLines.length > 0 ? combinedParentLines : (firstInstanceWithWork.question.studentWorkLines || []),
+                sourceImage: standardizedPages.find(p => p.pageIndex === anchorPageIndex)?.originalFileName || 'unknown',
+                sourceImageIndex: anchorPageIndex,
+                sourceImageIndices: allPageIndices,
+                subQuestions: mergedSubQuestionsMap.size > 0
+                    ? finalizeSubQuestions(mergedSubQuestionsMap)
+                    : firstInstanceWithWork.question.subQuestions || [],
+                confidence: Math.max(...questionInstances.map(({ question }) => question.confidence || 0.9))
+            };
+
+            hydrateQuestionWithDonatedStems(merged, questionNumber);
+            allQuestions.push(merged);
+        }
+    });
+
+    // Add questions without question number (can't be merged)
+    questionsWithoutNumber.forEach(({ question, pageIndex }) => {
+        const page = standardizedPages.find(p => p.pageIndex === pageIndex);
+        allQuestions.push({
+            ...question,
+            sourceImage: page?.originalFileName || 'unknown',
+            sourceImageIndex: pageIndex
+        });
+    });
+
+    // Sort questions by question number (natural sort for numbers like 1, 2, 3, 10, 11)
+    allQuestions.sort((a, b) => {
+        const numA = parseInt(a.questionNumber) || 0;
+        const numB = parseInt(b.questionNumber) || 0;
+        return numA - numB;
+    });
+
+    // Hydrate single answers-only question with pasted question prompt from customText when no printed question was detected
+    if (allQuestions.length === 1) {
+        const soleQ = allQuestions[0];
+        const existingText = String(soleQ?.text || '').trim();
+        const hasSubQText = Array.isArray(soleQ?.subQuestions) && soleQ.subQuestions.some((sq: any) => String(sq?.text || '').trim().length > 0);
+        if (!existingText && !hasSubQText) {
+            const pastedPrompt = extractPastedQuestionPromptFromCustomText(options.customText);
+            if (pastedPrompt) {
+                soleQ.text = pastedPrompt;
+                soleQ.isSeparateAnswerSheet = true;
+                console.log(`📝 [CUSTOM-TEXT QUESTION] Hydrated answers-only Q${soleQ.questionNumber} with pasted question prompt from Student Input (${pastedPrompt.length} chars).`);
+            }
+        }
+    }
+
+    // Create combined classification result with enhanced mixed content detection
+    // TRUST stage-2 results (and overrides) over stage-1 mapper
+    const hasAnyStudentWork = allClassificationResults.some(r => r.result?.category === "questionAnswer");
+    const hasMixedContent = allClassificationResults.some(r => r.result?.category !== allClassificationResults[0]?.result?.category);
+
+    // Determine combined category using stage-2 results
+    const allCategories = allClassificationResults.map(r => r.result?.category).filter(Boolean);
+    const combinedCategory: "questionOnly" | "questionAnswer" | "metadata" =
+        allCategories.every(cat => cat === "questionOnly") ? "questionOnly" :
+            allCategories.every(cat => cat === "metadata" || cat === "frontPage") ? "metadata" :
+                "questionAnswer";
+
+    let classificationResult = {
+        category: combinedCategory,
+        reasoning: allClassificationResults[0]?.result?.reasoning || 'Multi-image classification',
+        questions: allQuestions,
+        text: (allClassificationResults[0]?.result?.questions && allClassificationResults[0]?.result?.questions[0]) ? allClassificationResults[0]?.result?.questions[0].text : (allClassificationResults[0]?.result?.extractedQuestionText || allClassificationResults[0]?.result?.text || ''),
+        apiUsed: allClassificationResults[0]?.result?.apiUsed || 'Unknown',
+        usageTokens: allClassificationResults.reduce((sum, { result }) => sum + (result.usageTokens || 0), 0),
+        hasMixedContent: hasMixedContent,
+        hasAnyStudentWork: hasAnyStudentWork,
+        hasFrontPages: hasFrontPages
+    };
+
+    // Add classification tokens to total usage
+    if (classificationResult.usageTokens) {
+        totalLLMTokens += classificationResult.usageTokens;
+        // Note: Tokens already recorded by ClassificationMapper.mapQuestionsToPages()
+    }
+
+    // For question mode, use the questions array; for marking mode, use extractedQuestionText
+    const globalQuestionText = classificationResult?.questions && classificationResult.questions.length > 0
+        ? classificationResult.questions[0].text
+        : '';
+
+
+    logClassificationComplete();
+
+    // ========================= AUTO-ROTATION =========================
+    // Check for rotation detected by AI and correct the image
+    // This ensures OCR and Annotation work on the upright image
+    const rotationPromises = allClassificationResults.map(async ({ pageIndex, result }, index) => {
+        // Handle Rotation (90deg, -90deg, 180deg)
+        const rotation = result.rotation;
+        if (rotation && typeof rotation === 'number' && rotation !== 0) {
+            const page = standardizedPages.find(p => p.pageIndex === pageIndex);
+            if (!page) {
+                console.warn(`⚠️ [ROTATION] Could not find page for index ${pageIndex}, skipping rotation.`);
+                return;
+            }
+            console.log(`🔄 [ROTATION] Page ${pageIndex + 1} (${page.originalFileName}) detected rotation: ${rotation}°`);
+            try {
+                const rotatedBuffer = await ImageUtils.rotateImage(page.imageData, rotation);
+                page.imageData = `data:image/png;base64,${rotatedBuffer.toString('base64')}`;
+
+                // Swap dimensions if 90 or 270
+                if (rotation === 90 || rotation === 270) {
+                    const temp = page.width;
+                    page.width = page.height;
+                    page.height = temp;
+                }
+                console.log(`✅ [ROTATION] Page ${pageIndex + 1} rotated successfully.`);
+            } catch (rotError) {
+                console.error(`❌ [ROTATION] Failed to rotate page ${pageIndex + 1}:`, rotError);
+            }
+        }
+    });
+    await Promise.all(rotationPromises);
+
+    // ========================= MARK METADATA PAGES =========================
+    // Log metadata pages (they will skip OCR processing)
+    allClassificationResults.forEach(({ pageIndex, result }, index) => {
+        const isMetadataPage = result.category === "metadata";
+
+        if (isMetadataPage) {
+            const fileName = standardizedPages.find(p => p.pageIndex === pageIndex)?.originalFileName || 'unknown';
+        }
+    });
+
+    // ========================= ENHANCED MODE DETECTION =========================
+    // Check ORIGINAL results (before split), not filtered marking-only results
+    const hasStudentWorkPages = originalClassificationResults.some(r => r.result?.category === 'questionAnswer');
+    const hasQuestionOnlyPages = originalClassificationResults.every(r =>
+        r.result?.category === 'questionOnly' ||
+        r.result?.category === 'frontPage' ||
+        r.result?.category === 'metadata'
+    );
+    const isQuestionMode = hasQuestionOnlyPages && originalClassificationResults.length > 0 && !hasStudentWorkPages;
+    // Simplified binary mode: either pure Question Mode (no student work) or pure Marking Mode (no mixed mode)
+    const isMixedContent = false;
+
+    const fileNamePaperHintMatch = uploadedFileNames
+        .join(' ')
+        .replace(/1m11/ig, '1MA1')
+        .match(/(?:^|[^a-z0-9]|edexcel|aqa|ocr|wjec|eduqas|cie)(1ma1|8300|8700|8702|8461|8462|8463|8464|j560|j351|9ma0|8ma0|9fm0|8fm0|wma1[1-4]|wma0[1-3]|wme0[1-3]|wst0[1-3]|wfm0[1-3]|wdm11|wdm01|1bi0|1ch0|1ph0|1en0)[-_\/ ]([0-9]{1,2}[a-z]?|[a-z][0-9]{1,2})\b/i);
+    const fileNamePaperHint = fileNamePaperHintMatch
+        ? `${fileNamePaperHintMatch[1].toUpperCase()}/${fileNamePaperHintMatch[2].toUpperCase()}`
+        : undefined;
+    const rawGeoPaperCode = geoPaperCodeHint
+        ? geoPaperCodeHint.match(/\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d|[0-9A-Z]{4,6}[\/-][0-9A-Z]{1,3}|8700[\/-][12]|8300[\/-][123][FH]|1MA1[\/-][123][FH]|J560[\/-]0[1-6])\b/i)?.[1]
+        : undefined;
+    const extractedGeoPaperCode = rawGeoPaperCode
+        ? (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i.test(rawGeoPaperCode)
+            ? rawGeoPaperCode.toUpperCase()
+            : rawGeoPaperCode.replace(/-/g, '/').toUpperCase())
+        : undefined;
+    const cleanGeoPaperHint = extractedGeoPaperCode || fileNamePaperHint;
+    const validatedCustomHint = isValidExamPaperHint(options.customText) ? options.customText!.trim() : undefined;
+    const userConfirmedHintStr = userConfirmedPaper
+        ? [userConfirmedPaper.board, userConfirmedPaper.paperCode, userConfirmedPaper.examSeries].filter(Boolean).join(' ').trim() || userConfirmedPaper.displayLabel
+        : undefined;
+    const preInspectMatchedHintStr = (!preInspectRejected && preInspectReuse.matchedPaper)
+        ? [preInspectReuse.matchedPaper.board, preInspectReuse.matchedPaper.paperCode, preInspectReuse.matchedPaper.examSeries].filter(Boolean).join(' ').trim() || preInspectReuse.matchedPaper.displayLabel
+        : undefined;
+    // Priority hierarchy: 1) User-confirmed paper -> 2) Explicit typed instruction -> 3) Unmodified Pre-Inspect hint -> 4) Geometry/filename hint (unless rejected) -> 5) Full DB detection
+    let effectiveExamPaperHint =
+        userConfirmedHintStr ||
+        validatedCustomHint ||
+        preInspectMatchedHintStr ||
+        (preInspectRejected ? undefined : cleanGeoPaperHint);
+
+    // Extract cover/geometry metadata (board, series, subject) so DB-miss fallback titles stay meaningful (e.g. "Edexcel Further Maths 8FM0/01 · May 2019 Q1–Q10")
+    const coverEvidenceText = [
+        ...geometryResults.map(g => g?.evidence_text_snippet || ''),
+        ...uploadedFileNames
+    ].filter(Boolean).join(' ');
+    const coverExamBoard = geometryResults.find(g => g?.exam_board && !/^(unknown|n\/a|none)$/i.test(g.exam_board.trim()))?.exam_board?.trim();
+    const geoExamSeries = geometryResults
+        .map(g => g?.exam_series)
+        .find(s => Boolean(s && !/^(unknown|n\/a|none)$/i.test(String(s).trim())))
+        ?.trim();
+    const coverSeriesMatch = !geoExamSeries
+        ? coverEvidenceText.match(/\b((?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s*\/\s*(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec))?|Summer|Winter|Autumn|Spring)\s+(20\d{2})\b/i)
+        : null;
+    const coverYearOnlyMatch = (!geoExamSeries && !coverSeriesMatch) ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/) : null;
+    const coverExamSeries = geoExamSeries || (coverSeriesMatch
+        ? `${coverSeriesMatch[1].split(/\s*\/\s*/).map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('/')} ${coverSeriesMatch[2]}`
+        : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined));
+    const coverSubjectHint = /\bfurther\s+math(?:ematics|s)?\b/i.test(coverEvidenceText)
+        ? 'Further Mathematics'
+        : undefined;
+    const coverMeta = (coverExamBoard || coverExamSeries || coverSubjectHint)
+        ? { examBoard: coverExamBoard, examSeries: coverExamSeries, subject: coverSubjectHint }
+        : undefined;
+
+    // Propagate verified geometry examSeries into cleanGeoPaperHint (e.g. "4EA1/01" -> "4EA1/01 May 2025")
+    // so QuestionDetectionService never cross-matches an uncataloged sitting against an older year's paper!
+    if (
+        effectiveExamPaperHint &&
+        effectiveExamPaperHint === cleanGeoPaperHint &&
+        geoExamSeries &&
+        !/\b20\d{2}\b/.test(effectiveExamPaperHint)
+    ) {
+        effectiveExamPaperHint = `${cleanGeoPaperHint} ${geoExamSeries}`.trim();
+    }
+
+    console.log(`🔍 [MODE DETECTION] Analysis (AFTER overrides):`);
+    console.log(`  - All question-only: ${isQuestionMode}`);
+    console.log(`  - Has mixed content: ${isMixedContent}`);
+    console.log(`  - Has any student work: ${hasStudentWorkPages}`);
+    console.log(`  - Selected mode: ${isQuestionMode ? 'Question Mode' : 'Marking Mode'}`);
+
+    if (isQuestionMode) {
+        const hasQuestions = classificationResult?.questions && classificationResult.questions.length > 0;
+
+        // 🛑 Intercept Cover Pages or Non-Maths/Metadata Pages with 0 questions before they hit the handler
+        if (!hasQuestions) {
+            const isCoverPage = (classificationResult as any)?.hasFrontPages === true ||
+                (classificationResult as any)?.category === 'frontPage' ||
+                (classificationResult as any)?.pages?.some((p: any) => p.category === 'frontPage');
+
+            console.log(`📄 [${isCoverPage ? 'COVER PAGE ONLY' : 'NO ACADEMIC QUESTIONS'}] No questions found. Bypassing solver to return warning.`);
+
+            // 1. Create the proactive AI chat message
+            const uploadResult = await SessionManagementService.uploadOriginalFiles(
+                files,
+                userId || 'anonymous',
+                submissionId,
+                !!userId,
+                pdfContext
+            );
+            const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
+                files,
+                isPdf,
+                isMultiplePdfs || isMixedUpload,
+                pdfContext
+            );
+            const userMessage = SessionManagementService.createUserMessageForDatabase(
+                {
+                    content: options.customText || 'Uploaded document for analysis',
+                    files,
+                    isPdf,
+                    isMultiplePdfs: isMultiplePdfs || isMixedUpload,
+                    sessionId: options.sessionId || submissionId,
+                    model: actualModel,
+                    pdfContext
+                },
+                structuredImageDataArray,
+                structuredPdfContexts,
+                uploadResult.originalImageLinks
+            );
+
+            const uploadNoun = isPdf ? 'PDF' : 'image';
+            const earlyExitText = isCoverPage
+                ? "I see you've uploaded an exam cover page. To generate a grade, please upload the pages containing the student's handwritten answers. If you want to see how to solve a problem, just upload the question page!"
+                : `No academic questions or student work were detected in the uploaded ${uploadNoun}. Please upload an exam question paper or student homework.`;
+
+            const aiMessage = createAIMessage({
+                content: earlyExitText,
+                messageId: req.body?.aiMessageId
+            });
+
+            // 2. Persist the session to Firestore so the chat panel actually loads it
+            const sessionResult = await SessionManagementService.persistMarkingSession({
+                req,
+                submissionId,
+                startTime,
+                userMessage,
+                aiMessage,
+                questionDetection: undefined,
+                globalQuestionText: options.customText || '',
+                mode: 'Question',
+                allQuestionResults: [],
+                files,
+                usageTokens: totalLLMTokens,
+                apiRequests: usageTracker.getTotalRequests(),
+                model: actualModel,
+                mathpixCallCount: usageTracker.getMathpixPages(),
+                totalCost: usageTracker.calculateCost(actualModel).total,
+                detectionResults: []
+            });
+
+            const finalOutput = {
+                success: true,
+                mode: 'Question',
+                sessionId: sessionResult.sessionId,
+                unifiedSession: sessionResult.unifiedSession,
+                aiMessage: sessionResult.unifiedSession?.messages?.find((m: any) => m.role === 'assistant') || aiMessage,
+                sessionTitle: sessionResult.unifiedSession?.title || (isCoverPage ? 'Cover Page' : 'Rejected Upload'),
+                annotatedOutput: [],
+                results: [],
+                warning: isCoverPage ? "COVER_PAGE_ONLY" : "NOT_MATHS_CONTENT"
+            };
+
+            // 3. Fire the complete event directly to the frontend UI
+            progressCallback({ type: 'complete', result: finalOutput });
+
+            console.log(`   - sessionId: ${finalOutput.sessionId}`);
+            console.log(`   - warning: ${finalOutput.warning} applied`);
+            
+            ctx.actualModel = actualModel; ctx.totalLLMTokens = totalLLMTokens; ctx.questionOnlyResult = questionOnlyResult;
+            return { earlyReturn: finalOutput };
+        }
+
+        // ========================= ENHANCED QUESTION MODE (Normal Flow) =========================
+        // If questions DO exist, proceed to the solver as normal
+        questionOnlyResult = await QuestionModeHandlerService.handleQuestionMode({
+            classificationResult,
+            standardizedPages,
+            files,
+            actualModel,
+            userId: options.userId || 'anonymous',
+            submissionId,
+            req: req,
+            res: {
+                write: (data: string) => {
+                    if (data.startsWith('data: ')) {
+                        try {
+                            const jsonStr = data.substring(6);
+                            const parsed = JSON.parse(jsonStr);
+                            progressCallback(parsed);
+                        } catch (e) {
+                            // Ignore parse errors
+                        }
+                    }
+                },
+                end: () => { }
+            } as any,
+            startTime,
+            logStep,
+            usageTracker,
+            examPaperHint: effectiveExamPaperHint ?? null,
+            subjectProfile
+        });
+
+        const pureQuestionResult: any = {
+            mode: 'Question',
+            sessionId: questionOnlyResult?.sessionId,
+            unifiedSession: questionOnlyResult?.unifiedSession,
+            message: questionOnlyResult?.message,
+            annotatedOutput: [],
+            results: []
+        };
+
+        ctx.actualModel = actualModel; ctx.totalLLMTokens = totalLLMTokens; ctx.questionOnlyResult = questionOnlyResult;
+        return { earlyReturn: pureQuestionResult };
+    }
+
+    // ========================= ENHANCED MARKING MODE =========================
+    // Marking mode: Handle mixed content with both marking and question analysis
+
+    if (isMixedContent) {
+        console.log(`🔄 [MIXED CONTENT] Processing ${standardizedPages.length} images with mixed content`);
+        console.log(`  - Student work images: ${standardizedPages.filter((_, i) => allClassificationResults[i]?.result?.category === "questionAnswer").length}`);
+        console.log(`  - Question-only images: ${standardizedPages.filter((_, i) => allClassificationResults[i]?.result?.category === "questionOnly").length}`);
+    }
+
+    // ========================= CLASSIFICATION-DRIVEN OCR ROUTING =========================
+    // Identify which pages actually need OCR based on Gemini's classification
+    let pagesToOcr: Set<number>;
+    
+    if (standardizedPages.length === 1) {
+        // FIX: Single-image uploads MUST ALWAYS be OCR'd. Do not trust classification to drop them.
+        pagesToOcr = new Set([0]);
+        console.log(`🎯 [OCR ROUTING] Single image detected. Forcing OCR on the only page.`);
+    } else if (allClassificationResults && allClassificationResults.length > 0) {
+        // Surgical Routing: Only OCR pages that have questions or student work (skip blank unattempted question pages)
+        const validIndices = allClassificationResults
+            .filter(r =>
+                (r.result?.category === 'questionAnswer' || r.result?.category === 'questionOnly') &&
+                !(r.result as any)?._isBlankQuestionPage &&
+                !(r.result as any)?._isBlankMappedPage
+            )
+            .map(r => r.pageIndex);
+        pagesToOcr = new Set(validIndices);
+        console.log(`🎯 [OCR ROUTING] Surgical Mathpix routing: Skipping ${standardizedPages.length - pagesToOcr.size} non-exam pages.`);
+    } else {
+        // Fail-safe: If AI fails, OCR everything
+        console.warn(`⚠️ [OCR ROUTING] Classification failed or returned empty! Defaulting to OCRing all ${standardizedPages.length} pages.`);
+        pagesToOcr = new Set(standardizedPages.map(p => p.pageIndex));
+    }
+
+    // Extract questions from Classification BEFORE OCR so we can fast-check DB before LLM scheme parsing
+    const individualQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
+
+    // ⚡ [FAST DB PRE-CHECK FOR UPLOADED MARKING SCHEMES]:
+    // If the user uploaded a Marking Scheme alongside an exam paper that ALREADY exists in our Firestore DB,
+    // verify against our in-memory DB cache (~15ms) first. If found, skip the 30s LLM scheme extraction (and deferred PDF rasterization) completely!
+    const hasGeometryUnofficialFlag = hasVerifiedUnofficialGeometryFlag(geometryResults);
+    const preCheckGeoEvidence = [
+        ...geometryResults.map(g => g?.paper_code_hint || ''),
+        ...geometryResults.map(g => g?.evidence_text_snippet || ''),
+        ...geometryResults.map(g => g?.unofficial_reason || ''),
+        options.customText || ''
+    ].filter(Boolean).join(' ');
+    const skipFastDbPreCheckForUnofficial =
+        hasGeometryUnofficialFlag || hasUnofficialPaperIndicators(preCheckGeoEvidence);
+
+    let preResolvedOrchestrationResult: Awaited<ReturnType<typeof MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup>> | null = null;
+    if (skipFastDbPreCheckForUnofficial && pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0)) {
+        console.log(`🛡️ [FAST-DB-PRECHECK] Skipped official DB pre-check — uploaded document contains unofficial/practice paper indicators. Parsing uploaded mark scheme instead.`);
+    } else if (pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0) && !inputMarkingScheme && individualQuestions.length > 0) {
+        try {
+            const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
+            preResolvedOrchestrationResult = await runFastDbPreCheck({
+                individualQuestions,
+                classificationResult,
+                effectiveExamPaperHint,
+                geometryResults,
+                uploadedFileNames,
+                extractedGeoPaperCode,
+                cleanGeoPaperHint,
+                isVisionVerbatim: subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
+                subjectProfile,
+                paperExistsInDatabaseFn: MarkingSchemeParserService.paperExistsInDatabase.bind(MarkingSchemeParserService),
+                orchestrateLookupFn: MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup.bind(MarkingSchemeOrchestrationService)
+            }) as any;
+        } catch (preCheckErr) {
+            // Non-fatal: fall through to custom scheme parser
+        }
+    }
+
+    // 🧠 [DYNAMIC PARSER]: Only run LLM custom scheme extraction if the paper was NOT already matched in our DB.
+    // Runs concurrently with Mathpix OCR below.
+    const schemeParserPromise: Promise<any | null> = (async () => {
+        if (preResolvedOrchestrationResult || !pagesEjected || (interceptedSchemeImages.length === 0 && deferredSchemePdfFiles.length === 0)) return null;
+        const schemeParserModel = resolveExecutionPlan('fast', 'markingScheme').modelName;
+        const logSchemeParserComplete = logStep('Custom Scheme Parsing', schemeParserModel);
+        try {
+            const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
+            const sourceFileName = deferredSchemePdfFiles[0]?.originalname || files?.find(isExplicitMarkSchemePdfFile)?.originalname;
+            const isPurePdfScheme = deferredSchemePdfFiles.length > 0 && interceptedSchemeImages.length === 0;
+            let rawPdfCacheKey = '';
+
+            if (isPurePdfScheme) {
+                const pdfBuffers = deferredSchemePdfFiles.map(f => f.buffer);
+                const cached = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers(pdfBuffers, sourceFileName);
+                rawPdfCacheKey = cached.cacheKey;
+                if (cached.parsedScheme) {
+                    console.log(`⚡ [DEFERRED-MS-PDF] Pre-rasterization SHA-256 cache HIT — skipped PDF rasterization & LLM parsing!`);
+                    logSchemeParserComplete();
+                    return cached.parsedScheme;
+                }
+            }
+
+            if (deferredSchemePdfFiles.length > 0) {
+                console.log(`📄 [DEFERRED-MS-PDF] Paper not found in DB — rasterizing ${deferredSchemePdfFiles.length} deferred Mark Scheme PDF(s) on demand at 130 DPI...`);
+                for (const msFile of deferredSchemePdfFiles) {
+                    const msPages = await PdfProcessingService.convertPdfToImages(msFile.buffer, {
+                        maxPages: MAX_RAW_COMBINED_PAGES,
+                        maxPagesErrorMessage: getPageLimitErrorMessage,
+                        density: 130
+                    });
+                    msPages.forEach(p => interceptedSchemeImages.push(p.imageData));
+                }
+            }
+            if (interceptedSchemeImages.length === 0) {
+                logSchemeParserComplete();
+                return null;
+            }
+            const parsedObj = await MarkingSchemeParserService.parseImagesToObject(
+                interceptedSchemeImages,
+                usageTracker,
+                {
+                    userId: userId || 'anonymous',
+                    sessionId: options.sessionId || submissionId,
+                    sourceFileName
+                }
+            );
+            logSchemeParserComplete();
+
+            if (parsedObj && Object.keys(parsedObj).length > 0) {
+                if (isPurePdfScheme && rawPdfCacheKey) {
+                    void MarkingSchemeParserService.cacheSchemeByPdfBuffers(
+                        rawPdfCacheKey,
+                        parsedObj,
+                        interceptedSchemeImages.length
+                    );
+                }
+                console.log(`✅ [SCHEME PARSER] Successfully extracted marking scheme via ${schemeParserModel}.`);
+                if (process.env.LOG_CUSTOM_SCHEME_JSON === 'true') {
+                    console.log(`\n📄 [CUSTOM-SCHEME-DEBUG] Pretty JSON of Parsed Scheme:`);
+                    console.log(JSON.stringify(parsedObj, null, 2));
+                    console.log(`----------------------------------------------------\n`);
+                }
+                return parsedObj;
+            }
+            console.warn(`⚠️ [SCHEME PARSER] Parser returned empty object. Falling back to generic marking scheme.`);
+            return null;
+        } catch (err) {
+            logSchemeParserComplete();
+            if (err instanceof UserFacingError) {
+                throw err;
+            }
+            console.error(`⚠️ [SCHEME PARSER] Exception during custom marking scheme parsing. Proceeding with generic fallback. Error:`, err instanceof Error ? err.message : String(err));
+            return null;
+        }
+    })();
+    // Prevent Node.js unhandledRejection crash if schemeParserPromise rejects while OCR is still running;
+    // the rejection is still rethrown when awaited below.
+    schemeParserPromise.catch(() => {});
+
+    progressCallback(createProgressData(3, `Running Precision OCR on ${pagesToOcr.size} pages...`, MULTI_IMAGE_STEPS));
+    const logOcrComplete = logStep(
+        'OCR Processing',
+        subjectProfile.ocrStrategy === 'VISION_VERBATIM' ? 'google-vision' : 'mathpix'
+    );
+
+    const runPrecisionOcrBatched = async () => {
+        const results: PageOcrResult[] = [];
+        const BATCH_SIZE = 5;
+        for (let i = 0; i < standardizedPages.length; i += BATCH_SIZE) {
+            const batch = standardizedPages.slice(i, i + BATCH_SIZE);
+            const batchResults = await Promise.all(batch.map(async (page) => {
+                // Skip Mathpix completely if this page was ejected by Classification
+                if (!pagesToOcr.has(page.pageIndex)) {
+                    return {
+                        pageIndex: page.pageIndex,
+                        ocrData: { text: '', mathBlocks: [], rawResponse: null } as any, // Empty mock response
+                        classificationText: '' 
+                    };
+                }
+
+                const ocrResult = await OCRService.processImage(
+                    (page as any).ocrImageData || page.imageData,
+                    { pageIndex: page.pageIndex, ocrStrategy: subjectProfile.ocrStrategy },
+                    false,
+                    'auto',
+                    {}, // Empty hint
+                    usageTracker
+                );
+                return {
+                    pageIndex: page.pageIndex,
+                    ocrData: ocrResult,
+                    classificationText: '' // We backfill this later
+                };
+            }));
+            results.push(...batchResults);
+        }
+        return results;
+    };
+
+    allPagesOcrData = await runPrecisionOcrBatched();
+    logOcrComplete();
+
+    // Backfill the globalQuestionText that we now have from the completed Classification pass
+    allPagesOcrData.forEach(ocr => {
+         ocr.classificationText = globalQuestionText;
+    });
+
+    // [DEBUG] Verify Data Integrity immediately after OCR
+    if (allPagesOcrData.length > 1) {
+        const page1Data = allPagesOcrData[1]?.ocrData;
+        if (page1Data?.mathBlocks?.length) {
+            // NOTE: OCR 'isHandwritten' flags are unreliable. 
+            // We pass all blocks to ensure no data loss and let AI determine context.
+            const sample = page1Data.mathBlocks.find(b => (b as any).isHandwritten || !b.isPrinted) || page1Data.mathBlocks[0];
+            /*
+            console.log(`[PIPELINE DEBUG] Page 1 OCR Data Check:`);
+            console.log(`   - Total Blocks: ${page1Data.mathBlocks.length}`);
+            console.log(`   - Sample HW Block Check:`, JSON.stringify({
+                text: (sample.mathpixLatex || sample.googleVisionText || '').substring(0, 20),
+                hasCoords: !!sample.coordinates,
+                coords: sample.coordinates
+            }));
+            */
+        } else {
+            // console.log(`[PIPELINE DEBUG] Page 1 OCR Data has NO mathBlocks!`);
+        }
+    }
+
+    // Aggregate Mathpix calls from OCR results
+    // Mathpix calls are now automatically tracked by UsageTracker via recordMathpix()
+    // No need to manually sum totalMathpixCalls
+
+    progressCallback(createProgressData(3, 'OCR & Classification complete.', MULTI_IMAGE_STEPS));
+    // ========================== END: IMPLEMENT STAGE 2 ==========================
+
+    Object.assign(ctx, {
+        actualModel, totalLLMTokens, questionOnlyResult, inputMarkingScheme, inputMarkingSchemeCameFromDb,
+        standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
+        pagesEjected, allPagesOcrData, pageDimensionsMap,
+        geoSubjectVote, geoPaperCodeHint, uploadedFileNames, subjectProfile, markingScope,
+        allClassificationResults, subjectGate, questionOnlyPages, questionOnlyClassificationResults,
+        allQuestions, hasAnyStudentWork, hasMixedContent, classificationResult, globalQuestionText,
+        isQuestionMode, isMixedContent, validatedCustomHint, effectiveExamPaperHint, coverMeta, individualQuestions,
+        hasGeometryUnofficialFlag, preResolvedOrchestrationResult, schemeParserPromise
+    });
+    return {};
+}

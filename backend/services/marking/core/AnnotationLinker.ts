@@ -1,5 +1,6 @@
 
 import { ZoneUtils } from '../../../utils/ZoneUtils.js';
+import { getScopedBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import { CoordinateAuditLogger } from '../../../utils/LoggerUtils.js';
 import { sanitizeAiLineId } from '../MarkingHelpers.js';
 
@@ -368,10 +369,11 @@ export class AnnotationLinker {
             const validPageIndices = validZones.map((z: any) => z.pageIndex);
 
             if (!isNotAttempted && validPageIndices.length > 0 && !validPageIndices.includes(anno.pageIndex ?? 1000)) {
-                // 🚨 [PARENT-AWARE FIX]: Extract base parent question (handles both "12a" -> "12" and "1.2" -> "1")
+                // 🚨 [PARENT-AWARE FIX]: Extract scoped base parent question (handles "12a" -> "12", "1.2" -> "1", "S2-4a" -> "S2-4", "P4-2b" -> "P4-2")
                 const getParentQuestion = (label: string) => {
-                    const m = String(label || '').trim().match(/^(\d+)/);
-                    return m ? m[1] : String(label || '').replace(/[a-z()]/gi, '').trim();
+                    const scoped = getScopedBaseQuestionNumber(String(label || '').trim());
+                    if (scoped) return scoped;
+                    return String(label || '').replace(/[a-z()]/gi, '').trim();
                 };
                 const currentParent = getParentQuestion(subQ || qNum);
 

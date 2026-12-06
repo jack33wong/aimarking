@@ -30,11 +30,15 @@ export class ZoneUtils {
     }
 
     /**
-     * Extracts the base question number.
-     * e.g. "10a" -> "10", "12(b)" -> "12"
+     * Extracts the base question number, preserving any section/pack scope prefix ("P4-", "S2-", "P1·").
+     * e.g. "10a" -> "10", "12(b)" -> "12", "P4-2a" -> "P4-2", "S2-4(b)" -> "S2-4"
      */
     static getBaseNumber(label: string): string {
         const normalized = this.normalizeLabel(label);
+        const scopedMatch = normalized.match(/^([ps]\d+[·\-])q?(\d+)/i);
+        if (scopedMatch) {
+            return `${scopedMatch[1].toUpperCase()}${scopedMatch[2].replace(/^0+(?=\d)/, '')}`;
+        }
         return normalized.match(/^\d+/)?.[0] || "";
     }
 
@@ -68,7 +72,10 @@ export class ZoneUtils {
     ): SemanticZone[] {
         if (!subQuestionLabel || !zoneMap) return [];
 
-        const target = this.normalizeLabel(subQuestionLabel); // e.g. "bi"
+        const target = this.normalizeLabel(subQuestionLabel); // e.g. "bi", "s2-1"
+        const normalizedPrefix = questionPrefix ? this.normalizeLabel(questionPrefix) : "";
+        const extractScope = (s: string): string => s.match(/^([ps]\d+[·\-])/i)?.[1]?.toLowerCase() || "";
+        const effectiveTargetScope = extractScope(normalizedPrefix) || extractScope(target);
         const allKeys = Object.keys(zoneMap);
 
         // 1. Sort keys by length (Descending)
@@ -78,9 +85,14 @@ export class ZoneUtils {
         let bestMatchKey = "";
 
         for (const key of sortedKeys) {
-            const normalizedKey = this.normalizeLabel(key); // e.g. "10bi"
+            const normalizedKey = this.normalizeLabel(key); // e.g. "10bi", "s2-1"
 
-            if (questionPrefix && !normalizedKey.startsWith(questionPrefix)) {
+            // Scope isolation: unscoped "1" must NEVER match scoped "S2-1" via endsWith("1"), and vice versa
+            if (extractScope(normalizedKey) !== effectiveTargetScope) {
+                continue;
+            }
+
+            if (normalizedPrefix && !normalizedKey.startsWith(normalizedPrefix)) {
                 continue;
             }
 
@@ -94,10 +106,10 @@ export class ZoneUtils {
             }
         }
 
-        // 🛡️ [GROUPED-FALLBACK]: If no exact match (3a -> 3a), try base-number match (3a -> 3)
+        // 🛡️ [GROUPED-FALLBACK]: If no exact match (3a -> 3a, P4-2a -> P4-2a), try base-number match (3a -> 3, P4-2a -> P4-2)
         // This ensures "Iron Dome" protection is triggered for A-Level consolidated zones.
         if (!bestMatchKey) {
-            const targetBase = this.getBaseNumber(target);
+            const targetBase = this.normalizeLabel(this.getBaseNumber(normalizedPrefix || target));
             if (targetBase) {
                 for (const key of sortedKeys) {
                     const normalizedKey = this.normalizeLabel(key);
