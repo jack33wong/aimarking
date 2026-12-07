@@ -15,6 +15,8 @@ import { NormalizationService } from '../services/marking/NormalizationService.j
 import { ImageStorageService } from '../services/imageStorageService.js';
 import { FirestoreService } from '../services/firestoreService.js';
 import { CompletionNotificationService } from '../services/CompletionNotificationService.js';
+import { AdminAlertService } from '../services/AdminAlertService.js';
+import { runWithLogCapture } from '../utils/RequestLogCapture.js';
 import { MarkingPipelineService } from '../services/marking/MarkingPipelineService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import axios from 'axios';
@@ -2033,19 +2035,27 @@ router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) =
     const usageTracker = new UsageTracker();
     console.log(`🔄 [ADMIN-REMARK] Starting recovery marking for session ${sessionId} (owner=${ownerUid}, files=${downloadedFiles.length})...`);
 
-    const result = await MarkingPipelineService.executePipeline(
-      syntheticReq,
-      downloadedFiles,
+    let capturedMarkingLogs: { logsText: string; lineCount: number; durationMs: number; truncated: boolean } | null = null;
+    const result = await runWithLogCapture(
       sessionId,
-      {
-        model: requestedModel,
-        userId: ownerUid,
-        sessionId,
-        allowGenericSubjectMarking,
-        customText: originalUserPrompt
-      },
-      () => {},
-      usageTracker
+      () =>
+        MarkingPipelineService.executePipeline(
+          syntheticReq,
+          downloadedFiles,
+          sessionId,
+          {
+            model: requestedModel,
+            userId: ownerUid,
+            sessionId,
+            allowGenericSubjectMarking,
+            customText: originalUserPrompt
+          },
+          () => {},
+          usageTracker
+        ),
+      (captured) => {
+        capturedMarkingLogs = captured;
+      }
     );
 
     // 4. Replace-on-success cleanup: keep ONLY the 1 clean user upload bubble + 1 latest marked AI result
@@ -2065,6 +2075,44 @@ router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) =
         await FirestoreService.updateUnifiedSession(sessionId, { unifiedMessages: compactMessages });
         updatedSession = { ...updatedSession, messages: compactMessages, unifiedMessages: compactMessages };
         console.log(`🧹 [ADMIN-REMARK] Compacted session ${sessionId} to 2 messages (removed ${cleanedMessagesRemoved} old/retry message(s)).`);
+      }
+    }
+
+    // 5. Send admin session-digest email with attached .txt log file
+    if (capturedMarkingLogs) {
+      try {
+        let uploadedFiles = AdminAlertService.extractUploadedFileLinksFromResult(result);
+        if (uploadedFiles.length === 0 && fileRefs.length > 0) {
+          uploadedFiles = fileRefs.map((ref) => ({
+            filename: ref.fileName,
+            url: ref.url,
+            mimeType: ref.mimeType
+          }));
+        }
+        const rawAiContent =
+          (result as any)?.message?.content ||
+          (result as any)?.aiMessage?.content ||
+          (result as any)?.submissionResult?.aiMessage?.content ||
+          undefined;
+
+        await AdminAlertService.notifyMarkingLog({
+          submissionId: sessionId,
+          sessionId,
+          userId: ownerUid,
+          userEmail: ownerEmail,
+          userAgent: req.get('user-agent') || undefined,
+          model: requestedModel,
+          isRemark: true,
+          turnType: (result as any)?.mode === 'Question' ? 'QUESTION_MODE' : 'MARKING',
+          result,
+          userInput: originalUserPrompt,
+          aiResponse: typeof rawAiContent === 'string' ? rawAiContent : undefined,
+          uploadedFiles,
+          flushImmediately: true,
+          ...(capturedMarkingLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean })
+        });
+      } catch (alertErr) {
+        console.warn('⚠️ [ADMIN-REMARK] Failed to send admin digest log email:', alertErr);
       }
     }
 
