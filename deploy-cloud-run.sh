@@ -43,8 +43,11 @@ const fs = require('fs');
 const dotenv = require('dotenv');
 const parsed = dotenv.parse(fs.readFileSync('.env.local'));
 
-// 🛑 OVERRIDE: Never allow local 'development' to leak to Cloud Run
+// 🛑 OVERRIDE: Never allow local 'development' or localhost URLs to leak to Cloud Run
 parsed['NODE_ENV'] = 'production';
+if (!parsed['FRONTEND_URL'] || /localhost|127\.0\.0\.1/i.test(parsed['FRONTEND_URL'])) {
+  parsed['FRONTEND_URL'] = 'https://aimarking.ai';
+}
 
 let yaml = '';
 for (const [k, v] of Object.entries(parsed)) {

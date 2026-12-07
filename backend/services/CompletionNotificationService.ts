@@ -200,10 +200,12 @@ export class CompletionNotificationService {
   }
 
   static buildSessionUrl(sessionId: string): string {
+    const explicitEmailBase = (process.env.COMPLETION_EMAIL_BASE_URL || '').trim();
+    const envBase = (process.env.FRONTEND_URL || process.env.APP_URL || '').trim();
+    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(envBase);
     const baseUrl = (
-      process.env.FRONTEND_URL ||
-      process.env.APP_URL ||
-      'https://aimarking.ai'
+      explicitEmailBase ||
+      (!isLocalhost && envBase ? envBase : 'https://aimarking.ai')
     ).replace(/\/+$/, '');
     return `${baseUrl}/app/${encodeURIComponent(sessionId)}`;
   }

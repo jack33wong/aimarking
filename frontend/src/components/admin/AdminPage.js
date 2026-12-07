@@ -6046,11 +6046,9 @@ function AdminPage() {
           {adminRemarkToast.type === 'success' && (
             <a
               href={`/app/${encodeURIComponent(adminRemarkToast.sessionId)}`}
-              target="_blank"
-              rel="noopener noreferrer"
               style={{ fontSize: '12px', color: '#60a5fa', fontWeight: 600, textDecoration: 'none', marginTop: '2px' }}
             >
-              ↗ Open Marked Chat
+              Open Marked Chat
             </a>
           )}
         </div>
@@ -6184,8 +6182,6 @@ function AdminPage() {
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                           <a
                             href={`/app/${encodeURIComponent(s.id)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
                             style={{
                               padding: '6px 10px',
                               borderRadius: '6px',
@@ -6196,7 +6192,7 @@ function AdminPage() {
                               fontWeight: 500
                             }}
                           >
-                            ↗ Open Chat
+                            Open Chat
                           </a>
 
                           <button
