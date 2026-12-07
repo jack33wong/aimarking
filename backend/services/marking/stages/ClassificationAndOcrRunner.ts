@@ -1213,11 +1213,17 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         : undefined;
 
     // Propagate verified geometry examSeries into cleanGeoPaperHint (e.g. "4EA1/01" -> "4EA1/01 May 2025")
-    // so QuestionDetectionService never cross-matches an uncataloged sitting against an older year's paper!
+    // so QuestionDetectionService never cross-matches an uncataloged official sitting against an older year's paper.
+    // Skip appending the series for unofficial/mock/practice papers (which often carry a synthetic future date like
+    // "November 2026" while reusing real past paper questions under that paper code).
+    const isUnofficialOrMockDoc =
+        hasUnofficialPaperIndicators(uploadedFileNames.join(' ')) ||
+        hasVerifiedUnofficialGeometryFlag(geometryResults);
     if (
         effectiveExamPaperHint &&
         effectiveExamPaperHint === cleanGeoPaperHint &&
         geoExamSeries &&
+        !isUnofficialOrMockDoc &&
         !/\b20\d{2}\b/.test(effectiveExamPaperHint)
     ) {
         effectiveExamPaperHint = `${cleanGeoPaperHint} ${geoExamSeries}`.trim();

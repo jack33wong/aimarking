@@ -70,11 +70,22 @@ export class ModeSplitService {
         // ===== 2. BUILD MARKING MODE STRUCTURE =====
         const markingOriginalPages: StandardizedPage[] = [];
         const markingOriginalResults: typeof allClassificationResults = [];
+        const hasAnyStudentWork = allClassificationResults.some(
+            r => r.result?.category === 'questionAnswer'
+        );
 
         standardizedPages.forEach((page) => {
             const resultsForPage = resultsByPageIndex.get(page.pageIndex) || [];
-            const isMarkingPage = resultsForPage.length === 0 || // frontPage (no results yet)
-                resultsForPage.some(r => r.result?.category !== 'questionOnly');
+            const isNonQuestionOnlyMetadataOrFront =
+                resultsForPage.length === 0 ||
+                resultsForPage.every(r =>
+                    r.result?.category === 'frontPage' || r.result?.category === 'metadata'
+                );
+            // Don't classify blank/metadata/frontPage sheets as marking pages when the upload
+            // has question-only pages and zero student work (avoids false "Mixed mode" routing).
+            const isMarkingPage =
+                resultsForPage.some(r => r.result?.category === 'questionAnswer') ||
+                (isNonQuestionOnlyMetadataOrFront && (hasAnyStudentWork || questionOnlyOriginalPages.length === 0));
 
             if (isMarkingPage) {
                 markingOriginalPages.push(page);

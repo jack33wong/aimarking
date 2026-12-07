@@ -241,6 +241,20 @@ export class QuestionModeHandlerService {
         }
 
         const metadata = extractExamMetadata(qd.detection.match); // ✅ Use utility function
+        // Fallback: extract printed mark allocation from question text when DB match has no marks
+        let extractedPrintedMarks = 0;
+        if (!metadata.marks && extractedQuestionText) {
+          const totalMatch = extractedQuestionText.match(/total\s+for\s+question\s+\d+\s*(?:is|=|:)\s*(\d+)\s*marks?/i);
+          const explicitMarksMatch = extractedQuestionText.match(/[\[(]\s*(\d{1,2})\s*marks?\s*[\])]/i);
+          const trailingBracketMatch = extractedQuestionText.match(/(?:\s|^)[\[(]\s*(\d{1,2})\s*[\])]\s*$/);
+          const rawParsed = totalMatch?.[1] || explicitMarksMatch?.[1] || trailingBracketMatch?.[1];
+          if (rawParsed) {
+            const parsedNum = parseInt(rawParsed, 10);
+            if (parsedNum > 0 && parsedNum <= 50) {
+              extractedPrintedMarks = parsedNum;
+            }
+          }
+        }
         // Use database match question number if available (e.g. "21") + sub-part (e.g. "a")
         // fallback to classification number (e.g. "1")
         let effectiveQuestionNumber = qd.classificationQuestionNumber || metadata.questionNumber || `${qd.questionIndex + 1}`;
@@ -259,7 +273,7 @@ export class QuestionModeHandlerService {
           questionText: questionText,
           extractedQuestionText,
           ...(databaseQuestionText ? { databaseQuestionText } : {}),
-          marks: metadata.marks || 0,
+          marks: metadata.marks || extractedPrintedMarks || 0,
           markingScheme: markingSchemePlainText,
           examBoard: metadata.examBoard,
           examCode: metadata.examCode,
@@ -457,11 +471,13 @@ INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide 
 
         // console.log(`[GENERATOR DEBUG] Q${baseNumber} Raw Response Start: "${rawResponseWithoutHeader.substring(0, 100)}..."`);
 
-        // Step 3: Insert blank lines after marking codes for visual separation
+        // Step 3: Insert blank lines after bare (non-HTML) marking codes for visual separation.
+        // Skip codes already wrapped inside <span class="marking-code">...</span> so we don't inject
+        // stray newlines inside HTML span tags.
         formattedResponse = formattedResponse
-          .replace(/(\[M\d+(?:dep)?\])/g, '$1\n\n')  // [M1], [M1dep], [M2], etc.
-          .replace(/(\[A\d+\])/g, '$1\n\n')          // [A1], [A2], etc.
-          .replace(/(\[B\d+\])/g, '$1\n\n');         // [B1], [B2], etc.
+          .replace(/(\[M\d+(?:dep)?\])(?!\s*<\/span>)/g, '$1\n\n')  // [M1], [M1dep], [M2], etc.
+          .replace(/(\[A\d+\])(?!\s*<\/span>)/g, '$1\n\n')          // [A1], [A2], etc.
+          .replace(/(\[B\d+\])(?!\s*<\/span>)/g, '$1\n\n');         // [B1], [B2], etc.
 
         return {
           questionIndex: groupIndex,

@@ -255,6 +255,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
    - **ZERO-FALSE-POSITIVE GUARDS**:
      * **Mechanics & Statistics vs. Physics**: Classify Mechanics (inclined planes, pulleys/pegs, inextensible strings, GPE/KE, friction, kinematics, moments, "Applied Test") & Statistics as \`"MATHS"\` (\`is_supported_doc: true\`), NEVER \`"Physics"\`, UNLESS the page explicitly prints \`"Physics"\` or a Physics paper code (\`8463\`, \`7408\`, \`1PH0\`, \`H556\`) in the header/cover or tests non-Maths physics (circuits, waves, optics, nuclear, thermal, electromagnetism).
      * **Real-World / Science Contexts & Cover Pages**: Maths/Statistics word problems using science/real-world contexts (bacteria, density, medical trials, car-park fees) or mock invoices/receipts in Maths/Accounting/Business, and official exam cover pages/formula sheets/inserts are ALWAYS academic (classify by subject, NEVER \`"NON_ACADEMIC"\`).
+     * **Exam Continuation & Lined Answer Pages**: Blank/lined exam answer sheets or continuation pages (e.g. "Question 8", "Question 8 continued", "Leave blank", "DO NOT WRITE IN THIS AREA", "Turn over") are ALWAYS academic exam pages — NEVER \`"NON_ACADEMIC"\`.
 6. exam_board (string): Official board printed on the page ("Pearson Edexcel", "AQA", "OCR", "WJEC", "Eduqas", "CIE", "IB"), else "".
 7. paper_code_hint (string): Explicit paper component code printed on the page (e.g. "1MA1/1H", "8700/1", "8461/1H", or booklet code "P76925A"). Never guess "/1H" from a bare "1MA1". Else "".
 7b. exam_series (string): Exam sitting month and year if explicitly printed on the page (usually on the front cover, e.g. "Friday 23 May 2025" -> "May 2025", "June 2024" -> "June 2024", "November 2023" -> "November 2023", "May/June 2025" -> "May/June 2025"). Never guess from a copyright line alone (e.g. "©2025"). Else "".
@@ -362,12 +363,25 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                 parsed.detected_subject === 'ENGLISH_LITERATURE' ||
                 (parsed.detected_subject === 'UNSUPPORTED_SUBJECT' && isRecognizedAcademicSubject(parsed.unsupported_subject_name));
 
-            const isNonAcademicContent =
-                parsed.detected_subject === 'NON_ACADEMIC' ||
-                (!hasRecognizedAcademicSubject &&
-                    /parking|car park|arrival time|doors open|venue direction|desk card|receipt|invoice|banknote|selfie/i.test(observationText));
+            const hasExplicitNonAcademicSignal =
+                /parking|car park|arrival time|doors open|venue direction|desk card|receipt|invoice|banknote|selfie|restaurant menu/i.test(observationText);
+            const isExamContinuationOrQuestionPage =
+                !hasExplicitNonAcademicSignal &&
+                /\b(?:question\s+\d+(?:\s+continued)?|leave\s+blank|do\s+not\s+write\s+in\s+this\s+area|total\s+for\s+question\s+\d+|end\s+of\s+questions)\b/i.test(observationText);
 
-            if (isNonAcademicContent) {
+            const isNonAcademicContent =
+                !isExamContinuationOrQuestionPage &&
+                (parsed.detected_subject === 'NON_ACADEMIC' ||
+                    (!hasRecognizedAcademicSubject && hasExplicitNonAcademicSignal));
+
+            if (isExamContinuationOrQuestionPage && parsed.detected_subject === 'NON_ACADEMIC') {
+                // Deterministic guard: Exam continuation / lined answer pages (e.g. "Question 8", "Question 8 continued")
+                // are academic exam pages, never non-academic junk.
+                parsed.detected_subject = undefined;
+                parsed.is_supported_doc = true;
+                parsed.unsupported_subject_name = '';
+                parsed.rejection_reason = '';
+            } else if (isNonAcademicContent) {
                 parsed.detected_subject = 'NON_ACADEMIC';
                 parsed.is_supported_doc = false;
                 parsed.unsupported_subject_name = '';

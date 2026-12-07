@@ -701,7 +701,8 @@ export class PreInspectService {
         snap.outputTokens,
         snap.thoughtTokens,
         modelId,
-        snap.costUsd
+        snap.costUsd,
+        snap.requestCount
       );
       entry.consumed = true;
     }

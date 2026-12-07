@@ -138,12 +138,26 @@ export function rescueMinorityUnsupportedPagesInSupportedBatch(
   }
 
   const unsupportedPages = filterAcademicUnsupportedPages(geometryResults);
-  if (unsupportedPages.length === 0) {
+  const continuationNonAcademicPages = nonSchemeGeos.filter((g) => {
+    if (g.detected_subject !== 'NON_ACADEMIC') return false;
+    const text = `${g.visual_observations || ''} ${g.evidence_text_snippet || ''}`.toLowerCase();
+    const hasExplicitNonAcademic =
+      /parking|car park|arrival time|doors open|venue direction|desk card|receipt|invoice|banknote|selfie|restaurant menu/i.test(text);
+    return (
+      !hasExplicitNonAcademic &&
+      /\b(?:question\s+\d+(?:\s+continued)?|leave\s+blank|do\s+not\s+write\s+in\s+this\s+area|lined\s+answer|continuation\s+sheet|turn\s+over)\b/i.test(text)
+    );
+  });
+
+  const rescueCandidates = [...unsupportedPages, ...continuationNonAcademicPages];
+  if (rescueCandidates.length === 0) {
     return { rescuedCount: 0 };
   }
 
   const unsupportedRatio = unsupportedPages.length / Math.max(1, nonSchemeGeos.length);
-  if (unsupportedPages.length >= 2 || unsupportedRatio >= 0.4) {
+  const canRescueUnsupported = unsupportedPages.length < 2 && unsupportedRatio < 0.4;
+  const pagesToRescue = canRescueUnsupported ? rescueCandidates : continuationNonAcademicPages;
+  if (pagesToRescue.length === 0) {
     return { rescuedCount: 0 };
   }
 
@@ -162,7 +176,7 @@ export function rescueMinorityUnsupportedPagesInSupportedBatch(
     engLangCount > mathsCount ? 'ENGLISH_LANGUAGE' : 'MATHS';
 
   let rescuedCount = 0;
-  for (const g of unsupportedPages) {
+  for (const g of pagesToRescue) {
     g.is_supported_doc = true;
     g.detected_subject = dominantSupportedSubject;
     g.unsupported_subject_name = undefined;

@@ -102,14 +102,15 @@ export class UsageTracker {
         outputTokens: number,
         thoughtTokens: number = 0,
         modelId: string = '',
-        costUsd?: number
+        costUsd?: number,
+        requestCount: number = 1
     ): void {
         const key = (phase in this.usage ? phase : 'other') as keyof Omit<UsageBreakdown, 'mathpixPages'>;
         const bucket = this.usage[key];
         bucket.inputTokens += inputTokens;
         bucket.outputTokens += outputTokens;
         bucket.thoughtTokens = (bucket.thoughtTokens || 0) + (thoughtTokens || 0);
-        bucket.requestCount++;
+        bucket.requestCount += Math.max(0, requestCount);
         if (!bucket.modelsUsed) bucket.modelsUsed = new Set<string>();
         if (modelId) bucket.modelsUsed.add(modelId);
 
@@ -121,8 +122,8 @@ export class UsageTracker {
         bucket.costUsd = (bucket.costUsd || 0) + callCost;
     }
 
-    recordPreInspect(inputTokens: number, outputTokens: number, thoughtTokens: number = 0, modelId: string = '', costUsd?: number): void {
-        this.recordPhaseUsage('preInspect', inputTokens, outputTokens, thoughtTokens, modelId, costUsd);
+    recordPreInspect(inputTokens: number, outputTokens: number, thoughtTokens: number = 0, modelId: string = '', costUsd?: number, requestCount: number = 1): void {
+        this.recordPhaseUsage('preInspect', inputTokens, outputTokens, thoughtTokens, modelId, costUsd, requestCount);
     }
 
     recordPreFlight(inputTokens: number, outputTokens: number, thoughtTokens: number = 0, modelId: string = '', costUsd?: number): void {

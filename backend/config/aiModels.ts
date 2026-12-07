@@ -256,13 +256,22 @@ export function resolveExecutionPlan(
   const modelConfig = AI_MODELS[modelId as keyof typeof AI_MODELS] || AI_MODELS[MODEL_TIER_DEFINITIONS.fast.modelId as keyof typeof AI_MODELS];
   const modelName = modelConfig.apiEndpoint.split('/').pop()?.replace(':generateContent', '') || modelId;
 
+  // Question Mode generates authoritative model answers / mark schemes from scratch;
+  // ensure at least MEDIUM thinking so fast-tier runs don't emit 0 thought tokens on multi-step maths.
+  const effectiveThinkingLevel: ExecutionPlan['thinkingLevel'] =
+    phase === 'preInspect'
+      ? 'NONE'
+      : phase === 'questionMode' && tierDef.thinkingLevel === 'LOW'
+        ? 'MEDIUM'
+        : tierDef.thinkingLevel;
+
   return {
     requested,
     phase,
     tierId,
     modelId,
     modelName,
-    thinkingLevel: phase === 'preInspect' ? 'NONE' : tierDef.thinkingLevel,
+    thinkingLevel: effectiveThinkingLevel,
     maxOutputTokens: phase === 'preInspect' ? 512 : tierDef.maxOutputTokens,
     inputPricePer1M: modelConfig.inputPricePer1M ?? 0.75,
     outputPricePer1M: modelConfig.outputPricePer1M ?? 3.75

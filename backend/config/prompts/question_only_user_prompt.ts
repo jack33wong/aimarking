@@ -22,8 +22,11 @@ You MUST output valid HTML using the following structure for each part. Do NOT o
 
 3. **Mark Codes**: ALL mark codes (e.g., [M1], [A1]) must be wrapped in: <span class="marking-code">[Code]</span> at the end of <p> before </p>.
 4. **LaTeX**: Use LaTeX ($...$) for math.
-5. **Scientific Notation**: Use scientific notation (e.g., $1.23 \times 10^{-7}$) for prob < 0.0001.
-6. **DIAGRAMS & GRAPHS (CRITICAL)**:
+5. **Scientific Notation**: Use scientific notation (e.g., $1.23 \\times 10^{-7}$) for prob < 0.0001.
+6. **MATHEMATICAL PRECISION (CRITICAL)**:
+   - Carefully verify all numerical evaluations (trigonometric, logarithmic, exponential, and iterative formulas) before rounding to the requested decimal places or significant figures.
+   - Check boundary cases explicitly (e.g., strict < vs non-strict <= for parallel lines/asymptotes, and valid domains such as the domain of $f^{-1}$ when asked to find an inverse function).
+7. **DIAGRAMS & GRAPHS (CRITICAL)**:
    - If the input question contains a diagram hint like [Diagram: ...] or [Type: Diagram: ...], you MUST preserve that exact bracketed hint inside the <span class="model_question"> tag so the system can render the reference diagram.
    - If a sub-question asks to draw/plot a graph, sketch a curve, draw a shape on a coordinate grid, or complete a probability tree / bar chart, include a concrete [Diagram: ...] hint inside <div class="model_answer"> with exact mathematical parameters (e.g., [Diagram: Graph of y = 2*x^2 + 3*x - 9 for x from -3 to 3, y from -10 to 11] or [Diagram: Polygon on coordinate grid with vertices (-2,1), (-2,3), (1,1)]), followed by the written explanation and mark codes.
 
