@@ -28,10 +28,26 @@ export class AnnotationCollisionService {
         if (annotations.length <= 1) return annotations;
 
         // 1. Sort: MATCHED (Primary Anchors) first, then top-to-bottom.
+        // When two MATCHED annotations sit on the same horizontal band (within 15px, e.g. M1 & A1 on one answer line),
+        // order method marks (M) before accuracy marks (A) so M1 stays on top and A1 stacks below rather than inverted.
+        const getMarkOrderRank = (text?: string): number => {
+            const first = String(text || '').trim().charAt(0).toUpperCase();
+            if (first === 'M') return 0;
+            if (first === 'B' || first === 'P' || first === 'C') return 1;
+            if (first === 'A') return 2;
+            return 3;
+        };
         const sorted = [...annotations].sort((a, b) => {
             const scoreA = a.ocr_match_status === 'MATCHED' ? 2 : 1;
             const scoreB = b.ocr_match_status === 'MATCHED' ? 2 : 1;
-            return scoreB - scoreA || (a.bbox?.[1] || 0) - (b.bbox?.[1] || 0);
+            if (scoreB !== scoreA) return scoreB - scoreA;
+            const yA = a.bbox?.[1] || 0;
+            const yB = b.bbox?.[1] || 0;
+            if (Math.abs(yA - yB) <= 15 && a.pageIndex === b.pageIndex && a.subQuestion === b.subQuestion) {
+                const rankDiff = getMarkOrderRank(a.text) - getMarkOrderRank(b.text);
+                if (rankDiff !== 0) return rankDiff;
+            }
+            return yA - yB;
         });
 
         const MAX_PASSES = 3;
@@ -43,6 +59,20 @@ export class AnnotationCollisionService {
             const isMatchedMobile = mobile.ocr_match_status === 'MATCHED';
             // Primary MATCHED anchor (first item) never moves
             if (isMatchedMobile && i === 0) continue;
+
+            // 🛡️ [MERGE-AWARE SKIP]: SVGOverlayService.mergeOverlappingAnnotations merges annotations
+            // sharing the exact same non-empty `line_id` and `action` into a single badge (e.g. `✓ B1 B1`)
+            // at the first annotation's coordinates. Shifting the duplicate vertically here would push it
+            // onto the next line and trigger a domino cascade into subsequent sub-questions before merge.
+            const mobileLineId = (mobile as any).line_id || (mobile as any).lineId;
+            if (isMatchedMobile && mobileLineId && mobile.action) {
+                const willMergeWithEarlier = sorted.slice(0, i).some(fixed => {
+                    if (fixed.pageIndex !== mobile.pageIndex) return false;
+                    const fixedLineId = (fixed as any).line_id || (fixed as any).lineId;
+                    return fixedLineId === mobileLineId && fixed.action === mobile.action;
+                });
+                if (willMergeWithEarlier) continue;
+            }
 
             // 🛡️ [PAGE-AWARE LOOKUP]: Find the specific zone for this exact page
             const zone = ZoneUtils.findMatchingZone(
@@ -100,14 +130,21 @@ export class AnnotationCollisionService {
                             // with enough vertical clearance for badge + reasoning line.
                             const stepDown = Math.max(fixedBox.h + 8, 48);
                             let suggestedY = fixedBox.y + stepDown;
-                            if (zone && suggestedY > zone.endY - mobileBox.h - 5) {
-                                const aboveY = fixedBox.y - Math.max(mobileBox.h + 8, 48);
-                                if (aboveY >= zone.startY + 5) {
-                                    suggestedY = aboveY;
+                            if (zone) {
+                                const maxZoneY = Math.max(zone.startY + 5, zone.endY - mobileBox.h - 5);
+                                if (suggestedY > maxZoneY) {
+                                    const aboveY = fixedBox.y - Math.max(mobileBox.h + 8, 48);
+                                    if (aboveY >= zone.startY + 5) {
+                                        suggestedY = aboveY;
+                                    } else {
+                                        suggestedY = maxZoneY;
+                                    }
                                 }
                             }
-                            mobile.bbox[1] = suggestedY;
-                            movedInPass = true;
+                            if (suggestedY !== mobile.bbox[1]) {
+                                mobile.bbox[1] = suggestedY;
+                                movedInPass = true;
+                            }
                             continue;
                         }
 

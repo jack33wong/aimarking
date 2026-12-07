@@ -585,7 +585,8 @@ export class SVGOverlayService {
         deferredReasonings,
         allSymbolRects,
         lineIdLastRightX,
-        studentWorkRects
+        studentWorkRects,
+        inkMap
       );
     } else if (action === 'circle') {
       svg += this.createCircleAnnotation(scaledX, scaledY, scaledWidth, scaledHeight, actualWidth, actualHeight);
@@ -607,7 +608,8 @@ export class SVGOverlayService {
           deferredReasonings,
           allSymbolRects,
           lineIdLastRightX,
-          studentWorkRects
+          studentWorkRects,
+          inkMap
         );
       }
     } else if (action === 'underline') {
@@ -730,7 +732,8 @@ export class SVGOverlayService {
     deferredReasonings: DeferredReasoningItem[],
     allSymbolRects?: Rect2D[],
     lineIdLastRightX?: Map<string, number>,
-    studentWorkRects?: Rect2D[]
+    studentWorkRects?: Rect2D[],
+    inkMap?: InkDensityMap
   ): string {
     const fontScaleFactor = Math.min(
       actualHeight / this.CONFIG.baseReferenceHeight,
@@ -898,7 +901,8 @@ export class SVGOverlayService {
         const hitsWork = Array.isArray(studentWorkRects) && studentWorkRects.some(sw =>
           sw.w > 2 && sw.h > 2 && this.rectsOverlap(cand, sw, 2)
         );
-        return !hitsOccupied && !hitsWork;
+        const hitsInk = inkMap ? inkMap.getInkDensity(cand.x, cand.y, cand.w, cand.h) >= 0.045 : false;
+        return !hitsOccupied && !hitsWork && !hitsInk;
       };
 
       const leftCandidateX = Math.round(x - padding - finalLine1Width);
@@ -909,21 +913,30 @@ export class SVGOverlayService {
         h: line1Height
       };
 
+      const verticalGap = Math.max(3, Math.round(4 * fontScaleFactor));
+      const aboveRectY = Math.round(y - verticalGap - line1Height);
+      const aboveCandidateRect: Rect2D = {
+        x: maxSymbolRightX,
+        y: aboveRectY,
+        w: finalLine1Width,
+        h: line1Height
+      };
+      const belowRectY = Math.round(y + effectiveHeight + verticalGap);
+      const belowCandidateRect: Rect2D = {
+        x: maxSymbolRightX,
+        y: belowRectY,
+        w: finalLine1Width,
+        h: line1Height
+      };
+
       if (leftCandidateX >= edgeMargin && checkRectClear(leftCandidateRect)) {
         symbolAnchorX = leftCandidateX;
-      } else {
-        const aboveOffset = Math.max(Math.round(height * 0.5) + line1Height * 0.4, line1Height + Math.round(4 * fontScaleFactor));
-        const aboveY = symbolY - aboveOffset;
-        const aboveCandidateRect: Rect2D = {
-          x: maxSymbolRightX,
-          y: aboveY - line1Height * 0.85,
-          w: finalLine1Width,
-          h: line1Height
-        };
-        if (aboveCandidateRect.y >= edgeMargin && checkRectClear(aboveCandidateRect)) {
-          symbolAnchorX = maxSymbolRightX;
-          symbolY = aboveY;
-        }
+      } else if (aboveCandidateRect.y >= edgeMargin && checkRectClear(aboveCandidateRect)) {
+        symbolAnchorX = maxSymbolRightX;
+        symbolY = aboveRectY + line1Height * 0.85;
+      } else if (belowCandidateRect.y + belowCandidateRect.h <= maxBottomY && checkRectClear(belowCandidateRect)) {
+        symbolAnchorX = maxSymbolRightX;
+        symbolY = belowRectY + line1Height * 0.85;
       }
     }
 
@@ -982,6 +995,33 @@ export class SVGOverlayService {
     if (symRect.x + symRect.w > pageRightLimit) {
       symRect.x = Math.max(edgeMargin, pageRightLimit - symRect.w);
       symBoxX = symRect.x;
+    }
+
+    // 📐 [TRAILING-INK RIGHT-NUDGE]: When Mathpix's OCR bbox ends slightly before the tail of
+    // handwritten text (e.g. "amount of matter in the ball" or a boxed "2.5J"), nudge the badge
+    // right in small increments onto genuine low-ink paper while staying within maxSymbolRightX.
+    if (!isEnglishAoBadge && !isDrawingBox && inkMap) {
+      const initialInk = inkMap.getInkDensity(symRect.x, symRect.y, symRect.w, symRect.h);
+      if (initialInk >= 0.05) {
+        const nudgeStep = Math.max(8, Math.round(14 * fontScaleFactor));
+        const maxNudgeX = Math.min(maxSymbolRightX, symRect.x + Math.round(actualWidth * 0.14));
+        let bestX = symRect.x;
+        let bestInk = initialInk;
+        for (let candX = symRect.x + nudgeStep; candX <= maxNudgeX; candX += nudgeStep) {
+          const candRect: Rect2D = { ...symRect, x: candX };
+          if (hasSymCollision(candRect)) continue;
+          const candInk = inkMap.getInkDensity(candRect.x, candRect.y, candRect.w, candRect.h);
+          if (candInk < bestInk) {
+            bestInk = candInk;
+            bestX = candX;
+          }
+          if (candInk < 0.035) break;
+        }
+        if (bestX !== symRect.x && bestInk <= initialInk - 0.02) {
+          symRect.x = bestX;
+          symBoxX = bestX;
+        }
+      }
     }
 
     // Clamp to page bottom if shifted

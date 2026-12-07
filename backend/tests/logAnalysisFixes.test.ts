@@ -122,6 +122,197 @@ describe('Log analysis fixes (hint parsing, student instruction forwarding, MATC
       expect(ys[1]).toBeGreaterThanOrEqual(ys[0] + 48);
       expect(ys[2]).toBeGreaterThanOrEqual(ys[1] + 48);
     });
+
+    it('does not domino-push subsequent lines when two MATCHED ticks share the same line_id & action (Q13ai B1+B1 -> B0)', () => {
+      const annotations: any[] = [
+        {
+          line_id: 'p0_q13_line_1',
+          text: 'B1',
+          action: 'tick',
+          subQuestion: '13ai',
+          pageIndex: 5,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_7',
+          bbox: [123, 240, 800, 65]
+        },
+        {
+          line_id: 'p0_q13_line_1',
+          text: 'B1',
+          action: 'tick',
+          subQuestion: '13ai',
+          pageIndex: 5,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_7',
+          bbox: [123, 240, 800, 65]
+        },
+        {
+          line_id: 'p0_q13_line_2',
+          text: 'B0',
+          action: 'cross',
+          subQuestion: '13ai',
+          pageIndex: 5,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_9',
+          bbox: [124, 313, 520, 48]
+        },
+        {
+          line_id: 'p0_q13_line_4',
+          text: 'B1',
+          action: 'tick',
+          subQuestion: '13aii',
+          pageIndex: 5,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_16',
+          bbox: [136, 438, 120, 40]
+        }
+      ];
+
+      const resolved = AnnotationCollisionService.resolveCollisions(annotations);
+      const b0 = resolved.find(a => a.text === 'B0');
+      const steamB1 = resolved.find(a => a.subQuestion === '13aii');
+      // B0 stays on line 2 (y=313) instead of being domino-pushed to y=386 into 13aii
+      expect(b0.bbox[1]).toBe(313);
+      // 13aii steam tick stays at y=438 instead of being pushed down to y=495
+      expect(steamB1.bbox[1]).toBe(438);
+    });
+
+    it('orders M1 above A1 when both sit on the same horizontal band (Q7bii)', () => {
+      const annotations: any[] = [
+        {
+          line_id: 'p0_q7_line_5',
+          text: 'A1',
+          action: 'tick',
+          subQuestion: '7bii',
+          pageIndex: 0,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_16',
+          bbox: [681, 753, 80, 46]
+        },
+        {
+          line_id: 'p0_q7_line_3',
+          text: 'M1',
+          action: 'tick',
+          subQuestion: '7bii',
+          pageIndex: 0,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_15',
+          bbox: [619, 755, 80, 46]
+        }
+      ];
+
+      const resolved = AnnotationCollisionService.resolveCollisions(annotations);
+      const m1 = resolved.find(a => a.text === 'M1');
+      const a1 = resolved.find(a => a.text === 'A1');
+      expect(m1.bbox[1]).toBeLessThan(a1.bbox[1]);
+    });
+
+    it('clamps shifted MATCHED annotations inside their sub-question zone floor', () => {
+      const annotations: any[] = [
+        {
+          line_id: 'p0_line_1',
+          text: 'M1',
+          action: 'tick',
+          subQuestion: '13ai',
+          pageIndex: 0,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_1',
+          bbox: [100, 300, 120, 50]
+        },
+        {
+          line_id: 'p0_line_2',
+          text: 'A0',
+          action: 'cross',
+          subQuestion: '13ai',
+          pageIndex: 0,
+          ocr_match_status: 'MATCHED',
+          linked_ocr_id: 'p0_ocr_1',
+          bbox: [100, 305, 120, 50]
+        }
+      ];
+      const semanticZones = {
+        '13ai': [{ startY: 290, endY: 370, pageIndex: 0 }]
+      };
+
+      const resolved = AnnotationCollisionService.resolveCollisions(annotations, semanticZones);
+      const a0 = resolved.find(a => a.text === 'A0');
+      expect(a0.bbox[1]).toBeLessThanOrEqual(370 - 50 - 5);
+    });
+  });
+
+  describe('SVGOverlayService ink-aware & right-edge placement', () => {
+    it('places full-width line badge strictly above the student line instead of stamping over handwriting (Q13ai)', async () => {
+      const { SVGOverlayService } = await import('../services/marking/svgOverlayService.js');
+      const annotations: any[] = [
+        {
+          line_id: 'p0_q13_line_1',
+          action: 'tick',
+          text: 'B1 B1',
+          subQuestion: '13ai',
+          pageIndex: 0,
+          ocr_match_status: 'MATCHED',
+          bbox: [123, 240, 1450, 65] // spans past 90% of 1650px width
+        }
+      ];
+      const studentWorkRects = [{ x: 123, y: 240, w: 1450, h: 65 }];
+      const svg = (SVGOverlayService as any).createSVGOverlay(
+        annotations,
+        1650,
+        2400,
+        { width: 1650, height: 2400 },
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        studentWorkRects
+      );
+      const yMatch = svg.match(/<text[^>]*\by="([\d.]+)"[^>]*>✓<\/text>/);
+      expect(yMatch).toBeTruthy();
+      const renderedY = parseFloat(yMatch![1]);
+      // Must be strictly above y=240 (student line top), not overlapping [240..305]
+      expect(renderedY).toBeLessThan(240);
+    });
+
+    it('nudges badge right off trailing ink onto clean paper (Q7a "ball")', async () => {
+      const { SVGOverlayService } = await import('../services/marking/svgOverlayService.js');
+      const annotations: any[] = [
+        {
+          line_id: 'p0_q7_line_1',
+          action: 'tick',
+          text: 'B1',
+          subQuestion: '7a',
+          pageIndex: 0,
+          ocr_match_status: 'MATCHED',
+          bbox: [240, 456, 360, 46] // ends at x=600; simulated ink extends to x=670
+        }
+      ];
+      const fakeInkMap = {
+        getInkDensity: (rx: number, _ry: number, rw: number, _rh: number) => {
+          // Simulate trailing handwritten "ball" ink occupying x in [580, 680]
+          const overlap = Math.max(0, Math.min(rx + rw, 680) - Math.max(rx, 580));
+          return overlap > 0 ? 0.12 : 0.01;
+        }
+      };
+      const svg = (SVGOverlayService as any).createSVGOverlay(
+        annotations,
+        1650,
+        2400,
+        { width: 1650, height: 2400 },
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        fakeInkMap
+      );
+      const xMatch = svg.match(/<text[^>]*\bx="([\d.]+)"[^>]*>✓<\/text>/);
+      expect(xMatch).toBeTruthy();
+      const renderedX = parseFloat(xMatch![1]);
+      expect(renderedX).toBeGreaterThanOrEqual(680);
+    });
   });
 
   describe('Follow-up chat mistake grounding & fraction formatting', () => {
