@@ -228,43 +228,47 @@ export class CompletionNotificationService {
     return parts.join(' · ');
   }
 
-  private static async flushNotification(entry: PendingNotification): Promise<boolean> {
-    const { payload, scheduledAt } = entry;
-    const { sessionId, userEmail } = payload;
-
-    // 1. Check in-memory viewed map
-    const localViewedAt = this.viewedSessions.get(sessionId);
-    if (localViewedAt && localViewedAt >= scheduledAt) {
-      return false;
+  /**
+   * Sends a completion email immediately (bypassing the 75s delay and `viewedAt` checks).
+   * Used both internally when a delayed timer fires and directly by admin recovery triggers.
+   */
+  static async sendCompletionEmailNow(
+    payload: Omit<CompletionEmailPayload, 'durationMs'> & { durationMs?: number; customNote?: string | null }
+  ): Promise<{ sent: boolean; reason?: string }> {
+    const sessionId = String(payload.sessionId || '').trim();
+    const userEmail = String(payload.userEmail || '').trim();
+    if (!sessionId || sessionId.startsWith('temp-')) {
+      return { sent: false, reason: 'Invalid sessionId' };
     }
-
-    // 2. Check Firestore markingJob for multi-instance viewedAt
-    try {
-      const job = await FirestoreService.getMarkingJob(sessionId);
-      if (job && typeof job.viewedAt === 'number' && job.viewedAt >= scheduledAt) {
-        return false;
-      }
-    } catch {
-      // Non-fatal: proceed to send
+    if (!userEmail || !userEmail.includes('@')) {
+      return { sent: false, reason: 'User has no valid email address' };
     }
 
     const transporter = this.getTransporter();
     if (!transporter) {
       console.warn(`⚠️ [COMPLETION-EMAIL] SMTP not configured; skipped completion email for session ${sessionId}.`);
-      return false;
+      return { sent: false, reason: 'SMTP is not configured on the server' };
     }
 
+    const fullPayload: CompletionEmailPayload = {
+      ...payload,
+      sessionId,
+      userEmail,
+      durationMs: payload.durationMs ?? 0
+    };
     const sessionUrl = this.buildSessionUrl(sessionId);
-    const title = (payload.sessionTitle || 'Your Marking Session').trim();
-    const scoreSummary = this.formatScoreSummary(payload);
-    const greetingName = payload.userName ? ` ${payload.userName.split(' ')[0]}` : '';
-    const actionLabel = payload.isRemark ? 're-marking' : 'marking';
+    const title = (fullPayload.sessionTitle || 'Your Marking Session').trim();
+    const scoreSummary = this.formatScoreSummary(fullPayload);
+    const greetingName = fullPayload.userName ? ` ${fullPayload.userName.split(' ')[0]}` : '';
+    const actionLabel = fullPayload.isRemark ? 're-marking' : 'marking';
+    const customNote = typeof payload.customNote === 'string' && payload.customNote.trim() ? payload.customNote.trim() : null;
     const subject = `✓ Ready: ${title} · AI Marking`;
 
     const textLines = [
       `Hi${greetingName},`,
       '',
       `Your AI Marking ${actionLabel} results for "${title}" are ready to review.`,
+      ...(customNote ? ['', customNote] : []),
       ...(scoreSummary ? ['', `Score summary: ${scoreSummary}`] : []),
       '',
       `View your marked paper: ${sessionUrl}`,
@@ -279,6 +283,13 @@ export class CompletionNotificationService {
         <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.5; color: #374151;">
           Hi${escapeHtml(greetingName)}, your paper <strong>${escapeHtml(title)}</strong> has finished ${escapeHtml(actionLabel)}.
         </p>
+        ${
+          customNote
+            ? `<p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.5; color: #374151;">
+                 ${escapeHtml(customNote)}
+               </p>`
+            : ''
+        }
         ${
           scoreSummary
             ? `<div style="background: #f3f4f6; border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; font-size: 15px; font-weight: 600; color: #111827;">
@@ -305,10 +316,34 @@ export class CompletionNotificationService {
         html
       });
       console.log(`📧 [COMPLETION-EMAIL] Sent completion email to ${userEmail} for session ${sessionId}.`);
-      return true;
-    } catch (err) {
+      return { sent: true };
+    } catch (err: any) {
       console.warn(`⚠️ [COMPLETION-EMAIL] Failed to send completion email for session ${sessionId}:`, err);
+      return { sent: false, reason: err?.message || 'SMTP send failed' };
+    }
+  }
+
+  private static async flushNotification(entry: PendingNotification): Promise<boolean> {
+    const { payload, scheduledAt } = entry;
+    const { sessionId } = payload;
+
+    // 1. Check in-memory viewed map
+    const localViewedAt = this.viewedSessions.get(sessionId);
+    if (localViewedAt && localViewedAt >= scheduledAt) {
       return false;
     }
+
+    // 2. Check Firestore markingJob for multi-instance viewedAt
+    try {
+      const job = await FirestoreService.getMarkingJob(sessionId);
+      if (job && typeof job.viewedAt === 'number' && job.viewedAt >= scheduledAt) {
+        return false;
+      }
+    } catch {
+      // Non-fatal: proceed to send
+    }
+
+    const res = await this.sendCompletionEmailNow(payload);
+    return res.sent;
   }
 }

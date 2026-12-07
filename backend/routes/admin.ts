@@ -13,6 +13,11 @@ import admin from 'firebase-admin';
 import { getFirestore, getFirebaseAdmin } from '../config/firebase.js';
 import { NormalizationService } from '../services/marking/NormalizationService.js';
 import { ImageStorageService } from '../services/imageStorageService.js';
+import { FirestoreService } from '../services/firestoreService.js';
+import { CompletionNotificationService } from '../services/CompletionNotificationService.js';
+import { MarkingPipelineService } from '../services/marking/MarkingPipelineService.js';
+import { UsageTracker } from '../utils/UsageTracker.js';
+import axios from 'axios';
 const router = express.Router();
 
 /**
@@ -1688,6 +1693,466 @@ router.delete('/usage/clear-all', async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       error: `Failed to clear usage records: ${error instanceof Error ? error.message : 'Unknown error'}`
+    });
+  }
+});
+
+// ============================================================================
+// ADMIN SESSION RECOVERY & MANUAL COMPLETION EMAIL ENDPOINTS
+// ============================================================================
+
+function extractSessionScoreInfo(session: any): {
+  hasMarkedResult: boolean;
+  awardedMarks: number | null;
+  totalMarks: number | null;
+  questionCount: number | null;
+  grade: string | null;
+  scoreSummary: string | null;
+  requiresMarkingScheme: boolean;
+} {
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const assistantMessages = messages.filter((m: any) => m?.role === 'assistant');
+  const latestMarked = [...assistantMessages].reverse().find((m: any) =>
+    Boolean(m?.studentScore || m?.performanceSummary || m?.markingContext || m?.isMarkingResult)
+  );
+  const latestAssistant = assistantMessages[assistantMessages.length - 1];
+
+  let awardedMarks: number | null = null;
+  let totalMarks: number | null = null;
+  let questionCount: number | null = null;
+  let grade: string | null = null;
+
+  if (latestMarked) {
+    if (latestMarked.studentScore && typeof latestMarked.studentScore === 'object') {
+      if (typeof latestMarked.studentScore.awardedMarks === 'number') awardedMarks = latestMarked.studentScore.awardedMarks;
+      if (typeof latestMarked.studentScore.totalMarks === 'number') totalMarks = latestMarked.studentScore.totalMarks;
+    }
+    if (typeof latestMarked.grade === 'string' && latestMarked.grade.trim()) {
+      grade = latestMarked.grade.trim();
+    }
+    if (typeof latestMarked.performanceSummary === 'string' && latestMarked.performanceSummary.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(latestMarked.performanceSummary);
+        if (awardedMarks === null && typeof parsed?.score?.awardedMarks === 'number') awardedMarks = parsed.score.awardedMarks;
+        if (totalMarks === null && typeof parsed?.score?.totalMarks === 'number') totalMarks = parsed.score.totalMarks;
+        if (typeof parsed?.score?.questionsTotal === 'number') questionCount = parsed.score.questionsTotal;
+        if (!grade && typeof parsed?.grade === 'string') grade = parsed.grade;
+      } catch {
+        // ignore parse failure
+      }
+    }
+    if (questionCount === null && Array.isArray(latestMarked.markingContext?.questionResults)) {
+      questionCount = latestMarked.markingContext.questionResults.length;
+    }
+  }
+
+  const hasMarkedResult = Boolean(latestMarked && (awardedMarks !== null || totalMarks !== null || latestMarked.markingContext));
+  const requiresMarkingScheme = Boolean(
+    !hasMarkedResult && (
+      latestAssistant?.requiresMarkingScheme === true ||
+      /Marking Scheme Required|Attach Marking Scheme/i.test(String(latestAssistant?.content || ''))
+    )
+  );
+  const scoreSummary =
+    awardedMarks !== null && totalMarks !== null && totalMarks > 0
+      ? `${awardedMarks}/${totalMarks} (${Math.round((awardedMarks / totalMarks) * 100)}%)`
+      : null;
+
+  return {
+    hasMarkedResult,
+    awardedMarks,
+    totalMarks,
+    questionCount,
+    grade,
+    scoreSummary,
+    requiresMarkingScheme
+  };
+}
+
+function extractSessionFileRefs(session: any): Array<{ url: string; fileName: string; mimeType: string }> {
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const userMessages = messages.filter((m: any) => m?.role === 'user');
+  const seenKey = new Set<string>();
+  const refs: Array<{ url: string; fileName: string; mimeType: string }> = [];
+
+  const addRef = (url: string | null | undefined, fileName: string, mimeType: string) => {
+    if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
+    const key = `${fileName.toLowerCase()}::${url.split('?')[0]}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    refs.push({ url, fileName, mimeType });
+  };
+
+  // Prefer the most recent user upload turn that has files (avoiding downloading duplicates from 16 retries)
+  for (let i = userMessages.length - 1; i >= 0; i--) {
+    const m = userMessages[i];
+    const beforeCount = refs.length;
+    if (Array.isArray(m.pdfContexts) && m.pdfContexts.length > 0) {
+      m.pdfContexts.forEach((pdf: any, idx: number) => {
+        const url = pdf?.url || pdf?.originalPdfLink;
+        addRef(url, pdf?.originalFileName || `document-${idx + 1}.pdf`, 'application/pdf');
+      });
+    }
+    if (m.originalPdfLink) {
+      addRef(m.originalPdfLink, m.originalFileName || 'document.pdf', 'application/pdf');
+    }
+    if (refs.length === beforeCount && Array.isArray(m.imageDataArray) && m.imageDataArray.length > 0) {
+      m.imageDataArray.forEach((img: any, idx: number) => {
+        const url = typeof img === 'string' ? img : img?.url;
+        const name = (typeof img === 'object' && img?.originalFileName) || `page-${idx + 1}.jpg`;
+        const isPdf = /\.pdf($|\?)/i.test(String(url || '')) || name.toLowerCase().endsWith('.pdf');
+        addRef(url, name, isPdf ? 'application/pdf' : 'image/jpeg');
+      });
+    }
+    if (refs.length === beforeCount && (m.imageLink || m.imageData)) {
+      const url = m.imageLink || m.imageData;
+      const name = m.fileName || 'upload.jpg';
+      const isPdf = /\.pdf($|\?)/i.test(String(url || '')) || name.toLowerCase().endsWith('.pdf');
+      addRef(url, name, isPdf ? 'application/pdf' : 'image/jpeg');
+    }
+    if (refs.length > beforeCount) {
+      break;
+    }
+  }
+
+  return refs;
+}
+
+function extractOriginalUserPrompt(messages: any[]): string {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return 'Uploaded document for analysis';
+  }
+  const boilerplateRegex =
+    /^(?:Retrying upload\.?|Marking with AI using General Rubric\b.*|Mark Paper Anyway\.?|Uploaded document for analysis|I have uploaded \d+ file\(s\) for analysis\.?)$/i;
+
+  for (const m of messages) {
+    if (m?.role !== 'user') continue;
+    const text = String(m?.content || '').trim();
+    if (text && !boilerplateRegex.test(text)) {
+      return text;
+    }
+  }
+  return 'Uploaded document for analysis';
+}
+
+function formatAdminSessionRow(session: any) {
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const retryCount = messages.filter(
+    (m: any) => m?.role === 'user' && /^Retrying upload\.?$/i.test(String(m?.content || '').trim())
+  ).length;
+  const scoreInfo = extractSessionScoreInfo(session);
+  const fileRefs = extractSessionFileRefs(session);
+
+  return {
+    id: session.id,
+    userId: session.userId || null,
+    title: session.title || 'Untitled Session',
+    createdAt: session.createdAt || null,
+    updatedAt: session.updatedAt || session.createdAt || null,
+    messageCount: messages.length,
+    retryCount,
+    hasMarkedResult: scoreInfo.hasMarkedResult,
+    scoreSummary: scoreInfo.scoreSummary,
+    awardedMarks: scoreInfo.awardedMarks,
+    totalMarks: scoreInfo.totalMarks,
+    questionCount: scoreInfo.questionCount,
+    grade: scoreInfo.grade,
+    requiresMarkingScheme: scoreInfo.requiresMarkingScheme,
+    hasRecoverableFiles: fileRefs.length > 0,
+    fileCount: fileRefs.length,
+    lastCompletionEmailSentAt: session.lastCompletionEmailSentAt || null
+  };
+}
+
+/**
+ * GET /api/admin/users/:userId/sessions
+ * List all chat sessions for a given userId (newest first) for Admin Recovery / Email actions.
+ */
+router.get('/users/:userId/sessions', async (req: Request, res: Response) => {
+  try {
+    const { userId } = req.params;
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'Missing userId' });
+    }
+    const db = getFirestore();
+    const snapshot = await db
+      .collection('unifiedSessions')
+      .where('userId', '==', userId)
+      .get();
+
+    const sessions = snapshot.docs
+      .map((doc) => ({ id: doc.id, ...doc.data() }))
+      .sort((a: any, b: any) => {
+        const ta = new Date(a.updatedAt || a.createdAt || 0).getTime();
+        const tb = new Date(b.updatedAt || b.createdAt || 0).getTime();
+        return tb - ta;
+      })
+      .map(formatAdminSessionRow);
+
+    res.json({ success: true, sessions });
+  } catch (error: any) {
+    console.error('❌ [ADMIN] Failed to list user sessions:', error);
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to list user sessions'
+    });
+  }
+});
+
+/**
+ * GET /api/admin/sessions/:sessionId
+ * Lookup a single session by sessionId (plus owner email) for Admin Recovery / Email actions.
+ */
+router.get('/sessions/:sessionId', async (req: Request, res: Response) => {
+  try {
+    const { sessionId } = req.params;
+    const session = await FirestoreService.getUnifiedSession(sessionId);
+    if (!session) {
+      return res.status(404).json({ success: false, error: 'Session not found' });
+    }
+
+    let userEmail: string | null = null;
+    if (session.userId && session.userId !== 'guest' && session.userId !== 'anonymous') {
+      try {
+        const authUser = await getFirebaseAdmin().auth().getUser(session.userId);
+        userEmail = authUser.email || null;
+      } catch {
+        // non-fatal
+      }
+    }
+
+    res.json({
+      success: true,
+      session: {
+        ...formatAdminSessionRow(session),
+        userEmail
+      }
+    });
+  } catch (error: any) {
+    console.error('❌ [ADMIN] Failed to fetch session:', error);
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to fetch session'
+    });
+  }
+});
+
+/**
+ * POST /api/admin/sessions/:sessionId/remark
+ * Admin recovery: cleans up duplicate "Retrying upload." / rejected messages in the user's old session,
+ * downloads the original uploaded files from Storage, and runs General Rubric marking directly into
+ * the user's existing session with 0 credits deducted.
+ */
+router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) => {
+  try {
+    const { sessionId } = req.params;
+    const shouldCleanup = req.body?.cleanupRetries !== false;
+    const allowGenericSubjectMarking = req.body?.allowGenericSubjectMarking !== false;
+    const requestedModel = String(req.body?.model || 'fast');
+
+    const session = await FirestoreService.getUnifiedSession(sessionId);
+    if (!session) {
+      return res.status(404).json({ success: false, error: 'Session not found' });
+    }
+
+    const fileRefs = extractSessionFileRefs(session);
+    if (fileRefs.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'No downloadable original PDF/image URLs found in this session.'
+      });
+    }
+
+    // 1. Download original files from Firebase Storage into Multer-compatible objects
+    const downloadedFiles: Express.Multer.File[] = [];
+    for (const ref of fileRefs) {
+      const resp = await axios.get<ArrayBuffer>(ref.url, {
+        responseType: 'arraybuffer',
+        timeout: 60000
+      });
+      const buffer = Buffer.from(resp.data);
+      const contentType = String(resp.headers['content-type'] || ref.mimeType || 'application/octet-stream').split(';')[0].trim();
+      downloadedFiles.push({
+        fieldname: 'files',
+        originalname: ref.fileName,
+        encoding: '7bit',
+        mimetype: contentType,
+        size: buffer.length,
+        buffer,
+        stream: null as any,
+        destination: '',
+        filename: ref.fileName,
+        path: ''
+      });
+    }
+
+    // 2. Preserve original user prompt (do NOT wipe old messages before pipeline succeeds!)
+    const originalUserPrompt = extractOriginalUserPrompt(session.messages || []);
+
+    // 3. Resolve owner identity so the persisted session stays owned by the original user (0 credits deducted!)
+    const ownerUid = session.userId || 'anonymous';
+    let ownerEmail: string | undefined;
+    try {
+      if (ownerUid && ownerUid !== 'guest' && ownerUid !== 'anonymous') {
+        const authUser = await getFirebaseAdmin().auth().getUser(ownerUid);
+        ownerEmail = authUser.email || undefined;
+      }
+    } catch {
+      // non-fatal
+    }
+
+    const syntheticReq: any = {
+      ...req,
+      user: {
+        uid: ownerUid,
+        email: ownerEmail,
+        role: 'admin_recovery'
+      },
+      userPlan: 'pro', // Bypass free-tier page limits during admin recovery
+      body: {
+        sessionId,
+        model: requestedModel,
+        allowGenericSubjectMarking: allowGenericSubjectMarking ? 'true' : 'false',
+        customText: originalUserPrompt
+      }
+    };
+
+    const usageTracker = new UsageTracker();
+    console.log(`🔄 [ADMIN-REMARK] Starting recovery marking for session ${sessionId} (owner=${ownerUid}, files=${downloadedFiles.length})...`);
+
+    const result = await MarkingPipelineService.executePipeline(
+      syntheticReq,
+      downloadedFiles,
+      sessionId,
+      {
+        model: requestedModel,
+        userId: ownerUid,
+        sessionId,
+        allowGenericSubjectMarking,
+        customText: originalUserPrompt
+      },
+      () => {},
+      usageTracker
+    );
+
+    // 4. Replace-on-success cleanup: keep ONLY the 1 clean user upload bubble + 1 latest marked AI result
+    // so clicking Re-mark multiple times is 100% idempotent and never stacks duplicate results or retries.
+    let updatedSession = await FirestoreService.getUnifiedSession(sessionId);
+    let cleanedMessagesRemoved = 0;
+    if (shouldCleanup && updatedSession && Array.isArray(updatedSession.messages) && updatedSession.messages.length > 2) {
+      const msgs = updatedSession.messages;
+      const lastAiIdx = [...msgs].map((m: any, idx: number) => ({ m, idx })).reverse().find(({ m }) => m?.role === 'assistant')?.idx ?? -1;
+      const matchingUserIdx = lastAiIdx > 0
+        ? [...msgs.slice(0, lastAiIdx)].map((m: any, idx: number) => ({ m, idx })).reverse().find(({ m }) => m?.role === 'user')?.idx ?? -1
+        : -1;
+
+      if (matchingUserIdx >= 0 && lastAiIdx > matchingUserIdx) {
+        const compactMessages = [msgs[matchingUserIdx], msgs[lastAiIdx]];
+        cleanedMessagesRemoved = msgs.length - compactMessages.length;
+        await FirestoreService.updateUnifiedSession(sessionId, { messages: compactMessages });
+        updatedSession = { ...updatedSession, messages: compactMessages };
+        console.log(`🧹 [ADMIN-REMARK] Compacted session ${sessionId} to 2 messages (removed ${cleanedMessagesRemoved} old/retry message(s)).`);
+      }
+    }
+
+    const formatted = updatedSession ? formatAdminSessionRow(updatedSession) : null;
+
+    res.json({
+      success: true,
+      sessionId,
+      cleanedMessagesRemoved,
+      session: formatted,
+      mode: result?.mode || 'Marking'
+    });
+  } catch (error: any) {
+    console.error('❌ [ADMIN-REMARK] Recovery marking failed:', error);
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to re-mark session'
+    });
+  }
+});
+
+/**
+ * POST /api/admin/sessions/:sessionId/send-completion-email
+ * Manually sends the marked-result completion email immediately to the session owner.
+ */
+router.post('/sessions/:sessionId/send-completion-email', async (req: Request, res: Response) => {
+  try {
+    const { sessionId } = req.params;
+    const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim() : null;
+
+    const session = await FirestoreService.getUnifiedSession(sessionId);
+    if (!session) {
+      return res.status(404).json({ success: false, error: 'Session not found' });
+    }
+
+    const ownerUid = session.userId;
+    if (!ownerUid || ownerUid === 'guest' || ownerUid === 'anonymous') {
+      return res.status(400).json({
+        success: false,
+        error: 'Session belongs to a guest user with no email address.'
+      });
+    }
+
+    let userEmail: string | null = null;
+    let userName: string | null = null;
+    try {
+      const authUser = await getFirebaseAdmin().auth().getUser(ownerUid);
+      userEmail = authUser.email || null;
+      userName = authUser.displayName || null;
+    } catch (authErr: any) {
+      return res.status(404).json({
+        success: false,
+        error: `Could not resolve Firebase Auth user (${ownerUid}): ${authErr?.message || 'not found'}`
+      });
+    }
+
+    if (!userEmail) {
+      return res.status(400).json({
+        success: false,
+        error: 'User account has no email address.'
+      });
+    }
+
+    const scoreInfo = extractSessionScoreInfo(session);
+    const sendResult = await CompletionNotificationService.sendCompletionEmailNow({
+      sessionId,
+      userEmail,
+      userName,
+      sessionTitle: session.title || 'Your Marking Session',
+      awardedMarks: scoreInfo.awardedMarks,
+      totalMarks: scoreInfo.totalMarks,
+      questionCount: scoreInfo.questionCount,
+      grade: scoreInfo.grade,
+      isRemark: false,
+      customNote
+    });
+
+    if (!sendResult.sent) {
+      return res.status(500).json({
+        success: false,
+        error: sendResult.reason || 'Failed to send completion email'
+      });
+    }
+
+    const sentAt = new Date().toISOString();
+    await FirestoreService.updateUnifiedSession(sessionId, {
+      lastCompletionEmailSentAt: sentAt
+    } as any);
+
+    res.json({
+      success: true,
+      sessionId,
+      sentTo: userEmail,
+      sentAt,
+      scoreSummary: scoreInfo.scoreSummary
+    });
+  } catch (error: any) {
+    console.error('❌ [ADMIN-EMAIL] Failed to send completion email:', error);
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to send completion email'
     });
   }
 });

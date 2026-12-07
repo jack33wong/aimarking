@@ -602,7 +602,143 @@ function AdminPage() {
   const [subscriptionFilter, setSubscriptionFilter] = useState('active'); // Filter: 'active' or 'all'
   const [subscriptionMetrics, setSubscriptionMetrics] = useState({ activeCount: 0, scheduledChurnCount: 0, mrr: '0.00' });
   const [selectedAuditUser, setSelectedAuditUser] = useState(null);
+  const [selectedSessionsUser, setSelectedSessionsUser] = useState(null);
+  const [userSessionsList, setUserSessionsList] = useState([]);
+  const [loadingUserSessions, setLoadingUserSessions] = useState(false);
+  const [sessionLookupInput, setSessionLookupInput] = useState('');
+  const [sessionActionLoading, setSessionActionLoading] = useState({});
+  const [sessionActionFeedback, setSessionActionFeedback] = useState({});
   const [syncingStripe, setSyncingStripe] = useState(false);
+
+  const handleOpenUserSessions = async (userStats) => {
+    setSelectedSessionsUser({
+      userId: userStats.userId,
+      email: userStats.email || userStats.userId
+    });
+    setUserSessionsList([]);
+    setSessionActionFeedback({});
+    setLoadingUserSessions(true);
+    try {
+      const { data } = await ApiClient.get(`/api/admin/users/${encodeURIComponent(userStats.userId)}/sessions`);
+      if (data?.success && Array.isArray(data.sessions)) {
+        setUserSessionsList(data.sessions);
+      }
+    } catch (err) {
+      console.error('Failed to load user sessions:', err);
+      setSessionActionFeedback({
+        __modal__: { type: 'error', text: err?.response?.data?.error || err?.message || 'Failed to load sessions' }
+      });
+    } finally {
+      setLoadingUserSessions(false);
+    }
+  };
+
+  const handleLookupSessionById = async () => {
+    const sid = sessionLookupInput.trim();
+    if (!sid) return;
+    setSelectedSessionsUser({ userId: sid, email: `Session Lookup: ${sid}` });
+    setUserSessionsList([]);
+    setSessionActionFeedback({});
+    setLoadingUserSessions(true);
+    try {
+      const { data } = await ApiClient.get(`/api/admin/sessions/${encodeURIComponent(sid)}`);
+      if (data?.success && data.session) {
+        setSelectedSessionsUser({
+          userId: data.session.userId || sid,
+          email: data.session.userEmail || data.session.userId || sid
+        });
+        setUserSessionsList([data.session]);
+      }
+    } catch (err) {
+      console.error('Failed to look up session:', err);
+      setSessionActionFeedback({
+        __modal__: { type: 'error', text: err?.response?.data?.error || err?.message || 'Session not found' }
+      });
+    } finally {
+      setLoadingUserSessions(false);
+    }
+  };
+
+  const handleAdminRemarkSession = async (sessionRow) => {
+    const sid = sessionRow.id;
+    if (sessionActionLoading[sid]) return;
+    const confirmed = window.confirm(
+      `Re-mark session "${sessionRow.title}" (${sid}) using General Rubric?\n\n` +
+      `This will:\n` +
+      `• Keep only the original user upload + the latest marked AI result (replacing any old retries or previous re-marks)\n` +
+      `• Deduct 0 credits from the user\n\n` +
+      `(This may take 1–3 minutes for long PDFs.)`
+    );
+    if (!confirmed) return;
+
+    setSessionActionLoading((prev) => ({ ...prev, [sid]: 'remark' }));
+    setSessionActionFeedback((prev) => ({ ...prev, [sid]: null }));
+    try {
+      const { data } = await ApiClient.post(
+        `/api/admin/sessions/${encodeURIComponent(sid)}/remark`,
+        { cleanupRetries: true, allowGenericSubjectMarking: true, model: 'fast' },
+        { timeout: 600000 }
+      );
+      if (data?.success) {
+        if (data.session) {
+          setUserSessionsList((prev) => prev.map((s) => (s.id === sid ? { ...s, ...data.session } : s)));
+        }
+        const cleanedNote = data.cleanedMessagesRemoved > 0 ? `Cleaned ${data.cleanedMessagesRemoved} retry/rejected msg(s) · ` : '';
+        const scoreNote = data.session?.scoreSummary ? `Score: ${data.session.scoreSummary}` : 'Marking complete';
+        setSessionActionFeedback((prev) => ({
+          ...prev,
+          [sid]: { type: 'success', text: `✓ ${cleanedNote}${scoreNote}` }
+        }));
+      } else {
+        throw new Error(data?.error || 'Re-mark failed');
+      }
+    } catch (err) {
+      setSessionActionFeedback((prev) => ({
+        ...prev,
+        [sid]: { type: 'error', text: err?.response?.data?.error || err?.message || 'Re-mark failed' }
+      }));
+    } finally {
+      setSessionActionLoading((prev) => ({ ...prev, [sid]: null }));
+    }
+  };
+
+  const handleAdminSendCompletionEmail = async (sessionRow) => {
+    const sid = sessionRow.id;
+    if (sessionActionLoading[sid]) return;
+    const targetLabel = selectedSessionsUser?.email || sessionRow.userId || 'the user';
+    const confirmed = window.confirm(
+      `Send marked-result completion email to ${targetLabel} for "${sessionRow.title}"?` +
+      (sessionRow.scoreSummary ? `\n\nScore summary: ${sessionRow.scoreSummary}` : '')
+    );
+    if (!confirmed) return;
+
+    setSessionActionLoading((prev) => ({ ...prev, [sid]: 'email' }));
+    setSessionActionFeedback((prev) => ({ ...prev, [sid]: null }));
+    try {
+      const { data } = await ApiClient.post(
+        `/api/admin/sessions/${encodeURIComponent(sid)}/send-completion-email`,
+        {}
+      );
+      if (data?.success) {
+        setUserSessionsList((prev) =>
+          prev.map((s) => (s.id === sid ? { ...s, lastCompletionEmailSentAt: data.sentAt || new Date().toISOString() } : s))
+        );
+        setSessionActionFeedback((prev) => ({
+          ...prev,
+          [sid]: { type: 'success', text: `✓ Email sent to ${data.sentTo}` }
+        }));
+      } else {
+        throw new Error(data?.error || 'Failed to send email');
+      }
+    } catch (err) {
+      setSessionActionFeedback((prev) => ({
+        ...prev,
+        [sid]: { type: 'error', text: err?.response?.data?.error || err?.message || 'Failed to send email' }
+      }));
+    } finally {
+      setSessionActionLoading((prev) => ({ ...prev, [sid]: null }));
+    }
+  };
 
   const handleManageUserSubscription = async (userId) => {
     setActiveTab('subscriptions');
@@ -2437,9 +2573,38 @@ function AdminPage() {
         {/* Usage Tab */}
         {activeTab === 'usage' && (
           <div className="admin-tab-content">
-            <div className="admin-section-header">
-              <h2 className="admin-section-header__title">Usage Statistics</h2>
-              <p>View cost breakdown and usage statistics for all users</p>
+            <div className="admin-section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <h2 className="admin-section-header__title">Usage Statistics</h2>
+                <p>View cost breakdown and usage statistics for all users</p>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={sessionLookupInput}
+                  onChange={(e) => setSessionLookupInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleLookupSessionById(); }}
+                  placeholder="Lookup Session ID (e.g. sub-...)"
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid #334155',
+                    background: '#0f172a',
+                    color: '#f8fafc',
+                    fontSize: '12px',
+                    width: '240px'
+                  }}
+                />
+                <button
+                  type="button"
+                  className="admin-btn admin-btn--primary"
+                  style={{ fontSize: '12px', padding: '6px 12px' }}
+                  disabled={!sessionLookupInput.trim()}
+                  onClick={handleLookupSessionById}
+                >
+                  🔍 Find Session
+                </button>
+              </div>
             </div>
 
             {/* Summary Header */}
@@ -2599,7 +2764,23 @@ function AdminPage() {
                           <td className="admin-table__cell">
                             <div className="usage-requests-cell">
                               <div className="usage-requests-headline">
-                                <span>{userStats.sessionCount || 0} {userStats.sessionCount === 1 ? 'session' : 'sessions'}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenUserSessions(userStats)}
+                                  title="View individual chat sessions to re-mark or send completion email"
+                                  style={{
+                                    background: 'rgba(59, 130, 246, 0.14)',
+                                    color: '#60a5fa',
+                                    border: '1px solid rgba(59, 130, 246, 0.35)',
+                                    borderRadius: '5px',
+                                    padding: '2px 7px',
+                                    fontSize: '12px',
+                                    fontWeight: 600,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  📋 {userStats.sessionCount || 0} {userStats.sessionCount === 1 ? 'session' : 'sessions'}
+                                </button>
                                 <span className="usage-requests-divider">·</span>
                                 <span>{userStats.apiRequests || 0} {userStats.apiRequests === 1 ? 'request' : 'requests'}</span>
                               </div>
@@ -5791,6 +5972,214 @@ function AdminPage() {
           </div>
         )}
       </div>
+
+      {/* User Chat Sessions Recovery & Email Modal */}
+      {selectedSessionsUser && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.65)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: '20px'
+          }}
+          onClick={() => setSelectedSessionsUser(null)}
+        >
+          <div
+            style={{
+              backgroundColor: '#1e293b',
+              color: '#f8fafc',
+              borderRadius: '12px',
+              border: '1px solid #334155',
+              width: '100%',
+              maxWidth: '920px',
+              maxHeight: '85vh',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5)',
+              overflow: 'hidden'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                padding: '16px 20px',
+                borderBottom: '1px solid #334155',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center'
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 600 }}>User Chat Sessions (Recovery & Email)</h3>
+                <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+                  {selectedSessionsUser.email} (UID: <code>{selectedSessionsUser.userId}</code>)
+                </span>
+              </div>
+              <button
+                type="button"
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#94a3b8',
+                  cursor: 'pointer',
+                  fontSize: '20px',
+                  padding: '4px 8px'
+                }}
+                onClick={() => setSelectedSessionsUser(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {sessionActionFeedback.__modal__ && (
+                <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#fca5a5', fontSize: '13px' }}>
+                  ⚠️ {sessionActionFeedback.__modal__.text}
+                </div>
+              )}
+
+              {loadingUserSessions ? (
+                <div style={{ textAlign: 'center', padding: '32px', color: '#94a3b8' }}>Loading sessions...</div>
+              ) : userSessionsList.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '32px', color: '#94a3b8' }}>No chat sessions found.</div>
+              ) : (
+                userSessionsList.map((s) => {
+                  const busyAction = sessionActionLoading[s.id];
+                  const feedback = sessionActionFeedback[s.id];
+                  return (
+                    <div
+                      key={s.id}
+                      style={{
+                        background: '#0f172a',
+                        border: '1px solid #334155',
+                        borderRadius: '10px',
+                        padding: '14px 16px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 600, fontSize: '14px', color: '#f8fafc', marginBottom: '4px' }}>
+                            {s.title}
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#94a3b8', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+                            <code>{s.id}</code>
+                            <span>·</span>
+                            <span>{formatDate(s.updatedAt)}</span>
+                            <span>·</span>
+                            <span>{s.messageCount} msgs</span>
+                            {s.retryCount > 0 && (
+                              <span style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#fca5a5', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
+                                {s.retryCount} retries
+                              </span>
+                            )}
+                            {s.scoreSummary ? (
+                              <span style={{ background: 'rgba(16, 185, 129, 0.18)', color: '#34d399', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
+                                ✓ {s.scoreSummary}
+                              </span>
+                            ) : s.requiresMarkingScheme ? (
+                              <span style={{ background: 'rgba(245, 158, 11, 0.18)', color: '#fbbf24', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
+                                Mark Scheme Required
+                              </span>
+                            ) : (
+                              <span style={{ color: '#64748b' }}>Unmarked</span>
+                            )}
+                            {s.lastCompletionEmailSentAt && (
+                              <span style={{ background: 'rgba(59, 130, 246, 0.18)', color: '#93c5fd', padding: '1px 6px', borderRadius: '4px' }}>
+                                📧 Emailed {formatDate(s.lastCompletionEmailSentAt)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                          <a
+                            href={`/app/${encodeURIComponent(s.id)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              padding: '6px 10px',
+                              borderRadius: '6px',
+                              border: '1px solid #475569',
+                              color: '#e2e8f0',
+                              textDecoration: 'none',
+                              fontSize: '12px',
+                              fontWeight: 500
+                            }}
+                          >
+                            ↗ Open Chat
+                          </a>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction) || !s.hasRecoverableFiles}
+                            title={s.hasRecoverableFiles ? 'Clean up duplicate retries and run General Rubric marking into this session (0 credits)' : 'No original uploaded file URL found in this session'}
+                            onClick={() => handleAdminRemarkSession(s)}
+                            style={{
+                              padding: '6px 11px',
+                              borderRadius: '6px',
+                              border: '1px solid rgba(245, 158, 11, 0.5)',
+                              background: 'rgba(245, 158, 11, 0.16)',
+                              color: '#fde68a',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: Boolean(busyAction) || !s.hasRecoverableFiles ? 'not-allowed' : 'pointer',
+                              opacity: Boolean(busyAction) || !s.hasRecoverableFiles ? 0.5 : 1
+                            }}
+                          >
+                            {busyAction === 'remark' ? '⏳ Re-marking...' : '🔄 Re-mark & Clean Up'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            title="Send marked-result email immediately to the session owner"
+                            onClick={() => handleAdminSendCompletionEmail(s)}
+                            style={{
+                              padding: '6px 11px',
+                              borderRadius: '6px',
+                              border: '1px solid rgba(59, 130, 246, 0.55)',
+                              background: 'rgba(59, 130, 246, 0.2)',
+                              color: '#bfdbfe',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: Boolean(busyAction) ? 'not-allowed' : 'pointer',
+                              opacity: Boolean(busyAction) ? 0.5 : 1
+                            }}
+                          >
+                            {busyAction === 'email' ? '⏳ Sending...' : '📧 Send Result Email'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {feedback && (
+                        <div
+                          style={{
+                            fontSize: '12px',
+                            padding: '6px 10px',
+                            borderRadius: '6px',
+                            background: feedback.type === 'success' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                            color: feedback.type === 'success' ? '#6ee7b7' : '#fca5a5',
+                            border: `1px solid ${feedback.type === 'success' ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`
+                          }}
+                        >
+                          {feedback.text}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* User Billing & Paywall Audit Trail Modal */}
       {selectedAuditUser && (
