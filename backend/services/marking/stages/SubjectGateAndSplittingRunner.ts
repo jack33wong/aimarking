@@ -31,7 +31,8 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, sseThumbnailCache,
         isExplicitMarkSchemePdfFile, deferredSchemePdfFiles, deferVisionUntilAfterPageGate, runVisionOrientationOnPages,
         logGeometryComplete, newStandardizedPages, newLightweightPages, newGeometryResults,
-        disableDuplicateQuestionScoping, lastRejectionReason, isPageLandscape, documentLayoutPolicy, isMajoritySpreadBatch
+        disableDuplicateQuestionScoping, lastRejectionReason, isPageLandscape, documentLayoutPolicy, isMajoritySpreadBatch,
+        freeTierPartialMarkingInfo
     } = ctx;
     let hasUploadedMarkingScheme =
         deferredSchemePdfFiles.length > 0 ||
@@ -47,7 +48,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     // 🛡️ [BYOMS DETECTION & DOCUMENT-LEVEL SUBJECT CONSENSUS]:
     // Check if any uploaded page in the batch is a Marking Scheme (or if a custom marking scheme was provided).
     // When a Marking Scheme is present, Universal BYOMS mode is enabled for any academic subject!
-    const allowGenericSubject = Boolean(
+    let allowGenericSubject = Boolean(
         options.allowGenericSubjectMarking ||
         req.body?.allowGenericSubjectMarking === true ||
         req.body?.allowGenericSubjectMarking === 'true'
@@ -153,6 +154,16 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 `📚 [AUTO-CATALOG SCHEME] Found official ${catalogedScheme.examDetails?.subject || primarySubjName} marking scheme in DB for "${catalogedScheme.examDetails?.paperCode}" (${catalogedScheme.examDetails?.exam_series || 'N/A'})! Grading automatically without requiring user mark scheme upload.`
             );
         }
+    }
+
+    // Standardized all-subject flow: if no user-attached or DB-cataloged official mark scheme was found
+    // for recognized academic subjects (e.g. English Literature, Sciences, Humanities), automatically enable
+    // General AI Rubric instead of rejecting and asking the user to click again.
+    if (!hasUploadedMarkingScheme && !allowGenericSubject && unsupportedPageResults.length > 0) {
+        allowGenericSubject = true;
+        console.log(
+            `🤖 [AUTO-GENERIC RUBRIC] No official mark scheme attached or found in DB for ${distinctUnsupportedSubjects.join(' & ') || 'this subject'}. Auto-enabling General AI Rubric for ${unsupportedPageResults.length} page(s).`
+        );
     }
 
     if (allowGenericSubject && unsupportedPageResults.length > 0) {
@@ -967,7 +978,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     });
 
     // --- Post-Geometry Input Page & Credit Gating (Mark Scheme & ejected pages are exempt!) ---
-    const studentRawPageCount = new Set(
+    let studentRawPageCount = new Set(
         standardizedPages.map(p => (p as any)._rawPageIndex ?? p.pageIndex)
     ).size;
     console.log(`📊 [PAGE GATING] User ${userId || 'anonymous'} (${userPlan}): ${studentRawPageCount} student page(s) to grade (${standardizedPages.length} post-split page(s), ${interceptedSchemeImages.length} mark scheme page(s) exempted).`);
@@ -1026,22 +1037,134 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             computeSubjectVote: computeGeoSubjectVote
         });
 
-    // 1. Check Product Tier & Upload Limits (excluding Mark Scheme pages)
-    if (isFreeUser && studentRawPageCount > MAX_FREE_PAGES) {
-        const detectedPaperGroups = buildDetectedPaperGroups();
-        throw new UserFacingError({
-            code: 'FREE_PAGE_LIMIT_EXCEEDED',
-            category: 'user_fixable',
-            shouldAlertAdmin: false,
-            requiresUpgrade: true,
-            detectedPaperGroups,
-            userMessage: buildFreePageLimitExceededMessage({
-                studentRawPageCount,
-                maxFreePages: MAX_FREE_PAGES,
-                detectedPaperGroups
-            }),
-            technicalMessage: `Free accounts are limited to grading ${MAX_FREE_PAGES} pages at a time (uploaded ${studentRawPageCount} student pages). Upgrade to Pro to grade full past papers.`
+    // 1. Free Plan Auto-Mark-First Policy (no hard page-limit wall; mark Paper 1 / first MAX_FREE_PAGES pages
+    //    and show remaining papers/pages at the end with one-click Grade buttons + Upgrade to Pro CTA).
+    if (isFreeUser && paperBuckets.length > 1) {
+        const allGroups = buildDetectedPaperGroups() || [];
+        const firstBucket = paperBuckets[0];
+        let firstStd = firstBucket.standardizedPages;
+        let firstLight = firstBucket.lightweightPages;
+        let firstGeo = firstBucket.geometryResults;
+
+        const firstUniqueRaw = Array.from(
+            new Set(firstStd.map(p => (p as any)._rawPageIndex ?? p.pageIndex))
+        ).sort((a, b) => a - b);
+
+        const skippedGroups = allGroups.slice(1).map((g, idx) => ({ ...g, paperIndex: idx }));
+        let markedLabel = firstBucket.paperLabel;
+        let markedCount = firstUniqueRaw.length;
+
+        if (firstUniqueRaw.length > MAX_FREE_PAGES) {
+            const allowedRawSet = new Set(firstUniqueRaw.slice(0, MAX_FREE_PAGES));
+            const keptIndices: number[] = [];
+            firstStd.forEach((p, idx) => {
+                if (allowedRawSet.has((p as any)._rawPageIndex ?? p.pageIndex)) {
+                    keptIndices.push(idx);
+                }
+            });
+            firstStd = keptIndices.map((idx, newIdx) => ({ ...firstStd[idx], pageIndex: newIdx }));
+            firstLight = keptIndices.map((idx, newIdx) => ({ ...firstLight[idx], pageIndex: newIdx }));
+            firstGeo = keptIndices.map(idx => firstGeo[idx]);
+            markedLabel = `${firstBucket.paperLabel} (Pages 1–${MAX_FREE_PAGES})`;
+            markedCount = MAX_FREE_PAGES;
+
+            const overflowRaw = firstUniqueRaw.slice(MAX_FREE_PAGES);
+            const firstGroup = allGroups[0];
+            skippedGroups.unshift({
+                paperIndex: 0,
+                label: `${firstBucket.paperLabel} (Pages ${MAX_FREE_PAGES + 1}–${firstUniqueRaw.length})`,
+                subject: firstGroup?.subject,
+                pageCount: overflowRaw.length,
+                fileIndices: firstGroup?.fileIndices || [],
+                rawPageIndices: overflowRaw,
+                canGradeOnFree: overflowRaw.length <= MAX_FREE_PAGES,
+                hasMarkScheme: Boolean(firstGroup?.hasMarkScheme),
+                markSchemeCount: firstGroup?.markSchemeCount || 0,
+                isPageChunk: true
+            });
+            skippedGroups.forEach((g, idx) => { g.paperIndex = idx; });
+        }
+
+        standardizedPages = firstStd.map((p, i) => ({ ...p, pageIndex: i }));
+        lightweightPages = firstLight.map((p, i) => ({ ...p, pageIndex: i }));
+        geometryResults = firstGeo;
+        paperBuckets.splice(1);
+        freeTierPartialMarkingInfo = {
+            markedLabel,
+            markedSubject: allGroups[0]?.subject,
+            markedPageCount: markedCount,
+            skippedPaperGroups: skippedGroups,
+            totalUploadedPages: studentRawPageCount,
+            maxFreePages: MAX_FREE_PAGES
+        };
+        studentRawPageCount = markedCount;
+        console.log(
+            `⚡ [FREE AUTO-MARK-FIRST] Marking Paper 1 "${markedLabel}" (${markedCount}p) and deferring ${skippedGroups.length} remaining paper(s) to post-marking summary.`
+        );
+    } else if (isFreeUser && studentRawPageCount > MAX_FREE_PAGES) {
+        const orderedRawIndices = Array.from(
+            new Set(standardizedPages.map(p => (p as any)._rawPageIndex ?? p.pageIndex))
+        ).sort((a, b) => a - b);
+        const keptRawSet = new Set(orderedRawIndices.slice(0, MAX_FREE_PAGES));
+        const keptIndices: number[] = [];
+        standardizedPages.forEach((p, idx) => {
+            if (keptRawSet.has((p as any)._rawPageIndex ?? p.pageIndex)) {
+                keptIndices.push(idx);
+            }
         });
+
+        const allFileIndices = Array.from(
+            new Set([
+                ...standardizedPages.map(
+                    p => (p as any)._fileIndex ?? (p as any)._sourceIndex ?? (p as any)._rawPageIndex ?? p.pageIndex
+                ),
+                ...deferredSchemePdfFiles.map(msFile => files.indexOf(msFile)).filter(i => i >= 0)
+            ])
+        ).sort((a, b) => a - b);
+        const ejectedSchemeRaw = Array.from(
+            new Set(
+                interceptedSchemeMeta
+                    .map(m => m.rawPageIndex)
+                    .filter((idx): idx is number => typeof idx === 'number' && Number.isFinite(idx))
+            )
+        ).sort((a, b) => a - b);
+        const hasMs = deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0;
+        const msCount = deferredSchemePdfFiles.length + (interceptedSchemeImages.length > 0 ? 1 : 0);
+
+        const skippedChunks: any[] = [];
+        const remainingRaw = orderedRawIndices.slice(MAX_FREE_PAGES);
+        for (let offset = 0; offset < remainingRaw.length; offset += MAX_FREE_PAGES) {
+            const slice = remainingRaw.slice(offset, offset + MAX_FREE_PAGES);
+            const startPage = MAX_FREE_PAGES + offset + 1;
+            const endPage = MAX_FREE_PAGES + offset + slice.length;
+            skippedChunks.push({
+                paperIndex: skippedChunks.length,
+                label: `Pages ${startPage}–${endPage}`,
+                pageCount: slice.length,
+                fileIndices: allFileIndices,
+                rawPageIndices: Array.from(new Set([...slice, ...ejectedSchemeRaw])).sort((a, b) => a - b),
+                canGradeOnFree: slice.length <= MAX_FREE_PAGES,
+                hasMarkScheme: hasMs,
+                markSchemeCount: msCount,
+                isPageChunk: true
+            });
+        }
+
+        const totalBeforeSlice = studentRawPageCount;
+        standardizedPages = keptIndices.map((idx, newIdx) => ({ ...standardizedPages[idx], pageIndex: newIdx }));
+        lightweightPages = keptIndices.map((idx, newIdx) => ({ ...lightweightPages[idx], pageIndex: newIdx }));
+        geometryResults = keptIndices.map(idx => geometryResults[idx]);
+        freeTierPartialMarkingInfo = {
+            markedLabel: `Pages 1–${MAX_FREE_PAGES}`,
+            markedPageCount: MAX_FREE_PAGES,
+            skippedPaperGroups: skippedChunks,
+            totalUploadedPages: totalBeforeSlice,
+            maxFreePages: MAX_FREE_PAGES
+        };
+        studentRawPageCount = MAX_FREE_PAGES;
+        console.log(
+            `⚡ [FREE AUTO-MARK-FIRST] Single paper (${totalBeforeSlice}p > ${MAX_FREE_PAGES}p): auto-marking Pages 1–${MAX_FREE_PAGES} and deferring ${remainingRaw.length} remaining page(s) to post-marking summary.`
+        );
     }
     if (!isProOrUltra && studentRawPageCount > MAX_PAGES_LIMIT) {
         throw new UserFacingError({
@@ -1250,7 +1373,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
         isUserSelectedPageChunk, pagesEjected, preUploadedOriginalFilesPromise, allPagesOcrData, markingTasks,
         pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, deferredSchemePdfFiles,
-        hasUploadedMarkingScheme, bypassDuplicateQuestionGuard
+        hasUploadedMarkingScheme, bypassDuplicateQuestionGuard, freeTierPartialMarkingInfo
     });
     return {};
 }

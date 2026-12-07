@@ -43,6 +43,9 @@ import {
     buildFreePageLimitExceededMessage,
     buildOverdraftLimitExceededMessage,
     buildRawCombinedPageLimitError,
+    buildPreRasterFreeMultiPdfLimitError,
+    planPreRasterFreeMultiPdfScope,
+    buildFreeTierPartialMarkingMarkdown,
     type FilePreRasterizationPlan
 } from './stages/PipelineQuotaHelpers.js';
 import { runIntakeRasterizationStage } from './stages/IntakeRasterizationRunner.js';
@@ -79,6 +82,9 @@ export {
     buildFreePageLimitExceededMessage,
     buildOverdraftLimitExceededMessage,
     buildRawCombinedPageLimitError,
+    buildPreRasterFreeMultiPdfLimitError,
+    planPreRasterFreeMultiPdfScope,
+    buildFreeTierPartialMarkingMarkdown,
     type FastDbPreCheckLookupResult,
     type MarkingOptions,
     type FilePreRasterizationPlan

@@ -378,7 +378,8 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
         usageTracker.getMathpixPages(),  // Pass actual Mathpix call count from tracker
         allPagesOcrData,  // Pass OCR data for pipeline cache persistence
         preUploadedOriginalFilesPromise,
-        precomputedPerformanceSummaryPromise
+        precomputedPerformanceSummaryPromise,
+        ctx.freeTierPartialMarkingInfo
     );
 
     // Construct unified finalOutput that works for both authenticated and unauthenticated users

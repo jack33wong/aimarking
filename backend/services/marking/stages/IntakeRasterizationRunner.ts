@@ -17,9 +17,9 @@ import { PaperSplitterService, type InterceptedSchemeImageMeta } from '../PaperS
 import { parseMarkingScope } from '../MarkingScopeUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
-import { MULTI_IMAGE_STEPS, formatMarkSchemeRequiredMessage, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { MULTI_IMAGE_STEPS, formatMarkSchemeRequiredMessage, type FreeTierPartialMarkingInfo, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { formatRejectionTitle } from '../../../utils/TextNormalizationUtils.js';
-import { filterPagesBySelectedRawIndices, buildPreRasterizationPlan, buildRawCombinedPageLimitError } from './PipelineQuotaHelpers.js';
+import { filterPagesBySelectedRawIndices, buildPreRasterizationPlan, buildRawCombinedPageLimitError, planPreRasterFreeMultiPdfScope } from './PipelineQuotaHelpers.js';
 
 export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let { req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep } = ctx;
@@ -183,6 +183,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     const interceptedSchemeMeta: InterceptedSchemeImageMeta[] = [];
     let isUserSelectedPageChunk = false;
     let pagesEjected = false;
+    let freeTierPartialMarkingInfo: FreeTierPartialMarkingInfo | undefined = undefined;
     let preUploadedOriginalFilesPromise: Promise<any> | undefined = undefined;
     let allPagesOcrData: PageOcrResult[] = [];
     let markingTasks: MarkingTask[] = [];
@@ -432,11 +433,9 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 options.allowGenericSubjectMarking || req.body?.allowGenericSubjectMarking === 'true'
             );
             const hasPreInspectToken = Boolean(options.preInspectToken || req.body?.preInspectToken);
-            const shouldRunFastSubjectSample =
-                !allowGenericOverride &&
-                !inputMarkingScheme &&
-                !hasPreInspectToken &&
-                effectivePreRasterRawPages > 6;
+            // Standardized all-subject flow: never reject academic subjects before rasterization for missing MS;
+            // Stage 2 automatically resolves official DB schemes first and falls back to General AI Rubric.
+            const shouldRunFastSubjectSample = false;
 
             if (shouldRunFastSubjectSample) {
                 try {
@@ -631,6 +630,28 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 : preRasterPlan.totalKnownRawPages;
             if (!isProOrUltra && effectivePreRasterRawPages > MAX_RAW_COMBINED_PAGES) {
                 throw buildRawCombinedLimitError(effectivePreRasterRawPages);
+            }
+            const preRasterFreeScope = planPreRasterFreeMultiPdfScope({
+                files,
+                plans: preRasterPlan.plans,
+                hasValidSelectedRawPages: preRasterPlan.hasValidSelectedRawPages,
+                isFreeUser,
+                maxFreePages: MAX_FREE_PAGES,
+                pdfHeaderPeekMap
+            });
+            if (preRasterFreeScope) {
+                freeTierPartialMarkingInfo = preRasterFreeScope.partialMarkingInfo;
+                for (const plan of preRasterPlan.plans) {
+                    if (plan.isDeferredMarkScheme || plan.isExplicitMarkScheme) continue;
+                    if (plan.fileIndex !== preRasterFreeScope.selectedFileIndex) {
+                        plan.selectedLocalPageIndices = [];
+                    } else if (preRasterFreeScope.paper1SelectedLocalPageIndices) {
+                        plan.selectedLocalPageIndices = preRasterFreeScope.paper1SelectedLocalPageIndices;
+                    }
+                }
+                console.log(
+                    `⚡ [PRE-RASTER FREE AUTO-SCOPE] Free user uploaded ${preRasterFreeScope.partialMarkingInfo.totalUploadedPages} pages across multiple digital PDFs. Auto-marking "${preRasterFreeScope.partialMarkingInfo.markedLabel}" (${preRasterFreeScope.partialMarkingInfo.markedPageCount}p) and skipping ${preRasterFreeScope.partialMarkingInfo.skippedPaperGroups.length} remaining paper(s) before rasterization (0 wasted LLM calls).`
+                );
             }
 
             // Multiple PDFs processing
@@ -934,6 +955,30 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             : preRasterPlan.totalKnownRawPages;
         if (!isProOrUltra && effectivePreRasterRawPages > MAX_RAW_COMBINED_PAGES) {
             throw buildRawCombinedLimitError(effectivePreRasterRawPages);
+        }
+        const preRasterMixedFreeScope = planPreRasterFreeMultiPdfScope({
+            files,
+            plans: preRasterPlan.plans,
+            hasValidSelectedRawPages: preRasterPlan.hasValidSelectedRawPages,
+            isFreeUser,
+            maxFreePages: MAX_FREE_PAGES,
+            pdfHeaderPeekMap
+        });
+        if (preRasterMixedFreeScope) {
+            freeTierPartialMarkingInfo = preRasterMixedFreeScope.partialMarkingInfo;
+            for (const plan of preRasterPlan.plans) {
+                if (plan.isDeferredMarkScheme || plan.isExplicitMarkScheme) continue;
+                if (files[plan.fileIndex]?.mimetype === 'application/pdf') {
+                    if (plan.fileIndex !== preRasterMixedFreeScope.selectedFileIndex) {
+                        plan.selectedLocalPageIndices = [];
+                    } else if (preRasterMixedFreeScope.paper1SelectedLocalPageIndices) {
+                        plan.selectedLocalPageIndices = preRasterMixedFreeScope.paper1SelectedLocalPageIndices;
+                    }
+                }
+            }
+            console.log(
+                `⚡ [PRE-RASTER FREE AUTO-SCOPE] Free mixed upload: auto-marking "${preRasterMixedFreeScope.partialMarkingInfo.markedLabel}" (${preRasterMixedFreeScope.partialMarkingInfo.markedPageCount}p) and skipping ${preRasterMixedFreeScope.partialMarkingInfo.skippedPaperGroups.length} remaining PDF(s) before rasterization.`
+            );
         }
 
         progressCallback(createProgressData(1, `Preparing mixed files (${files.length} files)...`, MULTI_IMAGE_STEPS));
@@ -1481,7 +1526,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         userPlan, isFreeUser, isProOrUltra, MAX_PAGES_LIMIT, MAX_FREE_PAGES, MAX_RAW_COMBINED_PAGES, effectiveMaxPages,
         buildRawCombinedLimitError, pdfMaxPagesOption, getPageLimitErrorMessage, preFlightBucket,
         standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
-        isUserSelectedPageChunk, pagesEjected, preUploadedOriginalFilesPromise, allPagesOcrData, markingTasks,
+        isUserSelectedPageChunk, pagesEjected, freeTierPartialMarkingInfo, preUploadedOriginalFilesPromise, allPagesOcrData, markingTasks,
         pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, sseThumbnailCache,
         isExplicitMarkSchemePdfFile, deferredSchemePdfFiles, deferVisionUntilAfterPageGate, runVisionOrientationOnPages,
         logGeometryComplete, newStandardizedPages, newLightweightPages, newGeometryResults,

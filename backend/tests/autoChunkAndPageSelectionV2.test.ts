@@ -6,7 +6,10 @@ import {
     buildDetectedPaperGroupsHelper,
     buildFreePageLimitExceededMessage,
     buildOverdraftLimitExceededMessage,
-    buildRawCombinedPageLimitError
+    buildRawCombinedPageLimitError,
+    buildPreRasterFreeMultiPdfLimitError,
+    planPreRasterFreeMultiPdfScope,
+    buildFreeTierPartialMarkingMarkdown
 } from '../services/marking/MarkingPipelineService.js';
 import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
 import { PDFDocument } from 'pdf-lib';
@@ -1569,6 +1572,271 @@ describe('V2 Auto-Chunking & selectedRawPageIndices Suite', () => {
             expect(caught.userMessage).toContain('3 pages/images');
             expect(caught.userMessage).not.toContain('PDF_PAGE_LIMIT_EXCEEDED:');
             expect(caught.userMessage).not.toMatch(/upgrade to pro/i);
+        });
+    });
+
+    describe('buildPreRasterFreeMultiPdfLimitError (Pre-Rasterization Fail-Fast Multi-PDF Free Gate)', () => {
+        const makeDigitalPeek = (headerText: string, isDigitalMarkScheme = false) => ({
+            headerText,
+            hasTextLayer: true,
+            isDigitalMarkScheme,
+            isStudentPaper: !isDigitalMarkScheme
+        });
+
+        it('fails fast with FREE_PAGE_LIMIT_EXCEEDED and detectedPaperGroups for 2 digital student PDFs (28p + 48p > 50p) on Free', () => {
+            const f1 = makeMulterFile('IGCSE_ENGLISH_LANGUAGE_A_2026_June_P1_QP_1789839302452.pdf');
+            const f2 = makeMulterFile('IGCSE_ENGLISH_LITERATURE_2026_June_P1_QP_1789835648679.pdf');
+            const peekMap = new Map<Express.Multer.File, any>([
+                [f1, makeDigitalPeek('Pearson Edexcel International GCSE (9-1) 4EA1/01 English Language A PAPER 1')],
+                [f2, makeDigitalPeek('Pearson Edexcel International GCSE (9-1) 4ET1/01 English Literature PAPER 1')]
+            ]);
+
+            const err = buildPreRasterFreeMultiPdfLimitError({
+                files: [f1, f2],
+                plans: [
+                    { fileIndex: 0, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 28, globalRawOffset: 0 },
+                    { fileIndex: 1, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 48, globalRawOffset: 28 }
+                ],
+                hasValidSelectedRawPages: false,
+                isFreeUser: true,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: peekMap
+            });
+
+            expect(err).toBeInstanceOf(UserFacingError);
+            expect(err!.code).toBe('FREE_PAGE_LIMIT_EXCEEDED');
+            expect(err!.requiresUpgrade).toBe(true);
+            expect(err!.userMessage).toContain('76 pages');
+            expect(err!.userMessage).toContain('4EA1/01');
+            expect(err!.userMessage).toContain('4ET1/01');
+            expect(err!.detectedPaperGroups).toEqual([
+                {
+                    paperIndex: 0,
+                    label: '4EA1/01',
+                    subject: 'English Language',
+                    pageCount: 28,
+                    fileIndices: [0],
+                    rawPageIndices: Array.from({ length: 28 }, (_, i) => i),
+                    canGradeOnFree: true,
+                    hasMarkScheme: false,
+                    markSchemeCount: 0
+                },
+                {
+                    paperIndex: 1,
+                    label: '4ET1/01',
+                    subject: 'English Literature',
+                    pageCount: 48,
+                    fileIndices: [1],
+                    rawPageIndices: Array.from({ length: 48 }, (_, i) => 28 + i),
+                    canGradeOnFree: true,
+                    hasMarkScheme: false,
+                    markSchemeCount: 0
+                }
+            ]);
+        });
+
+        it('returns null for Pro users or when selectedRawPageIndices already scoped the upload', () => {
+            const f1 = makeMulterFile('p1.pdf');
+            const f2 = makeMulterFile('p2.pdf');
+            const peekMap = new Map<Express.Multer.File, any>([
+                [f1, makeDigitalPeek('Pearson Edexcel 4EA1/01 English Language')],
+                [f2, makeDigitalPeek('Pearson Edexcel 4ET1/01 English Literature')]
+            ]);
+            const plans = [
+                { fileIndex: 0, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 28, globalRawOffset: 0 },
+                { fileIndex: 1, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 48, globalRawOffset: 28 }
+            ];
+
+            expect(buildPreRasterFreeMultiPdfLimitError({
+                files: [f1, f2],
+                plans,
+                hasValidSelectedRawPages: false,
+                isFreeUser: false,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: peekMap
+            })).toBeNull();
+
+            expect(buildPreRasterFreeMultiPdfLimitError({
+                files: [f1, f2],
+                plans,
+                hasValidSelectedRawPages: true,
+                isFreeUser: true,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: peekMap
+            })).toBeNull();
+        });
+
+        it('returns null when one PDF is a deferred Mark Scheme, scanned (no text layer), or hints at bundled QP+MS', () => {
+            const f1 = makeMulterFile('4EA1_01_QP.pdf');
+            const fMs = makeMulterFile('4EA1_01_MS.pdf');
+            const fScanned = makeMulterFile('scan_unknown.pdf');
+            const fBundled = makeMulterFile('4ET1_01_QP_with_MS.pdf');
+
+            // 1 student PDF + 1 deferred MS PDF -> only 1 student PDF (28p <= 50)
+            expect(buildPreRasterFreeMultiPdfLimitError({
+                files: [f1, fMs],
+                plans: [
+                    { fileIndex: 0, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 28, globalRawOffset: 0 },
+                    { fileIndex: 1, isDeferredMarkScheme: true, isExplicitMarkScheme: true, rawPageCount: 0, globalRawOffset: 28 }
+                ],
+                hasValidSelectedRawPages: false,
+                isFreeUser: true,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: new Map([
+                    [f1, makeDigitalPeek('4EA1/01 English Language')],
+                    [fMs, makeDigitalPeek('4EA1/01 Mark Scheme', true)]
+                ])
+            })).toBeNull();
+
+            // Scanned PDF (no text layer) -> fall through to Stage 2 so misnamed scanned MS is never falsely rejected
+            expect(buildPreRasterFreeMultiPdfLimitError({
+                files: [f1, fScanned],
+                plans: [
+                    { fileIndex: 0, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 28, globalRawOffset: 0 },
+                    { fileIndex: 1, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 48, globalRawOffset: 28 }
+                ],
+                hasValidSelectedRawPages: false,
+                isFreeUser: true,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: new Map([
+                    [f1, makeDigitalPeek('4EA1/01 English Language')],
+                    [fScanned, { headerText: '', hasTextLayer: false, isDigitalMarkScheme: false, isStudentPaper: false }]
+                ])
+            })).toBeNull();
+
+            // Bundled QP+MS filename hint -> fall through to Stage 2
+            expect(buildPreRasterFreeMultiPdfLimitError({
+                files: [f1, fBundled],
+                plans: [
+                    { fileIndex: 0, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 28, globalRawOffset: 0 },
+                    { fileIndex: 1, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 48, globalRawOffset: 28 }
+                ],
+                hasValidSelectedRawPages: false,
+                isFreeUser: true,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: new Map([
+                    [f1, makeDigitalPeek('4EA1/01 English Language')],
+                    [fBundled, makeDigitalPeek('4ET1/01 English Literature')]
+                ])
+            })).toBeNull();
+        });
+
+        it('auto-scopes inside executePipeline to rasterize ONLY Paper 1 (skipping Paper 2 completely)', async () => {
+            const f1 = makeMulterFile('IGCSE_ENGLISH_LANGUAGE_A_2026_June_P1_QP.pdf');
+            const f2 = makeMulterFile('IGCSE_ENGLISH_LITERATURE_2026_June_P1_QP.pdf');
+            const peekSpy = jest.spyOn(PdfProcessingService, 'peekPdfMarkSchemeMetadata')
+                .mockResolvedValueOnce(makeDigitalPeek('Pearson Edexcel International GCSE 4EA1/01 English Language A'))
+                .mockResolvedValueOnce(makeDigitalPeek('Pearson Edexcel International GCSE 4ET1/01 English Literature'));
+            const pageCountSpy = jest.spyOn(PdfProcessingService, 'getPdfPageCount')
+                .mockResolvedValueOnce(28)
+                .mockResolvedValueOnce(48);
+            const sentinel = new UserFacingError({
+                code: 'PDF_UNREADABLE',
+                category: 'user_fixable',
+                userMessage: 'PAPER_1_RASTERIZED_ONLY',
+                technicalMessage: 'PAPER_1_RASTERIZED_ONLY'
+            });
+            const convertSpy = jest.spyOn(PdfProcessingService, 'convertPdfToImages').mockRejectedValue(sentinel);
+
+            try {
+                const req = { userPlan: 'free' } as any;
+                const usageTracker = { recordUsage: jest.fn(), getSummary: jest.fn() } as any;
+
+                await expect(
+                    MarkingPipelineService.executePipeline(
+                        req,
+                        [f1, f2],
+                        'sub-auto-scope-multi-pdf-free',
+                        { model: 'auto' },
+                        () => {},
+                        usageTracker
+                    )
+                ).rejects.toThrow('PAPER_1_RASTERIZED_ONLY');
+
+                // Paper 2 (48p) must NEVER be rasterized!
+                expect(convertSpy).toHaveBeenCalledTimes(1);
+                expect(convertSpy).toHaveBeenCalledWith(f1.buffer, expect.any(Object));
+            } finally {
+                peekSpy.mockRestore();
+                pageCountSpy.mockRestore();
+                convertSpy.mockRestore();
+            }
+        });
+
+        it('planPreRasterFreeMultiPdfScope returns Paper 1 scope + skipped Paper 2 summary markdown', () => {
+            const f1 = makeMulterFile('IGCSE_ENGLISH_LANGUAGE_A_2026_June_P1_QP.pdf');
+            const f2 = makeMulterFile('IGCSE_ENGLISH_LITERATURE_2026_June_P1_QP.pdf');
+            const peekMap = new Map<Express.Multer.File, any>([
+                [f1, makeDigitalPeek('Pearson Edexcel International GCSE 4EA1/01 English Language A')],
+                [f2, makeDigitalPeek('Pearson Edexcel International GCSE 4ET1/01 English Literature')]
+            ]);
+            const scope = planPreRasterFreeMultiPdfScope({
+                files: [f1, f2],
+                plans: [
+                    { fileIndex: 0, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 28, globalRawOffset: 0 },
+                    { fileIndex: 1, isDeferredMarkScheme: false, isExplicitMarkScheme: false, rawPageCount: 48, globalRawOffset: 28 }
+                ],
+                hasValidSelectedRawPages: false,
+                isFreeUser: true,
+                maxFreePages: 50,
+                pdfHeaderPeekMap: peekMap
+            });
+
+            expect(scope).not.toBeNull();
+            expect(scope!.selectedFileIndex).toBe(0);
+            expect(scope!.paper1SelectedLocalPageIndices).toBeUndefined();
+            expect(scope!.partialMarkingInfo.markedLabel).toBe('4EA1/01');
+            expect(scope!.partialMarkingInfo.markedPageCount).toBe(28);
+            expect(scope!.partialMarkingInfo.skippedPaperGroups).toHaveLength(1);
+            expect(scope!.partialMarkingInfo.skippedPaperGroups[0]).toMatchObject({
+                label: '4ET1/01',
+                subject: 'English Literature',
+                pageCount: 48,
+                fileIndices: [1],
+                canGradeOnFree: true
+            });
+
+            const md = buildFreeTierPartialMarkingMarkdown(scope!.partialMarkingInfo);
+            expect(md).toContain('**4EA1/01:** 28 pages *(marked)*');
+            expect(md).toContain('**4ET1/01:** 48 pages *(not marked)*');
+            expect(md).toContain('Upgrade to Pro');
+        });
+
+        it('assertNoEarlyMultiCoverPdf allows same-paper Question Booklet + Answer Booklet + 16p Poetry Booklet (4ET1/01 indices [0, 12, 32])', () => {
+            const pages = Array.from({ length: 48 }, (_, i) =>
+                makeStdPage({
+                    pageIndex: i,
+                    originalFileName: 'IGCSE_ENGLISH_LITERATURE_2026_June_P1_QP.pdf',
+                    _sourceIndex: 0
+                })
+            );
+            const geos = Array.from({ length: 48 }, (_, i) => {
+                if (i === 0) {
+                    return { is_cover_page: true, paper_code_hint: '4ET1/01', exam_series: 'May 2026', has_handwriting: false };
+                }
+                if (i === 12) {
+                    return { is_cover_page: true, paper_code_hint: '4ET1/01', exam_series: 'May 2026', has_handwriting: false };
+                }
+                if (i === 32) {
+                    return { is_cover_page: true, paper_code_hint: '4ET1/01', exam_series: 'May 2026', has_handwriting: false };
+                }
+                // Student answers only in Answer Booklet (pages 13..31)
+                const isAnswerPage = i === 13 || i === 18 || i === 19 || i === 24 || i === 25;
+                return {
+                    is_cover_page: false,
+                    paper_code_hint: '4ET1/01',
+                    has_handwriting: isAnswerPage,
+                    has_printed_questions: i >= 1 && i <= 11
+                };
+            });
+
+            expect(() => assertNoEarlyMultiCoverPdf({ standardizedPages: pages, geometryResults: geos })).not.toThrow();
+
+            // Still rejects 2 genuinely separate completed papers (e.g. 4EA1/01 + 4ET1/01) combined in one PDF
+            geos[12] = { is_cover_page: true, paper_code_hint: '4EA1/01', exam_series: 'May 2026', has_handwriting: false };
+            expect(() => assertNoEarlyMultiCoverPdf({ standardizedPages: pages, geometryResults: geos })).toThrow(
+                /Combined multi-paper PDF rejected/i
+            );
         });
     });
 });

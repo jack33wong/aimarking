@@ -10,6 +10,8 @@ import type { MarkingSessionContext } from '../../types/sessionManagement.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { ChatContextBuilder } from './ChatContextBuilder.js';
 import { getFirestore } from '../../config/firebase.js';
+import type { FreeTierPartialMarkingInfo } from './stages/PipelineTypes.js';
+import { buildFreeTierPartialMarkingMarkdown } from './stages/PipelineQuotaHelpers.js';
 
 export class MarkingPersistenceService {
 
@@ -52,7 +54,8 @@ export class MarkingPersistenceService {
         mathpixCallCount: number,  // Actual Mathpix OCR call count
         allPagesOcrData?: any[],  // Cached OCR blocks for Zero-Reupload Re-Marking
         preUploadedOriginalFilesPromise?: Promise<import('../sessionManagementService.js').FileUploadResult>,
-        precomputedPerformanceSummaryPromise?: Promise<{ summary: string | undefined; durationMs: number; startTime: number }>
+        precomputedPerformanceSummaryPromise?: Promise<{ summary: string | undefined; durationMs: number; startTime: number }>,
+        freeTierPartialMarkingInfo?: FreeTierPartialMarkingInfo
     ): Promise<{ unifiedSession: any }> {
         let dbUserMessage: any = null;
         let dbAiMessage: any = null;
@@ -256,6 +259,15 @@ export class MarkingPersistenceService {
 
             // Add suggested follow-ups
             (dbAiMessage as any).suggestedFollowUps = await getSuggestedFollowUps();
+
+            // Free plan partial-marking summary (1 paper / first MAX_FREE_PAGES marked; remaining papers/pages listed with CTAs)
+            if (freeTierPartialMarkingInfo && freeTierPartialMarkingInfo.skippedPaperGroups.length > 0) {
+                const summaryMd = buildFreeTierPartialMarkingMarkdown(freeTierPartialMarkingInfo);
+                dbAiMessage.content = `${dbAiMessage.content || ''}${summaryMd}`;
+                (dbAiMessage as any).detectedPaperGroups = freeTierPartialMarkingInfo.skippedPaperGroups;
+                (dbAiMessage as any).requiresUpgrade = true;
+                (dbAiMessage as any).partialMarkingSummary = freeTierPartialMarkingInfo;
+            }
 
             // Override timestamp for database consistency
             (dbAiMessage as any).timestamp = aiTimestamp;

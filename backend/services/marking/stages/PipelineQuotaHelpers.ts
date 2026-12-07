@@ -1,5 +1,6 @@
 import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import { UserFacingError, type DetectedPaperGroup } from '../../../utils/UserFacingError.js';
+import type { FreeTierPartialMarkingInfo } from './PipelineTypes.js';
 import type { StandardizedPage } from '../../../types/markingRouter.js';
 import { type PaperBucket, type InterceptedSchemeImageMeta } from '../PaperSplitterService.js';
 
@@ -152,7 +153,8 @@ export function assertNoEarlyMultiCoverPdf(params: {
         standardizedPages.length > 0 &&
         standardizedPages.every(isPdfPage);
 
-    const SOURCE_OR_INSERT_COVER_RE = /\b(source\s+booklet|reading\s+insert|extract\s+booklet|data\s+booklet|formulae?\s+(?:sheet|booklet)|insert\s+for\s+use|do\s+not\s+return\s+this\s+booklet)\b/i;
+    const SOURCE_OR_INSERT_COVER_RE = /\b(source\s+booklet|poetry\s+booklet|anthology\s+booklet|resource\s+booklet|reading\s+insert|extract\s+booklet|data\s+booklet|formulae?\s+(?:sheet|booklet)|insert\s+for\s+use|do\s+not\s+return\s+this\s+(?:\w+\s+)?booklet)\b/i;
+    const COMPANION_BOOKLET_COVER_RE = /\b(question\s+booklet|answer\s+booklet|poetry\s+booklet|source\s+booklet|anthology|resource\s+booklet)\b/i;
     const normalizeCoverCode = (code?: string) =>
         String(code || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
     const extractCoverYear = (series?: string) =>
@@ -170,8 +172,10 @@ export function assertNoEarlyMultiCoverPdf(params: {
         rawCoverIndices.push(idx);
     });
 
-    // Exclude companion Source Booklet / Insert cover pages appended at the end of the SAME exam paper
-    // (e.g. Edexcel IAL Economics WEC11/01 Question Paper + 3-page Source Booklet with the same paper code & year).
+    // Exclude companion booklets of the SAME exam paper (same paper code & non-conflicting year):
+    // 1. Trailing companion inserts/booklets (e.g. Source Booklet, Poetry Booklet — can be 16+ pages, no student handwriting).
+    // 2. Question Booklet + Answer Booklet pairs (e.g. Edexcel 4ET1/01: pages 1-12 Question Booklet with no student work,
+    //    followed by pages 13-32 Answer Booklet with student answers, followed by pages 33-48 Poetry Booklet).
     const coverIndices: number[] = [];
     if (rawCoverIndices.length > 0) {
         const firstIdx = rawCoverIndices[0];
@@ -187,23 +191,40 @@ export function assertNoEarlyMultiCoverPdf(params: {
             const year = extractCoverYear(g?.exam_series);
             const samePaperCode = Boolean(firstCode && code && firstCode === code);
             const conflictingYear = Boolean(firstYear && year && firstYear !== year);
+            const nextCoverIdx = rawCoverIndices[i + 1] ?? standardizedPages.length;
+            const prevCoverIdx = coverIndices[coverIndices.length - 1];
+            const precedingSectionGeos = (geometryResults || []).slice(prevCoverIdx + 1, idx);
+            const currentSectionGeos = (geometryResults || []).slice(idx + 1, nextCoverIdx);
             const subsequentGeos = (geometryResults || []).slice(idx + 1);
+            const hasPrecedingHandwriting = precedingSectionGeos.some(
+                (sg) => sg?.has_handwriting === true && !sg?.is_cover_page && !sg?.is_marking_scheme
+            );
+            const hasCurrentSectionHandwriting = currentSectionGeos.some(
+                (sg) => sg?.has_handwriting === true && !sg?.is_cover_page && !sg?.is_marking_scheme
+            );
             const hasSubsequentHandwriting = subsequentGeos.some(
                 (sg) => sg?.has_handwriting === true && !sg?.is_cover_page && !sg?.is_marking_scheme
             );
-            const hasSubsequentPrintedQuestions = subsequentGeos.some(
-                (sg) => sg?.has_printed_questions === true && !sg?.is_cover_page && !sg?.is_marking_scheme && !sg?.is_reference_insert
-            );
             const remainingPages = standardizedPages.length - idx;
+            const firstCoverText = [firstGeo?.visual_observations, firstGeo?.evidence_text_snippet].filter(Boolean).join(' ');
+            const currentCoverText = [g?.visual_observations, g?.evidence_text_snippet].filter(Boolean).join(' ');
+            const isExplicitCompanionBookletPair =
+                samePaperCode &&
+                !conflictingYear &&
+                (COMPANION_BOOKLET_COVER_RE.test(firstCoverText) || COMPANION_BOOKLET_COVER_RE.test(currentCoverText));
             const isTrailingCompanionInsert =
                 samePaperCode &&
                 !conflictingYear &&
-                !hasSubsequentHandwriting &&
-                (!hasSubsequentPrintedQuestions || remainingPages <= 6);
+                !hasSubsequentHandwriting;
+            const isSamePaperCompanionAnswerBooklet =
+                samePaperCode &&
+                !conflictingYear &&
+                (!hasPrecedingHandwriting || precedingSectionGeos.filter(sg => sg?.has_handwriting === true && !sg?.is_cover_page).length <= 2) &&
+                hasCurrentSectionHandwriting;
 
-            if (isTrailingCompanionInsert) {
+            if (isTrailingCompanionInsert || isSamePaperCompanionAnswerBooklet || isExplicitCompanionBookletPair) {
                 console.log(
-                    `📄 [COVER-CHECK] Ignoring companion insert/source-booklet cover at index ${idx} (same paper "${code}", ${remainingPages} trailing page(s), no subsequent handwriting).`
+                    `📄 [COVER-CHECK] Ignoring companion booklet cover at index ${idx} (same paper "${code}", ${isSamePaperCompanionAnswerBooklet ? 'Question Booklet -> Answer Booklet pair' : `trailing booklet, ${remainingPages}p, no handwriting`}).`
                 );
                 continue;
             }
@@ -426,4 +447,305 @@ export function buildRawCombinedPageLimitError(
             `2. If your PDF is a combined booklet or workbook, split it into individual papers or smaller page ranges before uploading.`,
         technicalMessage: `Upload exceeds the maximum limit of ${maxRawCombinedPages} pages/images (uploaded ${totalRawPages} pages).`
     });
+}
+
+const BUNDLED_MS_FILENAME_RE = /(?:(?:with|and|\+|&)[-_\s]*(?:ms|mark[-_\s]?scheme)|(?:qp[-_+&\s]*ms|ms[-_+&\s]*qp))\b/i;
+const OFFICIAL_PAPER_CODE_RE = /\b(?=[0-9A-Z]*\d)([0-9A-Z]{4,6}\/[0-9A-Z]{1,3})\b/;
+
+function extractPreRasterPaperLabel(
+    headerText: string | undefined,
+    originalFileName: string | undefined,
+    fallbackIndex: number
+): string {
+    const fromHeader = (headerText || '').toUpperCase().match(OFFICIAL_PAPER_CODE_RE)?.[1];
+    if (fromHeader) return fromHeader;
+
+    const cleanName = (originalFileName || '').replace(/\.pdf$/i, '');
+    const fromName = cleanName.toUpperCase().replace(/[-_\s]+/g, '/').match(OFFICIAL_PAPER_CODE_RE)?.[1];
+    if (fromName) return fromName;
+
+    const readable = cleanName
+        .replace(/[_-]\d{10,}$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+    return readable ? readable.slice(0, 48) : `Paper ${fallbackIndex + 1}`;
+}
+
+function extractPreRasterSubject(headerText: string | undefined, originalFileName: string | undefined): string | undefined {
+    const combined = `${headerText || ''} ${originalFileName || ''}`;
+    if (/\benglish\s+literature\b/i.test(combined)) return 'English Literature';
+    if (/\benglish\s+language\b/i.test(combined)) return 'English Language';
+    if (/\bfurther\s+mathematics\b/i.test(combined)) return 'Further Mathematics';
+    if (/\bmathematics\b|\bmaths\b/i.test(combined)) return 'Mathematics';
+    if (/\bbiology\b/i.test(combined)) return 'Biology';
+    if (/\bchemistry\b/i.test(combined)) return 'Chemistry';
+    if (/\bphysics\b/i.test(combined)) return 'Physics';
+    return undefined;
+}
+
+/**
+ * Zero-LLM, pre-rasterization fail-fast gate for Free users uploading 2+ verified digital student PDFs
+ * whose combined page count already exceeds MAX_FREE_PAGES (e.g. 28p + 48p = 76p > 50p).
+ *
+ * Conservative safety guards:
+ * - Only triggers when ALL non-MS student PDFs have a verified digital text layer (`hasTextLayer === true`)
+ *   and are confirmed NOT digital mark schemes (`!isDigitalMarkScheme`), with no bundled QP+MS filename hints.
+ * - Single-PDF uploads and scanned PDFs without text layers return `null` and fall through to Stage 2
+ *   so Mark Scheme exemptions are never falsely skipped.
+ */
+export function buildPreRasterFreeMultiPdfLimitError(params: {
+    files: Express.Multer.File[];
+    plans: FilePreRasterizationPlan[];
+    hasValidSelectedRawPages: boolean;
+    isFreeUser: boolean;
+    maxFreePages: number;
+    pdfHeaderPeekMap: Map<Express.Multer.File, {
+        headerText?: string;
+        hasTextLayer?: boolean;
+        isDigitalMarkScheme?: boolean;
+        isStudentPaper?: boolean;
+    }>;
+}): UserFacingError | null {
+    const {
+        files,
+        plans,
+        hasValidSelectedRawPages,
+        isFreeUser,
+        maxFreePages,
+        pdfHeaderPeekMap
+    } = params;
+
+    if (!isFreeUser || hasValidSelectedRawPages || files.length < 2) {
+        return null;
+    }
+
+    const studentPdfPlans = plans.filter(
+        p => !p.isDeferredMarkScheme && !p.isExplicitMarkScheme && (p.rawPageCount ?? 0) > 0 && files[p.fileIndex]?.mimetype === 'application/pdf'
+    );
+    if (studentPdfPlans.length < 2) {
+        return null;
+    }
+
+    const totalStudentPages = studentPdfPlans.reduce((sum, p) => sum + (p.rawPageCount ?? 0), 0);
+    if (totalStudentPages <= maxFreePages) {
+        return null;
+    }
+
+    for (const plan of studentPdfPlans) {
+        const file = files[plan.fileIndex];
+        const peek = file ? pdfHeaderPeekMap.get(file) : undefined;
+        if (!peek?.hasTextLayer || peek.isDigitalMarkScheme) {
+            return null;
+        }
+        if (BUNDLED_MS_FILENAME_RE.test(file?.originalname || '')) {
+            return null;
+        }
+    }
+
+    const explicitSchemeFileIndices = plans
+        .filter(p => p.isDeferredMarkScheme || p.isExplicitMarkScheme)
+        .map(p => p.fileIndex);
+
+    const detectedPaperGroups: DetectedPaperGroup[] = studentPdfPlans.map((plan, idx) => {
+        const file = files[plan.fileIndex];
+        const peek = file ? pdfHeaderPeekMap.get(file) : undefined;
+        const pageCount = plan.rawPageCount ?? 0;
+        const rawPageIndices =
+            plan.globalRawOffset !== null && pageCount > 0
+                ? Array.from({ length: pageCount }, (_, i) => plan.globalRawOffset! + i)
+                : [];
+        const fileIndices = Array.from(
+            new Set([
+                plan.fileIndex,
+                ...(explicitSchemeFileIndices.length === 1 ? explicitSchemeFileIndices : [])
+            ])
+        ).sort((a, b) => a - b);
+
+        return {
+            paperIndex: idx,
+            label: extractPreRasterPaperLabel(peek?.headerText, file?.originalname, idx),
+            subject: extractPreRasterSubject(peek?.headerText, file?.originalname),
+            pageCount,
+            fileIndices,
+            rawPageIndices,
+            canGradeOnFree: pageCount <= maxFreePages,
+            hasMarkScheme: explicitSchemeFileIndices.length === 1,
+            markSchemeCount: explicitSchemeFileIndices.length === 1 ? 1 : 0
+        };
+    });
+
+    return new UserFacingError({
+        code: 'FREE_PAGE_LIMIT_EXCEEDED',
+        category: 'user_fixable',
+        shouldAlertAdmin: false,
+        requiresUpgrade: true,
+        detectedPaperGroups,
+        userMessage: buildFreePageLimitExceededMessage({
+            studentRawPageCount: totalStudentPages,
+            maxFreePages,
+            detectedPaperGroups
+        }),
+        technicalMessage: `Free accounts are limited to grading ${maxFreePages} pages at a time (pre-rasterization detected ${totalStudentPages} student pages across ${studentPdfPlans.length} digital PDFs). Upgrade to Pro to grade full past papers.`
+    });
+}
+
+/**
+ * Zero-LLM, pre-rasterization scope planner for Free users uploading 2+ verified digital student PDFs.
+ * Instead of rejecting the upload or rasterizing Paper 2+, selects Paper 1 (capped at maxFreePages)
+ * and records Paper 2+ in `partialMarkingInfo` so Paper 1 is marked immediately and Paper 2+ are
+ * reported at the end with one-click Grade buttons + Upgrade to Pro CTA.
+ */
+export function planPreRasterFreeMultiPdfScope(params: {
+    files: Express.Multer.File[];
+    plans: FilePreRasterizationPlan[];
+    hasValidSelectedRawPages: boolean;
+    isFreeUser: boolean;
+    maxFreePages: number;
+    pdfHeaderPeekMap: Map<Express.Multer.File, {
+        headerText?: string;
+        hasTextLayer?: boolean;
+        isDigitalMarkScheme?: boolean;
+        isStudentPaper?: boolean;
+    }>;
+}): {
+    selectedFileIndex: number;
+    paper1SelectedLocalPageIndices?: number[];
+    partialMarkingInfo: FreeTierPartialMarkingInfo;
+} | null {
+    const {
+        files,
+        plans,
+        hasValidSelectedRawPages,
+        isFreeUser,
+        maxFreePages,
+        pdfHeaderPeekMap
+    } = params;
+
+    if (!isFreeUser || hasValidSelectedRawPages || files.length < 2) {
+        return null;
+    }
+
+    const studentPdfPlans = plans.filter(
+        p => !p.isDeferredMarkScheme && !p.isExplicitMarkScheme && (p.rawPageCount ?? 0) > 0 && files[p.fileIndex]?.mimetype === 'application/pdf'
+    );
+    if (studentPdfPlans.length < 2) {
+        return null;
+    }
+
+    for (const plan of studentPdfPlans) {
+        const file = files[plan.fileIndex];
+        const peek = file ? pdfHeaderPeekMap.get(file) : undefined;
+        if (!peek?.hasTextLayer || peek.isDigitalMarkScheme) {
+            return null;
+        }
+        if (BUNDLED_MS_FILENAME_RE.test(file?.originalname || '')) {
+            return null;
+        }
+    }
+
+    const totalUploadedPages = studentPdfPlans.reduce((sum, p) => sum + (p.rawPageCount ?? 0), 0);
+    const explicitSchemeFileIndices = plans
+        .filter(p => p.isDeferredMarkScheme || p.isExplicitMarkScheme)
+        .map(p => p.fileIndex);
+
+    const paper1Plan = studentPdfPlans[0];
+    const paper1File = files[paper1Plan.fileIndex];
+    const paper1Peek = paper1File ? pdfHeaderPeekMap.get(paper1File) : undefined;
+    const paper1TotalPages = paper1Plan.rawPageCount ?? 0;
+    const paper1Label = extractPreRasterPaperLabel(paper1Peek?.headerText, paper1File?.originalname, 0);
+    const paper1Subject = extractPreRasterSubject(paper1Peek?.headerText, paper1File?.originalname);
+    const paper1Capped = paper1TotalPages > maxFreePages;
+    const paper1MarkedCount = paper1Capped ? maxFreePages : paper1TotalPages;
+    const paper1SelectedLocalPageIndices = paper1Capped
+        ? Array.from({ length: maxFreePages }, (_, i) => i)
+        : undefined;
+
+    const skippedPaperGroups: DetectedPaperGroup[] = [];
+
+    // If Paper 1 itself exceeded maxFreePages, include its remaining pages as the first skipped chunk
+    if (paper1Capped && paper1Plan.globalRawOffset !== null) {
+        const remainingCount = paper1TotalPages - maxFreePages;
+        const remainingRawIndices = Array.from(
+            { length: remainingCount },
+            (_, i) => paper1Plan.globalRawOffset! + maxFreePages + i
+        );
+        const fileIndices = Array.from(
+            new Set([
+                paper1Plan.fileIndex,
+                ...(explicitSchemeFileIndices.length === 1 ? explicitSchemeFileIndices : [])
+            ])
+        ).sort((a, b) => a - b);
+        skippedPaperGroups.push({
+            paperIndex: skippedPaperGroups.length,
+            label: `${paper1Label} (Pages ${maxFreePages + 1}–${paper1TotalPages})`,
+            subject: paper1Subject,
+            pageCount: remainingCount,
+            fileIndices,
+            rawPageIndices: remainingRawIndices,
+            canGradeOnFree: remainingCount <= maxFreePages,
+            hasMarkScheme: explicitSchemeFileIndices.length === 1,
+            markSchemeCount: explicitSchemeFileIndices.length === 1 ? 1 : 0,
+            isPageChunk: true
+        });
+    }
+
+    for (let i = 1; i < studentPdfPlans.length; i++) {
+        const plan = studentPdfPlans[i];
+        const file = files[plan.fileIndex];
+        const peek = file ? pdfHeaderPeekMap.get(file) : undefined;
+        const pageCount = plan.rawPageCount ?? 0;
+        const rawPageIndices =
+            plan.globalRawOffset !== null && pageCount > 0
+                ? Array.from({ length: pageCount }, (_, k) => plan.globalRawOffset! + k)
+                : [];
+        const fileIndices = Array.from(
+            new Set([
+                plan.fileIndex,
+                ...(explicitSchemeFileIndices.length === 1 ? explicitSchemeFileIndices : [])
+            ])
+        ).sort((a, b) => a - b);
+
+        skippedPaperGroups.push({
+            paperIndex: skippedPaperGroups.length,
+            label: extractPreRasterPaperLabel(peek?.headerText, file?.originalname, i),
+            subject: extractPreRasterSubject(peek?.headerText, file?.originalname),
+            pageCount,
+            fileIndices,
+            rawPageIndices,
+            canGradeOnFree: pageCount <= maxFreePages,
+            hasMarkScheme: explicitSchemeFileIndices.length === 1,
+            markSchemeCount: explicitSchemeFileIndices.length === 1 ? 1 : 0
+        });
+    }
+
+    return {
+        selectedFileIndex: paper1Plan.fileIndex,
+        paper1SelectedLocalPageIndices,
+        partialMarkingInfo: {
+            markedLabel: paper1Capped ? `${paper1Label} (Pages 1–${paper1MarkedCount})` : paper1Label,
+            markedSubject: paper1Subject,
+            markedPageCount: paper1MarkedCount,
+            skippedPaperGroups,
+            totalUploadedPages,
+            maxFreePages
+        }
+    };
+}
+
+export function buildFreeTierPartialMarkingMarkdown(info: FreeTierPartialMarkingInfo): string {
+    const isPageChunkOnly = info.skippedPaperGroups.every(g => g.isPageChunk);
+    const header = isPageChunkOnly
+        ? `📋 **Free Plan Summary** *(up to ${info.maxFreePages} pages per submission)*`
+        : `📋 **Free Plan Summary** *(1 paper marked per submission)*`;
+    const lines = [
+        `- **${info.markedLabel}:** ${info.markedPageCount} page${info.markedPageCount === 1 ? '' : 's'} *(marked)*`,
+        ...info.skippedPaperGroups.map(
+            g => `- **${g.label}:** ${g.pageCount} page${g.pageCount === 1 ? '' : 's'} *(not marked)*`
+        )
+    ];
+    const footer = isPageChunkOnly
+        ? `Select the remaining pages below to mark them next (no re-upload needed), or **Upgrade to Pro** for unlimited pages and multi-paper marking.`
+        : `Select a remaining paper below to mark it next (no re-upload needed), or **Upgrade to Pro** to mark multiple papers together with unlimited pages.`;
+
+    return `\n\n---\n${header}\n${lines.join('\n')}\n\n${footer}`;
 }

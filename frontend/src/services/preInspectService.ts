@@ -543,12 +543,12 @@ export function recomputePreInspectFromSummaries(
   if (distinctStudentCodes.length > 1) {
     return {
       ...base,
-      overallStatus: 'action_needed',
+      overallStatus: 'ready',
       docType: 'multi_paper_not_supported',
       isWarning: true,
       paperCode: distinctStudentCodes[0],
-      bannerTitle: `Multiple papers detected (${distinctStudentCodes.slice(0, 2).join(' & ')}) — upload 1 paper at a time`,
-      suggestions: [{ id: 'replace-multi-paper', label: 'Replace with a single paper', action: 'replace_file' }],
+      bannerTitle: `${distinctStudentCodes.length} papers detected (${distinctStudentCodes.slice(0, 2).join(' & ')}) — Free plan marks 1 paper at a time (${distinctStudentCodes[0]} will be marked first)`,
+      suggestions: [],
     };
   }
 
@@ -561,16 +561,15 @@ export function recomputePreInspectFromSummaries(
     const titleLead = [examBoard, paperCode, subjLabel].filter(Boolean).join(' · ');
     return {
       ...base,
-      overallStatus: 'action_needed',
-      docType: 'missing_mark_scheme',
+      overallStatus: 'ready',
+      docType: 'student_work',
       isWarning: false,
       subject: subjLabel,
-      requiresMarkScheme: true,
+      requiresMarkScheme: false,
       looksLikePastPaper,
-      bannerTitle: `${titleLead} — attach a mark scheme for official grading`,
+      bannerTitle: `${titleLead} · Ready to mark with AI General Rubric`,
       suggestions: [
-        { id: 'attach-ms', label: 'Attach official mark scheme (recommended)', action: 'attach_file' },
-        { id: 'generic-rubric', label: 'Mark now with AI General Rubric', action: 'submit_generic_rubric' },
+        { id: 'attach-ms', label: 'Attach official mark scheme (optional)', action: 'attach_file' },
       ],
     };
   }

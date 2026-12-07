@@ -8,7 +8,17 @@ import type { PreInspectService } from '../PreInspectService.js';
 import type { InterceptedSchemeImageMeta } from '../PaperSplitterService.js';
 import type { parseMarkingScope } from '../MarkingScopeUtils.js';
 import type { SubjectProfile, SubjectGate } from '../../../config/subjectProfiles.js';
+import type { DetectedPaperGroup } from '../../../utils/UserFacingError.js';
 import { resolveExecutionPlan } from '../../../config/aiModels.js';
+
+export interface FreeTierPartialMarkingInfo {
+    markedLabel: string;
+    markedSubject?: string;
+    markedPageCount: number;
+    skippedPaperGroups: DetectedPaperGroup[];
+    totalUploadedPages: number;
+    maxFreePages: number;
+}
 
 export const MULTI_IMAGE_STEPS = [
     'Input Validation',
@@ -178,6 +188,7 @@ export interface PipelineExecutionContext {
     // Stage 1B state
     hasUploadedMarkingScheme: boolean;
     bypassDuplicateQuestionGuard: boolean;
+    freeTierPartialMarkingInfo?: FreeTierPartialMarkingInfo;
 
     // Stage 2 state
     geoSubjectVote: any;

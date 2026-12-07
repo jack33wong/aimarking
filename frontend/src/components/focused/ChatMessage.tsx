@@ -1069,7 +1069,8 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                                 key={group.paperIndex ?? gIdx}
                                 type="button"
                                 className="detected-paper-grade-btn"
-                                disabled={isAnyMessageProcessing || group.canGradeOnFree === false}
+                                disabled={isAnyMessageProcessing || group.canGradeOnFree === false || isNegative}
+                                title={isNegative ? 'Your credit balance is depleted — upgrade to Pro to continue marking' : undefined}
                                 onClick={() => {
                                   logEvent('telemetry_events', {
                                     event: 'paper_group_selected_from_limit_error',
@@ -1083,6 +1084,11 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                                 <span style={{ opacity: 0.75, fontWeight: 500 }}>({group.pageCount} pages{group.hasMarkScheme ? ' + MS' : ''})</span>
                               </button>
                             ))}
+                            {isNegative && (
+                              <span style={{ fontSize: '12px', color: 'var(--text-secondary, #6b7280)', alignSelf: 'center' }}>
+                                Credit balance depleted — upgrade to Pro to mark remaining papers
+                              </span>
+                            )}
                           </div>
                         )}
                         {Boolean((message as any).requiresUpgrade) && Array.isArray((message as any).detectedPaperGroups) && (message as any).detectedPaperGroups.length > 0 && (

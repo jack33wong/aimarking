@@ -1042,30 +1042,32 @@ export class PreInspectService {
       }
     }
 
-    // 5b. Multiple distinct official student paper codes (shared DRY helper via PreFlightRules)
+    // 5b. Multiple distinct official student paper codes — non-blocking reminder (Free marks Paper 1 first, Pro marks all)
     const distinctStudentPaperCodes = findDistinctFullPaperCodes([
       ...nonSchemeFiles.map((f) => f.paperCode),
       ...nonSchemeGeos.map((g) => g.paper_code_hint),
     ]);
     if (distinctStudentPaperCodes.length > 1) {
+      const pairLabel = distinctStudentPaperCodes.slice(0, 2).join(' & ');
+      const firstCode = distinctStudentPaperCodes[0];
       return {
         decision: {
-          overallStatus: 'action_needed',
+          overallStatus: 'ready',
           docType: 'multi_paper_not_supported',
           isWarning: true,
           examBoard,
           subject,
-          paperCode: distinctStudentPaperCodes[0],
+          paperCode: firstCode,
           markSchemeSource: hasUploadedMarkScheme ? 'user_attached' : 'none',
           attachedMarkSchemeFileName,
           hasMarkScheme,
           requiresMarkScheme: false,
           hasHandwriting,
-          bannerTitle: `Multiple papers detected (${distinctStudentPaperCodes.slice(0, 2).join(' & ')}) — upload 1 paper at a time`,
+          bannerTitle: pageLimits.isFreeUser
+            ? `${distinctStudentPaperCodes.length} papers detected (${pairLabel}) — Free plan marks 1 paper at a time (${firstCode} will be marked first)`
+            : `${distinctStudentPaperCodes.length} papers detected (${pairLabel}) — ready to mark`,
           bannerMessage: '',
-          suggestions: [
-            { id: 'replace-multi-paper', label: 'Replace with a single paper', action: 'replace_file' },
-          ],
+          suggestions: [],
         },
       };
     }
@@ -1172,54 +1174,29 @@ export class PreInspectService {
     if (!hasMarkScheme && needsMarkSchemeGeos.length > 0) {
       const subjLabel = distinctUnsupportedSubjects[0] || formatSubjectLabel(needsMarkSchemeGeos[0]) || subject || 'This subject';
       const titleLead = [displayBoard(examBoard), paperCode, subjLabel].filter(Boolean).join(' · ');
-      const missingMsSuggestions: PreInspectSuggestionAction[] = [];
-      if (looksLikePastPaper && (isAnswersOnlyWithoutQuestions || !paperCode)) {
-        missingMsSuggestions.push({
-          id: 'select-paper',
-          label: 'Select the past paper (loads official questions & mark scheme)',
-          action: 'select_paper',
-        });
-      }
-      missingMsSuggestions.push(
+      const optionalMsSuggestions: PreInspectSuggestionAction[] = [
         {
           id: 'attach-ms',
-          label: isAnswersOnlyWithoutQuestions
-            ? (looksLikePastPaper
-                ? 'Attach the question paper or mark scheme'
-                : 'Attach the question prompt or mark scheme (optional)')
-            : 'Attach official mark scheme (recommended)',
+          label: 'Attach official mark scheme (optional)',
           action: 'attach_file',
         },
-        {
-          id: 'generic-rubric',
-          label: isAnswersOnlyWithoutQuestions
-            ? (looksLikePastPaper
-                ? 'Mark anyway with AI General Rubric'
-                : 'Mark now with AI General Rubric')
-            : 'Mark now with AI General Rubric',
-          action: 'submit_generic_rubric',
-        },
-      );
+      ];
       return {
         decision: {
-          overallStatus: 'action_needed',
-          docType: 'missing_mark_scheme',
+          overallStatus: 'ready',
+          docType: 'student_work',
           isWarning: false,
           examBoard,
           subject: subjLabel,
           paperCode,
           markSchemeSource: 'none',
           hasMarkScheme: false,
-          requiresMarkScheme: true,
+          requiresMarkScheme: false,
           hasHandwriting,
           looksLikePastPaper,
-          bannerTitle: isAnswersOnlyWithoutQuestions
-            ? (looksLikePastPaper
-                ? `${titleLead} · Answers only — tell us which paper this is from to mark accurately`
-                : `${titleLead} · Answers only — attach the question prompt or mark scheme, or mark with AI General Rubric`)
-            : `${titleLead} — attach a mark scheme for official grading`,
+          bannerTitle: `${titleLead} · Ready to mark with AI General Rubric`,
           bannerMessage: '',
-          suggestions: missingMsSuggestions,
+          suggestions: optionalMsSuggestions,
         },
       };
     }
