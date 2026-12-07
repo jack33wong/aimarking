@@ -260,6 +260,8 @@ export const MarkingPageProvider = ({
   const isProcessorForCurrentSession = !apiProcessor.processingSessionId || apiProcessor.processingSessionId === activeViewedSessionId;
   const isCurrentSessionProcessing = Boolean((isProcessing && isProcessorForCurrentSession) || isJobActiveForViewedSession);
   const isCurrentSessionThinking = Boolean((isAIThinking && isProcessorForCurrentSession) || isJobActiveForViewedSession);
+  const inFlightMultiSessionsRef = useRef(new Set());
+  const retryInFlightRef = useRef(false);
 
   const progressProps = useMemo(() => {
     const {
@@ -1491,6 +1493,12 @@ export const MarkingPageProvider = ({
     const existingStableSessionId = liveSession?.id && !liveSession.id.startsWith('temp-') ? liveSession.id : null;
     const clientSubmissionId = existingStableSessionId || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+    if (inFlightMultiSessionsRef.current.has(clientSubmissionId)) {
+      console.warn('⚠️ [UPLOAD] Duplicate upload ignored: submission already in flight:', clientSubmissionId);
+      return true;
+    }
+    inFlightMultiSessionsRef.current.add(clientSubmissionId);
+
     try {
       userClosedSplitSessionIdRef.current = null;
       const initializedSession = simpleSessionService.initClientSession(
@@ -1545,6 +1553,7 @@ export const MarkingPageProvider = ({
         (progressData) => updateJobProgress(clientSubmissionId, progressData)
       )
         .then((result) => {
+          inFlightMultiSessionsRef.current.delete(clientSubmissionId);
           const liveAfter = simpleSessionService.getCurrentSession();
           const resolvedTitle =
             result?.sessionTitle ||
@@ -1555,6 +1564,7 @@ export const MarkingPageProvider = ({
           refreshCredits();
         })
         .catch(err => {
+          inFlightMultiSessionsRef.current.delete(clientSubmissionId);
           if (err?.isTransportDisconnect) {
             startPollingJob(clientSubmissionId);
             return;
@@ -1600,6 +1610,7 @@ export const MarkingPageProvider = ({
       clearFile();
       return true;
     } catch (err) {
+      inFlightMultiSessionsRef.current.delete(clientSubmissionId);
       const guestCheck = extractGuestLimitError(err);
       if (guestCheck.isGuestLimit) {
         stopAIThinking();
@@ -1643,6 +1654,17 @@ export const MarkingPageProvider = ({
   const handleMultiImageAnalysis = useCallback(async (files = [], customText = null, extraParams = null) => {
     if (!files || files.length === 0) return;
     const liveSessionBeforeMerge = simpleSessionService.getCurrentSession() || currentSession;
+    const existingSessionIdBeforeStart =
+      liveSessionBeforeMerge?.id && !liveSessionBeforeMerge.id.startsWith('temp-')
+        ? liveSessionBeforeMerge.id
+        : null;
+    if (
+      existingSessionIdBeforeStart &&
+      (inFlightMultiSessionsRef.current.has(existingSessionIdBeforeStart) || isCurrentSessionProcessing)
+    ) {
+      console.warn('⚠️ [UPLOAD] Duplicate upload ignored: session is already processing:', existingSessionIdBeforeStart);
+      return true;
+    }
     const sessionMsgsBeforeMerge = liveSessionBeforeMerge?.messages || chatMessages || [];
     const hasCompletedMarkingBeforeMerge = sessionMsgsBeforeMerge.some(m => m?.role === 'assistant' && Boolean(m?.markingContext));
     const hasPendingUnmarkedPaper =
@@ -1702,6 +1724,12 @@ export const MarkingPageProvider = ({
     const liveSession = simpleSessionService.getCurrentSession();
     const existingStableSessionId = liveSession?.id && !liveSession.id.startsWith('temp-') ? liveSession.id : null;
     const clientSubmissionId = existingStableSessionId || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    if (inFlightMultiSessionsRef.current.has(clientSubmissionId)) {
+      console.warn('⚠️ [UPLOAD] Duplicate upload ignored: submission already in flight:', clientSubmissionId);
+      return true;
+    }
+    inFlightMultiSessionsRef.current.add(clientSubmissionId);
 
     try {
       userClosedSplitSessionIdRef.current = null;
@@ -1802,6 +1830,7 @@ export const MarkingPageProvider = ({
         (progressData) => updateJobProgress(clientSubmissionId, progressData)
       )
         .then((result) => {
+          inFlightMultiSessionsRef.current.delete(clientSubmissionId);
           const liveAfter = simpleSessionService.getCurrentSession();
           const resolvedTitle =
             result?.sessionTitle ||
@@ -1812,6 +1841,7 @@ export const MarkingPageProvider = ({
           refreshCredits();
         })
         .catch(err => {
+          inFlightMultiSessionsRef.current.delete(clientSubmissionId);
           if (err?.isTransportDisconnect) {
             startPollingJob(clientSubmissionId);
             return;
@@ -1856,6 +1886,7 @@ export const MarkingPageProvider = ({
 
       return true;
     } catch (err) {
+      inFlightMultiSessionsRef.current.delete(clientSubmissionId);
       const guestCheck = extractGuestLimitError(err);
       if (guestCheck.isGuestLimit) {
         stopAIThinking();
@@ -1894,7 +1925,7 @@ export const MarkingPageProvider = ({
       stopProcessing();
       return false;
     }
-  }, [user, isNegative, checkNegativeCredits, currentSession, chatMessages, selectedModel, routeSessionId, navigate, addMessage, clearSession, startProcessing, stopProcessing, startAIThinking, stopAIThinking, processMultiImageAPI, clearFile, handleError, registerJob, updateJobProgress, completeJob, failJob, startPollingJob, refreshCredits]);
+  }, [user, isNegative, checkNegativeCredits, currentSession, chatMessages, selectedModel, routeSessionId, isCurrentSessionProcessing, navigate, addMessage, clearSession, startProcessing, stopProcessing, startAIThinking, stopAIThinking, processMultiImageAPI, clearFile, handleError, registerJob, updateJobProgress, completeJob, failJob, startPollingJob, refreshCredits]);
 
   // Handle files passed from Landing Pages (SEO Phase 2)
   const handoverProcessedRef = useRef(false);
@@ -2384,18 +2415,41 @@ export const MarkingPageProvider = ({
     );
   }, [reconstructStudentFiles, handleMultiImageAnalysis]);
 
-  const retryFailedUpload = useCallback(async () => {
-    const studentFiles = await reconstructStudentFiles();
-    if (studentFiles.length === 0) {
-      console.warn('No student files available to retry.');
-      return false;
+  const retryFailedUpload = useCallback(async (failedMessageId = null) => {
+    if (retryInFlightRef.current || isCurrentSessionProcessing) {
+      console.warn('⚠️ [RETRY] Retry already in progress — ignoring duplicate click.');
+      return true;
     }
+    retryInFlightRef.current = true;
+    try {
+      const liveSession = simpleSessionService.getCurrentSession();
+      if (liveSession?.id && Array.isArray(liveSession.messages)) {
+        const msgsToClear = failedMessageId
+          ? liveSession.messages.filter(m => m.id === failedMessageId && m.processingError)
+          : liveSession.messages.filter(m => Boolean(m.processingError));
+        msgsToClear.forEach(m => {
+          simpleSessionService.updateMessageInCurrentSession(
+            m.id,
+            { processingError: null, canRetryUpload: false },
+            liveSession.id
+          );
+        });
+      }
 
-    return handleMultiImageAnalysis(
-      studentFiles,
-      'Retrying upload.'
-    );
-  }, [reconstructStudentFiles, handleMultiImageAnalysis]);
+      const studentFiles = await reconstructStudentFiles();
+      if (studentFiles.length === 0) {
+        console.warn('No student files available to retry.');
+        return false;
+      }
+
+      return await handleMultiImageAnalysis(
+        studentFiles,
+        'Retrying upload.'
+      );
+    } finally {
+      retryInFlightRef.current = false;
+    }
+  }, [isCurrentSessionProcessing, reconstructStudentFiles, handleMultiImageAnalysis]);
 
   const startMarkingFromPreCheck = useCallback(async (mode = 'attempted_only', customInstructions = '') => {
     const studentFiles = await reconstructStudentFiles();

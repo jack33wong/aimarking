@@ -255,7 +255,7 @@ describe('MarkingJobContext', () => {
     expect(simpleSessionService.stopProcessing).toHaveBeenCalledWith('sess-oom');
   });
 
-  it('marks stuck processing assistant message as failed when pollOnce receives 404', async () => {
+  it('marks stuck processing assistant message as failed after consecutive 404 polls', async () => {
     mockPathname = '/app/sess-404';
     window.history.pushState({}, '', '/app/sess-404');
     (simpleSessionService.getCurrentSession as jest.Mock).mockReturnValue({
@@ -264,7 +264,7 @@ describe('MarkingJobContext', () => {
         { id: 'ai-404', role: 'assistant', content: '', isProcessing: true },
       ],
     });
-    (simpleSessionService.getSession as jest.Mock).mockRejectedValueOnce({
+    (simpleSessionService.getSession as jest.Mock).mockRejectedValue({
       response: { status: 404 },
     });
 
@@ -283,6 +283,17 @@ describe('MarkingJobContext', () => {
       ctx.startPollingJob('sess-404');
       await Promise.resolve();
     });
+
+    // First transient 404 should NOT fail immediately (grace period for job initialization)
+    expect(simpleSessionService.updateMessageInCurrentSession).not.toHaveBeenCalled();
+
+    // Advance through remaining 3 grace polls (4 consecutive 404s total)
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        jest.advanceTimersByTime(2500);
+        await Promise.resolve();
+      });
+    }
 
     expect(simpleSessionService.updateMessageInCurrentSession).toHaveBeenCalledWith(
       'ai-404',

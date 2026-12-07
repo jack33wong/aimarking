@@ -10,6 +10,7 @@ const DEFAULT_TAB_TITLE = 'AI Marking | GCSE Maths Past Paper Grading & Feedback
 const POLL_INTERVAL_MS = 2500;
 const AUTO_DISMISS_MS = 7000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 12;
+const MAX_CONSECUTIVE_404_POLLS = 4;
 
 export type MarkingJobStatus = 'processing' | 'completed' | 'failed';
 
@@ -472,6 +473,15 @@ export const MarkingJobProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const status = err?.response?.status;
       if (status === 404 || status === 403) {
         if (status === 404) {
+          const next404Attempts = (pollAttemptsRef.current[sessionId] || 0) + 1;
+          pollAttemptsRef.current[sessionId] = next404Attempts;
+          if (next404Attempts < MAX_CONSECUTIVE_404_POLLS) {
+            clearTimerForSession(sessionId);
+            pollingTimersRef.current[sessionId] = setTimeout(() => {
+              void pollOnce(sessionId);
+            }, POLL_INTERVAL_MS);
+            return;
+          }
           const notFoundMsg = 'Processing was interrupted before it could finish. Please try again.';
           failJob(sessionId, notFoundMsg);
           markProcessingMessageFailed(sessionId, notFoundMsg);

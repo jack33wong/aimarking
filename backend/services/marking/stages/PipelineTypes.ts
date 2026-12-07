@@ -52,7 +52,7 @@ export function formatMarkSchemeRequiredMessage(rawReasonOrSubject: string): str
         subjectName = 'this subject';
     }
 
-    return `📋 **Marking Scheme Required (${subjectName}):** AI Marking includes built-in official past paper mark schemes for **GCSE & A-Level Mathematics** and **GCSE English Language**. For **${subjectName}** (and all other subjects), we support full AI grading as soon as you provide the marking scheme!\n\n💡 **Want me to mark this paper right now?** Click **Attach Marking Scheme** below to upload the official or teacher marking scheme (marking scheme pages are free and do not count toward your page limit!).`;
+    return `📋 **Marking Scheme Required (${subjectName}):** AI Marking includes built-in official past paper mark schemes for **GCSE & A-Level Mathematics** and **GCSE English Language**. For **${subjectName}** (and all other subjects), you can either attach your own marking scheme or let AI grade it using a general mark scheme!\n\n💡 **Want me to mark this paper right now?** Click **Mark with AI (General Mark Scheme)** below to start grading immediately, or click **Attach Marking Scheme** to upload the official/teacher marking scheme (marking scheme pages are free and do not count toward your page limit!).`;
 }
 
 export interface MarkingOptions {

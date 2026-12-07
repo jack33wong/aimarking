@@ -953,11 +953,12 @@ class SimpleSessionService {
   }
 
   /**
-   * Appends files directly to FormData if total payload is <= 20MB, or offloads them
-   * to Firebase Storage (temp_uploads/...) if > 20MB to bypass Cloud Run's 32MiB HTTP request limit.
+   * Appends files directly to FormData if total payload is <= 4MB, or offloads them
+   * to Firebase Storage (temp_uploads/...) if > 4MB to avoid slow inline multipart SSE stalls
+   * on mobile networks and bypass Cloud Run's 32MiB HTTP request limit.
    */
   async _appendFilesOrUploadLargeBatch(formData, files) {
-    const LARGE_UPLOAD_THRESHOLD_BYTES = 20 * 1024 * 1024; // 20 MB
+    const LARGE_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MB
     const totalBytes = files.reduce((sum, f) => sum + (f?.size || 0), 0);
 
     if (totalBytes <= LARGE_UPLOAD_THRESHOLD_BYTES) {

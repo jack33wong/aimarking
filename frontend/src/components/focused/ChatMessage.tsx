@@ -1315,9 +1315,11 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
               <span>⚠️ {(message as any).processingError}</span>
               <button
                 type="button"
+                disabled={isAnyMessageProcessing}
                 onClick={async () => {
-                  const retried = await retryFailedUpload?.();
-                  if (!retried) {
+                  if (isAnyMessageProcessing) return;
+                  const retried = await (retryFailedUpload as any)?.(message.id);
+                  if (retried === false) {
                     navigate('/app', { replace: true });
                   }
                 }}
@@ -1332,7 +1334,8 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                   color: '#fecaca',
                   fontSize: '12px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: isAnyMessageProcessing ? 'not-allowed' : 'pointer',
+                  opacity: isAnyMessageProcessing ? 0.5 : 1,
                   flexShrink: 0
                 }}
               >
