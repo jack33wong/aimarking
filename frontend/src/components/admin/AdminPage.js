@@ -608,6 +608,11 @@ function AdminPage() {
   const [sessionLookupInput, setSessionLookupInput] = useState('');
   const [sessionActionLoading, setSessionActionLoading] = useState({});
   const [sessionActionFeedback, setSessionActionFeedback] = useState({});
+  const DEFAULT_RECOVERY_EMAIL_NOTE =
+    "We noticed a temporary system issue prevented your paper from being marked earlier — we're really sorry for the inconvenience! We've fixed the issue and completed the full marking for you free of charge (no credits were used).";
+  const [emailComposerSessionId, setEmailComposerSessionId] = useState(null);
+  const [emailDraftNote, setEmailDraftNote] = useState(DEFAULT_RECOVERY_EMAIL_NOTE);
+  const [adminRemarkToast, setAdminRemarkToast] = useState(null);
   const [syncingStripe, setSyncingStripe] = useState(false);
 
   const handleOpenUserSessions = async (userStats) => {
@@ -673,6 +678,10 @@ function AdminPage() {
 
     setSessionActionLoading((prev) => ({ ...prev, [sid]: 'remark' }));
     setSessionActionFeedback((prev) => ({ ...prev, [sid]: null }));
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+    const prevDocTitle = document.title;
     try {
       const { data } = await ApiClient.post(
         `/api/admin/sessions/${encodeURIComponent(sid)}/remark`,
@@ -683,43 +692,70 @@ function AdminPage() {
         if (data.session) {
           setUserSessionsList((prev) => prev.map((s) => (s.id === sid ? { ...s, ...data.session } : s)));
         }
-        const cleanedNote = data.cleanedMessagesRemoved > 0 ? `Cleaned ${data.cleanedMessagesRemoved} retry/rejected msg(s) · ` : '';
+        const cleanedNote = data.cleanedMessagesRemoved > 0 ? `Cleaned ${data.cleanedMessagesRemoved} old/retry msg(s) · ` : '';
         const scoreNote = data.session?.scoreSummary ? `Score: ${data.session.scoreSummary}` : 'Marking complete';
+        const summaryText = `✓ ${cleanedNote}${scoreNote}`;
         setSessionActionFeedback((prev) => ({
           ...prev,
-          [sid]: { type: 'success', text: `✓ ${cleanedNote}${scoreNote}` }
+          [sid]: { type: 'success', text: summaryText }
         }));
+        setAdminRemarkToast({
+          type: 'success',
+          sessionId: sid,
+          title: data.session?.title || sessionRow.title || sid,
+          text: summaryText
+        });
+        if (document.hidden) {
+          document.title = '✓ Re-mark Ready · Admin';
+          const restoreTitle = () => {
+            document.title = prevDocTitle;
+            window.removeEventListener('focus', restoreTitle);
+          };
+          window.addEventListener('focus', restoreTitle);
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification('AI Marking Re-mark Complete', {
+              body: `${data.session?.title || sessionRow.title} — ${scoreNote}`
+            });
+          }
+        }
       } else {
         throw new Error(data?.error || 'Re-mark failed');
       }
     } catch (err) {
+      const errText = err?.response?.data?.error || err?.message || 'Re-mark failed';
       setSessionActionFeedback((prev) => ({
         ...prev,
-        [sid]: { type: 'error', text: err?.response?.data?.error || err?.message || 'Re-mark failed' }
+        [sid]: { type: 'error', text: errText }
       }));
+      setAdminRemarkToast({
+        type: 'error',
+        sessionId: sid,
+        title: sessionRow.title || sid,
+        text: errText
+      });
     } finally {
       setSessionActionLoading((prev) => ({ ...prev, [sid]: null }));
     }
   };
 
-  const handleAdminSendCompletionEmail = async (sessionRow) => {
+  const handleOpenEmailComposer = (sessionRow) => {
+    setEmailComposerSessionId(sessionRow.id);
+    setEmailDraftNote(DEFAULT_RECOVERY_EMAIL_NOTE);
+  };
+
+  const handleAdminSendCompletionEmail = async (sessionRow, customNoteOverride) => {
     const sid = sessionRow.id;
     if (sessionActionLoading[sid]) return;
-    const targetLabel = selectedSessionsUser?.email || sessionRow.userId || 'the user';
-    const confirmed = window.confirm(
-      `Send marked-result completion email to ${targetLabel} for "${sessionRow.title}"?` +
-      (sessionRow.scoreSummary ? `\n\nScore summary: ${sessionRow.scoreSummary}` : '')
-    );
-    if (!confirmed) return;
 
     setSessionActionLoading((prev) => ({ ...prev, [sid]: 'email' }));
     setSessionActionFeedback((prev) => ({ ...prev, [sid]: null }));
     try {
       const { data } = await ApiClient.post(
         `/api/admin/sessions/${encodeURIComponent(sid)}/send-completion-email`,
-        {}
+        { customNote: typeof customNoteOverride === 'string' ? customNoteOverride : emailDraftNote }
       );
       if (data?.success) {
+        setEmailComposerSessionId(null);
         setUserSessionsList((prev) =>
           prev.map((s) => (s.id === sid ? { ...s, lastCompletionEmailSentAt: data.sentAt || new Date().toISOString() } : s))
         );
@@ -5973,6 +6009,53 @@ function AdminPage() {
         )}
       </div>
 
+      {/* Floating Toast for Admin Re-mark Completion (visible even if modal was closed) */}
+      {adminRemarkToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '20px',
+            right: '20px',
+            zIndex: 10000,
+            maxWidth: '420px',
+            background: '#1e293b',
+            color: '#f8fafc',
+            border: `1px solid ${adminRemarkToast.type === 'success' ? 'rgba(16, 185, 129, 0.6)' : 'rgba(239, 68, 68, 0.6)'}`,
+            borderRadius: '10px',
+            padding: '12px 14px',
+            boxShadow: '0 12px 28px rgba(0,0,0,0.45)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+            <strong style={{ fontSize: '13px', color: adminRemarkToast.type === 'success' ? '#34d399' : '#fca5a5' }}>
+              {adminRemarkToast.type === 'success' ? '✓ Re-mark Complete' : '⚠️ Re-mark Failed'}
+            </strong>
+            <button
+              type="button"
+              onClick={() => setAdminRemarkToast(null)}
+              style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '14px' }}
+            >
+              ✕
+            </button>
+          </div>
+          <div style={{ fontSize: '12px', color: '#e2e8f0' }}>{adminRemarkToast.title}</div>
+          <div style={{ fontSize: '12px', color: '#94a3b8' }}>{adminRemarkToast.text}</div>
+          {adminRemarkToast.type === 'success' && (
+            <a
+              href={`/app/${encodeURIComponent(adminRemarkToast.sessionId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ fontSize: '12px', color: '#60a5fa', fontWeight: 600, textDecoration: 'none', marginTop: '2px' }}
+            >
+              ↗ Open Marked Chat
+            </a>
+          )}
+        </div>
+      )}
+
       {/* User Chat Sessions Recovery & Email Modal */}
       {selectedSessionsUser && (
         <div
@@ -6139,8 +6222,8 @@ function AdminPage() {
                           <button
                             type="button"
                             disabled={Boolean(busyAction)}
-                            title="Send marked-result email immediately to the session owner"
-                            onClick={() => handleAdminSendCompletionEmail(s)}
+                            title="Compose and send marked-result recovery email to the session owner"
+                            onClick={() => handleOpenEmailComposer(s)}
                             style={{
                               padding: '6px 11px',
                               borderRadius: '6px',
@@ -6157,6 +6240,74 @@ function AdminPage() {
                           </button>
                         </div>
                       </div>
+
+                      {emailComposerSessionId === s.id && (
+                        <div
+                          style={{
+                            background: '#1e293b',
+                            border: '1px solid rgba(59, 130, 246, 0.45)',
+                            borderRadius: '8px',
+                            padding: '10px 12px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px'
+                          }}
+                        >
+                          <div style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: 600 }}>
+                            Recovery note included in email to <code>{selectedSessionsUser?.email || s.userId}</code> (editable, leave blank to omit):
+                          </div>
+                          <textarea
+                            rows={3}
+                            value={emailDraftNote}
+                            onChange={(e) => setEmailDraftNote(e.target.value)}
+                            style={{
+                              width: '100%',
+                              boxSizing: 'border-box',
+                              borderRadius: '6px',
+                              border: '1px solid #475569',
+                              background: '#0f172a',
+                              color: '#f8fafc',
+                              fontSize: '12px',
+                              padding: '8px',
+                              resize: 'vertical'
+                            }}
+                          />
+                          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                            <button
+                              type="button"
+                              onClick={() => setEmailComposerSessionId(null)}
+                              style={{
+                                padding: '5px 10px',
+                                borderRadius: '6px',
+                                border: '1px solid #475569',
+                                background: 'transparent',
+                                color: '#cbd5e1',
+                                fontSize: '12px',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => handleAdminSendCompletionEmail(s, emailDraftNote)}
+                              style={{
+                                padding: '5px 12px',
+                                borderRadius: '6px',
+                                border: '1px solid rgba(59, 130, 246, 0.7)',
+                                background: '#2563eb',
+                                color: '#ffffff',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                cursor: Boolean(busyAction) ? 'not-allowed' : 'pointer'
+                              }}
+                            >
+                              {busyAction === 'email' ? '⏳ Sending...' : 'Confirm & Send Email'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {feedback && (
                         <div

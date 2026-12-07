@@ -1701,6 +1701,19 @@ router.delete('/usage/clear-all', async (req: Request, res: Response) => {
 // ADMIN SESSION RECOVERY & MANUAL COMPLETION EMAIL ENDPOINTS
 // ============================================================================
 
+function getSessionMessages(session: any): any[] {
+  const raw = Array.isArray(session?.messages)
+    ? session.messages
+    : Array.isArray(session?.unifiedMessages)
+      ? session.unifiedMessages
+      : [];
+  return [...raw].sort((a: any, b: any) => {
+    const ta = new Date(a?.timestamp || 0).getTime();
+    const tb = new Date(b?.timestamp || 0).getTime();
+    return ta - tb;
+  });
+}
+
 function extractSessionScoreInfo(session: any): {
   hasMarkedResult: boolean;
   awardedMarks: number | null;
@@ -1710,7 +1723,7 @@ function extractSessionScoreInfo(session: any): {
   scoreSummary: string | null;
   requiresMarkingScheme: boolean;
 } {
-  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const messages = getSessionMessages(session);
   const assistantMessages = messages.filter((m: any) => m?.role === 'assistant');
   const latestMarked = [...assistantMessages].reverse().find((m: any) =>
     Boolean(m?.studentScore || m?.performanceSummary || m?.markingContext || m?.isMarkingResult)
@@ -1770,7 +1783,7 @@ function extractSessionScoreInfo(session: any): {
 }
 
 function extractSessionFileRefs(session: any): Array<{ url: string; fileName: string; mimeType: string }> {
-  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const messages = getSessionMessages(session);
   const userMessages = messages.filter((m: any) => m?.role === 'user');
   const seenKey = new Set<string>();
   const refs: Array<{ url: string; fileName: string; mimeType: string }> = [];
@@ -1783,13 +1796,13 @@ function extractSessionFileRefs(session: any): Array<{ url: string; fileName: st
     refs.push({ url, fileName, mimeType });
   };
 
-  // Prefer the most recent user upload turn that has files (avoiding downloading duplicates from 16 retries)
+  // Prefer the most recent user upload turn that has files (avoiding downloading duplicates from retries)
   for (let i = userMessages.length - 1; i >= 0; i--) {
     const m = userMessages[i];
     const beforeCount = refs.length;
     if (Array.isArray(m.pdfContexts) && m.pdfContexts.length > 0) {
       m.pdfContexts.forEach((pdf: any, idx: number) => {
-        const url = pdf?.url || pdf?.originalPdfLink;
+        const url = pdf?.url || pdf?.originalPdfLink || pdf?.imageLink;
         addRef(url, pdf?.originalFileName || `document-${idx + 1}.pdf`, 'application/pdf');
       });
     }
@@ -1798,15 +1811,15 @@ function extractSessionFileRefs(session: any): Array<{ url: string; fileName: st
     }
     if (refs.length === beforeCount && Array.isArray(m.imageDataArray) && m.imageDataArray.length > 0) {
       m.imageDataArray.forEach((img: any, idx: number) => {
-        const url = typeof img === 'string' ? img : img?.url;
+        const url = typeof img === 'string' ? img : (img?.url || img?.imageUrl || img?.imageLink);
         const name = (typeof img === 'object' && img?.originalFileName) || `page-${idx + 1}.jpg`;
         const isPdf = /\.pdf($|\?)/i.test(String(url || '')) || name.toLowerCase().endsWith('.pdf');
         addRef(url, name, isPdf ? 'application/pdf' : 'image/jpeg');
       });
     }
-    if (refs.length === beforeCount && (m.imageLink || m.imageData)) {
-      const url = m.imageLink || m.imageData;
-      const name = m.fileName || 'upload.jpg';
+    if (refs.length === beforeCount && (m.imageLink || m.imageData || m.imageUrl)) {
+      const url = m.imageLink || m.imageUrl || m.imageData;
+      const name = m.fileName || m.originalFileName || 'upload.jpg';
       const isPdf = /\.pdf($|\?)/i.test(String(url || '')) || name.toLowerCase().endsWith('.pdf');
       addRef(url, name, isPdf ? 'application/pdf' : 'image/jpeg');
     }
@@ -1836,7 +1849,7 @@ function extractOriginalUserPrompt(messages: any[]): string {
 }
 
 function formatAdminSessionRow(session: any) {
-  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const messages = getSessionMessages(session);
   const retryCount = messages.filter(
     (m: any) => m?.role === 'user' && /^Retrying upload\.?$/i.test(String(m?.content || '').trim())
   ).length;
@@ -2049,8 +2062,8 @@ router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) =
       if (matchingUserIdx >= 0 && lastAiIdx > matchingUserIdx) {
         const compactMessages = [msgs[matchingUserIdx], msgs[lastAiIdx]];
         cleanedMessagesRemoved = msgs.length - compactMessages.length;
-        await FirestoreService.updateUnifiedSession(sessionId, { messages: compactMessages });
-        updatedSession = { ...updatedSession, messages: compactMessages };
+        await FirestoreService.updateUnifiedSession(sessionId, { unifiedMessages: compactMessages });
+        updatedSession = { ...updatedSession, messages: compactMessages, unifiedMessages: compactMessages };
         console.log(`🧹 [ADMIN-REMARK] Compacted session ${sessionId} to 2 messages (removed ${cleanedMessagesRemoved} old/retry message(s)).`);
       }
     }
