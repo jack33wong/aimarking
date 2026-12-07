@@ -46,6 +46,8 @@ import {
     buildPreRasterFreeMultiPdfLimitError,
     planPreRasterFreeMultiPdfScope,
     buildFreeTierPartialMarkingMarkdown,
+    pruneUnattemptedOptionalTasks,
+    extractPrintedTotalMarksFromQuestionText,
     type FilePreRasterizationPlan
 } from './stages/PipelineQuotaHelpers.js';
 import { runIntakeRasterizationStage } from './stages/IntakeRasterizationRunner.js';
@@ -85,6 +87,8 @@ export {
     buildPreRasterFreeMultiPdfLimitError,
     planPreRasterFreeMultiPdfScope,
     buildFreeTierPartialMarkingMarkdown,
+    pruneUnattemptedOptionalTasks,
+    extractPrintedTotalMarksFromQuestionText,
     type FastDbPreCheckLookupResult,
     type MarkingOptions,
     type FilePreRasterizationPlan

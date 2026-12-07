@@ -2,6 +2,7 @@ import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import { UserFacingError, type DetectedPaperGroup } from '../../../utils/UserFacingError.js';
 import type { FreeTierPartialMarkingInfo } from './PipelineTypes.js';
 import type { StandardizedPage } from '../../../types/markingRouter.js';
+import type { MarkingTask } from '../../../types/index.js';
 import { type PaperBucket, type InterceptedSchemeImageMeta } from '../PaperSplitterService.js';
 
 export function filterPagesBySelectedRawIndices(params: {
@@ -748,4 +749,114 @@ export function buildFreeTierPartialMarkingMarkdown(info: FreeTierPartialMarking
         : `Select a remaining paper below to mark it next (no re-upload needed), or **Upgrade to Pro** to mark multiple papers together with unlimited pages.`;
 
     return `\n\n---\n${header}\n${lines.join('\n')}\n\n${footer}`;
+}
+
+const OPTIONAL_CHOICE_DIRECTIVE_RE =
+    /\b(?:answer\s+one\s+question|choose\s+one\s+question|indicate\s+which\s+question\s+you\s+are\s+answering)\b|(?:^|[\n\r])\s*(?:EITHER|OR)\b|\*\*\[\d+\]\*\*:\s*(?:EITHER|OR)\b/i;
+
+const PRINTED_QUESTION_MARKS_RE =
+    /\(Total\s+for\s+Question\s+\d+\s*=\s*(\d+)\s*marks?\)|\[(\d+)\s*marks?\]|\((\d+)\s*marks?\)/i;
+
+export function extractPrintedTotalMarksFromQuestionText(questionText?: string): number {
+    if (!questionText) return 0;
+    const match = questionText.match(PRINTED_QUESTION_MARKS_RE);
+    if (!match) return 0;
+    const val = Number(match[1] || match[2] || match[3] || 0);
+    return Number.isFinite(val) && val > 0 && val <= 100 ? val : 0;
+}
+
+export function isMarkingTaskUnattempted(task: MarkingTask): boolean {
+    const hasClassificationWork = (task.aiSegmentationResults || []).some(r => {
+        const content = (r?.content || '').trim();
+        return content.length > 0 && content !== '--';
+    });
+    if (hasClassificationWork) return false;
+
+    const hasHandwrittenOcr = (task.mathBlocks || []).some(b => {
+        if (b?.isHandwritten !== true) return false;
+        const txt = ((b as any).text || (b as any).mathpixLatex || '').trim();
+        return txt.length > 0;
+    });
+    if (hasHandwrittenOcr) return false;
+
+    const cleanedWork = (task.classificationStudentWork || '')
+        .replace(/^Student's Work:\s*/i, '')
+        .replace(/\[SUB-QUESTION[^\]]*\]/gi, '')
+        .trim();
+    if (cleanedWork.length > 0) return false;
+
+    return true;
+}
+
+/**
+ * Prunes unattempted optional EITHER/OR choice questions (e.g. Edexcel 4ET1/01 Q3, Q4-Q8, Q10-Q17)
+ * before Stage 4 Marking so they do not waste Marking LLM calls or clutter the UI with "0/40 Not attempted".
+ *
+ * Conservative safety guards:
+ * - Never prunes if 0 tasks have student work (blank paper upload).
+ * - Only prunes an unattempted task if its own questionText or its source page's OCR/geometry text
+ *   contains an explicit optional-choice directive (EITHER / OR / "Answer ONE question" / "Choose ONE").
+ * - Compulsory unattempted questions (e.g. Section A Q1 or Maths Q5) are always preserved.
+ */
+export function pruneUnattemptedOptionalTasks(params: {
+    markingTasks: MarkingTask[];
+    allPagesOcrData?: Array<{ pageIndex?: number; ocrData?: { text?: string; blocks?: Array<{ text?: string }> }; classificationText?: string }>;
+    geometryResults?: Array<{ evidence_text_snippet?: string; visual_observations?: string }>;
+}): {
+    keptTasks: MarkingTask[];
+    prunedQuestionNumbers: string[];
+} {
+    const { markingTasks, allPagesOcrData = [], geometryResults = [] } = params;
+    if (!Array.isArray(markingTasks) || markingTasks.length <= 1) {
+        return { keptTasks: markingTasks || [], prunedQuestionNumbers: [] };
+    }
+
+    const attemptedCount = markingTasks.filter(t => !isMarkingTaskUnattempted(t)).length;
+    if (attemptedCount === 0) {
+        return { keptTasks: markingTasks, prunedQuestionNumbers: [] };
+    }
+
+    const pageTextByIndex = new Map<number, string>();
+    for (const p of allPagesOcrData) {
+        if (typeof p?.pageIndex !== 'number') continue;
+        const blockTexts = Array.isArray(p.ocrData?.blocks)
+            ? p.ocrData!.blocks!.map(b => b?.text || '').join('\n')
+            : '';
+        const combined = [p.ocrData?.text || '', blockTexts, p.classificationText || ''].filter(Boolean).join('\n');
+        if (combined) {
+            pageTextByIndex.set(p.pageIndex, combined);
+        }
+    }
+
+    const keptTasks: MarkingTask[] = [];
+    const prunedQuestionNumbers: string[] = [];
+
+    for (const task of markingTasks) {
+        if (!isMarkingTaskUnattempted(task)) {
+            keptTasks.push(task);
+            continue;
+        }
+
+        const sourcePages = Array.isArray(task.sourcePages) ? task.sourcePages : [];
+        const pageTexts = sourcePages.map(pIdx => {
+            const ocrTxt = pageTextByIndex.get(pIdx) || '';
+            const geoTxt = [
+                geometryResults[pIdx]?.evidence_text_snippet || '',
+                geometryResults[pIdx]?.visual_observations || ''
+            ].filter(Boolean).join('\n');
+            return `${ocrTxt}\n${geoTxt}`;
+        }).join('\n');
+
+        const isOptionalChoice =
+            OPTIONAL_CHOICE_DIRECTIVE_RE.test(task.questionText || '') ||
+            OPTIONAL_CHOICE_DIRECTIVE_RE.test(pageTexts);
+
+        if (isOptionalChoice) {
+            prunedQuestionNumbers.push(String(task.questionNumber || '?'));
+        } else {
+            keptTasks.push(task);
+        }
+    }
+
+    return { keptTasks, prunedQuestionNumbers };
 }

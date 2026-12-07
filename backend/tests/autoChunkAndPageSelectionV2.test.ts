@@ -9,7 +9,9 @@ import {
     buildRawCombinedPageLimitError,
     buildPreRasterFreeMultiPdfLimitError,
     planPreRasterFreeMultiPdfScope,
-    buildFreeTierPartialMarkingMarkdown
+    buildFreeTierPartialMarkingMarkdown,
+    pruneUnattemptedOptionalTasks,
+    extractPrintedTotalMarksFromQuestionText
 } from '../services/marking/MarkingPipelineService.js';
 import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
 import { PDFDocument } from 'pdf-lib';
@@ -1837,6 +1839,46 @@ describe('V2 Auto-Chunking & selectedRawPageIndices Suite', () => {
             expect(() => assertNoEarlyMultiCoverPdf({ standardizedPages: pages, geometryResults: geos })).toThrow(
                 /Combined multi-paper PDF rejected/i
             );
+        });
+
+        it('pruneUnattemptedOptionalTasks skips unattempted EITHER/OR optional questions (4ET1/01) while keeping attempted & compulsory blank questions', () => {
+            const makeTask = (qNum: string, opts: { attempted?: boolean; questionText?: string; sourcePages?: number[] }) => ({
+                questionNumber: qNum,
+                questionText: opts.questionText || 'See attached question page(s)',
+                sourcePages: opts.sourcePages || [0],
+                mathBlocks: opts.attempted ? [{ isHandwritten: true, text: 'Student essay paragraph...' }] : [],
+                aiSegmentationResults: opts.attempted ? [{ content: 'Student essay paragraph...' }] : [],
+                classificationStudentWork: opts.attempted ? 'Student essay paragraph...' : ''
+            } as any);
+
+            const tasks = [
+                makeTask('1', { attempted: true, questionText: '**[1]**: Explore how the writer presents the stranger.\n(Total for Question 1 = 20 marks)', sourcePages: [4] }),
+                makeTask('2', { attempted: true, questionText: '**[2]**: EITHER\nRe-read Half-past Two...', sourcePages: [5, 16] }),
+                makeTask('3', { attempted: false, questionText: '**[3]**: OR\nRe-read My Last Duchess...', sourcePages: [5] }),
+                makeTask('4', { attempted: false, sourcePages: [6] }),
+                makeTask('8', { attempted: false, questionText: '**[8]**: The Whale Rider\nEITHER\nIn what ways...', sourcePages: [7] }),
+                makeTask('9', { attempted: true, questionText: '**[9]**: SECTION C Modern Prose', sourcePages: [24, 25] }),
+                makeTask('10', { attempted: false, questionText: '**[10]**: The Joy Luck Club\nEITHER\nDiscuss...', sourcePages: [7] }),
+                makeTask('11', { attempted: false, questionText: '**[11]**: OR\nHow does Jing-mei change...', sourcePages: [7] }),
+                makeTask('18', { attempted: false, questionText: '**[18]**: Compulsory question with no optional directive.\n(Total for Question 18 = 10 marks)', sourcePages: [10] })
+            ];
+
+            const allPagesOcrData = [
+                { pageIndex: 5, ocrData: { text: 'SECTION B Anthology Poetry\nAnswer ONE question from this section.\nEITHER\n2 ...\nOR\n3 ...' } },
+                { pageIndex: 6, ocrData: { text: 'SECTION C Modern Prose\nAnswer ONE question on ONE text from this section.\nEITHER\n4 ...' } },
+                { pageIndex: 7, ocrData: { text: 'The Whale Rider\nEITHER\n8 ...\nOR\n9 ...' } },
+                { pageIndex: 10, ocrData: { text: 'Answer this compulsory question.\n(Total for Question 18 = 10 marks)' } }
+            ];
+
+            const { keptTasks, prunedQuestionNumbers } = pruneUnattemptedOptionalTasks({
+                markingTasks: tasks,
+                allPagesOcrData
+            });
+
+            expect(prunedQuestionNumbers).toEqual(['3', '4', '8', '10', '11']);
+            expect(keptTasks.map(t => t.questionNumber)).toEqual(['1', '2', '9', '18']);
+            expect(extractPrintedTotalMarksFromQuestionText('(Total for Question 1 = 20 marks)')).toBe(20);
+            expect(extractPrintedTotalMarksFromQuestionText('Answer all parts [12 marks]')).toBe(12);
         });
     });
 });

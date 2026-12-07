@@ -201,6 +201,62 @@ describe('Auto-Catalog V2: Standalone Official Question Paper Persistence (No Ma
     expect(report.warnings.length).toBeGreaterThan(0);
   });
 
+  it('verifies 4ET1/01 (English Literature) and 4EA1/01 (English Language) optional-choice papers by counting 1 question per optional group', () => {
+    // 4ET1/01: Q1=20, Q2-Q3=30 each (EITHER/OR), Q4-Q17=40 each (EITHER/OR) -> 1 per group = 20 + 30 + 40 = 90
+    const litQuestions = [
+      { questionNumber: '1', text: 'Explore how the writer presents the stranger. (Total for Question 1 = 20 marks)' },
+      { questionNumber: '2', text: 'EITHER\nCompare sympathy in Half-past Two and Poem at Thirty-Nine. (Total for Question 2 = 30 marks)' },
+      { questionNumber: '3', text: 'OR\nCompare unhappy memories in My Last Duchess. (Total for Question 3 = 30 marks)' },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        questionNumber: String(i + 4),
+        text: `${i % 2 === 0 ? 'EITHER' : 'OR'}\nModern prose essay question ${i + 4}. (Total for Question ${i + 4} = 40 marks)`
+      }))
+    ];
+
+    const litReport = CatalogCompletenessValidator.assessStandaloneQuestionPaperCompleteness({
+      extractedQuestions: litQuestions,
+      paperStatedTotal: 90,
+      subject: 'English Literature',
+      paperCode: '4ET1/01'
+    });
+    expect(litReport.isComplete).toBe(true);
+    expect(litReport.warnings[0]).toContain('1 question counted per optional group = 90/90');
+
+    // 4ET1/01 with Q2, Q3, Q9 missing printed marks (raw sum = 540, front-page = 90)
+    const litPartialMarks = litQuestions.map((q) =>
+      ['2', '3', '9'].includes(q.questionNumber)
+        ? { questionNumber: q.questionNumber, text: q.text.replace(/\(Total for Question \d+ = \d+ marks\)/, '').trim() }
+        : q
+    );
+    const litPartialReport = CatalogCompletenessValidator.assessStandaloneQuestionPaperCompleteness({
+      extractedQuestions: litPartialMarks,
+      paperStatedTotal: 90,
+      subject: 'English Literature',
+      paperCode: '4ET1/01'
+    });
+    expect(litPartialReport.isComplete).toBe(true);
+    expect(litPartialReport.extractedTotalMarks).toBe(540);
+
+    // 4EA1/01 (English Language A): Q1-Q5 = 45 marks, Q6-Q7 = 45 marks each (EITHER/OR) -> 1 per group = 90
+    const langQuestions = [
+      { questionNumber: '1', text: 'Select two words (Total for Question 1 = 2 marks)' },
+      { questionNumber: '2', text: 'In your own words (Total for Question 2 = 4 marks)' },
+      { questionNumber: '3', text: 'Describe what happens (Total for Question 3 = 5 marks)' },
+      { questionNumber: '4', text: 'How does the writer use language (Total for Question 4 = 12 marks)' },
+      { questionNumber: '5', text: 'Compare how the writers present (Total for Question 5 = 22 marks)' },
+      { questionNumber: '6', text: 'EITHER\nWrite a guide for students (Total for Question 6 = 45 marks)' },
+      { questionNumber: '7', text: 'OR\nWrite a letter to the newspaper editor (Total for Question 7 = 45 marks)' }
+    ];
+    const langReport = CatalogCompletenessValidator.assessStandaloneQuestionPaperCompleteness({
+      extractedQuestions: langQuestions,
+      paperStatedTotal: 90,
+      subject: 'English Language',
+      paperCode: '4EA1/01'
+    });
+    expect(langReport.isComplete).toBe(true);
+    expect(langReport.warnings[0]).toContain('1 question counted per optional group = 90/90');
+  });
+
   it('extracts unattempted blank pages and persists standalone QP when complete, and skips with 0 LLM calls if already in DB', async () => {
     const existsSpy = jest.spyOn(MarkingSchemeParserService, 'examPaperExistsInDatabase').mockResolvedValue(false);
     const saveSpy = jest.spyOn(ExamCatalogRepository, 'saveStandaloneQuestionPaperToDatabase').mockResolvedValue(true);

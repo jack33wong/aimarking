@@ -77,7 +77,7 @@ export class CatalogCompletenessValidator {
     if (/\b(math|mathematics|further\s+maths|biology|chemistry|physics|combined\s+science|trilogy|synergy|english\s+language|computer\s+science)\b/i.test(s)) {
       return false;
     }
-    if (/(?:^|[^a-z0-9])(8702|1et0|j352|c720|9et0|7712|7717|0475|9695|8145|1hi0|j410|j411|7041|7042|9hi0|0470|9489|8062|8063|1ra0|1rb0|j625|7062|9rs0|8035|1ga0|1gb0|j383|j384|7037|9ge0|0460|9696|8192|7192|7152|9pl0|wec11|wec12|wec13|wec14|wbs11|wbs12|wbs13|wbs14|9ec0|8ec0|7135|7136|9708)(?:[^a-z0-9]|$)/i.test(c)) {
+    if (/(?:^|[^a-z0-9])(8702|1et0|4et1|j352|c720|9et0|7712|7717|0475|9695|8145|1hi0|j410|j411|7041|7042|9hi0|0470|9489|8062|8063|1ra0|1rb0|j625|7062|9rs0|8035|1ga0|1gb0|j383|j384|7037|9ge0|0460|9696|8192|7192|7152|9pl0|wec11|wec12|wec13|wec14|wbs11|wbs12|wbs13|wbs14|9ec0|8ec0|7135|7136|9708)(?:[^a-z0-9]|$)/i.test(c)) {
       return true;
     }
     return /\b(english\s+literature|literature\s+in\s+english|history|religious\s+studies|geography|sociology|classical\s+civilisation|philosophy|politics|drama|theatre|film\s+studies|media\s+studies|law|economics|business|business\s+studies|psychology)\b/i.test(s);
@@ -582,11 +582,47 @@ export class CatalogCompletenessValidator {
       reasons.push(`Missing question text for Q${missingTextBases.join(', ')}`);
     }
 
+    const hasOptionalQuestionDirective = baseNums.some((num) => {
+      const txt = byBase.get(String(num))?.parentText || '';
+      return /(?:^|[\n\r])\s*(?:EITHER|OR)\b|\b(?:answer\s+one\s+question|choose\s+one\s+question)\b/i.test(txt);
+    });
     const isOptionalPaper =
       this.isMultiOptionPaperSubject(subject, paperCode) ||
+      hasOptionalQuestionDirective ||
       /\b(?:choose\s+(?:one|two|three)|answer\s+(?:one|two|either)|either\s+question|optional\s+(?:section|question))\b/i.test(
         coverEvidenceText
       );
+
+    // For optional-choice papers (e.g. 4ET1/01: Q1=20, Q2-Q3=30 each EITHER/OR, Q4-Q17=40 each EITHER/OR;
+    // or 4EA1/01: Q1-Q5=45, Q6-Q7=45 each EITHER/OR), count ONLY 1 question per consecutive optional group.
+    let optionalAdjustedTotalMarks = extractedTotalMarks;
+    if (isOptionalPaper && expectedTotalMarks && extractedTotalMarks > expectedTotalMarks) {
+      let adjustedSum = 0;
+      let prevOptionalMarks: number | null = null;
+      let prevWasOptional = false;
+      for (const num of baseNums) {
+        const base = String(num);
+        const marks = questionMarksMap.get(base) || 0;
+        const txt = byBase.get(base)?.parentText || '';
+        const explicitEitherOr = /(?:^|[\n\r])\s*(?:EITHER|OR)\b/i.test(txt);
+        const sameHighTariffRun = marks >= 15 && prevOptionalMarks !== null && marks === prevOptionalMarks;
+        const isOptionalEntry = explicitEitherOr || sameHighTariffRun;
+
+        if (marks <= 0) {
+          // Unextracted marks on an optional choice (e.g. attempted question in Answer Booklet without printed total):
+          // do not break the active optional group run.
+          continue;
+        }
+        if (isOptionalEntry && prevWasOptional && prevOptionalMarks === marks) {
+          // Same optional choice group (e.g. Q3=30 after Q2=30, or Q5..Q17=40 after Q4=40) — count only 1 question!
+          continue;
+        }
+        adjustedSum += marks;
+        prevOptionalMarks = marks;
+        prevWasOptional = explicitEitherOr || marks >= 15;
+      }
+      optionalAdjustedTotalMarks = adjustedSum;
+    }
 
     if (expectedQuestionCount && baseNums.length !== expectedQuestionCount) {
       reasons.push(`Extracted question count (${baseNums.length}) does not match front-page question count (${expectedQuestionCount})`);
@@ -602,12 +638,15 @@ export class CatalogCompletenessValidator {
       // Exact match!
     } else if (
       isOptionalPaper &&
-      extractedTotalMarks > expectedTotalMarks &&
-      missingMarksBases.length === 0 &&
-      missingBases.length === 0
+      missingBases.length === 0 &&
+      (optionalAdjustedTotalMarks === expectedTotalMarks ||
+        (extractedTotalMarks > expectedTotalMarks &&
+          (missingMarksBases.length === 0 || optionalAdjustedTotalMarks <= expectedTotalMarks)))
     ) {
       warnings.push(
-        `Multi-option question paper verified: sum of all Q1–Q${baseNums[baseNums.length - 1]} marks (${extractedTotalMarks}) exceeds candidate paper total (${expectedTotalMarks})`
+        optionalAdjustedTotalMarks === expectedTotalMarks
+          ? `Multi-option question paper verified (1 question counted per optional group = ${optionalAdjustedTotalMarks}/${expectedTotalMarks} marks; raw sum across all Q1–Q${baseNums[baseNums.length - 1]} = ${extractedTotalMarks})`
+          : `Multi-option question paper verified: raw sum of Q1–Q${baseNums[baseNums.length - 1]} (${extractedTotalMarks}) exceeds candidate paper total (${expectedTotalMarks}); 1-per-optional-group total = ${optionalAdjustedTotalMarks}`
       );
     } else {
       reasons.push(

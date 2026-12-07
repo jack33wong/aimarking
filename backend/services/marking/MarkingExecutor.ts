@@ -19,6 +19,7 @@ import { sanitizeAiLineId, getQuestionSortValue } from './MarkingHelpers.js';
 import { combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
 import { resolveAnnotationSubQuestionLabel } from '../../domain/curriculum/index.js';
 import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
+import { extractPrintedTotalMarksFromQuestionText } from './stages/PipelineQuotaHelpers.js';
 
 export async function executeMarkingForQuestion(
   task: MarkingTask,
@@ -224,7 +225,10 @@ export async function executeMarkingForQuestion(
     const subScoresSum = Object.entries(task.markingScheme?.subQuestionMaxScores || {})
       .filter(([k]) => k !== qIdStr && k.startsWith(qIdStr))
       .reduce((sum, [, v]) => sum + (Number(v) || 0), 0);
-    const schemeTotalMarks = Number(task.markingScheme?.totalMarks || 0) || subScoresSum;
+    const schemeTotalMarks =
+      Number(task.markingScheme?.totalMarks || 0) ||
+      subScoresSum ||
+      extractPrintedTotalMarksFromQuestionText(task.questionText);
     if (isTaskCompletelyUnattempted && schemeTotalMarks > 0) {
       console.log(`⚪ [UNATTEMPTED-SHORTCIRCUIT] Q${questionId}: Zero student work detected. Short-circuiting to 0/${schemeTotalMarks} with neutral Not attempted pill.`);
       return buildUnattemptedQuestionResult(task, semanticZones, schemeTotalMarks);

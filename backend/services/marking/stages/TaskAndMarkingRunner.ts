@@ -12,6 +12,7 @@ import { SessionManagementService } from '../../sessionManagementService.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { isLevelOfResponseQuestion } from '../../../config/subjectProfiles.js';
 import { recoverGenericTotalMarks, getAnnotationMarkVal, applyPointBasedGuillotine } from './MarkingVerificationStage.js';
+import { pruneUnattemptedOptionalTasks } from './PipelineQuotaHelpers.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -262,6 +263,18 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             markingTasks.forEach(t => {
                 (t as any).isScopedMarking = true;
             });
+        } else {
+            const { keptTasks, prunedQuestionNumbers } = pruneUnattemptedOptionalTasks({
+                markingTasks,
+                allPagesOcrData,
+                geometryResults
+            });
+            if (prunedQuestionNumbers.length > 0) {
+                console.log(
+                    `✂️ [OPTIONAL-CHOICE PRUNE] Skipped ${prunedQuestionNumbers.length} unattempted optional choice question(s) [Q${prunedQuestionNumbers.join(', Q')}] before Stage 4 Marking (kept ${keptTasks.length} task(s)).`
+                );
+                markingTasks = keptTasks;
+            }
         }
     } catch (error) {
         console.error('❌ createMarkingTasksFromClassification failed:', error);
