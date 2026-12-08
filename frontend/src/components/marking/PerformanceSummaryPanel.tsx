@@ -311,7 +311,7 @@ const renderBoldText = (str: string, highlight?: boolean): React.ReactNode[] => 
   });
 };
 
-const parseCoachingBullets = (text: string): string[] => {
+export const parseCoachingBullets = (text: string): string[] => {
   if (!text || typeof text !== 'string') return [];
   const trimmed = text.trim();
   if (!trimmed) return [];
@@ -332,11 +332,24 @@ const parseCoachingBullets = (text: string): string[] => {
       .filter(Boolean);
   }
 
-  // 3. Fallback: multiple sentences if length > 140 chars
+  // 3. Fallback: multiple sentences if length > 140 chars (lossless, abbreviation-safe)
   if (trimmed.length > 140) {
-    const sentences = trimmed.match(/[^.!?]+[.!?]+(?:\s+|$)/g);
-    if (sentences && sentences.length > 1) {
-      return sentences.map(s => s.trim()).filter(Boolean).slice(0, 3);
+    const DOT_PLACEHOLDER = '\uE000';
+    const protectedText = trimmed
+      .replace(/\b(e\.g|i\.e|etc|vs|mr|mrs|ms|dr|prof|st|fig|no|p|pp)\./gi, (m) =>
+        m.replace(/\./g, DOT_PLACEHOLDER)
+      )
+      .replace(/(\d)\.(\d)/g, `$1${DOT_PLACEHOLDER}$2`);
+
+    const sentences = protectedText
+      .split(/(?<=[.!?]["')\]»”’]?)\s+(?=[A-Z0-9*"'‘“(])/)
+      .map(s => s.replace(/\uE000/g, '.').trim())
+      .filter(Boolean);
+
+    if (sentences.length > 1) {
+      return sentences.length > 3
+        ? [...sentences.slice(0, 2), sentences.slice(2).join(' ')]
+        : sentences;
     }
   }
 

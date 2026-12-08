@@ -194,6 +194,7 @@ ${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]
 > 2. **NATIVE QUALITATIVE ANNOTATIONS (NO MATHS CODES)**: Do NOT emit \`B1\`/\`M1\`/\`A1\` codes. Use Gate 4 \`rubricEvaluation\` (\`SINGLE_AO_LOR\` or \`DUAL_AO_LOR\`), plain-English band tags (\`"L1 Reference"\`, \`"L3 Analysis"\`), orange \`"[Flaw]"\` / \`"[SPaG]"\` circles on specific weaknesses, and a single final holistic stamp (e.g. \`"4/20 · L1"\`).
 > 3. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED DEVICES)**: Only credit literary devices, terminology, or concepts that the student actually wrote in their response—never claim they identified a technique (e.g. personification) they did not mention.
 > 4. **RESPECT BUDGETS & SHORT PARTS**: Honour \`[MAX SCORE]\` (or the mark total specified in the prompt/student request). If any sub-question is a short point-based question, use native \`"+1"\` / \`"0"\` notation per Gate 5.
+> 5. **IGNORE TEACHER MARGIN COMMENTS**: If the script already has handwritten teacher feedback (e.g. margin notes like "waffley!", "for what purpose?", "Good", or "WWW / EBI" summaries), do NOT treat those notes as student prose or anchor \`[Flaw]\` circles on them—anchor all annotations strictly on the student's own lines.
 ${subQBreakdown}`;
             }
 

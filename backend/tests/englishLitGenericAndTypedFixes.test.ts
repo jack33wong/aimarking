@@ -5,6 +5,7 @@ import { ImageGeometryService } from '../services/marking/ImageGeometryService.j
 import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
 import { HandwritingQualityService } from '../services/marking/HandwritingQualityService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
+import { resolveSubjectProfile } from '../config/subjectProfiles.js';
 
 describe('English Literature generic rubric, typed student-work role, and typed-script detection', () => {
   afterEach(() => {
@@ -122,5 +123,32 @@ describe('English Literature generic rubric, typed student-work role, and typed-
     expect(result).not.toBeNull();
     expect(result?.summary.isTyped).toBe(true);
     expect(result?.summary.rating).toBe('clear');
+  });
+
+  it('routes UNSUPPORTED_SUBJECT + English Literature to ENGLISH_LITERATURE (LEVEL_OF_RESPONSE + VISION_VERBATIM) so multi-page essays merge and avoid Mathpix', () => {
+    const litProfile = resolveSubjectProfile({
+      detectedSubject: 'UNSUPPORTED_SUBJECT',
+      subject: 'English Literature',
+      customText: 'How much out of 30 for this poetry comparison answer based on IGCSE edexcel english grading',
+      fileNames: ['IMG20261206160050.jpg', 'IMG20261206160104.jpg'],
+    });
+
+    expect(litProfile.key).toBe('ENGLISH_LITERATURE');
+    expect(litProfile.paradigm).toBe('LEVEL_OF_RESPONSE');
+    expect(litProfile.ocrStrategy).toBe('VISION_VERBATIM');
+
+    const historyProfile = resolveSubjectProfile({
+      detectedSubject: 'UNSUPPORTED_SUBJECT',
+      subject: 'History',
+    });
+    expect(historyProfile.key).toBe('UNIVERSAL_BYOMS');
+    expect(historyProfile.ocrStrategy).toBe('VISION_VERBATIM');
+
+    const bioProfile = resolveSubjectProfile({
+      detectedSubject: 'UNSUPPORTED_SUBJECT',
+      subject: 'Biology',
+    });
+    expect(bioProfile.key).toBe('UNIVERSAL_BYOMS');
+    expect(bioProfile.ocrStrategy).toBe('MATHPIX_LATEX');
   });
 });

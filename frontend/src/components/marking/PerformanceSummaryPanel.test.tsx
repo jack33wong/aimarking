@@ -1,7 +1,7 @@
 import React from 'react';
 import '@testing-library/jest-dom';
 import { render, screen, fireEvent } from '@testing-library/react';
-import PerformanceSummaryPanel from './PerformanceSummaryPanel';
+import PerformanceSummaryPanel, { parseCoachingBullets } from './PerformanceSummaryPanel';
 import { engagementTracker } from '../../utils/engagementTracker';
 
 jest.mock('../../contexts/MarkingPageContext', () => ({
@@ -529,5 +529,23 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(screen.queryByText('Highest grade band')).not.toBeInTheDocument();
     expect(screen.queryByText('A*')).not.toBeInTheDocument();
     expect(screen.getByText('Questions attempted')).toBeInTheDocument();
+  });
+
+  it('parseCoachingBullets does not truncate or split on abbreviations like e.g. or decimals', () => {
+    const q2NextLevelGap =
+      '**Next Level (Level 4, 19–24 marks)**: Move beyond identifying devices to unpacking *how* specific language choices evoke emotional or intellectual shifts in the reader, rather than leaving ideas unexamined (e.g. explain how the extended metaphor of the flower/plant conveys linguistic rebirth).';
+
+    const bullets = parseCoachingBullets(q2NextLevelGap);
+    expect(bullets).toEqual([q2NextLevelGap]);
+    expect(bullets.some(b => b === 'g.')).toBe(false);
+
+    const multiSentence =
+      'Move beyond feature-spotting (e.g. naming extended metaphor or Dr. Jekyll). Explain how each image shapes reader tension by at least 2.5 paragraphs. Conclude with a comparative judgement.';
+    const splitBullets = parseCoachingBullets(multiSentence);
+    expect(splitBullets).toEqual([
+      'Move beyond feature-spotting (e.g. naming extended metaphor or Dr. Jekyll).',
+      'Explain how each image shapes reader tension by at least 2.5 paragraphs.',
+      'Conclude with a comparative judgement.',
+    ]);
   });
 });

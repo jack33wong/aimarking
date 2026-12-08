@@ -224,9 +224,27 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     const isValidCustomLabel =
       customLabel &&
       !/^(mathematics|maths|general|unknown|custom)$/i.test(customLabel);
-    return isValidCustomLabel
-      ? { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, displayName: customLabel }
-      : SUBJECT_PROFILES.UNIVERSAL_BYOMS;
+    const labelAndContext = [customLabel, hints.paperCode || '', hints.paperTitle || '', hints.customText || '']
+      .filter(Boolean)
+      .join(' ');
+    // English Literature is flagged as UNSUPPORTED_SUBJECT by pre-flight (no official DB mark schemes),
+    // but MUST route to SUBJECT_PROFILES.ENGLISH_LITERATURE (LEVEL_OF_RESPONSE + VISION_VERBATIM)
+    // so handwritten prose uses Cloud Vision OCR and consecutive essay pages merge into a single task.
+    if (
+      /english\s+literature|literature\s+in\s+english/i.test(labelAndContext) ||
+      /\b(8702|1et0|4et1|j352|c720)\b/i.test(labelAndContext)
+    ) {
+      return SUBJECT_PROFILES.ENGLISH_LITERATURE;
+    }
+    if (isValidCustomLabel) {
+      const isPureProseHumanities = /\b(religious|religion|theology|philosophy|ethics|history|sociology|politics|law|classics|classical|drama|media\s+studies|film|art\s+history)\b/i.test(customLabel);
+      return {
+        ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+        displayName: customLabel,
+        ...(isPureProseHumanities ? { ocrStrategy: 'VISION_VERBATIM' as const } : {})
+      };
+    }
+    return SUBJECT_PROFILES.UNIVERSAL_BYOMS;
   }
 
   const combined = [
