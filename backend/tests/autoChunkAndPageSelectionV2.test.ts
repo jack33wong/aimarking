@@ -16,6 +16,7 @@ import {
 import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
 import { PDFDocument } from 'pdf-lib';
 import { PaperSplitterService, type PaperBucket } from '../services/marking/PaperSplitterService.js';
+import { resolveTotalScoreStampPageIndex } from '../services/marking/MarkingOutputService.js';
 import { UserFacingError } from '../utils/UserFacingError.js';
 import type { StandardizedPage } from '../types/markingRouter.js';
 
@@ -1912,6 +1913,30 @@ describe('V2 Auto-Chunking & selectedRawPageIndices Suite', () => {
             expect(keptTasks.map(t => t.questionNumber)).toEqual(['1', '2', '9', '18']);
             expect(extractPrintedTotalMarksFromQuestionText('(Total for Question 1 = 20 marks)')).toBe(20);
             expect(extractPrintedTotalMarksFromQuestionText('Answer all parts [12 marks]')).toBe(12);
+        });
+
+        it('resolveTotalScoreStampPageIndex stamps on page 0 instead of trailing metadata page, and still prefers explicit frontPage', () => {
+            const pages = Array.from({ length: 17 }, (_, idx) => ({ pageIndex: idx }));
+            // Case 1: No front cover; trailing diagram-only page at index 16 is classified as metadata
+            const trailingMetaCls = pages.map(p => ({
+                pageIndex: p.pageIndex,
+                result: { category: p.pageIndex === 16 ? 'metadata' : 'questionAnswer' }
+            }));
+            expect(resolveTotalScoreStampPageIndex(pages, trailingMetaCls)).toBe(0);
+
+            // Case 2: Explicit frontPage at index 0
+            const frontCoverCls = pages.map(p => ({
+                pageIndex: p.pageIndex,
+                result: { category: p.pageIndex === 0 ? 'frontPage' : 'questionAnswer' }
+            }));
+            expect(resolveTotalScoreStampPageIndex(pages, frontCoverCls)).toBe(0);
+
+            // Case 3: Explicit frontPage at index 1 (e.g. after a blank cover leaf)
+            const offsetFrontCoverCls = pages.map(p => ({
+                pageIndex: p.pageIndex,
+                result: { category: p.pageIndex === 1 ? 'frontPage' : 'questionAnswer' }
+            }));
+            expect(resolveTotalScoreStampPageIndex(pages, offsetFrontCoverCls)).toBe(1);
         });
     });
 });

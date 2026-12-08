@@ -6,6 +6,28 @@ import { ImageStorageService } from '../imageStorageService.js';
 import { calculateOverallScore, calculateQuestionFirstPageScores, buildClassificationPageToSubQuestionMap, getQuestionSortValue } from './MarkingHelpers.js';
 import { createProgressData } from '../../utils/sseUtils.js';
 
+/**
+ * Resolves the 0-based output array index where the overall paper total score
+ * (e.g. "60/75") should be stamped.
+ *
+ * Rules:
+ * - Prefer an explicit `frontPage` cover if present.
+ * - Otherwise always fall back to the first output page (index 0) — never stamp
+ *   the total score on an interior or trailing `metadata` page (such as a blank
+ *   overflow page, back cover, or diagram-only page pushed to the end).
+ */
+export function resolveTotalScoreStampPageIndex(
+    standardizedPages: Array<{ pageIndex: number }>,
+    allClassificationResults: Array<{ pageIndex: number; result?: any }>
+): number {
+    if (!Array.isArray(standardizedPages) || standardizedPages.length === 0) return 0;
+    const frontPageIdx = standardizedPages.findIndex(p => {
+        const cls = allClassificationResults.find(c => c.pageIndex === p.pageIndex)?.result;
+        return cls?.category === 'frontPage';
+    });
+    return frontPageIdx >= 0 ? frontPageIdx : 0;
+}
+
 export class MarkingOutputService {
 
     /**
@@ -37,6 +59,7 @@ export class MarkingOutputService {
         // --- 1. Draw Annotations (Zones & Marks) ---
         // We iterate through the standardizedPages in their CURRENT (Correct) order.
         // This order was established by the Pipeline's "Straightener" (Re-indexing) pass.
+        const targetStampArrayIdx = resolveTotalScoreStampPageIndex(standardizedPages, allClassificationResults);
         const annotatedImagesBase64 = await Promise.all(standardizedPages.map(async (page, i) => {
             const pageIndex = page.pageIndex;
             // Find questions that belong to this page index
@@ -69,16 +92,7 @@ export class MarkingOutputService {
 
             const scoresToDraw = questionFirstPageScores.get(pageIndex);
 
-            // Place the overall total score (e.g. 77/80) on the Meta / Front Cover page if one exists
-            // (excluding unattempted trailing question pages that have mapperHints), otherwise on the first page (index 0).
-            const firstMetaPageIdx = standardizedPages.findIndex(p => {
-                const cls = allClassificationResults.find(c => c.pageIndex === p.pageIndex)?.result;
-                return cls?.category === 'frontPage' ||
-                    (cls?.category === 'metadata' && (!Array.isArray((cls as any)?.mapperHints) || (cls as any).mapperHints.length === 0));
-            });
-            const targetStampArrayIdx = firstMetaPageIdx >= 0 ? firstMetaPageIdx : 0;
-
-            // Draw the overall total score stamp on the target page (Meta page if present, else Page 0)
+            // Draw the overall total score stamp on the front page (explicit frontPage if present, else Page 0)
             const isFirstOutputPage = (i === targetStampArrayIdx);
             const totalScoreToDraw = isFirstOutputPage ? overallScoreText : undefined;
 
