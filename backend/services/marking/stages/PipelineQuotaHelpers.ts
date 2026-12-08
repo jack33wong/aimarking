@@ -142,8 +142,13 @@ export async function buildPreRasterizationPlan(params: {
 export function assertNoEarlyMultiCoverPdf(params: {
     standardizedPages: StandardizedPage[];
     geometryResults: any[];
+    bypassDuplicateQuestionGuard?: boolean;
 }): void {
-    const { standardizedPages, geometryResults } = params;
+    const { standardizedPages, geometryResults, bypassDuplicateQuestionGuard } = params;
+    if (bypassDuplicateQuestionGuard) {
+        console.log(`⏭️  [COVER-CHECK] Bypassing early multi-cover PDF guard (user requested "Mark Paper Anyway").`);
+        return;
+    }
     const isPdfPage = (p: StandardizedPage) =>
         /\.pdf$/i.test(p.originalFileName || '') && (p as any)._sourceIndex !== undefined;
     const studentPdfSourceIndices = new Set(
@@ -209,6 +214,7 @@ export function assertNoEarlyMultiCoverPdf(params: {
             const remainingPages = standardizedPages.length - idx;
             const firstCoverText = [firstGeo?.visual_observations, firstGeo?.evidence_text_snippet].filter(Boolean).join(' ');
             const currentCoverText = [g?.visual_observations, g?.evidence_text_snippet].filter(Boolean).join(' ');
+            const isTrailingBackCover = remainingPages === 1;
             const isExplicitCompanionBookletPair =
                 samePaperCode &&
                 !conflictingYear &&
@@ -223,6 +229,12 @@ export function assertNoEarlyMultiCoverPdf(params: {
                 (!hasPrecedingHandwriting || precedingSectionGeos.filter(sg => sg?.has_handwriting === true && !sg?.is_cover_page).length <= 2) &&
                 hasCurrentSectionHandwriting;
 
+            if (isTrailingBackCover) {
+                console.log(
+                    `📄 [COVER-CHECK] Ignoring trailing back-cover page at final index ${idx} (0 subsequent pages).`
+                );
+                continue;
+            }
             if (isTrailingCompanionInsert || isSamePaperCompanionAnswerBooklet || isExplicitCompanionBookletPair) {
                 console.log(
                     `📄 [COVER-CHECK] Ignoring companion booklet cover at index ${idx} (same paper "${code}", ${isSamePaperCompanionAnswerBooklet ? 'Question Booklet -> Answer Booklet pair' : `trailing booklet, ${remainingPages}p, no handwriting`}).`

@@ -348,6 +348,39 @@ describe('V2 Auto-Chunking & selectedRawPageIndices Suite', () => {
                 assertNoEarlyMultiCoverPdf({ standardizedPages: pages, geometryResults: geos })
             ).not.toThrow();
         });
+
+        it('bypasses early multi-cover PDF rejection when bypassDuplicateQuestionGuard is true ("Mark Paper Anyway")', () => {
+            const pages = Array.from({ length: 10 }, (_, idx) =>
+                makeStdPage({ pageIndex: idx, _sourceIndex: 0, originalFileName: 'combined.pdf' })
+            );
+            const geos = pages.map((_, idx) => ({
+                is_cover_page: idx === 0 || idx === 5,
+                is_marking_scheme: false
+            }));
+
+            expect(() =>
+                assertNoEarlyMultiCoverPdf({
+                    standardizedPages: pages,
+                    geometryResults: geos,
+                    bypassDuplicateQuestionGuard: true
+                })
+            ).not.toThrow();
+        });
+
+        it('ignores a trailing back-cover page on the final page of a single booklet PDF (e.g. front cover + "Good luck!" back cover)', () => {
+            const pages = Array.from({ length: 23 }, (_, idx) =>
+                makeStdPage({ pageIndex: idx, _sourceIndex: 0, originalFileName: 'biology-ch6-10.pdf' })
+            );
+            const geos = pages.map((_, idx) => ({
+                is_cover_page: idx === 0 || idx === 22,
+                is_marking_scheme: false,
+                has_handwriting: idx >= 2 && idx <= 21
+            }));
+
+            expect(() =>
+                assertNoEarlyMultiCoverPdf({ standardizedPages: pages, geometryResults: geos })
+            ).not.toThrow();
+        });
     });
 
     describe('PaperSplitterService sub-question reset & cross-page bare parent guards', () => {

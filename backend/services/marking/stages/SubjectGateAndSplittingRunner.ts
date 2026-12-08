@@ -974,7 +974,8 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     // Early multi-cover-page rejection for single combined student PDFs (even when paired with a separate MS PDF)
     assertNoEarlyMultiCoverPdf({
         standardizedPages,
-        geometryResults
+        geometryResults,
+        bypassDuplicateQuestionGuard
     });
 
     // --- Post-Geometry Input Page & Credit Gating (Mark Scheme & ejected pages are exempt!) ---
@@ -982,12 +983,6 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         standardizedPages.map(p => (p as any)._rawPageIndex ?? p.pageIndex)
     ).size;
     console.log(`📊 [PAGE GATING] User ${userId || 'anonymous'} (${userPlan}): ${studentRawPageCount} student page(s) to grade (${standardizedPages.length} post-split page(s), ${interceptedSchemeImages.length} mark scheme page(s) exempted).`);
-
-    const bypassDuplicateQuestionGuard = Boolean(
-        (options as any).bypassDuplicateQuestionGuard ||
-        req.body?.bypassDuplicateQuestionGuard === true ||
-        req.body?.bypassDuplicateQuestionGuard === 'true'
-    );
 
     // Pre-gate duplicate-question check for >50-page single-bucket uploads (before FREE_PAGE_LIMIT_EXCEEDED offers 25-page split buttons)
     const willTriggerOver50Gate =
