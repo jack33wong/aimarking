@@ -191,8 +191,15 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
                 }
                 : undefined;
 
+            const contentGeos = Array.isArray(geometryResults)
+                ? geometryResults.filter((g: any) => g && !g.is_marking_scheme && !g.is_cover_page && g.is_acceptable_quality !== false)
+                : [];
+            const isTypedScript =
+                contentGeos.length > 0 &&
+                contentGeos.every((g: any) => g.has_handwriting === false);
+
             const { HandwritingQualityService } = await import('../HandwritingQualityService.js');
-            const handwritingAnalysis = HandwritingQualityService.analyze(allQuestionResults);
+            const handwritingAnalysis = HandwritingQualityService.analyze(allQuestionResults, { isTypedScript });
             if (handwritingAnalysis) {
                 await HandwritingQualityService.attachCropThumbnails(handwritingAnalysis, standardizedPages);
                 const hw = handwritingAnalysis.summary;

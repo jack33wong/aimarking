@@ -150,6 +150,9 @@ export class MarkingPromptService {
             String(m.answer).includes("undefined") || (m.mark && m.mark.startsWith('M') && !m.answer)
         );
 
+        const subjectFamily = options?.subjectFamily;
+        const isHumanitiesOrEnglish = subjectFamily === 'HUMANITIES_ESSAY' || subjectFamily === 'ENGLISH_WRITING';
+
         if (normalizedScheme.isGeneric || hasGenericSignature) {
             let genericHeader = `\n[GENERIC_GCSE_LOGIC]`;
             if (normalizedScheme.totalMarks && !(normalizedScheme as any).hasIncompleteSubQuestionBudgets) {
@@ -183,6 +186,17 @@ export class MarkingPromptService {
                 }).join('\n') + '\n';
             }
 
+            if (isHumanitiesOrEnglish) {
+                return `
+${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]
+> [INSTRUCTION]: CHIEF EXAMINER — Generic Essay / Level-of-Response Rubric Mode (no official scheme attached).
+> 1. **USE EXAM-BOARD LEVEL DESCRIPTORS**: Apply the authentic Level-of-Response band descriptors and Assessment Objectives (e.g. AO1/AO2/AO3/SPaG) for the detected subject and any exam board/qualification named in the student's request (e.g. Edexcel IGCSE Unseen Poetry = 20 marks AO2 across 5 bands of 4 marks each).
+> 2. **NATIVE QUALITATIVE ANNOTATIONS (NO MATHS CODES)**: Do NOT emit \`B1\`/\`M1\`/\`A1\` codes. Use Gate 4 \`rubricEvaluation\` (\`SINGLE_AO_LOR\` or \`DUAL_AO_LOR\`), plain-English band tags (\`"L1 Reference"\`, \`"L3 Analysis"\`), orange \`"[Flaw]"\` / \`"[SPaG]"\` circles on specific weaknesses, and a single final holistic stamp (e.g. \`"4/20 · L1"\`).
+> 3. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED DEVICES)**: Only credit literary devices, terminology, or concepts that the student actually wrote in their response—never claim they identified a technique (e.g. personification) they did not mention.
+> 4. **RESPECT BUDGETS & SHORT PARTS**: Honour \`[MAX SCORE]\` (or the mark total specified in the prompt/student request). If any sub-question is a short point-based question, use native \`"+1"\` / \`"0"\` notation per Gate 5.
+${subQBreakdown}`;
+            }
+
             return `
 ${genericHeader}
 > [INSTRUCTION]: CHIEF EXAMINER — Generic Rubric Mode (no official scheme attached).
@@ -199,9 +213,6 @@ ${subQBreakdown}`;
         const subMetaMap = anyScheme.subQuestionMetadata || {};
         const subGuidanceMap = anyScheme.subQuestionGuidanceMap || {};
         const hasSubQuestions = normalizedScheme.subQuestionMarks && Object.keys(normalizedScheme.subQuestionMarks).length > 0;
-
-        const subjectFamily = options?.subjectFamily;
-        const isHumanitiesOrEnglish = subjectFamily === 'HUMANITIES_ESSAY' || subjectFamily === 'ENGLISH_WRITING';
 
         const formatMarkLine = (m: any): string => {
             const notes = [m.comments, m.guidance]

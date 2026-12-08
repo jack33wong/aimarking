@@ -777,7 +777,7 @@ export class PreInspectService {
       role = 'reference_only';
     } else if (coverCount > 0 && coverCount === acceptableGeos.length && pageCount <= 3) {
       role = 'cover_only';
-    } else if (hasHandwriting) {
+    } else if (hasHandwriting || !hasPrintedQuestions) {
       role = 'student_paper';
     } else {
       role = 'question_paper';

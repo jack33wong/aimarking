@@ -489,7 +489,10 @@ export class HandwritingQualityService {
    * - >= 2 confirmed warn risks         -> Fair
    * - >= 1 critical OR >= 3 risks       -> Needs Care
    */
-  public static analyze(allQuestionResults: any[]): HandwritingAnalysisResult | null {
+  public static analyze(
+    allQuestionResults: any[],
+    options?: { isTypedScript?: boolean }
+  ): HandwritingAnalysisResult | null {
     if (!Array.isArray(allQuestionResults) || allQuestionResults.length === 0) {
       return null;
     }
@@ -632,10 +635,15 @@ export class HandwritingQualityService {
     const isVisionVerbatim = totalMatched > 0 && (totalVisionOcr / totalMatched) >= 0.5;
 
     const isTyped =
-      totalMatched > 0 &&
-      printedRatio >= HANDWRITING_THRESHOLDS.TYPED_PRINTED_RATIO &&
-      overallAvg >= HANDWRITING_THRESHOLDS.TYPED_CONF &&
-      candidateRisks.length === 0;
+      candidateRisks.length === 0 &&
+      (
+        options?.isTypedScript === true ||
+        (
+          totalMatched > 0 &&
+          printedRatio >= HANDWRITING_THRESHOLDS.TYPED_PRINTED_RATIO &&
+          overallAvg >= HANDWRITING_THRESHOLDS.TYPED_CONF
+        )
+      );
 
     if (isTyped) {
       return {
