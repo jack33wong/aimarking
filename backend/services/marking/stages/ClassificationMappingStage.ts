@@ -321,3 +321,136 @@ export function getInstanceMinWeight(q: any, questionNumber: string): number {
   const baseW = getQuestionSortValue(qNumClean);
   return Number.isFinite(baseW) ? baseW : Infinity;
 }
+
+const UNNUMBERED_SENTINELS = new Set(['none', 'null', 'undefined', 'n/a', 'na', 'unknown', 'unnumbered']);
+
+/**
+ * Returns true when a questionNumber is missing, a sentinel placeholder (e.g. "none"),
+ * or lacks any valid scoped/numeric base question number.
+ */
+export function isUnnumberedQuestionLabel(qNum: unknown): boolean {
+  if (qNum === null || qNum === undefined) return true;
+  const trimmed = String(qNum).trim();
+  if (!trimmed) return true;
+  if (UNNUMBERED_SENTINELS.has(trimmed.toLowerCase())) return true;
+  return !getScopedBaseQuestionNumber(trimmed);
+}
+
+/**
+ * Deterministically assigns collision-free numeric fallback questionNumbers to any
+ * unnumbered questions (e.g. cut-off/missing printed question numbers that Heavy
+ * Classification labeled as "none" or left blank) so MarkingTaskFactory never
+ * silently drops them.
+ *
+ * Rules:
+ * - If an unnumbered page sits between two numbered pages with an exact 1-question
+ *   sequential gap (prev + 2 === next) and (prev + 1) is unused, assign prev + 1.
+ * - Otherwise assign maxExistingNum + 1 (starting at 1 if no numbered questions exist),
+ *   preventing false collisions with existing numbered questions in any mark scheme.
+ */
+export function assignFallbackQuestionNumbers(
+  questions: any[]
+): Array<{ pageIndex: number; assignedQuestionNumber: string; reason: 'single_or_all_unnumbered' | 'neighbor_gap' | 'append_after_max' }> {
+  if (!Array.isArray(questions) || questions.length === 0) return [];
+
+  const usedInts = new Set<number>();
+  let maxInt = 0;
+  const pageNumberedEntries = new Map<number, number[]>();
+
+  const getQuestionPageIndex = (q: any, fallbackIdx: number): number => {
+    if (typeof q?.sourceImageIndex === 'number' && Number.isFinite(q.sourceImageIndex)) {
+      return q.sourceImageIndex;
+    }
+    if (Array.isArray(q?.sourceImageIndices) && q.sourceImageIndices.length > 0 && typeof q.sourceImageIndices[0] === 'number') {
+      return q.sourceImageIndices[0];
+    }
+    if (typeof q?.pageIndex === 'number' && Number.isFinite(q.pageIndex)) {
+      return q.pageIndex;
+    }
+    return fallbackIdx;
+  };
+
+  questions.forEach((q, idx) => {
+    if (!q || isUnnumberedQuestionLabel(q.questionNumber)) return;
+    const baseStr = getScopedBaseQuestionNumber(String(q.questionNumber));
+    const parsedInt = parseInt(baseStr.replace(/^[ps]\d+[·\-]/i, ''), 10);
+    if (Number.isInteger(parsedInt) && parsedInt > 0) {
+      usedInts.add(parsedInt);
+      if (parsedInt > maxInt) maxInt = parsedInt;
+      const pIdx = getQuestionPageIndex(q, idx);
+      const list = pageNumberedEntries.get(pIdx) || [];
+      list.push(parsedInt);
+      pageNumberedEntries.set(pIdx, list);
+    }
+  });
+
+  const unnumberedItems = questions
+    .map((q, idx) => ({ q, idx, pageIndex: getQuestionPageIndex(q, idx) }))
+    .filter(({ q }) => q && isUnnumberedQuestionLabel(q.questionNumber))
+    .sort((a, b) => a.pageIndex - b.pageIndex || a.idx - b.idx);
+
+  if (unnumberedItems.length === 0) return [];
+
+  const assignments: Array<{
+    pageIndex: number;
+    assignedQuestionNumber: string;
+    reason: 'single_or_all_unnumbered' | 'neighbor_gap' | 'append_after_max';
+  }> = [];
+
+  for (const { q, pageIndex } of unnumberedItems) {
+    let assignedInt: number;
+    let reason: 'single_or_all_unnumbered' | 'neighbor_gap' | 'append_after_max';
+
+    if (usedInts.size === 0) {
+      assignedInt = maxInt + 1;
+      reason = 'single_or_all_unnumbered';
+    } else {
+      // Find nearest earlier and later numbered pages
+      let prevNum: number | null = null;
+      let prevPage = -Infinity;
+      let nextNum: number | null = null;
+      let nextPage = Infinity;
+
+      for (const [pIdx, nums] of pageNumberedEntries.entries()) {
+        if (nums.length === 0) continue;
+        if (pIdx < pageIndex && pIdx > prevPage) {
+          prevPage = pIdx;
+          prevNum = nums[nums.length - 1];
+        } else if (pIdx > pageIndex && pIdx < nextPage) {
+          nextPage = pIdx;
+          nextNum = nums[0];
+        }
+      }
+
+      if (prevNum !== null && nextNum !== null && nextNum - prevNum === 2 && !usedInts.has(prevNum + 1)) {
+        assignedInt = prevNum + 1;
+        reason = 'neighbor_gap';
+      } else {
+        assignedInt = maxInt + 1;
+        while (usedInts.has(assignedInt)) assignedInt++;
+        reason = 'append_after_max';
+      }
+    }
+
+    usedInts.add(assignedInt);
+    if (assignedInt > maxInt) maxInt = assignedInt;
+
+    const assignedStr = String(assignedInt);
+    q.questionNumber = assignedStr;
+    q.isSyntheticQuestionNumber = true;
+    if (!Array.isArray(q.sourceImageIndices) || q.sourceImageIndices.length === 0) {
+      q.sourceImageIndices = [pageIndex];
+    }
+    if (q.sourceImageIndex === undefined) {
+      q.sourceImageIndex = pageIndex;
+    }
+
+    const list = pageNumberedEntries.get(pageIndex) || [];
+    list.push(assignedInt);
+    pageNumberedEntries.set(pageIndex, list);
+
+    assignments.push({ pageIndex, assignedQuestionNumber: assignedStr, reason });
+  }
+
+  return assignments;
+}

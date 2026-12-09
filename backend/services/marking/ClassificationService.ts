@@ -795,7 +795,7 @@ ${pageHints}
                 if (!q || typeof q !== 'object') return;
                 const currentQNum = String(q.questionNumber || '').trim();
                 const currentBaseQ = getScopedBaseQuestionNumber(currentQNum) || '';
-                if (!currentQNum || currentQNum === 'null' || currentQNum === 'undefined' || (isVerbatimProse && currentBaseQ !== targetBaseQ)) {
+                if (!currentBaseQ || (isVerbatimProse && currentBaseQ !== targetBaseQ)) {
                   q.questionNumber = targetBaseQ;
                 }
               });

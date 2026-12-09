@@ -4,6 +4,7 @@ import { getQuestionSortValue } from '../MarkingHelpers.js';
 import { MarkingTask } from '../../../types/index.js';
 import { MarkingZoneService } from '../MarkingZoneService.js';
 import { CoordinateAuditLogger } from '../../../utils/LoggerUtils.js';
+import { assignFallbackQuestionNumbers } from '../stages/ClassificationMappingStage.js';
 
 export class MarkingTaskFactory {
 
@@ -22,6 +23,10 @@ export class MarkingTaskFactory {
     ): MarkingTask[] {
         const tasks: MarkingTask[] = [];
         if (!classificationResult?.questions) return tasks;
+
+        // Defense-in-depth: ensure any unnumbered questions ("none", empty, null) receive a
+        // deterministic fallback number before Phase 1 grouping so they are never silently dropped.
+        assignFallbackQuestionNumbers(classificationResult.questions);
 
         const questionGroups = new Map<string, any>();
 

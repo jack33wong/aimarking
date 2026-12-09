@@ -108,10 +108,19 @@ export class ClassificationMapper {
                 const pageSourcePaperId = typeof p.sourcePaperId === 'string' ? p.sourcePaperId.trim() : undefined;
 
                 const cleanQStr = (s: string) => String(s || '').trim().replace(/^0+(?=\d)/, '');
+                const isSentinelQ = (s: string) => {
+                    const lower = s.trim().toLowerCase();
+                    return !lower || lower === 'none' || lower === 'null' || lower === 'undefined' || lower === 'n/a' || lower === 'unknown' || lower === 'unnumbered';
+                };
+                let sawSentinelUnnumbered = false;
 
                 rawQuestions.forEach((q: any) => {
                     if (typeof q === 'string') {
                         const cleaned = cleanQStr(q);
+                        if (isSentinelQ(cleaned)) {
+                            sawSentinelUnnumbered = true;
+                            return;
+                        }
                         const match = cleaned.match(/^(\d+)([a-z]*.*)/i);
                         if (match) {
                             const base = cleanQStr(match[1]);
@@ -139,6 +148,10 @@ export class ClassificationMapper {
                         if (cleaned) flatQuestions.push(cleaned);
                     } else if (typeof q === 'object' && q !== null && q.questionNumber) {
                         const baseQ = cleanQStr(String(q.questionNumber));
+                        if (isSentinelQ(baseQ)) {
+                            sawSentinelUnnumbered = true;
+                            return;
+                        }
                         const qPack = typeof q.packQuestionNumber === 'string' && q.packQuestionNumber.trim()
                             ? q.packQuestionNumber.trim()
                             : pagePackQ;
@@ -187,7 +200,7 @@ export class ClassificationMapper {
                     questions: structuredQuestions,
                     category: normalizedCategory,
                     flatQuestions: flatQuestions,
-                    ...(p.isStandaloneNewAnswer === true ? { isStandaloneNewAnswer: true } : {}),
+                    ...((p.isStandaloneNewAnswer === true || (sawSentinelUnnumbered && flatQuestions.length === 0)) ? { isStandaloneNewAnswer: true } : {}),
                     ...(pagePackQ ? { packQuestionNumber: pagePackQ } : {}),
                     ...(pageSourcePaperId ? { sourcePaperId: pageSourcePaperId } : {})
                 };

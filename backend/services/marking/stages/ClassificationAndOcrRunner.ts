@@ -21,7 +21,7 @@ import { SessionManagementService } from '../../sessionManagementService.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { resolveSubjectProfile, computeSubjectGate, type SubjectProfile, type SubjectGate } from '../../../config/subjectProfiles.js';
 import { isValidExamPaperHint, computeGeoSubjectVote } from './IntakePreFlightStage.js';
-import { extractLeadingBaseQNum, getInstanceMinWeight } from './ClassificationMappingStage.js';
+import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers } from './ClassificationMappingStage.js';
 import { runFastDbPreCheck } from './SchemeCatalogStage.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
@@ -733,8 +733,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 const qNum = question.questionNumber;
                 const individualPageIndex = question.pageIndex !== undefined ? question.pageIndex : pageIndex;
 
-                // Only merge if questionNumber exists and is not null/undefined
-                if (qNum && qNum !== 'null' && qNum !== 'undefined') {
+                // Only merge if questionNumber is a real numbered/scoped label (not missing or sentinel like "none")
+                if (!isUnnumberedQuestionLabel(qNum)) {
                     // Extract the scoped base number (e.g. '12' from '12.1'/'12a', 'S2-4' from 'S2-4a', 'P4-2' from 'P4-2a')
                     const baseNumStr = getScopedBaseQuestionNumber(String(qNum)) || String(qNum);
                     
@@ -746,7 +746,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                         pageIndex: individualPageIndex
                     });
                 } else {
-                    // No question number - can't merge, keep as separate entry
+                    // No visible question number (or sentinel "none") - keep as separate unnumbered entry
                     questionsWithoutNumber.push({
                         question,
                         pageIndex: individualPageIndex
@@ -1041,9 +1041,19 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         allQuestions.push({
             ...question,
             sourceImage: page?.originalFileName || 'unknown',
-            sourceImageIndex: pageIndex
+            sourceImageIndex: pageIndex,
+            sourceImageIndices: [pageIndex]
         });
     });
+
+    // Assign deterministic collision-free fallback question numbers to any unnumbered pages
+    // (e.g. cropped/cut-off printed numbers labeled "none") so MarkingTaskFactory never drops them.
+    const fallbackAssignments = assignFallbackQuestionNumbers(allQuestions);
+    for (const assignment of fallbackAssignments) {
+        console.log(
+            `🏷️ [UNNUMBERED-FALLBACK] Page ${assignment.pageIndex + 1} had no visible question number -> assigned Q${assignment.assignedQuestionNumber} (${assignment.reason})`
+        );
+    }
 
     // Sort questions by question number (natural sort for numbers like 1, 2, 3, 10, 11)
     allQuestions.sort((a, b) => {
