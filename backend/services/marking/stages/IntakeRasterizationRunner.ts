@@ -1327,8 +1327,15 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                     is_supported_doc: false
                 };
             }
+            const fileIdx = stdPage?._sourceIndex ?? stdPage?._fileIndex ?? 0;
+            const sourceFile = Array.isArray(files) ? files[fileIdx] : undefined;
+            const isVerifiedDigitalSchemeSource = Boolean(
+                sourceFile &&
+                sourceFile.mimetype === 'application/pdf' &&
+                pdfHeaderPeekMap.get(sourceFile)?.hasTextLayer &&
+                pdfHeaderPeekMap.get(sourceFile)?.isDigitalMarkScheme
+            );
             if (preInspectReuse.reusedPageCount > 0) {
-                const fileIdx = stdPage?._sourceIndex ?? stdPage?._fileIndex ?? 0;
                 const isPdfSource = /\.pdf$/i.test(stdPage?.originalFileName || '') && stdPage?._sourceIndex !== undefined;
                 const localRawPageIdx = isPdfSource
                     ? (stdPage?.pageIndex ?? idx)
@@ -1341,11 +1348,19 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                     const isPhysicallyLandscape = (page.width && page.height) ? (page.width > page.height * 1.05) : true;
                     return {
                         ...cachedGeo,
+                        ...(isVerifiedDigitalSchemeSource ? { is_marking_scheme: true } : {}),
                         is_two_page_spread: Boolean(cachedGeo.is_two_page_spread) && isPhysicallyLandscape,
                     };
                 }
             }
-            return ImageGeometryService.analyze(page.imageData, page.width, page.height, 'fast', usageTracker);
+            const analyzedGeo = await ImageGeometryService.analyze(page.imageData, page.width, page.height, 'fast', usageTracker);
+            if (isVerifiedDigitalSchemeSource && analyzedGeo) {
+                return {
+                    ...analyzedGeo,
+                    is_marking_scheme: true,
+                };
+            }
+            return analyzedGeo;
         })
     );
 

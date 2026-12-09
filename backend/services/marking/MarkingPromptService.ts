@@ -21,7 +21,8 @@ export class MarkingPromptService {
         ) {
             return '';
         }
-        const safeText = trimmed.replace(/\s+/g, ' ').slice(0, 400);
+        const normalized = trimmed.replace(/\s+/g, ' ');
+        const safeText = normalized.length > 1500 ? `${normalized.slice(0, 1500).trimEnd()}…` : normalized;
         return (
             `\n\n## STUDENT INSTRUCTION (USER REQUEST)\n` +
             `The student included the following request with their submission:\n` +

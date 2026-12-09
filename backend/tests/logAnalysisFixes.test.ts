@@ -52,6 +52,25 @@ describe('Log analysis fixes (hint parsing, student instruction forwarding, MATC
       expect(MarkingPromptService.formatStudentInstruction('Uploaded document for analysis')).toBe('');
       expect(MarkingPromptService.formatStudentInstruction('I have uploaded 1 file(s) for marking.')).toBe('');
     });
+
+    it('preserves multi-sentence student instructions up to 1500 characters without premature truncation', () => {
+      const longNote =
+        'Mark this according to Cambridge 2059 Pak Studies P1 paper. ' +
+        'Except question 1B which was an MCQ, so add +1 for part B. ' +
+        'For the 10 marker questions, because my hand was in pain, I swapped the answers: ' +
+        'I wrote the refugee answer in Ayub Khan and Ayub Khan in refugee. ' +
+        'Also I wrote Ayub Khan in bullet points — do not cut marks because of this. '.repeat(4);
+      expect(longNote.length).toBeGreaterThan(400);
+      expect(longNote.length).toBeLessThan(1500);
+      const result = MarkingPromptService.formatStudentInstruction(longNote);
+      expect(result).toContain('swapped the answers');
+      expect(result).toContain('do not cut marks because of this.');
+      expect(result).not.toContain('…');
+
+      const hugeNote = 'word '.repeat(400); // 2000 chars
+      const truncated = MarkingPromptService.formatStudentInstruction(hugeNote);
+      expect(truncated).toContain('…');
+    });
   });
 
   describe('AnnotationCollisionService.resolveCollisions', () => {
