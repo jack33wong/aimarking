@@ -42,11 +42,19 @@ const parseRowContent = (text: string): { work: string, marks: string, reason: s
     // Clean up annotation first
     const cleanAnno = annotation.replace(/^-\s*/, '').trim();
 
-    // Check for marks at start
-    const marksMatch = cleanAnno.match(/^((?:\[?[A-Z]\d+\]?\s*)+)(?:-|)(.*)$/);
-    if (marksMatch) {
-        const rawMarks = marksMatch[1];
-        let rawReason = marksMatch[2].trim();
+    // Check for marks at start:
+    // 1) Classic maths codes: [M1] [A1], M1 A1, [B1]
+    const mathsMarkMatch = cleanAnno.match(/^((?:\[?[A-Z]\d+\]?\s*)+)(?:-\s*)?(.*)$/);
+    // 2) Essay / rubric / AO codes: [AO5 L3], [AO6] Spelling, [SPaG], [L3]
+    const essayMarkMatch = !mathsMarkMatch
+        ? cleanAnno.match(
+            /^(\[(?:AO\d+(?:\s+L\d+)?|SPaG|L\d+|[A-Z]{1,4}\d*(?:\s+[A-Z0-9]+)?)\](?:\s+(?:Spelling|Grammar|Punctuation|Vocabulary|SPaG|Homophone))?)\s*(?:-\s*)?(.*)$/i
+        )
+        : null;
+
+    if (mathsMarkMatch) {
+        const rawMarks = mathsMarkMatch[1];
+        let rawReason = mathsMarkMatch[2].trim();
 
         // DEDUPLICATION: Remove accidental trailing markers like "-- P1 - Reason" inside the reason itself
         // if rawReason contains "-- [MARKS] - ", strip that suffix to avoid messy duplicate echoes
@@ -58,6 +66,13 @@ const parseRowContent = (text: string): { work: string, marks: string, reason: s
             return `[${inner}]`;
         }).join(' ');
 
+        reason = rawReason;
+    } else if (essayMarkMatch) {
+        const rawMarks = essayMarkMatch[1].trim();
+        let rawReason = essayMarkMatch[2].trim();
+
+        rawReason = rawReason.split(' -- ')[0].trim();
+        marks = rawMarks;
         reason = rawReason;
     }
 
@@ -292,6 +307,97 @@ export default function YourWorkSection({ content, MarkdownMathRenderer }: YourW
     }, [rows]);
 
     if (processedRows.length === 0) return null;
+
+    // Detect essay / prose marking (e.g., GCSE English Language AO5/AO6) vs compact Maths working
+    const hasEssayMarkCode = processedRows.some(r =>
+        /AO\d+|SPaG|Spelling|Grammar|Punctuation|Vocabulary|Homophone|\bL[1-4]\b/i.test(r.annotationMarks)
+    );
+    const hasMathSignals = processedRows.some(r =>
+        /[\$\\^_=×÷]|(?:\[(?:M|A|B|P|C)\d+\])/.test(`${r.studentWork} ${r.annotationMarks}`)
+    );
+    const isProseMode = hasEssayMarkCode || (
+        !hasMathSignals &&
+        processedRows.some(r => r.studentWork.length > 30 || r.annotationReason.length > 50)
+    );
+
+    if (isProseMode) {
+        const primaryQNum = processedRows.find(r => r.qNum)?.qNum || '';
+
+        const formatProseBadge = (rawMark: string): { label: string; variant: 'positive' | 'spag' | 'neutral' } => {
+            const isSpag = /Spelling|Grammar|Punctuation|Vocabulary|Homophone|SPaG|AO6/i.test(rawMark);
+            // Format "[AO6] Spelling" -> "AO6 · Spelling", "[AO5 L3]" -> "AO5 · L3"
+            const cleaned = rawMark
+                .replace(/^\[([^\]]+)\]\s*(.+)$/, '$1 · $2')
+                .replace(/^\[([^\]]+)\]$/, '$1')
+                .replace(/\s+(L\d+)$/i, ' · $1')
+                .trim();
+            if (isSpag) return { label: cleaned, variant: 'spag' };
+            if (/AO\d+|L[1-4]/i.test(cleaned)) return { label: cleaned, variant: 'positive' };
+            return { label: cleaned, variant: 'neutral' };
+        };
+
+        const formatProseReason = (reason: string, badgeLabel: string): string => {
+            let text = reason.replace(/\s*->\s*/g, ' → ').trim();
+            // Avoid repeating "Spelling: " if the badge already says "Spelling"
+            if (/Spelling/i.test(badgeLabel)) {
+                text = text.replace(/^Spelling:\s*/i, '');
+            } else if (/Homophone/i.test(badgeLabel)) {
+                text = text.replace(/^Homophone:\s*/i, '');
+            }
+            return text;
+        };
+
+        const formatQuote = (work: string): string => {
+            const trimmed = work.trim();
+            if (!trimmed) return '';
+            // If already wrapped in matching quotes, preserve cleanly
+            if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('“') && trimmed.endsWith('”'))) {
+                const inner = trimmed.slice(1, -1).trim();
+                return `“${inner}”`;
+            }
+            return `“${trimmed}”`;
+        };
+
+        return (
+            <div className="your-work-wrapper your-work-prose-wrapper">
+                <div className="your-work-header your-work-prose-header">
+                    <span>YOUR WORK</span>
+                    {primaryQNum && <span className="yw-prose-qbadge">Q{primaryQNum}</span>}
+                    <span className="yw-prose-subtitle">Marked extracts from your answer</span>
+                </div>
+                <div className="your-work-section your-work-prose-section">
+                    <div className="yw-prose-list">
+                        {processedRows.map((row, i) => {
+                            const badge = row.annotationMarks ? formatProseBadge(row.annotationMarks) : null;
+                            const cleanReason = row.annotationReason
+                                ? formatProseReason(row.annotationReason, badge?.label || '')
+                                : '';
+                            const quote = formatQuote(row.studentWork);
+
+                            return (
+                                <div className="yw-prose-item" key={i}>
+                                    <div className="yw-prose-top">
+                                        <div className="yw-prose-quote-group">
+                                            {row.subLabel && <span className="yw-prose-sublabel">{row.subLabel}</span>}
+                                            <span className="yw-prose-quote">{quote || '—'}</span>
+                                        </div>
+                                        {badge && (
+                                            <span className={`yw-prose-badge yw-prose-badge--${badge.variant}`}>
+                                                {badge.label}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {cleanReason && (
+                                        <div className="yw-prose-reason">{cleanReason}</div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="your-work-wrapper">
