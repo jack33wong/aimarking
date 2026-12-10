@@ -441,6 +441,110 @@
   font-weight: 500;
 }
 
+.sidebar-history-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sidebar-refresh-btn:hover:not(:disabled) {
+  background: var(--background-menu-gray);
+  color: var(--text-primary);
+}
+
+.sidebar-refresh-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sidebar-refresh-btn.spinning svg {
+  animation: sidebar-spin 0.8s linear infinite;
+}
+
+@keyframes sidebar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Pure-CSS hover swap for admin email (zero React re-renders on hover) */
+.mark-history-last-message.has-admin-email .mark-history-user-email {
+  display: none;
+}
+
+.mark-history-item:hover .mark-history-last-message.has-admin-email .mark-history-last-message-text {
+  display: none;
+}
+
+.mark-history-item:hover .mark-history-last-message.has-admin-email .mark-history-user-email {
+  display: inline;
+}
+
+/* Loading Skeleton */
+.mark-history-skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 4px;
+}
+
+.mark-history-skeleton-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.mark-history-skeleton-line {
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--background-menu-gray) 25%,
+    rgba(148, 163, 184, 0.18) 50%,
+    var(--background-menu-gray) 75%
+  );
+  background-size: 200% 100%;
+  animation: sidebar-skeleton-shimmer 1.3s ease-in-out infinite;
+}
+
+.mark-history-skeleton-line.title {
+  height: 13px;
+  width: 76%;
+}
+
+.mark-history-skeleton-line.subtitle {
+  height: 11px;
+  width: 52%;
+}
+
+@keyframes sidebar-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 .mark-history-scrollable {
   flex: 1;
   min-height: 0;
@@ -625,6 +729,18 @@
 .favorite-star-sidebar {
   color: var(--function-warning);
   fill: var(--function-warning);
+}
+
+.deleted-icon-sidebar {
+  display: inline-flex;
+  align-items: center;
+  color: #ef4444;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.mark-history-item.is-deleted .mark-history-item-title-text {
+  opacity: 0.68;
 }
 
 .mark-history-icon-wrapper {

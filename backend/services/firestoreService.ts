@@ -961,6 +961,8 @@ export class FirestoreService {
         favorite: sessionData.favorite,
         pinned: sessionData.pinned || false,
         rating: sessionData.rating,
+        isDeleted: Boolean(sessionData.isDeleted),
+        deletedAt: sessionData.deletedAt || null,
         isPastPaper: sessionData.isPastPaper,  // Include isPastPaper
         detectedQuestion: sessionData.detectedQuestion,
         sessionStats: sessionData.sessionStats,
@@ -978,8 +980,18 @@ export class FirestoreService {
   /**
    * Get user's UnifiedSessions (lightweight list with nested messages)
    */
-  static async getUserUnifiedSessions(userId: string, limit: number = 50, lastUpdatedAt: string | null = null, messageType: string | null = null, searchQuery: string | null = null): Promise<any[]> {
+  static async getUserUnifiedSessions(
+    userId: string,
+    limit: number = 50,
+    lastUpdatedAt: string | null = null,
+    messageType: string | null = null,
+    searchQuery: string | null = null,
+    options?: { favoriteOnly?: boolean; compact?: boolean; includeDeleted?: boolean }
+  ): Promise<any[]> {
     try {
+      const favoriteOnly = Boolean(options?.favoriteOnly);
+      const compact = Boolean(options?.compact);
+      const includeDeleted = Boolean(options?.includeDeleted);
       let sessionsRef: any = db.collection(COLLECTIONS.UNIFIED_SESSIONS);
 
       // Support 'all' keyword for admins to fetch global history
@@ -987,29 +999,42 @@ export class FirestoreService {
         sessionsRef = sessionsRef.where('userId', '==', userId);
       }
 
-      if (messageType && messageType !== 'all') {
-        if (messageType === 'Marking') {
-          sessionsRef = sessionsRef.where('messageType', 'in', ['Marking', 'Mixed']);
-        } else {
-          sessionsRef = sessionsRef.where('messageType', '==', messageType);
+      if (favoriteOnly) {
+        // Equality-only filter avoids requiring a composite (userId, favorite, updatedAt) index;
+        // results are sorted by pinned + updatedAt desc in JS below.
+        sessionsRef = sessionsRef.where('favorite', '==', true);
+      } else {
+        if (messageType && messageType !== 'all') {
+          if (messageType === 'Marking') {
+            sessionsRef = sessionsRef.where('messageType', 'in', ['Marking', 'Mixed']);
+          } else {
+            sessionsRef = sessionsRef.where('messageType', '==', messageType);
+          }
         }
+
+        sessionsRef = sessionsRef.orderBy("updatedAt", "desc");
+
+        if (lastUpdatedAt) {
+          sessionsRef = sessionsRef.startAfter(lastUpdatedAt);
+        }
+
+        // Apply limit to the query - if searching, fetch more to allow in-memory filtering
+        sessionsRef = sessionsRef.limit(searchQuery ? 500 : limit);
       }
 
-      sessionsRef = sessionsRef.orderBy("updatedAt", "desc");
-
-      if (lastUpdatedAt) {
-        sessionsRef = sessionsRef.startAfter(lastUpdatedAt);
-      }
-
-      // Apply limit to the query - if searching, fetch more to allow in-memory filtering
-      sessionsRef = sessionsRef.limit(searchQuery ? 500 : limit);
- 
       // --- PERFORMANCE OPTIMIZATION ---
-      // Exclude massive messages array from list views
-      sessionsRef = sessionsRef.select(
-        'id', 'title', 'userId', 'messageType', 'createdAt', 'updatedAt',
-        'favorite', 'pinned', 'rating', 'lastMessagePreview', 'imagesPreview', 'sessionStats', 'detectedQuestion', 'studentScore', 'usageMode'
-      );
+      // Exclude massive messages array from list views; compact mode drops heavy metadata unused by Sidebar
+      if (compact) {
+        sessionsRef = sessionsRef.select(
+          'id', 'title', 'userId', 'messageType', 'createdAt', 'updatedAt',
+          'favorite', 'pinned', 'rating', 'isDeleted', 'deletedAt', 'lastMessagePreview', 'usageMode'
+        );
+      } else {
+        sessionsRef = sessionsRef.select(
+          'id', 'title', 'userId', 'messageType', 'createdAt', 'updatedAt',
+          'favorite', 'pinned', 'rating', 'isDeleted', 'deletedAt', 'lastMessagePreview', 'imagesPreview', 'sessionStats', 'detectedQuestion', 'studentScore', 'usageMode'
+        );
+      }
 
       const fetchStart = Date.now();
       const snapshot = await sessionsRef.get();
@@ -1024,6 +1049,11 @@ export class FirestoreService {
 
       for (const doc of snapshot.docs) {
         const sessionData = doc.data();
+
+        // Hide soft-deleted sessions unless explicitly requested (admin global views)
+        if (!includeDeleted && sessionData.isDeleted) {
+          continue;
+        }
 
         // Search filtering: if searchQuery is provided, filter by title (case-insensitive token-based matching)
         if (searchQuery) {
@@ -1065,6 +1095,8 @@ export class FirestoreService {
           favorite: sessionData.favorite || false,
           pinned: sessionData.pinned || false,
           rating: sessionData.rating || 0,
+          isDeleted: Boolean(sessionData.isDeleted),
+          deletedAt: sessionData.deletedAt || null,
           messages: [],
           detectedQuestion: sessionData.detectedQuestion || null,
           lastMessage: lastMessage ? {
@@ -1414,15 +1446,19 @@ export class FirestoreService {
   }
 
   /**
-   * Delete a UnifiedSession and its messages
+   * Soft-delete a UnifiedSession (preserves document for admin visibility)
    */
-  static async deleteUnifiedSession(sessionId: string, userId: string): Promise<void> {
+  static async deleteUnifiedSession(sessionId: string, userId: string, deletedBy?: string): Promise<void> {
     try {
-      // Get session before deleting to extract subject
+      // Get session before soft-deleting to extract subject
       const session = await this.getUnifiedSession(sessionId);
 
-      // Delete the session document (which contains nested messages)
-      await db.collection(COLLECTIONS.UNIFIED_SESSIONS).doc(sessionId).delete();
+      // Soft-delete: mark as deleted instead of removing the document
+      await db.collection(COLLECTIONS.UNIFIED_SESSIONS).doc(sessionId).update({
+        isDeleted: true,
+        deletedAt: new Date().toISOString(),
+        ...(deletedBy ? { deletedBy } : {})
+      });
 
       // Remove marking result from subjectMarkingResults if session had marking results
       if (session) {

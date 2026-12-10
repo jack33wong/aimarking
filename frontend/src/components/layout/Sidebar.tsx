@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Settings,
@@ -24,7 +24,8 @@ import {
   User,
   Pin,
   PinOff,
-  Search
+  Search,
+  RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useMarkingJob } from '../../contexts/MarkingJobContext';
@@ -51,6 +52,102 @@ interface SidebarProps {
 interface MarkingHistoryResponse {
   success: boolean;
   sessions?: UnifiedSession[];
+  rawCount?: number;
+}
+
+const SIDEBAR_PAGE_SIZE = 20;
+const FOCUS_SYNC_THROTTLE_MS = 15_000;
+
+function extractLastMessage(session: any): any {
+  if (session?.lastMessage) return session.lastMessage;
+  if (session?.lastMessagePreview) return session.lastMessagePreview;
+  if (Array.isArray(session?.messages) && session.messages.length > 0) {
+    const latest = [...session.messages].reverse().find((m: any) => m?.content && !m?.isProcessing);
+    if (latest) {
+      return {
+        content: latest.content,
+        role: latest.role,
+        timestamp: latest.timestamp || latest.createdAt
+      };
+    }
+  }
+  return null;
+}
+
+function toLightweightSession(session: UnifiedSession, prev?: UnifiedSession): UnifiedSession {
+  const preservedMessageType =
+    prev && (prev.messageType === 'Marking' || prev.messageType === 'Question')
+      ? prev.messageType
+      : session.messageType || prev?.messageType;
+
+  const lastMessage = extractLastMessage(session) || (prev ? extractLastMessage(prev) : null);
+
+  return {
+    id: session.id,
+    title: session.title || prev?.title || 'Chat Session',
+    userId: session.userId || prev?.userId || '',
+    messageType: preservedMessageType,
+    createdAt: session.createdAt || prev?.createdAt || new Date().toISOString(),
+    updatedAt: session.updatedAt || prev?.updatedAt || session.createdAt || new Date().toISOString(),
+    favorite: session.favorite ?? prev?.favorite ?? false,
+    rating: session.rating ?? prev?.rating ?? 0,
+    messages: [],
+    ...(lastMessage ? { lastMessage } : {}),
+    ...(((session as any).pinned ?? (prev as any)?.pinned) !== undefined
+      ? { pinned: (session as any).pinned ?? (prev as any)?.pinned }
+      : {}),
+    ...(((session as any).isDeleted ?? (prev as any)?.isDeleted) !== undefined
+      ? { isDeleted: Boolean((session as any).isDeleted ?? (prev as any)?.isDeleted) }
+      : {}),
+    ...(((session as any).deletedAt || (prev as any)?.deletedAt)
+      ? { deletedAt: (session as any).deletedAt || (prev as any)?.deletedAt }
+      : {}),
+    ...(((session as any).userEmail || (prev as any)?.userEmail)
+      ? { userEmail: (session as any).userEmail || (prev as any)?.userEmail }
+      : {}),
+    ...(((session as any).usageMode || (prev as any)?.usageMode)
+      ? { usageMode: (session as any).usageMode || (prev as any)?.usageMode }
+      : {}),
+    ...(((session as any).studentScore || (prev as any)?.studentScore)
+      ? { studentScore: (session as any).studentScore || (prev as any)?.studentScore }
+      : {})
+  } as UnifiedSession;
+}
+
+function sortSessions(sessions: UnifiedSession[]): UnifiedSession[] {
+  return [...sessions].sort((a, b) => {
+    const aPinned = (a as any).pinned === true;
+    const bPinned = (b as any).pinned === true;
+    if (aPinned && !bPinned) return -1;
+    if (!aPinned && bPinned) return 1;
+
+    const aTime = new Date(a.updatedAt || a.createdAt || 0).getTime();
+    const bTime = new Date(b.updatedAt || b.createdAt || 0).getTime();
+    return bTime - aTime;
+  });
+}
+
+function getOldestCursor(sessions: UnifiedSession[]): string | undefined {
+  let oldestTs = Infinity;
+  let oldestValue: string | undefined;
+  for (const s of sessions) {
+    const raw = s.updatedAt || s.createdAt;
+    if (!raw) continue;
+    const ts = new Date(raw).getTime();
+    if (!isNaN(ts) && ts < oldestTs) {
+      oldestTs = ts;
+      oldestValue = raw;
+    }
+  }
+  return oldestValue;
+}
+
+function resolveQueryParams(tab: string, uid: string): { targetUserId: string; messageType: string | null } {
+  if (tab === 'admin_all') return { targetUserId: 'all', messageType: null };
+  if (tab === 'admin_subscriber') return { targetUserId: 'admin_subscriber', messageType: null };
+  if (tab === 'mark') return { targetUserId: uid, messageType: 'Marking' };
+  if (tab === 'question') return { targetUserId: uid, messageType: 'Question' };
+  return { targetUserId: uid, messageType: null };
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
@@ -60,7 +157,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   onMenuToggle
 }) => {
   const navigate = useNavigate();
-  const { user, getAuthToken, isAdmin } = useAuth();
+  const { user, loading: authLoading, getAuthToken, isAdmin } = useAuth();
   const { jobsBySessionId, unreadSessionIds, dismissJob, markSessionRead } = useMarkingJob();
   const [chatSessions, setChatSessions] = useState<UnifiedSession[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => (isAdmin() ? 'admin_all' : 'all'));
@@ -69,12 +166,17 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [editingTitle, setEditingTitle] = useState('');
   const [dropdownSessionId, setDropdownSessionId] = useState<string | null>(null);
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
-  const [hoveredSessionId, setHoveredSessionId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
-  const isInitializingRef = useRef(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
   const activeRequestIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const nextCursorRef = useRef<string | undefined>(undefined);
+  const isLoadingMoreRef = useRef(false);
+  const lastSyncAtRef = useRef(0);
+  const hasInitializedAdminTab = useRef(isAdmin());
 
   const editInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -84,167 +186,237 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [sessionToDelete, setSessionToDelete] = useState<string | null>(null);
 
-  const activeTabRef = useRef(activeTab);
-
+  // Switch admins to 'admin_all' once when auth resolves (before first fetch)
   useEffect(() => {
-    activeTabRef.current = activeTab;
-  }, [activeTab]);
-  
-  const initializeSessions = useCallback(async () => {
-    if (!user?.uid) {
-      setChatSessions([]);
-      simpleSessionService.clearAllSessions();
-      setInitialLoading(false);
+    if (!user) {
+      hasInitializedAdminTab.current = false;
       return;
     }
-
-    // Only skip if initializing for the SAME tab
-    if (isInitializingRef.current && activeTabRef.current === activeTab) {
-      return;
-    }
-    
-    activeTabRef.current = activeTab;
-    const currentRequestId = ++activeRequestIdRef.current;
-
-    isInitializingRef.current = true;
-    setInitialLoading(true);
-    setHasMore(true);
-    try {
-      const authToken = await getAuthToken();
-      if (!authToken) {
-        console.error('Authentication token not available.');
-        if (currentRequestId === activeRequestIdRef.current) {
-          setInitialLoading(false);
-          isInitializingRef.current = false;
-        }
-        return;
-      }
-
-      let messageType: string | null = null;
-      let targetUserId = user.uid;
-
-      if (activeTab === 'admin_all') {
-        targetUserId = 'all';
-      } else if (activeTab === 'admin_subscriber') {
-        targetUserId = 'admin_subscriber';
-      } else {
-        if (activeTab === 'mark') messageType = 'Marking';
-        if (activeTab === 'question') messageType = 'Question';
-      }
-
-      const response = await MarkingHistoryService.getMarkingHistoryFromSessions(targetUserId, 50, authToken, undefined, messageType as any) as MarkingHistoryResponse;
-
-      // Guard: Discard stale response if activeTab changed or a newer request was dispatched
-      if (currentRequestId !== activeRequestIdRef.current || activeTabRef.current !== activeTab) {
-        return;
-      }
-
-      if (response.success && response.sessions) {
-        setChatSessions(response.sessions);
-        if (response.sessions.length < 50) {
-          setHasMore(false);
-        }
-        simpleSessionService.updateSidebarSessionsBatch(response.sessions);
-      } else {
-        console.error('Failed to load chat sessions');
-      }
-    } catch (error) {
-      console.error('Failed to load chat sessions:', error);
-    } finally {
-      // Only reset loading flags if this request is still the active one
-      if (currentRequestId === activeRequestIdRef.current) {
-        isInitializingRef.current = false;
-        setInitialLoading(false);
-      }
-    }
-  }, [user?.uid, getAuthToken, activeTab]);
-
-  useEffect(() => {
-    if (user?.uid) {
-      initializeSessions();
-    } else {
-      setChatSessions([]);
-      simpleSessionService.clearAllSessions();
-    }
-
-    // Reset scroll when switching tabs or user
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-    }
-  }, [user?.uid, activeTab, initializeSessions]);
-
-  const hasInitializedAdminTab = useRef(isAdmin());
-  useEffect(() => {
-    if (user && isAdmin() && !hasInitializedAdminTab.current) {
+    if (isAdmin() && !hasInitializedAdminTab.current) {
       hasInitializedAdminTab.current = true;
       setActiveTab('admin_all');
     }
   }, [user, isAdmin]);
 
-  const loadMoreSessions = useCallback(async () => {
-    if (!user?.uid || isLoadingMore || !hasMore || initialLoading) return;
+  // Initial / tab-change fetch (cancels any superseded request via AbortController)
+  useEffect(() => {
+    if (authLoading) return;
 
-    const requestTab = activeTab;
+    if (!user?.uid) {
+      abortControllerRef.current?.abort();
+      setChatSessions([]);
+      simpleSessionService.clearAllSessions();
+      nextCursorRef.current = undefined;
+      setHasMore(false);
+      setInitialLoading(false);
+      return;
+    }
+
+    // Wait for the admin-tab effect to flip activeTab to 'admin_all' so we don't fire a wasted 'all' fetch
+    if (isAdmin() && !hasInitializedAdminTab.current) {
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const currentRequestId = ++activeRequestIdRef.current;
+
+    setInitialLoading(true);
+    setHasMore(true);
+    nextCursorRef.current = undefined;
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+
+    let cancelled = false;
+
+    const loadInitial = async () => {
+      try {
+        const authToken = await getAuthToken();
+        if (!authToken || cancelled || currentRequestId !== activeRequestIdRef.current) {
+          return;
+        }
+
+        const { targetUserId, messageType } = resolveQueryParams(activeTab, user.uid);
+        const isFavoriteTab = activeTab === 'favorite';
+        const response = await (MarkingHistoryService.getMarkingHistoryFromSessions as any)(
+          targetUserId,
+          SIDEBAR_PAGE_SIZE,
+          authToken,
+          undefined,
+          messageType,
+          null,
+          { signal: controller.signal, compact: true, favorite: isFavoriteTab }
+        ) as MarkingHistoryResponse;
+
+        if (cancelled || currentRequestId !== activeRequestIdRef.current) {
+          return;
+        }
+
+        if (response?.success && Array.isArray(response.sessions)) {
+          const lightweight = response.sessions.map(s => toLightweightSession(s));
+          setChatSessions(lightweight);
+          nextCursorRef.current = getOldestCursor(lightweight);
+          const rawCount = response.rawCount ?? response.sessions.length;
+          setHasMore(!isFavoriteTab && rawCount >= SIDEBAR_PAGE_SIZE && Boolean(nextCursorRef.current));
+          lastSyncAtRef.current = Date.now();
+          simpleSessionService.updateSidebarSessionsBatch(lightweight);
+        } else {
+          console.error('Failed to load chat sessions');
+        }
+      } catch (error: any) {
+        if (error?.name !== 'AbortError') {
+          console.error('Failed to load chat sessions:', error);
+        }
+      } finally {
+        if (!cancelled && currentRequestId === activeRequestIdRef.current) {
+          setInitialLoading(false);
+        }
+      }
+    };
+
+    loadInitial();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [user?.uid, authLoading, activeTab, getAuthToken, isAdmin]);
+
+  // Lightweight background head-sync when returning to the browser tab or clicking refresh
+  const syncLatestHead = useCallback(async (force: boolean = false) => {
+    if (!user?.uid || authLoading || initialLoading) return;
+    if (!force && Date.now() - lastSyncAtRef.current < FOCUS_SYNC_THROTTLE_MS) return;
+
+    const requestIdAtStart = activeRequestIdRef.current;
+    if (force) setIsRefreshing(true);
+    try {
+      const authToken = await getAuthToken();
+      if (!authToken || requestIdAtStart !== activeRequestIdRef.current) return;
+
+      const { targetUserId, messageType } = resolveQueryParams(activeTab, user.uid);
+      const isFavoriteTab = activeTab === 'favorite';
+      const response = await (MarkingHistoryService.getMarkingHistoryFromSessions as any)(
+        targetUserId,
+        SIDEBAR_PAGE_SIZE,
+        authToken,
+        undefined,
+        messageType,
+        null,
+        { compact: true, favorite: isFavoriteTab }
+      ) as MarkingHistoryResponse;
+
+      if (requestIdAtStart !== activeRequestIdRef.current) return;
+      if (response?.success && Array.isArray(response.sessions)) {
+        lastSyncAtRef.current = Date.now();
+        const incoming = response.sessions.map(s => toLightweightSession(s));
+        setChatSessions(prev => {
+          if (isFavoriteTab) {
+            return sortSessions(incoming);
+          }
+          const byId = new Map<string, UnifiedSession>();
+          for (const s of prev) byId.set(s.id, s);
+          for (const s of incoming) {
+            byId.set(s.id, toLightweightSession(s, byId.get(s.id)));
+          }
+          return sortSessions(Array.from(byId.values()));
+        });
+        simpleSessionService.updateSidebarSessionsBatch(incoming);
+      }
+    } catch {
+      // Non-fatal background sync
+    } finally {
+      if (force) setIsRefreshing(false);
+    }
+  }, [user?.uid, authLoading, initialLoading, activeTab, getAuthToken]);
+
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncLatestHead();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [syncLatestHead]);
+
+  // On-demand pagination: fetch next page only when user scrolls near the bottom
+  const loadMoreSessions = useCallback(async () => {
+    if (!user?.uid || isLoadingMoreRef.current || !hasMore || initialLoading) return;
+    const cursor = nextCursorRef.current;
+    if (!cursor) {
+      setHasMore(false);
+      return;
+    }
+
+    const requestIdAtStart = activeRequestIdRef.current;
+    isLoadingMoreRef.current = true;
     setIsLoadingMore(true);
     try {
       const authToken = await getAuthToken();
-      if (!authToken) return;
+      if (!authToken || requestIdAtStart !== activeRequestIdRef.current) return;
 
-      const lastSession = chatSessions[chatSessions.length - 1];
-      const lastUpdatedAt = lastSession ? (lastSession.updatedAt || lastSession.createdAt) : undefined;
+      const { targetUserId, messageType } = resolveQueryParams(activeTab, user.uid);
+      const response = await (MarkingHistoryService.getMarkingHistoryFromSessions as any)(
+        targetUserId,
+        SIDEBAR_PAGE_SIZE,
+        authToken,
+        cursor,
+        messageType,
+        null,
+        { compact: true }
+      ) as MarkingHistoryResponse;
 
-      let messageType: string | null = null;
-      let targetUserId = user.uid;
-
-      if (activeTab === 'admin_all') {
-        targetUserId = 'all';
-      } else if (activeTab === 'admin_subscriber') {
-        targetUserId = 'admin_subscriber';
-      } else {
-        if (activeTab === 'mark') messageType = 'Marking';
-        if (activeTab === 'question') messageType = 'Question';
-      }
-
-      const response = await MarkingHistoryService.getMarkingHistoryFromSessions(targetUserId, 50, authToken, lastUpdatedAt as any, messageType as any) as MarkingHistoryResponse;
-
-      // Guard: Discard if tab changed while loading more
-      if (activeTabRef.current !== requestTab) {
+      if (requestIdAtStart !== activeRequestIdRef.current) {
         return;
       }
 
-      if (response.success && response.sessions) {
-        if (response.sessions.length < 50) {
+      if (response?.success && Array.isArray(response.sessions)) {
+        const incoming = response.sessions.map(s => toLightweightSession(s));
+        const rawCount = response.rawCount ?? response.sessions.length;
+        const nextCursor = getOldestCursor(incoming);
+
+        if (rawCount < SIDEBAR_PAGE_SIZE || !nextCursor || nextCursor === cursor) {
           setHasMore(false);
+        }
+        if (nextCursor && nextCursor !== cursor) {
+          nextCursorRef.current = nextCursor;
         }
 
         setChatSessions(prev => {
-          // Filter out any duplicates that might slip through
           const existingIds = new Set(prev.map(s => s.id));
-          const sessions = response.sessions || [];
-          const uniqueNewSessions = sessions.filter(s => !existingIds.has(s.id));
-          return [...prev, ...uniqueNewSessions];
+          const uniqueNew = incoming.filter(s => !existingIds.has(s.id));
+          if (uniqueNew.length === 0) return prev;
+          return [...prev, ...uniqueNew];
         });
 
-        simpleSessionService.updateSidebarSessionsBatch(response.sessions);
+        simpleSessionService.updateSidebarSessionsBatch(incoming);
       }
     } catch (error) {
       console.error('Failed to load more sessions:', error);
     } finally {
+      isLoadingMoreRef.current = false;
       setIsLoadingMore(false);
     }
-  }, [user?.uid, isLoadingMore, hasMore, initialLoading, chatSessions, getAuthToken, activeTab]);
+  }, [user?.uid, hasMore, initialLoading, getAuthToken, activeTab]);
 
-  // Intersection Observer for Infinite Scroll
+  // Intersection Observer for on-demand Infinite Scroll
   useEffect(() => {
     const observer = new IntersectionObserver(
       entries => {
-        if (entries[0].isIntersecting && hasMore && !isLoadingMore && !initialLoading) {
+        if (entries[0]?.isIntersecting && hasMore && !isLoadingMoreRef.current && !initialLoading) {
           loadMoreSessions();
         }
       },
       {
         root: scrollRef.current,
-        threshold: 0.1
+        rootMargin: '120px',
+        threshold: 0.01
       }
     );
 
@@ -258,71 +430,39 @@ const Sidebar: React.FC<SidebarProps> = ({
         observer.unobserve(currentTarget);
       }
     };
-  }, [loadMoreSessions, hasMore, isLoadingMore, initialLoading, scrollRef]);
+  }, [loadMoreSessions, hasMore, initialLoading]);
 
 
   useEffect(() => {
     const handleSessionUpdate = (event: CustomEvent<{ session: UnifiedSession }>) => {
       const { session: updatedSession } = event.detail;
-      if (!updatedSession) return;
-
-      // Only process session updates for authenticated users
-      if (!user?.uid) return;
+      if (!updatedSession || !user?.uid) return;
 
       setChatSessions(prevSessions => {
-        // If we have very few sessions, or the list seems empty/incomplete, 
-        // we might want to just append if it's new. 
-        // But "disappearing" suggests the list is being replaced by a single item array.
+        const safePrev = Array.isArray(prevSessions) ? prevSessions : [];
+        const existingIndex = safePrev.findIndex(s => s.id === updatedSession.id);
+        const prevSession = existingIndex !== -1 ? safePrev[existingIndex] : undefined;
+        const lightweight = toLightweightSession(updatedSession, prevSession);
 
-        // CRITICAL FIX: Ensure we are NOT replacing the entire list with a filtered result of just one item
-        // The previous code was:
-        // const sessionsWithoutTemp = prevSessions.filter(s => !s.id.startsWith('temp-'));
-        // ... 
+        const remaining = existingIndex !== -1
+          ? safePrev.filter(s => s.id !== updatedSession.id)
+          : safePrev;
 
-        // If prevSessions is somehow undefined or empty, handle it
-        const safePrevSessions = Array.isArray(prevSessions) ? prevSessions : [];
-
-        // Don't filter out temp- sessions as Model Answer sessions use temp- IDs permanently
-        const sessionsWithoutTemp = safePrevSessions;
-        const existingIndex = sessionsWithoutTemp.findIndex(s => s.id === updatedSession.id);
-
-        let newSessions;
-        if (existingIndex !== -1) {
-          const prevSession = sessionsWithoutTemp[existingIndex];
-          const preservedMessageType =
-            prevSession.messageType === 'Marking' || prevSession.messageType === 'Question'
-              ? prevSession.messageType
-              : updatedSession.messageType || prevSession.messageType;
-
-          const latestMsgFromArray =
-            Array.isArray(updatedSession.messages) && updatedSession.messages.length > 0
-              ? [...updatedSession.messages].reverse().find((m: any) => m.content && !m.isProcessing)
-              : null;
-
-          const mergedSession: UnifiedSession = {
-            ...prevSession,
-            ...updatedSession,
-            messageType: preservedMessageType,
-            lastMessage: (updatedSession as any).lastMessage || latestMsgFromArray || (prevSession as any).lastMessage
-          };
-
-          const remaining = sessionsWithoutTemp.filter(s => s.id !== updatedSession.id);
-          newSessions = [mergedSession, ...remaining];
-        } else {
-          // Add new
-          newSessions = [updatedSession, ...sessionsWithoutTemp];
-        }
-
-        return newSessions.sort((a, b) => {
-          if ((a as any).pinned && !(b as any).pinned) return -1;
-          if (!(a as any).pinned && (b as any).pinned) return 1;
-          return new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime();
-        });
+        return sortSessions([lightweight, ...remaining]);
       });
     };
     const handleSessionDeleted = (event: CustomEvent<{ sessionId: string }>) => {
       const { sessionId } = event.detail;
-      if (sessionId) {
+      if (!sessionId) return;
+      if (isAdmin() && (activeTab === 'admin_all' || activeTab === 'admin_subscriber')) {
+        setChatSessions(prevSessions =>
+          prevSessions.map(s =>
+            s.id === sessionId
+              ? ({ ...s, isDeleted: true, deletedAt: new Date().toISOString() } as UnifiedSession)
+              : s
+          )
+        );
+      } else {
         setChatSessions(prevSessions => prevSessions.filter(s => s.id !== sessionId));
       }
     };
@@ -334,7 +474,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     return () => {
       cleanup();
     };
-  }, [user?.uid]);
+  }, [user?.uid, activeTab, isAdmin]);
 
   // Auto-sync selectedSessionId with the current session from the service
   useEffect(() => {
@@ -493,8 +633,8 @@ const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const getFilteredSessions = (): UnifiedSession[] => {
-    let filtered: UnifiedSession[] = [];
+  const filteredSessions = useMemo((): UnifiedSession[] => {
+    let filtered: UnifiedSession[];
     switch (activeTab) {
       case 'mark':
         filtered = chatSessions.filter(
@@ -520,19 +660,8 @@ const Sidebar: React.FC<SidebarProps> = ({
         break;
     }
 
-    // Sort: Pinned first, then by updatedAt desc
-    return [...filtered].sort((a, b) => {
-      const aPinned = (a as any).pinned === true;
-      const bPinned = (b as any).pinned === true;
-
-      if (aPinned && !bPinned) return -1;
-      if (!aPinned && bPinned) return 1;
-
-      const aTime = new Date(a.updatedAt || a.createdAt || 0).getTime();
-      const bTime = new Date(b.updatedAt || b.createdAt || 0).getTime();
-      return bTime - aTime;
-    });
-  };
+    return sortSessions(filtered);
+  }, [chatSessions, activeTab]);
 
   const getSessionTitle = (session: UnifiedSession) => {
     const isJobProcessing = jobsBySessionId[session.id]?.status === 'processing';
@@ -713,40 +842,64 @@ const Sidebar: React.FC<SidebarProps> = ({
             <>
               <div className="sidebar-section-header-row">
                 <div className="sidebar-section-header">RECENT PAPERS</div>
-                <div className="mark-history-filter-container">
+                <div className="sidebar-history-controls">
                   <button
-                    className="mark-history-filter-trigger"
-                    onClick={(e) => { e.stopPropagation(); setIsFilterDropdownOpen(!isFilterDropdownOpen); }}
+                    className={`sidebar-refresh-btn ${isRefreshing ? 'spinning' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      syncLatestHead(true);
+                    }}
+                    disabled={isRefreshing || initialLoading}
+                    title="Refresh history"
+                    aria-label="Refresh history"
                   >
-                    <span>{activeTab === 'all' ? 'All' : (activeTab === 'admin_all' ? 'All Users' : (activeTab === 'admin_subscriber' ? 'All Subscribers' : activeTab.charAt(0).toUpperCase() + activeTab.slice(1)))}</span>
-                    <ChevronDown size={14} className={`filter-chevron ${isFilterDropdownOpen ? 'open' : ''}`} />
+                    <RefreshCw size={13} />
                   </button>
-                  {isFilterDropdownOpen && (
-                    <div className="mark-history-filter-dropdown">
-                      <div className={`filter-option ${activeTab === 'all' ? 'selected' : ''}`} onClick={() => { setActiveTab('all'); setIsFilterDropdownOpen(false); }}>All</div>
-                      <div className={`filter-option ${activeTab === 'mark' ? 'selected' : ''}`} onClick={() => { setActiveTab('mark'); setIsFilterDropdownOpen(false); }}>Mark</div>
-                      <div className={`filter-option ${activeTab === 'question' ? 'selected' : ''}`} onClick={() => { setActiveTab('question'); setIsFilterDropdownOpen(false); }}>Question</div>
-                      <div className={`filter-option ${activeTab === 'favorite' ? 'selected' : ''}`} onClick={() => { setActiveTab('favorite'); setIsFilterDropdownOpen(false); }}>Favorite</div>
-                      {isAdmin() && (
-                        <>
-                          <div className={`filter-option ${activeTab === 'admin_all' ? 'selected' : ''}`} onClick={() => { setActiveTab('admin_all'); setIsFilterDropdownOpen(false); }}>All Users</div>
-                          <div className={`filter-option ${activeTab === 'admin_subscriber' ? 'selected' : ''}`} onClick={() => { setActiveTab('admin_subscriber'); setIsFilterDropdownOpen(false); }}>All Subscribers</div>
-                        </>
-                      )}
-                    </div>
-                  )}
+                  <div className="mark-history-filter-container">
+                    <button
+                      className="mark-history-filter-trigger"
+                      onClick={(e) => { e.stopPropagation(); setIsFilterDropdownOpen(!isFilterDropdownOpen); }}
+                    >
+                      <span>{activeTab === 'all' ? 'All' : (activeTab === 'admin_all' ? 'All Users' : (activeTab === 'admin_subscriber' ? 'All Subscribers' : activeTab.charAt(0).toUpperCase() + activeTab.slice(1)))}</span>
+                      <ChevronDown size={14} className={`filter-chevron ${isFilterDropdownOpen ? 'open' : ''}`} />
+                    </button>
+                    {isFilterDropdownOpen && (
+                      <div className="mark-history-filter-dropdown">
+                        <div className={`filter-option ${activeTab === 'all' ? 'selected' : ''}`} onClick={() => { setActiveTab('all'); setIsFilterDropdownOpen(false); }}>All</div>
+                        <div className={`filter-option ${activeTab === 'mark' ? 'selected' : ''}`} onClick={() => { setActiveTab('mark'); setIsFilterDropdownOpen(false); }}>Mark</div>
+                        <div className={`filter-option ${activeTab === 'question' ? 'selected' : ''}`} onClick={() => { setActiveTab('question'); setIsFilterDropdownOpen(false); }}>Question</div>
+                        <div className={`filter-option ${activeTab === 'favorite' ? 'selected' : ''}`} onClick={() => { setActiveTab('favorite'); setIsFilterDropdownOpen(false); }}>Favorite</div>
+                        {isAdmin() && (
+                          <>
+                            <div className={`filter-option ${activeTab === 'admin_all' ? 'selected' : ''}`} onClick={() => { setActiveTab('admin_all'); setIsFilterDropdownOpen(false); }}>All Users</div>
+                            <div className={`filter-option ${activeTab === 'admin_subscriber' ? 'selected' : ''}`} onClick={() => { setActiveTab('admin_subscriber'); setIsFilterDropdownOpen(false); }}>All Subscribers</div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
               <div className="mark-history-scrollable" ref={scrollRef}>
-                {getFilteredSessions().length > 0 ? (
+                {initialLoading && filteredSessions.length === 0 ? (
+                  <div className="mark-history-skeleton-list" aria-label="Loading history">
+                    {Array.from({ length: 5 }).map((_, idx) => (
+                      <div key={idx} className="mark-history-skeleton-item">
+                        <div className="mark-history-skeleton-line title" />
+                        <div className="mark-history-skeleton-line subtitle" />
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredSessions.length > 0 ? (
                   <>
-                    {getFilteredSessions().map((session) => (
+                    {filteredSessions.map((session) => {
+                      const showAdminEmailOnHover = isAdmin() && (activeTab === 'admin_all' || activeTab === 'admin_subscriber');
+                      const adminEmailLabel = (session as any).userEmail || `User: ${session.userId}`;
+                      return (
                       <div
                         key={session.id}
-                        className={`mark-history-item ${selectedSessionId === session.id ? 'active' : ''} ${dropdownSessionId === session.id ? 'has-open-dropdown' : ''}`}
+                        className={`mark-history-item ${selectedSessionId === session.id ? 'active' : ''} ${dropdownSessionId === session.id ? 'has-open-dropdown' : ''} ${(session as any).isDeleted ? 'is-deleted' : ''}`}
                         onClick={() => handleSessionClick(session)}
-                        onMouseEnter={() => setHoveredSessionId(session.id)}
-                        onMouseLeave={() => setHoveredSessionId(null)}
                       >
                         <div className="mark-history-content">
                           <div className="mark-history-item-top-row">
@@ -804,13 +957,19 @@ const Sidebar: React.FC<SidebarProps> = ({
                               )}
                               {session.favorite && <Star size={12} className="favorite-star-sidebar" />}
                               {(session as any).pinned && <Pin size={12} className="pinned-icon-sidebar" />}
+                              {(session as any).isDeleted && (
+                                <span className="deleted-icon-sidebar" title="Deleted">
+                                  <Trash2 size={12} />
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="mark-history-item-bottom-row">
-                            <div className="mark-history-last-message">
-                              {isAdmin() && (activeTab === 'admin_all' || activeTab === 'admin_subscriber') && hoveredSessionId === session.id
-                                ? ((session as any).userEmail || `User: ${session.userId}`)
-                                : getLastMessage(session)}
+                            <div className={`mark-history-last-message ${showAdminEmailOnHover ? 'has-admin-email' : ''}`}>
+                              <span className="mark-history-last-message-text">{getLastMessage(session)}</span>
+                              {showAdminEmailOnHover && (
+                                <span className="mark-history-user-email" title={adminEmailLabel}>{adminEmailLabel}</span>
+                              )}
                             </div>
                             <div className="mark-history-meta">
                               <span className="mark-history-time">{formatSessionDate(session)}</span>
@@ -826,7 +985,9 @@ const Sidebar: React.FC<SidebarProps> = ({
                                       <span>{(session as any).pinned ? 'Unpin' : 'Pin'}</span>
                                     </div>
                                     <div className="dropdown-item" onClick={(e) => handleToggleFavorite(session, e)}><Heart size={16} /><span>{session.favorite ? 'Unfavorite' : 'Favorite'}</span></div>
-                                    <div className="dropdown-item danger" onClick={(e) => handleDeleteSession(session.id, e)}><Trash2 size={16} /><span>Delete</span></div>
+                                    {!(session as any).isDeleted && (
+                                      <div className="dropdown-item danger" onClick={(e) => handleDeleteSession(session.id, e)}><Trash2 size={16} /><span>Delete</span></div>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -834,7 +995,8 @@ const Sidebar: React.FC<SidebarProps> = ({
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                     {/* Intersection Observer Sentinel */}
                     {activeTab !== 'favorite' && hasMore && (
                       <div ref={observerTarget} className="mark-history-load-more">

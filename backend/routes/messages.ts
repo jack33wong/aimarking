@@ -1109,6 +1109,13 @@ router.get('/session/:sessionId', optionalAuth, async (req, res) => {
       }
     }
 
+    if (session?.isDeleted && !isAdmin) {
+      return res.status(404).json({
+        success: false,
+        error: 'Session not found'
+      });
+    }
+
     if (job && hasOwnedId(job.userId)) {
       if (!isAdmin && (!requesterId || requesterId !== job.userId)) {
         return res.status(403).json({
@@ -1342,23 +1349,23 @@ router.get('/admin/sessions/subscribers', requireAuth, async (req, res) => {
     const sessionsRef = db.collection('unifiedSessions');
 
     const promises = activeSubscriberIds.map(uid => {
-      let query = sessionsRef.where('userId', '==', uid);
+      let query: any = sessionsRef.where('userId', '==', uid);
       if (messageType && messageType !== 'all') {
         query = query.where('messageType', '==', messageType);
       }
       query = query.orderBy('updatedAt', 'desc');
 
       if (lastUpdatedAt) {
-        let timestamp: any;
-        if (typeof lastUpdatedAt === 'string' && lastUpdatedAt.includes('T')) {
-          timestamp = new Date(lastUpdatedAt).getTime();
-        } else if (!isNaN(Number(lastUpdatedAt))) {
-          timestamp = Number(lastUpdatedAt);
-        } else {
-          timestamp = lastUpdatedAt;
-        }
-        query = query.startAfter(timestamp);
+        // updatedAt is stored as an ISO string; keep cursor as string so Firestore startAfter matches
+        const cursor = typeof lastUpdatedAt === 'string' ? lastUpdatedAt : String(lastUpdatedAt);
+        query = query.startAfter(cursor);
       }
+
+      // Select only lightweight sidebar fields (never download full unifiedMessages arrays)
+      query = query.select(
+        'id', 'title', 'userId', 'messageType', 'createdAt', 'updatedAt',
+        'favorite', 'pinned', 'rating', 'isDeleted', 'deletedAt', 'lastMessagePreview', 'usageMode'
+      );
 
       // Fetch up to 'limit' for EACH subscriber, so we can merge and slice the true top 'limit'
       return query.limit(limit).get();
@@ -1394,6 +1401,8 @@ router.get('/admin/sessions/subscribers', requireAuth, async (req, res) => {
           favorite: sessionData.favorite || false,
           pinned: sessionData.pinned || false,
           rating: sessionData.rating || 0,
+          isDeleted: Boolean(sessionData.isDeleted),
+          deletedAt: sessionData.deletedAt || null,
           messages: [],
           detectedQuestion: sessionData.detectedQuestion || null,
           lastMessage: lastMessage ? {
@@ -1458,6 +1467,7 @@ router.get('/admin/sessions/subscribers', requireAuth, async (req, res) => {
     const duration = Date.now() - startTime;
     console.log(`[PERF] GET /admin/sessions/subscribers took ${duration}ms for ${finalSessions.length} sessions`);
 
+    res.setHeader('Cache-Control', 'no-store');
     return res.json({
       success: true,
       sessions: finalSessions,
@@ -1486,6 +1496,8 @@ router.get('/sessions/:userId', requireAuth, async (req, res) => {
     const lastPinned = req.query.lastPinned === 'true' ? true : (req.query.lastPinned === 'false' ? false : null);
     const messageType = req.query.messageType as string || null;
     const search = req.query.search as string || null;
+    const favoriteOnly = req.query.favorite === 'true';
+    const compact = req.query.compact === 'true';
 
     // Only return sessions for authenticated users who match the requested userId
     // OR if the requester is an admin and requesting 'all' users
@@ -1506,10 +1518,12 @@ router.get('/sessions/:userId', requireAuth, async (req, res) => {
     }
 
     const startTime = Date.now();
-    const sessions = await FirestoreService.getUserUnifiedSessions(userId, limit, lastUpdatedAt, messageType, search);
+    const includeDeleted = userId === 'all' && req.user.role === 'admin';
+    const sessions = await FirestoreService.getUserUnifiedSessions(userId, limit, lastUpdatedAt, messageType, search, { favoriteOnly, compact, includeDeleted });
     const duration = Date.now() - startTime;
     console.log(`[PERF] GET /sessions/${userId} took ${duration}ms for ${sessions.length} sessions (limit: ${limit})`);
 
+    res.setHeader('Cache-Control', 'no-store');
     return res.json({
       success: true,
       sessions,
@@ -1617,8 +1631,8 @@ router.delete('/session/:sessionId', requireAuth, async (req, res) => {
       });
     }
 
-    // Verify ownership before deleting
-    if (session.userId !== req.user.uid) {
+    // Verify ownership (or admin role) before soft-deleting
+    if (session.userId !== req.user.uid && req.user.role !== 'admin') {
       return res.status(403).json({
         success: false,
         error: 'Access denied',
@@ -1626,8 +1640,8 @@ router.delete('/session/:sessionId', requireAuth, async (req, res) => {
       });
     }
 
-    // Delete the UnifiedSession
-    await FirestoreService.deleteUnifiedSession(sessionId, session.userId);
+    // Soft-delete the UnifiedSession
+    await FirestoreService.deleteUnifiedSession(sessionId, session.userId, req.user.uid);
 
     return res.json({
       success: true,

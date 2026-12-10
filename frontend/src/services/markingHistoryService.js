@@ -16,17 +16,30 @@ class MarkingHistoryService {
    * @param {string} authToken - Authentication token (optional)
    * @returns {Promise<Object>} The marking history data from sessions
    */
-  static async getMarkingHistoryFromSessions(userId, limit = 50, authToken = null, lastUpdatedAt = null, messageType = null, searchQuery = null) {
-    const requestKey = `${userId}-${limit}-${lastUpdatedAt}-${messageType}-${searchQuery}`;
- 
-    if (this.inFlightRequests.has(requestKey)) {
+  static async getMarkingHistoryFromSessions(
+    userId,
+    limit = 20,
+    authToken = null,
+    lastUpdatedAt = null,
+    messageType = null,
+    searchQuery = null,
+    optionsOrSignal = null
+  ) {
+    const isAbortSignal = optionsOrSignal && typeof optionsOrSignal.aborted === 'boolean';
+    const signal = isAbortSignal ? optionsOrSignal : (optionsOrSignal?.signal || null);
+    const compact = isAbortSignal ? false : Boolean(optionsOrSignal?.compact);
+    const favoriteOnly = isAbortSignal ? false : Boolean(optionsOrSignal?.favorite);
+
+    const requestKey = `${userId}-${limit}-${lastUpdatedAt}-${messageType}-${searchQuery}-${compact}-${favoriteOnly}`;
+
+    if (!signal && this.inFlightRequests.has(requestKey)) {
       return this.inFlightRequests.get(requestKey);
     }
- 
+
     const fetchPromise = (async () => {
       try {
         // Use new messages API instead of old chat API
-        let url = userId === 'admin_subscriber' 
+        let url = userId === 'admin_subscriber'
           ? `${API_BASE}/api/messages/admin/sessions/subscribers?limit=${limit}`
           : `${API_BASE}/api/messages/sessions/${userId}?limit=${limit}`;
         if (lastUpdatedAt && lastUpdatedAt !== 'undefined' && lastUpdatedAt !== 'null') {
@@ -38,7 +51,12 @@ class MarkingHistoryService {
         if (searchQuery) {
           url += `&search=${encodeURIComponent(searchQuery)}`;
         }
-
+        if (compact) {
+          url += '&compact=true';
+        }
+        if (favoriteOnly) {
+          url += '&favorite=true';
+        }
 
         const headers = {
           'Content-Type': 'application/json',
@@ -52,6 +70,8 @@ class MarkingHistoryService {
         const response = await fetch(url, {
           method: 'GET',
           headers,
+          cache: 'no-store',
+          ...(signal ? { signal } : {}),
         });
 
         if (!response.ok) {
@@ -61,7 +81,7 @@ class MarkingHistoryService {
         const result = await response.json();
 
         // Check if the response has sessions array
-        const sessions = result.sessions || result;
+        const sessions = Array.isArray(result.sessions) ? result.sessions : (Array.isArray(result) ? result : []);
 
         // Filter sessions that contain any messages OR have a lastMessage/lastMessagePreview
         // This is necessary because optimized sessions return messages as an empty array
@@ -73,15 +93,20 @@ class MarkingHistoryService {
           success: true,
           userId: userId,
           sessions: markingSessions,
+          rawCount: sessions.length,
           total: markingSessions.length,
           limit: limit
         };
       } finally {
-        this.inFlightRequests.delete(requestKey);
+        if (!signal) {
+          this.inFlightRequests.delete(requestKey);
+        }
       }
     })();
 
-    this.inFlightRequests.set(requestKey, fetchPromise);
+    if (!signal) {
+      this.inFlightRequests.set(requestKey, fetchPromise);
+    }
     return fetchPromise;
   }
 
