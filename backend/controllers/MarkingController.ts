@@ -441,15 +441,29 @@ export class MarkingController {
                 httpsAgent: keepAliveAgent
             });
 
-            // Forward relevant headers
+            const sanitizedUnicodeFilename = filename
+                .replace(/[\r\n"\\]/g, '')
+                .trim() || 'download-image.jpg';
+            const asciiFallbackFilename = sanitizedUnicodeFilename
+                .replace(/[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
+                .replace(/[^\x20-\x7E]/g, '_')
+                .trim() || 'download-image.jpg';
+            const encodedUtf8Filename = encodeURIComponent(sanitizedUnicodeFilename);
+
+            // Forward relevant headers (RFC 5987 safe for macOS U+202F / non-ASCII filenames)
             res.setHeader('Content-Type', response.headers['content-type'] || 'image/jpeg');
-            res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+            res.setHeader(
+                'Content-Disposition',
+                `attachment; filename="${asciiFallbackFilename}"; filename*=UTF-8''${encodedUtf8Filename}`
+            );
 
             // Pipe the stream
             response.data.pipe(res);
         } catch (error: any) {
             console.error('❌ [MARKING] Download proxy failed:', error.message);
-            res.status(500).send('Failed to proxy image download');
+            if (!res.headersSent) {
+                res.status(500).type('text/plain').send('Failed to proxy image download');
+            }
         }
     }
     /**
