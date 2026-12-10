@@ -25,8 +25,6 @@ const SendButton: React.FC<SendButtonProps> = ({
   variant = 'primary',
   className = '', // Destructured with default
 }) => {
-  const buttonText = loading ? '...' : size === 'main' ? 'Send' : '';
-
   return (
     <button
       type="button"

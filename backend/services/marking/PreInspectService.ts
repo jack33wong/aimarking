@@ -1171,16 +1171,18 @@ export class PreInspectService {
       !isUnofficialPaper &&
       (hasExplicitExamIdentity || hasPrintedQuestions || hasNumberedExamAnswers);
 
-    if (!hasMarkScheme && needsMarkSchemeGeos.length > 0) {
+    if (!hasMarkScheme && needsMarkSchemeGeos.length > 0 && hasHandwriting) {
       const subjLabel = distinctUnsupportedSubjects[0] || formatSubjectLabel(needsMarkSchemeGeos[0]) || subject || 'This subject';
       const titleLead = [displayBoard(examBoard), paperCode, subjLabel].filter(Boolean).join(' · ');
-      const optionalMsSuggestions: PreInspectSuggestionAction[] = [
-        {
-          id: 'attach-ms',
-          label: 'Attach official mark scheme (optional)',
-          action: 'attach_file',
-        },
-      ];
+      const optionalMsSuggestions: PreInspectSuggestionAction[] = hasExplicitExamIdentity
+        ? [
+            {
+              id: 'attach-ms',
+              label: 'Attach official mark scheme (optional)',
+              action: 'attach_file',
+            },
+          ]
+        : [];
       return {
         decision: {
           overallStatus: 'ready',
@@ -1194,7 +1196,9 @@ export class PreInspectService {
           requiresMarkScheme: false,
           hasHandwriting,
           looksLikePastPaper,
-          bannerTitle: `${titleLead} · Ready to mark with AI General Rubric`,
+          bannerTitle: hasExplicitExamIdentity
+            ? `${titleLead} · Ready to mark (AI Mark Scheme)`
+            : `${titleLead} · Ready to mark`,
           bannerMessage: '',
           suggestions: optionalMsSuggestions,
         },
@@ -1306,6 +1310,7 @@ export class PreInspectService {
           hasMarkScheme,
           requiresMarkScheme: false,
           hasHandwriting,
+          looksLikePastPaper,
           bannerTitle: hasCatalogedOfficialScheme
             ? `${labelPrefix} · Official mark scheme found · Ready to mark`
             : hasUploadedMarkScheme
@@ -1333,6 +1338,7 @@ export class PreInspectService {
         hasMarkScheme,
         requiresMarkScheme: false,
         hasHandwriting: false,
+        looksLikePastPaper,
         bannerTitle: hasCatalogedOfficialScheme
           ? `${labelPrefix} · Official mark scheme found · Question paper detected`
           : `${labelPrefix} · Question paper detected`,

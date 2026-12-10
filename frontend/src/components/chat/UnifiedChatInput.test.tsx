@@ -744,6 +744,42 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     );
   });
 
+  test('renders function-success ready state, hides Select paper, and shows + Mark scheme for non-past-paper homework', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'pi-homework-maths',
+      overallStatus: 'ready',
+      docType: 'student_work',
+      isWarning: false,
+      subject: 'Mathematics',
+      markSchemeSource: 'none',
+      hasMarkScheme: false,
+      requiresMarkScheme: false,
+      hasHandwriting: true,
+      bannerTitle: 'Mathematics · Ready to mark',
+      bannerMessage: '',
+      perFileRoles: [{ fileName: 'hw.jpg', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+      suggestions: [],
+    });
+
+    const { container } = renderInput();
+    const input = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const hwFile = createMockFile('hw.jpg', 'image/jpeg', 4096);
+    fireEvent.change(input, { target: { files: [hwFile] } });
+
+    await waitFor(() => {
+      const titleEl = container.querySelector('.pre-inspect-title');
+      expect(titleEl).toBeInTheDocument();
+      expect(titleEl).toHaveClass('function-success');
+      expect(titleEl?.textContent).toBe('Mathematics · Ready to mark');
+    });
+
+    expect(container.querySelector('.pre-inspect-ready-icon')).toHaveClass('function-success');
+    expect(screen.queryByText('Select paper')).not.toBeInTheDocument();
+    expect(screen.getByText('+ Mark scheme')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Dismiss')).not.toBeInTheDocument();
+  });
+
   test('renders Your MS badge when user attaches their own mark scheme', async () => {
     const { preInspectUploadedFiles } = require('../../services/preInspectService');
     preInspectUploadedFiles.mockResolvedValueOnce({

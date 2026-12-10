@@ -555,8 +555,9 @@ export function recomputePreInspectFromSummaries(
   const looksLikePastPaper =
     !isUnofficialPaper && Boolean(examBoard || paperCode || examSeries || hasPrintedQuestions);
 
+  const hasExplicitExamIdentity = Boolean(examBoard || paperCode || examSeries);
   const needsMarkSchemeFiles = nonSchemeFiles.filter((f) => f.requiresMarkScheme === true);
-  if (!hasMarkScheme && needsMarkSchemeFiles.length > 0) {
+  if (!hasMarkScheme && needsMarkSchemeFiles.length > 0 && hasHandwriting) {
     const subjLabel = needsMarkSchemeFiles[0]?.subject || subject || 'This subject';
     const titleLead = [examBoard, paperCode, subjLabel].filter(Boolean).join(' · ');
     return {
@@ -567,10 +568,12 @@ export function recomputePreInspectFromSummaries(
       subject: subjLabel,
       requiresMarkScheme: false,
       looksLikePastPaper,
-      bannerTitle: `${titleLead} · Ready to mark with AI General Rubric`,
-      suggestions: [
-        { id: 'attach-ms', label: 'Attach official mark scheme (optional)', action: 'attach_file' },
-      ],
+      bannerTitle: hasExplicitExamIdentity
+        ? `${titleLead} · Ready to mark (AI Mark Scheme)`
+        : `${titleLead} · Ready to mark`,
+      suggestions: hasExplicitExamIdentity
+        ? [{ id: 'attach-ms', label: 'Attach official mark scheme (optional)', action: 'attach_file' }]
+        : [],
     };
   }
 

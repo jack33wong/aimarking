@@ -127,11 +127,11 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
       usageTracker: tracker,
     });
 
-    expect(res.overallStatus).toBe('action_needed');
-    expect(res.docType).toBe('missing_mark_scheme');
-    expect(res.requiresMarkScheme).toBe(true);
-    expect(res.looksLikePastPaper).toBe(true);
-    expect(res.suggestions.map((s) => s.action)).toEqual(['select_paper', 'attach_file', 'submit_generic_rubric']);
+    expect(res.overallStatus).toBe('ready');
+    expect(res.docType).toBe('student_work');
+    expect(res.requiresMarkScheme).toBe(false);
+    expect(res.bannerTitle).toBe('Biology · Ready to mark');
+    expect(res.suggestions).toEqual([]);
   });
 
   it('warns when English Language upload has answers only without printed questions or mark scheme', async () => {
@@ -564,11 +564,11 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
         usageTracker: new UsageTracker(),
       });
 
-      expect(res.overallStatus).toBe('action_needed');
-      expect(res.docType).toBe('missing_mark_scheme');
+      expect(res.overallStatus).toBe('ready');
+      expect(res.docType).toBe('student_work');
       expect(res.looksLikePastPaper).toBe(false);
-      expect(res.bannerTitle).not.toContain('tell us which paper this is from');
-      expect(res.suggestions.map((s) => s.action)).toEqual(['attach_file', 'submit_generic_rubric']);
+      expect(res.bannerTitle).toBe('ESL · Ready to mark');
+      expect(res.suggestions).toEqual([]);
 
       const fileLogCall = logSpy.mock.calls.find((args) =>
         String(args[0] || '').includes('[PRE-INSPECT FILE]')

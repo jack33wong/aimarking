@@ -2594,15 +2594,31 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     );
                     const isOfficialDbMs = !isWarn && effectiveMarkSchemeSource === 'db_official';
                     const isUserAttachedMs = !isWarn && effectiveMarkSchemeSource === 'user_attached';
+                    const isReadySuccess =
+                      !isWarn &&
+                      !isUserAttachedMs &&
+                      (isOfficialDbMs || preInspectResult.overallStatus === 'ready');
                     const hasSelectPaperSuggestion =
                       !isOfficialDbMs &&
                       Boolean(preInspectResult.suggestions?.some((s) => s.action === 'select_paper'));
+                    const hasPastPaperIdentity = Boolean(
+                      effectiveMatchedPaper ||
+                      preInspectResult.examBoard ||
+                      preInspectResult.paperCode ||
+                      preInspectResult.examSeries
+                    );
                     const canChangePaper =
                       !isInvalidPreInspect &&
                       !isUserAttachedMs &&
                       !hasSelectPaperSuggestion &&
                       (metadata.papers?.length || 0) > 0 &&
-                      (preInspectResult.overallStatus === 'ready' || isOfficialDbMs);
+                      (isOfficialDbMs || (preInspectResult.overallStatus === 'ready' && hasPastPaperIdentity));
+                    const canAttachOptionalMs =
+                      isReadySuccess &&
+                      !isOfficialDbMs &&
+                      !canChangePaper &&
+                      !preInspectResult.hasMarkScheme &&
+                      !(preInspectResult.suggestions || []).some((s) => s.action === 'attach_file');
 
                     const officialLabel = effectiveMatchedPaper
                       ? [
@@ -2621,7 +2637,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
                     const titleClassName = isWarn
                       ? 'pre-inspect-title pre-inspect-title--warning'
-                      : isOfficialDbMs
+                      : isReadySuccess
                         ? 'pre-inspect-title function-success'
                         : isUserAttachedMs
                           ? 'pre-inspect-title pre-inspect-title--user-ms'
@@ -2638,6 +2654,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                               <Check size={11} />
                               Official MS
                             </span>
+                          )}
+                          {isReadySuccess && !isOfficialDbMs && (
+                            <Check size={14} className="pre-inspect-ready-icon function-success" aria-hidden="true" />
                           )}
                           {isUserAttachedMs && (
                             <span className="pre-inspect-badge pre-inspect-badge--user">
@@ -2674,7 +2693,19 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                               {isPaperPickerOpen ? 'Close' : isOfficialDbMs ? 'Change' : 'Select paper'}
                             </button>
                           )}
-                          {!isInvalidPreInspect && !isOfficialDbMs && (
+                          {canAttachOptionalMs && (
+                            <button
+                              type="button"
+                              className="pre-inspect-change-btn"
+                              onClick={() => {
+                                const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
+                                fileInput?.click();
+                              }}
+                            >
+                              + Mark scheme
+                            </button>
+                          )}
+                          {!isInvalidPreInspect && !isReadySuccess && (
                             <button
                               type="button"
                               className="pre-inspect-dismiss"

@@ -2396,7 +2396,7 @@ export const MarkingPageProvider = ({
 
     return handleMultiImageAnalysis(
       studentFiles,
-      'Marking with AI using General Rubric (No official marking scheme attached).',
+      'Marking with AI Mark Scheme (No official mark scheme attached).',
       { allowGenericSubjectMarking: true }
     );
   }, [reconstructStudentFiles, handleMultiImageAnalysis]);

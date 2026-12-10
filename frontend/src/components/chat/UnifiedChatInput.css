@@ -2561,6 +2561,10 @@
   color: var(--function-success);
 }
 
+.pre-inspect-ready-icon {
+  flex-shrink: 0;
+}
+
 .pre-inspect-title--user-ms {
   color: var(--text-blue);
 }

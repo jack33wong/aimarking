@@ -438,7 +438,7 @@ export interface UploadInstructionIntentResult {
 }
 
 const SYSTEM_GENERATED_CUSTOM_TEXT_REGEX =
-  /^(?:Attached Marking Scheme\b|Marking with AI using General Rubric\b|Mark Paper Anyway\b|Retrying upload\b|Grading\s+.*\(\d+\s*pages\)|Start Marking\b|Mark Attempted Questions Only\b|Mark Full Paper\b)/i;
+  /^(?:Attached Marking Scheme\b|Marking with AI (?:using General Rubric|Mark Scheme)\b|Mark Paper Anyway\b|Retrying upload\b|Grading\s+.*\(\d+\s*pages\)|Start Marking\b|Mark Attempted Questions Only\b|Mark Full Paper\b)/i;
 
 /**
  * Deterministic check for whether the student typed their own answer directly in `customText`

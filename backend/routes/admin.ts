@@ -1838,7 +1838,7 @@ function extractOriginalUserPrompt(messages: any[]): string {
     return 'Uploaded document for analysis';
   }
   const boilerplateRegex =
-    /^(?:Retrying upload\.?|Marking with AI using General Rubric\b.*|Mark Paper Anyway\.?|Uploaded document for analysis|I have uploaded \d+ file\(s\) for analysis\.?)$/i;
+    /^(?:Retrying upload\.?|Marking with AI (?:using General Rubric|Mark Scheme)\b.*|Mark Paper Anyway\.?|Uploaded document for analysis|I have uploaded \d+ file\(s\) for analysis\.?)$/i;
 
   for (const m of messages) {
     if (m?.role !== 'user') continue;
