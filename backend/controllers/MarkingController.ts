@@ -1267,7 +1267,7 @@ export class MarkingController {
                             return kb > 0 ? `${f.originalname} (${kb}KB)` : f.originalname;
                         })
                         .join(', '),
-                    aiResponse: `[${result.overallStatus.toUpperCase()} | ${result.docType}] ${result.bannerTitle} — ${result.bannerMessage}`,
+                    aiResponse: `[${result.overallStatus.toUpperCase()} | ${result.docType}] ${result.bannerMessage ? `${result.bannerTitle} — ${result.bannerMessage}` : result.bannerTitle}`,
                     ...logs,
                 });
             }
