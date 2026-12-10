@@ -314,6 +314,7 @@ export const MarkingPageProvider = ({
   const lastSyncedModeSessionId = useRef(null);
   const userClosedSplitSessionIdRef = useRef(null);
   const lastUploadedStudentFilesRef = useRef([]);
+  const attachMarkingSchemeRef = useRef(null);
   const prevResetSignalRef = useRef(resetSignal);
 
   useEffect(() => {
@@ -1675,6 +1676,24 @@ export const MarkingPageProvider = ({
         m => m?.role === 'assistant' && (m?.requiresMarkingScheme === true || m?.requiresStudentPaper === true || m?.isPreCheckPause === true || m?.canStartMarkingFromPreCheck === true)
       );
 
+    // If this session already has a completed marking and the user attaches a mark scheme / rubric
+    // via the bottom chat bar (e.g. "this is the markscheme" or a mark-scheme filename), route
+    // directly to the zero-reupload remark flow so the previously marked student paper is never lost.
+    const trimmedCustomText = typeof customText === 'string' ? customText.trim() : '';
+    const hasExplicitSchemePrompt = /\b(?:mark\s*scheme|markscheme|marking\s*scheme|rubric|mark\s*band|ms)\b/i.test(trimmedCustomText);
+    const allFilesLookLikeScheme =
+      files.length > 0 &&
+      Array.from(files).every(f => /(?:^|[\s_\-.])(?:ms|mark[\s_-]*scheme|markscheme|rubric)(?:[\s_\-.]|$)/i.test(f?.name || ''));
+    if (
+      hasCompletedMarkingBeforeMerge &&
+      !extraParams?.skipSessionMerge &&
+      !extraParams?.isPaperGroupSubset &&
+      (hasExplicitSchemePrompt || allFilesLookLikeScheme) &&
+      typeof attachMarkingSchemeRef.current === 'function'
+    ) {
+      return attachMarkingSchemeRef.current(files);
+    }
+
     // If the student already uploaded an unmarked paper in this session (e.g. paused / awaiting mark scheme)
     // and now uploads the Mark Scheme via the bottom chat bar, automatically pair it with the stashed student paper!
     let effectiveFiles = Array.from(files);
@@ -2241,11 +2260,14 @@ export const MarkingPageProvider = ({
       seenKeys.add(key);
       return true;
     });
-    const schemeNote = `Attached Marking Scheme (${schemeFiles.map(f => f.name).join(', ')}) for grading.`;
+    const isAttachingStudentPaper = Boolean(existingAssistantMsg?.requiresStudentPaper === true);
+    const schemeNote = isAttachingStudentPaper
+      ? `Attached Student Paper (${schemeFiles.map(f => f.name).join(', ')}) for grading.`
+      : `Attached Marking Scheme (${schemeFiles.map(f => f.name).join(', ')}) for grading.`;
     const originalUserPrompt = (userMsg?.content || '').trim();
     const isGenericUploadPrompt =
       !originalUserPrompt ||
-      /^(?:uploaded\s+\d*\s*(?:document|file|image|pdf)s?\s+for\s+analysis|attached\s+marking\s+scheme)/i.test(originalUserPrompt);
+      /^(?:uploaded\s+\d*\s*(?:document|file|image|pdf)s?\s+for\s+analysis|attached\s+(?:marking\s+scheme|student\s+paper))/i.test(originalUserPrompt);
     const combinedPrompt = isGenericUploadPrompt
       ? schemeNote
       : `${originalUserPrompt}\n\n${schemeNote}`;
@@ -2254,6 +2276,7 @@ export const MarkingPageProvider = ({
       combinedPrompt
     );
   }, [currentSession?.id, currentSession?.messages, chatMessages, selectedModel, startProcessing, stopProcessing, handleError, apiProcessor, loadSession, handleMultiImageAnalysis]);
+  attachMarkingSchemeRef.current = attachMarkingSchemeAndRetry;
 
   const reconstructStudentFiles = useCallback(async () => {
     let studentFiles = lastUploadedStudentFilesRef.current || [];

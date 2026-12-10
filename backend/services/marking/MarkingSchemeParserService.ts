@@ -690,6 +690,8 @@ CRITICAL EXTRACTION RULES FOR 100% MARKING ACCURACY:
      * If a question states an additional separate mark allocation such as "[12 marks] [SPaG 3 marks]", "[+3 SPaG]", "[SPaG 4 marks]", or "[30 marks] AO4 [4 marks]", set "contentMaxMarks" to the content mark (e.g. 12 or 30), set "spagMaxMarks" to the SPaG/AO4 mark (e.g. 3 or 4), AND set "subQuestionMaxScores[key]" to the COMBINED total (e.g. 15 or 34) so paper totals match the official exam!
    - SECTION-WIDE MARK ALLOCATIONS & SHARED LEVEL GRIDS:
      * If a section header specifies the mark allocation or Level grid for a range of questions (e.g. "Sections A and B: Questions 1–13 (30 marks)" or "Section B Poetry: Questions 25–26 (30 marks)") and individual question pages only print Indicative Content without repeating "[30 marks]" or the Level table, STILL set each question's "subQuestionMaxScores[key]" to that section's mark allocation (e.g. 30) and attach any shared Level grid visible in this batch to "sharedLevelGrids": [{ "maxMarks": 30, "levels": [...] }].
+   - STANDALONE HOLISTIC RUBRIC TABLES (NO QUESTION NUMBERS):
+     * If the uploaded mark scheme is a standalone essay / assessment rubric table (e.g. IB Paper 1C, AP FRQ, or teacher mark-band grid with mark bands like "1-3", "4-6", ..., "13-15" and criteria columns such as Focus, Knowledge, Concepts, Critical Analysis, Organisation, but NO numbered questions), store it under question key "1" in "questions" (with "paradigm": "LEVEL_OF_RESPONSE", every mark band in "levels" combining all criteria column descriptors for that band, and a non-empty "marks" summary entry) and set "subQuestionMaxScores": { "1": <highest band max mark> } (e.g. 15).
 
 Output JSON Schema:
 {
@@ -828,6 +830,14 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         // Drop non-numeric LLM rubric/grid artifacts (e.g. "evaluation_grid", "assessment_grid", "spag_grid")
         // which are generic tables rather than numbered exam questions and would inflate scheme totals / block auto-cataloging.
         const isNumberedQuestionKey = (ck: string) => Boolean(ck && /\d/.test(ck));
+        const rawScoresSnapshot: Record<string, any> =
+            parsedObj.subQuestionMaxScores && typeof parsedObj.subQuestionMaxScores === 'object'
+                ? { ...parsedObj.subQuestionMaxScores }
+                : {};
+        const rawQuestionsSnapshot: Record<string, any> =
+            parsedObj.questions && typeof parsedObj.questions === 'object'
+                ? { ...parsedObj.questions }
+                : {};
 
         if (parsedObj.subQuestionMaxScores && typeof parsedObj.subQuestionMaxScores === 'object') {
             const normalizedScores: Record<string, number> = {};
@@ -947,6 +957,67 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 }
                 return mx;
             };
+
+            // Standalone holistic rubric recovery: if the entire uploaded mark scheme had NO numbered
+            // questions (e.g. an IB Paper 1C / teacher essay rubric table keyed as "essay"/"rubric" or
+            // only placed in sharedLevelGrids), promote it to question key "1" so it is not silently dropped.
+            if (Object.keys(parsedObj.questions).length === 0) {
+                const rawEntries = Object.entries(rawQuestionsSnapshot).filter(
+                    ([, v]) => v && typeof v === 'object'
+                );
+                const holisticCandidate = rawEntries.find(([, v]: [string, any]) =>
+                    String(v?.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                    (Array.isArray(v?.levels) && v.levels.length > 0) ||
+                    (Array.isArray(v?.marks) && v.marks.length > 0)
+                );
+
+                if (holisticCandidate) {
+                    const [rawKey, rawVal] = holisticCandidate;
+                    const levelsMax = Array.isArray(rawVal.levels) ? extractLevelsMax(rawVal.levels) : 0;
+                    const scoreFromRaw =
+                        Number(rawScoresSnapshot[rawKey] || 0) ||
+                        Number(rawVal.totalMarks || rawVal.maxMarks || 0) ||
+                        levelsMax ||
+                        Number(parsedObj.examDetails?.paperTotalMarks || 0);
+                    parsedObj.questions['1'] = {
+                        ...rawVal,
+                        questionNumber: '1',
+                        paradigm: rawVal.paradigm || (levelsMax > 0 ? 'LEVEL_OF_RESPONSE' : undefined)
+                    };
+                    if (!parsedObj.subQuestionMaxScores || typeof parsedObj.subQuestionMaxScores !== 'object') {
+                        parsedObj.subQuestionMaxScores = {};
+                    }
+                    if (scoreFromRaw > 0) {
+                        parsedObj.subQuestionMaxScores['1'] = scoreFromRaw;
+                    }
+                    parsedObj.isHolisticRubric = true;
+                } else if (Array.isArray(parsedObj.sharedLevelGrids) && parsedObj.sharedLevelGrids.length > 0) {
+                    const grid = parsedObj.sharedLevelGrids.find(
+                        (g: any) => g && Array.isArray(g.levels) && g.levels.length > 0
+                    );
+                    if (grid) {
+                        const gridMax = Number(grid.maxMarks || 0) || extractLevelsMax(grid.levels);
+                        parsedObj.questions['1'] = {
+                            questionNumber: '1',
+                            paradigm: 'LEVEL_OF_RESPONSE',
+                            answer: `Level-of-Response Holistic Rubric${gridMax > 0 ? ` (Max ${gridMax} marks)` : ''}`,
+                            levels: grid.levels,
+                            marks: [{
+                                mark: 'Level of Response',
+                                answer: 'Holistic rubric band assessment',
+                                comments: gridMax > 0 ? `Level of Response (Max ${gridMax} marks)` : 'Level of Response'
+                            }]
+                        };
+                        if (!parsedObj.subQuestionMaxScores || typeof parsedObj.subQuestionMaxScores !== 'object') {
+                            parsedObj.subQuestionMaxScores = {};
+                        }
+                        if (gridMax > 0) {
+                            parsedObj.subQuestionMaxScores['1'] = gridMax;
+                        }
+                        parsedObj.isHolisticRubric = true;
+                    }
+                }
+            }
 
             const latestLevelsByMaxMark = new Map<number, any[]>();
             if (Array.isArray(parsedObj.sharedLevelGrids)) {

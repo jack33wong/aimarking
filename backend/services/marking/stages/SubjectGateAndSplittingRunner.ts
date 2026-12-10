@@ -762,7 +762,58 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     }
 
     // If ALL pages were ejected because the user ONLY uploaded a Marking Scheme (no student work or questions):
+    // First check if this session already has a cached marked student paper in Firestore — if so, automatically
+    // re-mark the cached student work using this uploaded mark scheme instead of rejecting and losing their paper!
     if (newStandardizedPages.length === 0 && interceptedSchemeImages.length > 0) {
+        if (options.sessionId && !String(options.sessionId).startsWith('temp-')) {
+            try {
+                const { getFirestore } = await import('../../../config/firebase.js');
+                const db = getFirestore();
+                if (db) {
+                    const cacheSnap = await db
+                        .collection('unifiedSessions')
+                        .doc(options.sessionId)
+                        .collection('pipelineCache')
+                        .doc('latest')
+                        .get();
+                    if (cacheSnap.exists) {
+                        console.log(
+                            `♻️ [FOLLOW-UP SCHEME] Mark-scheme-only upload detected on already-marked session ${options.sessionId}. Auto-routing to RemarkPipelineService.`
+                        );
+                        const { RemarkPipelineService } = await import('../RemarkPipelineService.js');
+                        const uploadedSchemeFiles = files
+                            .filter((f) => Boolean(f?.buffer))
+                            .map((f) => ({
+                                originalName: f.originalname || 'marking-scheme.png',
+                                mimeType: f.mimetype || 'image/png',
+                                base64Data: `data:${f.mimetype || 'image/png'};base64,${f.buffer.toString('base64')}`
+                            }));
+                        if (uploadedSchemeFiles.length > 0) {
+                            const remarkResult = await RemarkPipelineService.executeRemarkPipeline(
+                                req,
+                                {
+                                    sessionId: options.sessionId,
+                                    uploadedSchemeFiles,
+                                    model,
+                                    userId: userId || undefined,
+                                    aiMessageId: req.body?.aiMessageId
+                                },
+                                progressCallback,
+                                usageTracker
+                            );
+                            ctx.actualModel = actualModel;
+                            ctx.totalLLMTokens = totalLLMTokens;
+                            return { earlyReturn: remarkResult };
+                        }
+                    }
+                }
+            } catch (autoRemarkErr) {
+                console.warn(
+                    `⚠️ [FOLLOW-UP SCHEME] Auto-remark fallback failed for session ${options.sessionId}; falling back to standard rejection:`,
+                    autoRemarkErr instanceof Error ? autoRemarkErr.message : String(autoRemarkErr)
+                );
+            }
+        }
         lastRejectionReason = 'It looks like you uploaded a Marking Scheme without any exam questions or student answers! Please upload your question paper or handwritten answers along with the marking scheme so I can grade them.';
     }
 

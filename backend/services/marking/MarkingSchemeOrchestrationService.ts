@@ -183,7 +183,12 @@ export class MarkingSchemeOrchestrationService {
     orchestrationOptions?: { skipDbDetectionReason?: string }
   ): Promise<MarkingSchemeOrchestrationResult> {
     const markingSchemesMap: Map<string, any> = new Map();
-    const skipDbDetectionReason = !inputMarkingScheme ? orchestrationOptions?.skipDbDetectionReason : undefined;
+    const hasCustomSchemeQuestions = Boolean(
+      inputMarkingScheme &&
+      inputMarkingScheme.questions &&
+      Object.keys(inputMarkingScheme.questions).length > 0
+    );
+    const skipDbDetectionReason = !hasCustomSchemeQuestions ? orchestrationOptions?.skipDbDetectionReason : undefined;
     if (skipDbDetectionReason) {
       console.log(`⚡ [QUESTION DETECTION SKIPPED] ${skipDbDetectionReason} — proceeding directly to Generic Rubric Mode (${individualQuestions.length} question(s)).`);
     }
@@ -400,7 +405,7 @@ export class MarkingSchemeOrchestrationService {
           found: false,
           message: 'Explicit Generic Rubric Mode requested by user'
         };
-      } else if (inputMarkingScheme && inputMarkingScheme.questions) {
+      } else if (hasCustomSchemeQuestions) {
         // Build deterministic subQuestionTexts map for this baseNum group
         const extractedSubQuestionTexts: Record<string, string> = {};
         group.forEach(qItem => {
@@ -426,6 +431,25 @@ export class MarkingSchemeOrchestrationService {
           const cleanKey = key.trim().replace(/^0+(?=\d)/, '');
           if (hasChildScoreKeys && cleanKey === baseNum) continue;
           parentTotalMarks += Number(val);
+        }
+        // Standalone holistic rubric fallback: if the uploaded scheme has a single Level-of-Response rubric
+        // (e.g. IB Paper 1C / essay rubric table) and baseNum didn't match its key directly, reuse its max score.
+        if (parentTotalMarks === 0) {
+          const allQKeys = Object.keys(inputMarkingScheme.questions);
+          if (allQKeys.length === 1) {
+            const soleKey = allQKeys[0];
+            const soleObj = inputMarkingScheme.questions[soleKey];
+            const isSoleHolistic = Boolean(
+              inputMarkingScheme.isHolisticRubric ||
+              (soleObj && typeof soleObj === 'object' && (
+                String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                (Array.isArray(soleObj.levels) && soleObj.levels.length > 0)
+              ))
+            );
+            if (isSoleHolistic) {
+              parentTotalMarks = Number(subScores[soleKey] || soleObj?.totalMarks || soleObj?.maxMarks || 0);
+            }
+          }
         }
 
         const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
@@ -1089,7 +1113,22 @@ export class MarkingSchemeOrchestrationService {
       // Prepare Final Max Scores Map (Start with existing or empty)
       const finalSubQuestionMaxScores = masterMatch.subQuestionMaxScores ? { ...masterMatch.subQuestionMaxScores } : {};
 
-      const matchingPaperKeys = Object.keys(allPaperQuestions).filter(rawKey => baseNumRegex.test(rawKey));
+      let matchingPaperKeys = Object.keys(allPaperQuestions).filter(rawKey => baseNumRegex.test(rawKey));
+      if (matchingPaperKeys.length === 0) {
+        const allKeys = Object.keys(allPaperQuestions);
+        if (allKeys.length === 1) {
+          const soleObj = allPaperQuestions[allKeys[0]];
+          const isSoleHolisticRubric = Boolean(
+            soleObj && typeof soleObj === 'object' && (
+              String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+              (Array.isArray(soleObj.levels) && soleObj.levels.length > 0)
+            )
+          );
+          if (isSoleHolisticRubric) {
+            matchingPaperKeys = [allKeys[0]];
+          }
+        }
+      }
       const hasChildPaperKeys = matchingPaperKeys.some(rawKey => rawKey.trim().replace(/^0+(?=\d)/, '') !== baseQuestionNumber);
 
       matchingPaperKeys.forEach(rawKey => {
