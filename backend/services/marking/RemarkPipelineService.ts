@@ -581,6 +581,103 @@ export class RemarkPipelineService {
             existingMessages.push(dbAiMessage);
         }
 
+        // Attach uploaded custom marking scheme thumbnails/PDFs onto the session's user message
+        // so the chat UI displays both the original student paper and the attached mark scheme.
+        if (Array.isArray(options.uploadedSchemeFiles) && options.uploadedSchemeFiles.length > 0) {
+            try {
+                let targetUserIdx = -1;
+                const searchEnd = assistantIndex >= 0 ? assistantIndex - 1 : existingMessages.length - 1;
+                for (let i = searchEnd; i >= 0; i--) {
+                    if (existingMessages[i]?.role === 'user') {
+                        targetUserIdx = i;
+                        break;
+                    }
+                }
+                if (targetUserIdx >= 0) {
+                    const { ImageStorageService } = await import('../imageStorageService.js');
+                    const userMsg = { ...existingMessages[targetUserIdx] };
+                    const existingImages: any[] = Array.isArray(userMsg.imageDataArray)
+                        ? [...userMsg.imageDataArray]
+                        : [];
+                    const existingPdfs: any[] = Array.isArray(userMsg.pdfContexts)
+                        ? [...userMsg.pdfContexts]
+                        : [];
+
+                    const uploadedEntries = await Promise.all(
+                        options.uploadedSchemeFiles.map(async (f, idx) => {
+                            const name = f.originalName || `marking-scheme-${idx + 1}.png`;
+                            const isPdf = f.mimeType === 'application/pdf' || name.toLowerCase().endsWith('.pdf');
+                            const rawB64 = f.base64Data.includes(',') ? f.base64Data.split(',')[1] : f.base64Data;
+                            const fileSize = Buffer.byteLength(rawB64, 'base64');
+                            try {
+                                const url = isPdf
+                                    ? await ImageStorageService.uploadPdf(
+                                        f.base64Data,
+                                        options.userId || 'anonymous',
+                                        resolvedSessionId,
+                                        name
+                                    )
+                                    : await ImageStorageService.uploadImage(
+                                        f.base64Data,
+                                        options.userId || 'anonymous',
+                                        resolvedSessionId,
+                                        'original',
+                                        name
+                                    );
+                                return { isPdf, url, originalFileName: name, fileSize };
+                            } catch (uploadErr) {
+                                console.warn(`⚠️ [REMARK] Failed to upload scheme thumbnail "${name}":`, uploadErr);
+                                return null;
+                            }
+                        })
+                    );
+
+                    const existingImgNames = new Set(existingImages.map((img: any) => String(img?.originalFileName || '').toLowerCase()));
+                    const existingPdfNames = new Set(existingPdfs.map((pdf: any) => String(pdf?.originalFileName || '').toLowerCase()));
+                    let addedCount = 0;
+
+                    for (const entry of uploadedEntries) {
+                        if (!entry || !entry.url) continue;
+                        const lowerName = entry.originalFileName.toLowerCase();
+                        if (entry.isPdf) {
+                            if (!existingPdfNames.has(lowerName)) {
+                                existingPdfs.push({
+                                    url: entry.url,
+                                    originalFileName: entry.originalFileName,
+                                    fileSize: entry.fileSize
+                                });
+                                existingPdfNames.add(lowerName);
+                                addedCount++;
+                            }
+                        } else {
+                            if (!existingImgNames.has(lowerName)) {
+                                existingImages.push({
+                                    url: entry.url,
+                                    originalFileName: entry.originalFileName,
+                                    fileSize: entry.fileSize,
+                                    pageIndex: existingImages.length
+                                });
+                                existingImgNames.add(lowerName);
+                                addedCount++;
+                            }
+                        }
+                    }
+
+                    if (addedCount > 0) {
+                        if (existingImages.length > 0) userMsg.imageDataArray = existingImages;
+                        if (existingPdfs.length > 0) userMsg.pdfContexts = existingPdfs;
+                        if (typeof userMsg.content === 'string' && /^I have uploaded \d+ file\(s\) for marking\.$/i.test(userMsg.content.trim())) {
+                            const totalFiles = existingImages.length + existingPdfs.length;
+                            userMsg.content = `I have uploaded ${totalFiles} file(s) for marking.`;
+                        }
+                        existingMessages[targetUserIdx] = userMsg;
+                    }
+                }
+            } catch (schemeThumbErr) {
+                console.warn('⚠️ [REMARK] Non-fatal error attaching scheme thumbnails to user message:', schemeThumbErr);
+            }
+        }
+
         const { generateSessionTitleFromDetectionResults } = await import('./questionDetectionService.js');
         const finalSessionTitle = detectionResults && detectionResults.length > 0
             ? generateSessionTitleFromDetectionResults(detectionResults, 'Marking')

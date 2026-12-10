@@ -329,6 +329,38 @@ export class MarkingPersistenceService {
                 try {
                     const db = getFirestore();
                     if (db) {
+                        const originalLinks = uploadResult?.originalImageLinks || [];
+                        // When pages were split (1x2, 2x1, 2x2), rasterized from PDF, or had scheme pages ejected,
+                        // originalImageLinks does not map 1:1 to standardizedPages (missing indices or unsplit images).
+                        // Persist each clean post-split/rasterized page image so RemarkPipelineService always has
+                        // exact-dimension buffers for every page.
+                        const needsCleanPageUploads = originalLinks.length !== standardizedPages.length;
+                        let resolvedPageImageUrls: Array<string | null>;
+                        if (needsCleanPageUploads) {
+                            const { ImageStorageService } = await import('../imageStorageService.js');
+                            resolvedPageImageUrls = await Promise.all(
+                                standardizedPages.map(async (p: any, idx: number) => {
+                                    if (!p?.imageData || typeof p.imageData !== 'string') {
+                                        return originalLinks[idx] || null;
+                                    }
+                                    try {
+                                        return await ImageStorageService.uploadImage(
+                                            p.imageData,
+                                            userId || 'anonymous',
+                                            targetSessionId,
+                                            'original',
+                                            `cache-page-${idx + 1}.jpg`
+                                        );
+                                    } catch (uploadErr) {
+                                        console.warn(`⚠️ [PIPELINE-CACHE] Failed to upload clean page ${idx + 1} for remark cache:`, uploadErr);
+                                        return originalLinks[idx] || null;
+                                    }
+                                })
+                            );
+                        } else {
+                            resolvedPageImageUrls = standardizedPages.map((_: any, idx: number) => originalLinks[idx] || null);
+                        }
+
                         const pipelineCachePayload = {
                             subjectProfileKey: (Array.from(markingSchemesMap?.values() || [])[0] as any)?.subjectProfile?.key || 'MATHS',
                             classificationResult,
@@ -356,7 +388,7 @@ export class MarkingPersistenceService {
                                 originalFileName: p.originalFileName,
                                 width: p.width,
                                 height: p.height,
-                                imageUrl: uploadResult?.originalImageLinks?.[idx] || null
+                                imageUrl: resolvedPageImageUrls[idx] || null
                             })),
                             updatedAt: new Date().toISOString()
                         };
