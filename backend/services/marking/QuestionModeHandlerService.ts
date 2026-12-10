@@ -80,8 +80,12 @@ export class QuestionModeHandlerService {
     sendSseUpdate(res, createProgressData(4, 'Detecting question types...', MULTI_IMAGE_STEPS));
     const logQuestionDetectionComplete = logStep('Question Detection', 'question-detection');
 
-    // Extract individual questions from classification result
-    let individualQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
+    // Extract individual questions from classification result (skip pure parent section headers/stems that have sub-questions)
+    let individualQuestions = extractQuestionsFromClassification(
+      classificationResult,
+      standardizedPages[0]?.originalFileName,
+      { skipParentContainers: true }
+    );
 
 
     // Use unified orchestration service (same as Marking Mode)

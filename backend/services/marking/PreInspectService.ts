@@ -322,7 +322,18 @@ export class PreInspectService {
           structuralErrorTitle = 'Continuous-scroll PDF detected — choose Print → Save as PDF (separate A4 pages)';
           break;
         }
-        preScannedPageCounts.push(1);
+        const clientMeta = sampledPdfMeta[i];
+        if (clientMeta?.originalPageCount && clientMeta.originalPageCount > 0) {
+          preScannedPageCounts.push(clientMeta.originalPageCount);
+        } else {
+          const gsCount = await PdfProcessingService.getPdfPageCountViaGhostscript(file.buffer);
+          if (gsCount && gsCount > 0) {
+            console.log(`🩹 [PRE-INSPECT] pdf-lib failed on "${file.originalname}"; Ghostscript recovered ${gsCount} page(s).`);
+            preScannedPageCounts.push(gsCount);
+          } else {
+            preScannedPageCounts.push(1);
+          }
+        }
       }
     }
 

@@ -849,9 +849,11 @@ export function buildMarkingResponse({
  */
 export function extractQuestionsFromClassification(
   classification: any,
-  fileName?: string
+  fileName?: string,
+  options?: { skipParentContainers?: boolean }
 ): Array<{ text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string }> {
   const extractedQuestions: Array<{ text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string }> = [];
+  const skipParentContainers = Boolean(options?.skipParentContainers);
 
   const recurse = (q: any, parentNum?: string, parentText?: string, rootSourceIdx?: number) => {
     // 🛑 THE FIX: Use safe combiner for the local variable
@@ -862,9 +864,13 @@ export function extractQuestionsFromClassification(
     const sourceImageIndex = q.sourceImageIndex !== undefined ? q.sourceImageIndex : rootSourceIdx;
 
     const hasStudentWork = q.studentWork || (q.studentWorkLines && q.studentWorkLines.length > 0) || q.hasStudentDrawing;
+    const hasSubQuestions = Array.isArray(q.subQuestions) && q.subQuestions.length > 0;
+    const hasOwnPrintedMarks = /\[\s*\d+\s*marks?\s*\]|\(\s*\d+\s*marks?\s*\)/i.test(String(q.text || ''));
+    const isParentContainerOnly = skipParentContainers && hasSubQuestions && !hasStudentWork && !hasOwnPrintedMarks;
 
     // Push if it has text, work, or is a mapped unattempted question stub (e.g. blank trailing exam page)
-    if (q.text || hasStudentWork || (q.isUnattempted && currentNum)) {
+    // Skip pure parent section headers/stems (e.g., "Q1: Buddhism: Beliefs") in Question Mode when subQuestions exist
+    if (!isParentContainerOnly && (q.text || hasStudentWork || (q.isUnattempted && currentNum))) {
       extractedQuestions.push({
         questionNumber: currentNum,
         text: q.text || '',
@@ -875,7 +881,7 @@ export function extractQuestionsFromClassification(
     }
 
     // Recurse into sub-questions
-    if (q.subQuestions && Array.isArray(q.subQuestions)) {
+    if (hasSubQuestions) {
       q.subQuestions.forEach((sub: any) => {
         recurse(sub, currentNum, q.text || parentText, sourceImageIndex);
       });

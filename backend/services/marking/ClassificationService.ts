@@ -577,7 +577,8 @@ ${pageHints}
           // Enforce strict verbatim handwriting transcription across ALL subjects
           taskSystemPrompt += `\n\n**HANDWRITING TRANSCRIPTION FIDELITY (MANDATORY FOR ALL SUBJECTS)**:
 - NEVER auto-correct student spelling mistakes in \`studentWorkLines\` (e.g. if a student writes "nucleas", "defiency", or messy letters like "ch l ove plast", transcribe the letters as written without guessing a different technical term).
-- Do NOT include printed bullet/list numbers (e.g. printed "1" or "2" at the start of an answer line) inside \`studentWorkLines\`.`;
+- Do NOT include printed bullet/list numbers (e.g. printed "1" or "2" at the start of an answer line) inside \`studentWorkLines\`.
+- **PRINTED MARK ALLOCATIONS (MANDATORY)**: Whenever a question or sub-question shows a printed mark allocation (e.g. \`[1 mark]\`, \`[2 marks]\`, \`[4 marks]\`, \`[5 marks]\`, \`[12 marks]\`, \`[SPaG 3 marks]\`, or \`(3)\`), ALWAYS include it verbatim at the end of that question's \`text\` field.`;
 
           if (isVerbatimProse) {
             taskSystemPrompt += `\n\n**STRICT VERBATIM PROSE TRANSCRIPTION (GCSE ENGLISH — MANDATORY FOR AO6/SPaG)**:

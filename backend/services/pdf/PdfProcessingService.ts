@@ -98,20 +98,68 @@ export class PdfProcessingService {
   }
 
   /**
-   * Fast pre-rasterization page count check using pdf-lib (~5-15ms).
-   * Returns null if pdf-lib cannot parse the buffer (caller should fall back to normal conversion).
+   * Ghostscript fallback for counting PDF pages when pdf-lib fails on malformed/non-standard
+   * xref tables or object streams. Runs sandboxed (-dSAFER) in ~20-40ms.
+   */
+  static async getPdfPageCountViaGhostscript(pdfBytes: Uint8Array | Buffer): Promise<number | null> {
+    if (!pdfBytes || pdfBytes.length < 8) return null;
+    const tempPdfPath = path.join(os.tmpdir(), `pdf-pagecount-${uuidv4()}.pdf`);
+    try {
+      await fs.writeFile(tempPdfPath, pdfBytes);
+      const escapedPath = tempPdfPath.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+      const { stdout } = await execFileAsync(
+        'gs',
+        [
+          '-q',
+          '-dNODISPLAY',
+          '-dSAFER',
+          '-dBATCH',
+          '-dNOPAUSE',
+          `--permit-file-read=${tempPdfPath}`,
+          '-c',
+          `(${escapedPath}) (r) file runpdfbegin pdfpagecount = quit`
+        ],
+        { timeout: 5000, maxBuffer: 256 * 1024 }
+      );
+      const lines = (stdout || '')
+        .trim()
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (/^\d+$/.test(lines[i])) {
+          const parsed = parseInt(lines[i], 10);
+          if (parsed > 0) return parsed;
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      await fs.unlink(tempPdfPath).catch(() => {});
+    }
+  }
+
+  /**
+   * Fast pre-rasterization page count check using pdf-lib (~5-15ms),
+   * with Ghostscript fallback (~20-40ms) for malformed PDFs that pdf-lib cannot parse.
    */
   static async getPdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
+    if (!pdfBuffer || pdfBuffer.length < 8) return null;
+    let cleanPdfBytes: Uint8Array | Buffer = pdfBuffer;
+    const headerOffset = pdfBuffer.indexOf('%PDF-');
+    if (headerOffset > 0 && headerOffset < 4096) {
+      cleanPdfBytes = pdfBuffer.subarray(headerOffset);
+    }
     try {
-      let cleanPdfBytes: Uint8Array | Buffer = pdfBuffer;
-      const headerOffset = pdfBuffer.indexOf('%PDF-');
-      if (headerOffset > 0 && headerOffset < 4096) {
-        cleanPdfBytes = pdfBuffer.subarray(headerOffset);
-      }
       const doc = await PDFDocument.load(cleanPdfBytes, { ignoreEncryption: true });
       return doc.getPageCount();
     } catch {
-      return null;
+      const gsCount = await this.getPdfPageCountViaGhostscript(cleanPdfBytes);
+      if (gsCount !== null) {
+        console.log(`🩹 [PDF-PAGE-COUNT] pdf-lib failed; Ghostscript recovered ${gsCount} page(s).`);
+      }
+      return gsCount;
     }
   }
 
@@ -282,6 +330,26 @@ export class PdfProcessingService {
       }
       console.warn("⚠️ [PDF-REPAIR] pdf-lib load failed. Falling back to direct whole-file chunking.", repairError);
       srcPdfDoc = null;
+      const gsPageCount = await this.getPdfPageCountViaGhostscript(cleanPdfBytes);
+      if (gsPageCount && gsPageCount > 0) {
+        pageCount = gsPageCount;
+        knownPageCount = gsPageCount;
+        console.log(`🩹 [PDF-REPAIR] Ghostscript recovered page count: ${gsPageCount} page(s).`);
+        if (maxPages && pageCount > maxPages) {
+          try {
+            if (tempDirPath) await fs.rm(tempDirPath, { recursive: true, force: true });
+          } catch (_) {}
+          const customMsg = typeof maxPagesErrorMessage === 'function'
+            ? maxPagesErrorMessage(pageCount)
+            : maxPagesErrorMessage;
+          const msg = customMsg || `Upload exceeds the maximum limit of ${maxPages} pages (found ${pageCount} pages).`;
+          throw new UserFacingError({
+            code: 'PDF_PAGE_LIMIT_EXCEEDED',
+            category: 'user_fixable',
+            userMessage: msg.replace(/^PDF_PAGE_LIMIT_EXCEEDED:\s*/, '')
+          });
+        }
+      }
     }
 
     // 2. HIGH-CLARITY ADAPTIVE DPI (Preserves crisp superscripts/fractions while staying well under 4 GiB RAM):
