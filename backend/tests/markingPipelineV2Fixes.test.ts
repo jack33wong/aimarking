@@ -150,6 +150,26 @@ describe('MarkingPipelineService V2 5-Fix Suite', () => {
                 isMultiplePdfs: false
             }).isScrambledPdf).toBe(true);
         });
+
+        it('does not mark a single compiled topic-pack PDF with S2-/S3- scoped questions as scrambled', () => {
+            const compiledPack = [
+                { minQ: 999999, isFrontCover: true, bookletPage: null, debugQ: '' },
+                { minQ: 4, isFrontCover: false, bookletPage: null, debugQ: '4' },
+                { minQ: 7, isFrontCover: false, bookletPage: null, debugQ: '7' },
+                { minQ: 12, isFrontCover: false, bookletPage: null, debugQ: '20, 12' },
+                { minQ: 2, isFrontCover: false, bookletPage: null, debugQ: '2, S2-12' }, // inversion 1
+                { minQ: 1009, isFrontCover: false, bookletPage: null, debugQ: 'S2-9' },
+                { minQ: 1008, isFrontCover: false, bookletPage: null, debugQ: 'S2-8' }, // inversion 2
+                { minQ: 1007, isFrontCover: false, bookletPage: null, debugQ: 'S2-7' }  // inversion 3
+            ];
+            const res = computeIsScrambledPdf({
+                pageSortMap: compiledPack,
+                isPdf: true,
+                isMultiplePdfs: false
+            });
+            expect(res.majorQuestionInversions).toBe(3);
+            expect(res.isScrambledPdf).toBe(false);
+        });
     });
 
     describe('Fix 4: getInstanceMinWeight', () => {
@@ -438,6 +458,15 @@ describe('MarkingPipelineService V2 5-Fix Suite', () => {
                 { text: 'some working' },
                 { text: '10' }
             ], 5)).toBe(10);
+
+            // Mathpix-only OCR blocks (mathpixLatex without googleVisionText/text)
+            expect(extractBookletPageNumber([
+                { mathpixLatex: '9 In a sale, the normal price...' },
+                { mathpixLatex: 'R = 30' },
+                { mathpixLatex: '3.67' },
+                { mathpixLatex: '9' },
+                { mathpixLatex: 'P 6811389052' }
+            ], 9)).toBe(9);
         });
 
         it('orders multiple "Question 9 continued" and Q10/Q15 pages strictly by bookletPage within the same base question', () => {

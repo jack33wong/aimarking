@@ -40,7 +40,12 @@ export function extractBookletPageNumber(pageOcrBlocks: any[], baseQuestionNumbe
   if (pageOcrBlocks.length > 3) {
     const footerNumStart = Math.max(1, pageOcrBlocks.length - 4);
     for (let i = footerNumStart; i < pageOcrBlocks.length; i++) {
-      const raw = (pageOcrBlocks[i]?.googleVisionText || pageOcrBlocks[i]?.text || '').trim();
+      const raw = (
+        pageOcrBlocks[i]?.googleVisionText ||
+        pageOcrBlocks[i]?.mathpixLatex ||
+        pageOcrBlocks[i]?.text ||
+        ''
+      ).trim();
       const txt = raw.replace(/\s+/g, '');
       if (/^\d{1,2}$/.test(txt)) {
         const num = parseInt(txt, 10);
@@ -52,7 +57,12 @@ export function extractBookletPageNumber(pageOcrBlocks: any[], baseQuestionNumbe
   }
 
   for (let i = 0; i < Math.min(4, pageOcrBlocks.length); i++) {
-    const txt = (pageOcrBlocks[i]?.googleVisionText || pageOcrBlocks[i]?.text || '').trim();
+    const txt = (
+      pageOcrBlocks[i]?.googleVisionText ||
+      pageOcrBlocks[i]?.mathpixLatex ||
+      pageOcrBlocks[i]?.text ||
+      ''
+    ).trim();
     if (/^\d{1,2}$/.test(txt)) {
       const num = parseInt(txt, 10);
       if (num >= 1 && num <= 100 && num !== baseQuestionNumber) {
@@ -141,7 +151,7 @@ export function anchorUnresolvedMetaPagesByBooklet<
 }
 
 export function computeIsScrambledPdf(params: {
-  pageSortMap: Array<{ minQ: number; isFrontCover: boolean; bookletPage?: number | null }>;
+  pageSortMap: Array<{ minQ: number; isFrontCover: boolean; bookletPage?: number | null; debugQ?: string }>;
   isPdf: boolean;
   isMultiplePdfs: boolean;
 }): { majorQuestionInversions: number; hasDisplacedFrontCover: boolean; isScrambledPdf: boolean } {
@@ -157,6 +167,15 @@ export function computeIsScrambledPdf(params: {
   const hasDisplacedFrontCover = pageSortMap.some(
     (p, idx) => p.isFrontCover && p.minQ === 999999 && firstQuestionPageIdx >= 0 && idx > firstQuestionPageIdx
   );
+
+  // Compiled topic packs / multi-section single PDFs (scoped sequentially into S2-, S3-, ...)
+  // intentionally keep each question's original past-paper number (non-monotonic across pages).
+  // Re-sorting them by question number scrambles their physical booklet order.
+  const isSequentialScopedCompilationPdf =
+    isPdf &&
+    !isMultiplePdfs &&
+    !hasDisplacedFrontCover &&
+    pageSortMap.some((p) => typeof p.debugQ === 'string' && /\bS[2-9]\d*-/i.test(p.debugQ));
 
   const bookletPages = pageSortMap
     .filter((p) => typeof p.bookletPage === 'number' && p.bookletPage > 0)
@@ -178,6 +197,7 @@ export function computeIsScrambledPdf(params: {
   const isScrambledPdf =
     (isPdf || isMultiplePdfs) &&
     !hasStrictlyIncreasingBookletPages &&
+    !isSequentialScopedCompilationPdf &&
     (majorQuestionInversions >= 2 || (majorQuestionInversions >= 1 && hasDisplacedFrontCover));
   return { majorQuestionInversions, hasDisplacedFrontCover, isScrambledPdf };
 }

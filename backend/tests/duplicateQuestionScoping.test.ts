@@ -234,4 +234,38 @@ describe('DuplicateQuestionScopeService (Phase 1 & Phase 2)', () => {
         expect(resolved.resolvedMarkingScheme.questions['2cii'].answer).toBe('OH-');
         expect(resolved.resolvedMarkingScheme.questions['S2-2b'].answer).toContain('squeaky pop');
     });
+
+    it('separates adjacent standalone Q1s across consecutive pages in a compiled topic pack (Plumi 31-question pack)', () => {
+        // Reproduces Plumi Edexcel GCSE Maths compiled pack where Page 19 has standalone Q1 (frequency polygon)
+        // and Page 20 immediately starts with another standalone Q1 (HCF), followed by Q9a/b and Q1 (calculator).
+        const pages: PageMap[] = [
+            { pageIndex: 2, category: 'questionAnswer', questions: [{ questionNumber: '4' }] },
+            { pageIndex: 3, category: 'questionAnswer', questions: [{ questionNumber: '7' }] },
+            { pageIndex: 4, category: 'questionAnswer', questions: [{ questionNumber: '20' }, { questionNumber: '12' }] },
+            { pageIndex: 5, category: 'questionAnswer', questions: [{ questionNumber: '2' }, { questionNumber: '12' }] },
+            { pageIndex: 16, category: 'questionAnswer', questions: [{ questionNumber: '10' }, { questionNumber: '10' }] },
+            { pageIndex: 17, category: 'questionAnswer', questions: [{ questionNumber: '7' }, { questionNumber: '9' }] },
+            { pageIndex: 18, category: 'questionAnswer', questions: [{ questionNumber: '21' }, { questionNumber: '14' }] },
+            { pageIndex: 19, category: 'questionAnswer', questions: [{ questionNumber: '1' }] },
+            {
+                pageIndex: 20,
+                category: 'questionAnswer',
+                questions: [
+                    { questionNumber: '1' },
+                    { questionNumber: '9', subQuestions: ['a', 'b'] },
+                    { questionNumber: '1' }
+                ]
+            }
+        ];
+
+        const { pageMaps, didScope } = scopeDuplicateMapperPages(pages);
+        expect(didScope).toBe(true);
+
+        const p19 = pageMaps.find(p => p.pageIndex === 19)!;
+        const p20 = pageMaps.find(p => p.pageIndex === 20)!;
+        // Page 19's Q1 and Page 20's first Q1 MUST receive distinct scoped keys so Pass 2 never merges/overwrites p19!
+        expect(p19.questions.map(q => q.questionNumber)).toEqual(['S3-1']);
+        expect(p20.questions.map(q => q.questionNumber)).toEqual(['S4-1', 'S4-9', 'S5-1']);
+        expect(p19.questions[0].questionNumber).not.toBe(p20.questions[0].questionNumber);
+    });
 });

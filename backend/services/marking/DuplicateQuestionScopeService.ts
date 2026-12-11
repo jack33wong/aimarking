@@ -258,7 +258,19 @@ export function scopeDuplicateMapperPages(
                 // Same-page duplicate entry in mapper output (e.g. Ex 1A Q1 + Ex 1B Q1)
                 shouldStartNewSection = true;
             } else if (prevSeen) {
+                // In a compiled topic pack (already bumped into S2+), two consecutive standalone
+                // questions with the same printed number and NO sub-parts (e.g. Page 19: Q1 Frequency
+                // Polygon -> Page 20: Q1 HCF, Q9ab, Q1 Calculator) are distinct questions from
+                // different past papers, NOT a multi-page continuation.
+                const isStandaloneDuplicateInCompiledPack =
+                    currentSection > 1 &&
+                    pm.pageIndex > prevSeen.pageIndex &&
+                    prevSeen.subParts.length === 0 &&
+                    subParts.length === 0 &&
+                    (pm.questions.length > 1 || currentSection >= 3 || rawBase === '1');
+
                 const isImmediateContinuation =
+                    !isStandaloneDuplicateInCompiledPack &&
                     lastActiveBase === rawBase &&
                     pm.pageIndex <= prevSeen.pageIndex + 1;
 
@@ -266,6 +278,7 @@ export function scopeDuplicateMapperPages(
                 // where that question appeared (e.g. Page 5 has Q5 + Q6a-c, Page 6 is Q5's graph paper).
                 // Do not falsely bump currentSection (which would rename Q5 -> S2-5 and every later Q).
                 const isAdjacentContinuationSheet =
+                    !isStandaloneDuplicateInCompiledPack &&
                     pm.questions.length === 1 &&
                     pm.pageIndex === prevSeen.pageIndex + 1 &&
                     subParts.length === 0 &&
@@ -292,7 +305,7 @@ export function scopeDuplicateMapperPages(
                     const currHasOpening = subParts.some(isOpeningSubPart);
                     const isSubPartReset = pm.pageIndex > prevSeen.pageIndex && prevHadOpening && currHasOpening;
 
-                    if (interveningQuestions || isSubPartReset) {
+                    if (interveningQuestions || isSubPartReset || isStandaloneDuplicateInCompiledPack) {
                         shouldStartNewSection = true;
                     }
                 }
