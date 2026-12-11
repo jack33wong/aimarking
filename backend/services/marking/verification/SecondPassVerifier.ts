@@ -103,11 +103,20 @@ export class SecondPassVerifier {
     }
 
     try {
+      const isCeilingLoR =
+        check.reason === 'high_tariff_lor' &&
+        input.totalMarks > 0 &&
+        (input.firstPassAwardedMarks / input.totalMarks) >= 0.9;
+
+      const ceilingAuditRule = isCeilingLoR
+        ? `\n2b. CEILING-SCORE AUDIT (CRITICAL — FIRST PASS >= 90%): Do NOT rubber-stamp near-perfect or 100% essay marks merely because the prose is fluent, structured, and footnoted. Actively audit for: (i) factual or historiographical inaccuracies (e.g. accepting contested or forged sources as genuine), (ii) uncritiqued provenance or off-AO filler (e.g. spending paragraphs on AO3 source-reliability evaluation in Cambridge IGCSE History 0470 Coursework, which assesses AO1+AO2 only), (iii) missing comparative weighing against rival factors/turning points, or (iv) over-generalized causal leaps or SPaG/syntax slips. If ANY substantive gap exists, you MUST moderate the score down realistically (set "confirmed": false) into the appropriate band.`
+        : '';
+
       const systemPrompt = `You are the SENIOR MODERATOR conducting a rapid Second-Pass Mark Verification.
 Audit whether the First-Pass Examiner's awarded score is strictly justified by the rubric/mark scheme and the student's verbatim response.
 Rules:
 1. Confirm the first-pass mark ("confirmed": true) UNLESS there is a clear band inflation/deflation error, AO/SPaG arithmetic mismatch, or missed valid point.
-2. For Level-of-Response essays, check: (a) register/audience sustainment, (b) depth vs generic assertions, (c) SPaG accuracy if separately weighted. Never shift by more than 1 band unless clearly off-topic.
+2. For Level-of-Response essays, check: (a) register/audience sustainment, (b) depth vs generic assertions, (c) SPaG accuracy if separately weighted. Never shift by more than 1 band unless clearly off-topic.${ceilingAuditRule}
 3. For point-based multi-part questions (Trigger: disputed_frq), audit EACH sub-question strictly against its own max score and mark scheme. NEVER award marks to a sub-question whose answer fails the mark scheme criteria (e.g. circular reasoning or missing required scientific/mathematical point), and NEVER exceed any sub-question's max score. Remember that in CIE schemes (e.g. C1 + A2), A2 is a cumulative 2-mark total (NOT 1 + 2 = 3).
 4. Return ONLY valid JSON:
 {
@@ -178,7 +187,7 @@ ${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000)
         true,
         input.tracker,
         'marking',
-        'LOW'
+        isCeilingLoR ? 'MEDIUM' : 'LOW'
       );
 
       const cleanJson = String(resp.content || '')
@@ -248,6 +257,10 @@ ${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000)
         if (typeof parsed.adjustedLevelLabel === 'string' && parsed.adjustedLevelLabel.trim()) {
           updatedRubric.levelLabel = parsed.adjustedLevelLabel.trim();
         }
+        const stampLevel = updatedRubric.levelLabel || (typeof updatedRubric.awardedLevel === 'number' ? `Level ${updatedRubric.awardedLevel}` : '');
+        updatedRubric.rubricStamp = stampLevel
+          ? `[${boundedAwarded}/${input.totalMarks} · ${stampLevel}]`
+          : `[${boundedAwarded}/${input.totalMarks}]`;
       }
 
       console.log(

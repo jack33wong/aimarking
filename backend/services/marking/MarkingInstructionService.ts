@@ -539,7 +539,13 @@ export class MarkingInstructionService {
   // Local helper to format scheme using the original prompt service (with Level-of-Response rubric support)
   private static formatMarkingSchemeForPrompt(
     scheme: NormalizedMarkingScheme,
-    options?: { subjectFamily?: SubjectFamily }
+    options?: {
+      subjectFamily?: SubjectFamily;
+      paperTitle?: string;
+      subjectName?: string;
+      examBoard?: string;
+      qualification?: string;
+    }
   ): string {
     const anyScheme = scheme as any;
     let baseText = MarkingPromptService.formatMarkingSchemeForPrompt(scheme, options);
@@ -993,7 +999,13 @@ export class MarkingInstructionService {
         subjectFamily
       });
 
-      schemeText = this.formatMarkingSchemeForPrompt(normalizedScheme, { subjectFamily });
+      schemeText = this.formatMarkingSchemeForPrompt(normalizedScheme, {
+        subjectFamily,
+        paperTitle: examInfo?.paperTitle || (normalizedScheme as any)?.paperTitle,
+        subjectName: effectiveSubjectName,
+        examBoard: effectiveBoard,
+        qualification: effectiveQualification
+      });
       liveQuestion = this.extractLiveQuestion(sanitizedBlocks, baseQNum);
 
       if (questionText) {

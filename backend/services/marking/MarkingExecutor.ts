@@ -648,9 +648,15 @@ export async function executeMarkingForQuestion(
       });
     }
 
-    // 🛑 THE LIVE SORT FIX
+    // 🛑 THE LIVE SORT FIX (Sub-question -> PageIndex -> Y reading order)
     const sortedAnnotations = Array.isArray(finalAnnotationsForSorting)
-      ? [...finalAnnotationsForSorting].sort((a, b) => getQuestionSortValue(a.subQuestion) - getQuestionSortValue(b.subQuestion))
+      ? [...finalAnnotationsForSorting].sort((a, b) => {
+          const subDiff = getQuestionSortValue(a.subQuestion) - getQuestionSortValue(b.subQuestion);
+          if (subDiff !== 0) return subDiff;
+          const pageDiff = Number(a.pageIndex ?? 0) - Number(b.pageIndex ?? 0);
+          if (pageDiff !== 0) return pageDiff;
+          return Number(a.bbox?.[1] ?? 0) - Number(b.bbox?.[1] ?? 0);
+        })
       : finalAnnotationsForSorting;
 
     const result = {

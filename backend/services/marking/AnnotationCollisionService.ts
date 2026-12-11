@@ -38,12 +38,15 @@ export class AnnotationCollisionService {
             return 3;
         };
         const sorted = [...annotations].sort((a, b) => {
+            const pageA = Number(a.pageIndex ?? 0);
+            const pageB = Number(b.pageIndex ?? 0);
+            if (pageA !== pageB) return pageA - pageB;
             const scoreA = a.ocr_match_status === 'MATCHED' ? 2 : 1;
             const scoreB = b.ocr_match_status === 'MATCHED' ? 2 : 1;
             if (scoreB !== scoreA) return scoreB - scoreA;
             const yA = a.bbox?.[1] || 0;
             const yB = b.bbox?.[1] || 0;
-            if (Math.abs(yA - yB) <= 15 && a.pageIndex === b.pageIndex && a.subQuestion === b.subQuestion) {
+            if (Math.abs(yA - yB) <= 15 && a.subQuestion === b.subQuestion) {
                 const rankDiff = getMarkOrderRank(a.text) - getMarkOrderRank(b.text);
                 if (rankDiff !== 0) return rankDiff;
             }
@@ -57,8 +60,13 @@ export class AnnotationCollisionService {
             if (!mobile.bbox) continue;
 
             const isMatchedMobile = mobile.ocr_match_status === 'MATCHED';
-            // Primary MATCHED anchor (first item) never moves
-            if (isMatchedMobile && i === 0) continue;
+            // Primary MATCHED anchor (first MATCHED item on each page) never moves
+            const isFirstMatchedOnPage =
+                isMatchedMobile &&
+                !sorted.slice(0, i).some(
+                    prev => prev.ocr_match_status === 'MATCHED' && Number(prev.pageIndex ?? 0) === Number(mobile.pageIndex ?? 0)
+                );
+            if (isFirstMatchedOnPage) continue;
 
             // 🛡️ [MERGE-AWARE SKIP]: SVGOverlayService.mergeOverlappingAnnotations merges annotations
             // sharing the exact same non-empty `line_id` and `action` into a single badge (e.g. `✓ B1 B1`)

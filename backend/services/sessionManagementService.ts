@@ -644,9 +644,15 @@ export class SessionManagementService {
           questionText: qr.questionText || '', // CLEAN STRING
           markingScheme: qr.markingScheme || '', // CLEAN STRING
           score: qr.score,
-          // [SORT FIX] Guarantee UI annotations are always mathematically sorted
-          annotations: Array.isArray(qr.annotations) 
-            ? [...qr.annotations].sort((a, b) => getQuestionSortValue(a.subQuestion) - getQuestionSortValue(b.subQuestion))
+          // [SORT FIX] Guarantee UI annotations are always mathematically sorted (Sub-question -> Page -> Y)
+          annotations: Array.isArray(qr.annotations)
+            ? [...qr.annotations].sort((a, b) => {
+                const subDiff = getQuestionSortValue(a.subQuestion) - getQuestionSortValue(b.subQuestion);
+                if (subDiff !== 0) return subDiff;
+                const pageDiff = Number(a.pageIndex ?? 0) - Number(b.pageIndex ?? 0);
+                if (pageDiff !== 0) return pageDiff;
+                return Number(a.bbox?.[1] ?? 0) - Number(b.bbox?.[1] ?? 0);
+              })
             : qr.annotations,
           studentWork: qr.studentWork,
           pageIndex: qr.pageIndex, // [SYNC FIX] Ensure navigator knows where this question is
