@@ -826,16 +826,29 @@ export class SVGOverlayService {
     // 📐 [TABLE-COLUMN BLEED GUARD]: When Mathpix merges a short left-column table answer
     // (e.g. "Persistant cookies") with a printed right-column description into one wide OCR block,
     // clamp the anchor width back to the student's text width so the tick/cross stays in the left cell.
+    // Guard with inkMap when available: if the clamped landing zone sits directly on student ink
+    // (e.g. wide spacious handwriting like "so chickens are a normal good."), do NOT clamp!
     if (!isDrawingBox && !isEnglishAoBadge && width > actualWidth * 0.42 && height > 2) {
       const rawStudentText = String(annotation.studentText || (annotation as any).student_text || '').trim();
       if (rawStudentText.length > 0 && rawStudentText.length <= 32) {
         const estStudentWidth = this.estimateTextWidth(rawStudentText, Math.max(16, Math.round(28 * fontScaleFactor)));
         if (width > estStudentWidth * 2.0) {
-          rightEdgeOfStudentWork = x + Math.min(
+          const candidateRightEdge = x + Math.min(
             width,
             Math.max(Math.round(estStudentWidth * 1.35), Math.round(actualWidth * 0.22))
           );
-          clampedMergedTableBlock = true;
+          const clampedLandingInk = inkMap
+            ? inkMap.getInkDensity(
+                candidateRightEdge + padding,
+                symbolY - line1Height * 0.85,
+                finalLine1Width,
+                line1Height
+              )
+            : 0;
+          if (clampedLandingInk < 0.04) {
+            rightEdgeOfStudentWork = candidateRightEdge;
+            clampedMergedTableBlock = true;
+          }
         }
       }
     }
@@ -877,43 +890,43 @@ export class SVGOverlayService {
     }
 
     // Clamp standard symbol X-coordinates inside the printable content frame (pageWidth * 0.90),
-    // while allowing compact essay/rubric margin pills (AO/Level/SPaG) to sit in the right margin (up to 99.2%)
-    // so they don't get shoved back on top of full-width student prose.
+    // while keeping essay/rubric margin pills (AO/Level/SPaG) cleanly inside the exam answer box
+    // right border (94.5% minus horizontal pill padding) so pills never bleed past the printed frame.
+    const aoPillPadX = isEnglishAoBadge ? Math.round(8 * fontScaleFactor) : 0;
+    const aoPillPadY = isEnglishAoBadge ? Math.round(4 * fontScaleFactor) : 0;
     const pageRightLimit = isEnglishAoBadge
-      ? Math.round(actualWidth * 0.992)
+      ? Math.round(actualWidth * 0.945) - aoPillPadX
       : Math.round(actualWidth * 0.90);
 
     // Always place tick/cross and mark code on the right-hand side of student work (never flip to left)
     const isFlipped = false;
-    const maxSymbolRightX = Math.max(edgeMargin, pageRightLimit - finalLine1Width);
+    const maxSymbolRightX = Math.max(edgeMargin + aoPillPadX, pageRightLimit - finalLine1Width);
     let symbolAnchorX = isEnglishAoBadge
       ? Math.max(Math.min(rightEdgeOfStudentWork + Math.round(8 * fontScaleFactor), maxSymbolRightX), Math.min(Math.round(actualWidth * 0.875), maxSymbolRightX))
       : Math.min(rightEdgeOfStudentWork + padding, maxSymbolRightX);
 
     // 📐 [RIGHT-EDGE ANSWER-LINE ANTI-OVERLAP]:
-    // When student work sits near the right margin (e.g. Edexcel right-aligned answer lines `...... (2)`),
-    // clamping to `maxSymbolRightX` shoves the badge back on top of the student's handwriting.
-    // If right-clamping overlaps the student's work, prefer clean whitespace immediately to the LEFT
-    // of the answer (or just ABOVE if left is occupied) so the badge never covers the student's ink.
-    if (!isEnglishAoBadge && !isDrawingBox && symbolAnchorX < rightEdgeOfStudentWork - Math.round(4 * fontScaleFactor)) {
+    // When student work sits near the right margin (e.g. Edexcel right-aligned answer lines `...... (2)`
+    // or full-width handwritten essay lines ending near the right border), clamping to `maxSymbolRightX`
+    // shoves the badge/pill back on top of the student's handwriting.
+    // Check clean whitespace immediately LEFT (for short badges), ABOVE, or BELOW so we never cover ink.
+    if (!isDrawingBox && symbolAnchorX < rightEdgeOfStudentWork - Math.round(4 * fontScaleFactor)) {
       const checkRectClear = (cand: Rect2D) => {
-        const hitsOccupied = occupiedRects.some(r => this.rectsOverlap(cand, r, 2));
+        const padded: Rect2D = {
+          x: cand.x - aoPillPadX,
+          y: cand.y - aoPillPadY,
+          w: cand.w + aoPillPadX * 2,
+          h: cand.h + aoPillPadY * 2
+        };
+        const hitsOccupied = occupiedRects.some(r => this.rectsOverlap(padded, r, 2));
         const hitsWork = Array.isArray(studentWorkRects) && studentWorkRects.some(sw =>
-          sw.w > 2 && sw.h > 2 && this.rectsOverlap(cand, sw, 2)
+          sw.w > 2 && sw.h > 2 && this.rectsOverlap(padded, sw, 2)
         );
-        const hitsInk = inkMap ? inkMap.getInkDensity(cand.x, cand.y, cand.w, cand.h) >= 0.045 : false;
+        const hitsInk = inkMap ? inkMap.getInkDensity(padded.x, padded.y, padded.w, padded.h) >= 0.045 : false;
         return !hitsOccupied && !hitsWork && !hitsInk;
       };
 
-      const leftCandidateX = Math.round(x - padding - finalLine1Width);
-      const leftCandidateRect: Rect2D = {
-        x: leftCandidateX,
-        y: symbolY - line1Height * 0.85,
-        w: finalLine1Width,
-        h: line1Height
-      };
-
-      const verticalGap = Math.max(3, Math.round(4 * fontScaleFactor));
+      const verticalGap = Math.max(3, Math.round(4 * fontScaleFactor)) + aoPillPadY;
       const aboveRectY = Math.round(y - verticalGap - line1Height);
       const aboveCandidateRect: Rect2D = {
         x: maxSymbolRightX,
@@ -929,14 +942,32 @@ export class SVGOverlayService {
         h: line1Height
       };
 
-      if (leftCandidateX >= edgeMargin && checkRectClear(leftCandidateRect)) {
-        symbolAnchorX = leftCandidateX;
-      } else if (aboveCandidateRect.y >= edgeMargin && checkRectClear(aboveCandidateRect)) {
-        symbolAnchorX = maxSymbolRightX;
-        symbolY = aboveRectY + line1Height * 0.85;
-      } else if (belowCandidateRect.y + belowCandidateRect.h <= maxBottomY && checkRectClear(belowCandidateRect)) {
-        symbolAnchorX = maxSymbolRightX;
-        symbolY = belowRectY + line1Height * 0.85;
+      if (!isEnglishAoBadge) {
+        const leftCandidateX = Math.round(x - padding - finalLine1Width);
+        const leftCandidateRect: Rect2D = {
+          x: leftCandidateX,
+          y: symbolY - line1Height * 0.85,
+          w: finalLine1Width,
+          h: line1Height
+        };
+        if (leftCandidateX >= edgeMargin && checkRectClear(leftCandidateRect)) {
+          symbolAnchorX = leftCandidateX;
+        } else if (aboveCandidateRect.y >= edgeMargin && checkRectClear(aboveCandidateRect)) {
+          symbolAnchorX = maxSymbolRightX;
+          symbolY = aboveRectY + line1Height * 0.85;
+        } else if (belowCandidateRect.y + belowCandidateRect.h <= maxBottomY && checkRectClear(belowCandidateRect)) {
+          symbolAnchorX = maxSymbolRightX;
+          symbolY = belowRectY + line1Height * 0.85;
+        }
+      } else {
+        // For essay/rubric pills pushed onto full-width prose, prefer clean whitespace ABOVE or BELOW the line
+        if (aboveCandidateRect.y - aoPillPadY >= edgeMargin && checkRectClear(aboveCandidateRect)) {
+          symbolAnchorX = maxSymbolRightX;
+          symbolY = aboveRectY + line1Height * 0.85;
+        } else if (belowCandidateRect.y + belowCandidateRect.h + aoPillPadY <= maxBottomY && checkRectClear(belowCandidateRect)) {
+          symbolAnchorX = maxSymbolRightX;
+          symbolY = belowRectY + line1Height * 0.85;
+        }
       }
     }
 
@@ -1124,7 +1155,20 @@ export class SVGOverlayService {
           }
         }
       }
-      if (cleanReasoning.length > 0) {
+      // Suppress redundant reasoning when every meaningful token is already printed inside the pill itself
+      // (e.g. pill "16/20 · L4 KAA (10/12) + L3 Eval (6/8)" + reasoning "Final score: L4 KAA (10/12) + L3 Eval (6/8)").
+      let isRedundantWithBadge = false;
+      if (compactCodeText && cleanReasoning.length > 0) {
+        const BOILERPLATE_TOKENS = new Set(['final', 'score', 'total', 'awarded', 'marks', 'mark', 'overall', 'level', 'rubric']);
+        const toTokens = (s: string) => (s.toLowerCase().match(/[a-z0-9]+(?:\/[a-z0-9]+)?/g) || []);
+        const badgeTokenSet = new Set(toTokens(compactCodeText));
+        const meaningfulReasonTokens = toTokens(cleanReasoning).filter(t => !BOILERPLATE_TOKENS.has(t));
+        if (meaningfulReasonTokens.length > 0 && meaningfulReasonTokens.every(t => badgeTokenSet.has(t))) {
+          isRedundantWithBadge = true;
+        }
+      }
+
+      if (cleanReasoning.length > 0 && !isRedundantWithBadge) {
         deferredReasonings.push({
           annotation,
           symbolRect: { ...symRect },

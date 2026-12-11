@@ -252,6 +252,120 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
         return tokens;
     };
 
+    const isLevelOfResponseEntry = (entry: any): boolean => {
+        if (!entry || typeof entry !== 'object') return false;
+        if (String(entry.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE') return true;
+        if (Array.isArray(entry.levels) && entry.levels.length > 0) return true;
+        if (Array.isArray(entry.indicativeContent) && entry.indicativeContent.length > 0) return true;
+        return false;
+    };
+
+    const isLorRubricContinuationText = (entry: any): boolean => {
+        const parts: string[] = [];
+        if (typeof entry?.answer === 'string') parts.push(entry.answer);
+        if (Array.isArray(entry?.marks)) {
+            for (const m of entry.marks) {
+                if (m?.mark) parts.push(String(m.mark));
+                if (m?.answer) parts.push(String(m.answer));
+                if (m?.comments) parts.push(String(m.comments));
+            }
+        }
+        return /\b(level\s*\d|evaluation|ao[1-4]|kaa|spag|indicative|knowledge,?\s+application|level\s+of\s+response)\b/i.test(parts.join(' '));
+    };
+
+    const hasConflictingPackOrSourceIdentity = (existing: any, incoming: any): boolean => {
+        const packA = normalizePackQuestionNumber(existing?.packQuestionNumber);
+        const packB = normalizePackQuestionNumber(incoming?.packQuestionNumber);
+        if (packA && packB && packA !== packB) return true;
+        const srcA = normalizeSourcePaperId(existing?.sourcePaperId);
+        const srcB = normalizeSourcePaperId(incoming?.sourcePaperId);
+        if (srcA && srcB && srcA !== srcB) return true;
+        return false;
+    };
+
+    const isAdjacentLorContinuation = (existing: any, incoming: any, isAdjacentChunk: boolean): boolean => {
+        if (!isAdjacentChunk) return false;
+        if (hasConflictingPackOrSourceIdentity(existing, incoming)) return false;
+        const aIsLor = isLevelOfResponseEntry(existing);
+        const bIsLor = isLevelOfResponseEntry(incoming);
+        if (aIsLor && bIsLor) return true;
+        if (aIsLor && isLorRubricContinuationText(incoming)) return true;
+        if (bIsLor && isLorRubricContinuationText(existing)) return true;
+        return false;
+    };
+
+    const extractEntryLevelsMax = (entry: any): number => {
+        if (!Array.isArray(entry?.levels)) return 0;
+        let maxM = 0;
+        for (const lvl of entry.levels) {
+            const nums = String(lvl?.markRange || '').match(/\d+/g);
+            if (nums) {
+                for (const n of nums) {
+                    const v = parseInt(n, 10);
+                    if (v > maxM) maxM = v;
+                }
+            }
+        }
+        return maxM;
+    };
+
+    const mergeLevelOfResponseEntries = (existing: any, incoming: any): { merged: any; hasDisjointLevelGrids: boolean } => {
+        const normText = (s: any) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const levelKey = (lvl: any) =>
+            `${String(lvl?.level ?? '').trim()}|${normText(lvl?.markRange)}|${normText(lvl?.descriptor).slice(0, 80)}`;
+
+        const existingLevels = Array.isArray(existing?.levels) ? existing.levels : [];
+        const incomingLevels = Array.isArray(incoming?.levels) ? incoming.levels : [];
+        const seenLevelKeys = new Set<string>(existingLevels.map(levelKey));
+        const mergedLevels = [...existingLevels];
+        let overlappingLevels = 0;
+        for (const lvl of incomingLevels) {
+            const k = levelKey(lvl);
+            if (seenLevelKeys.has(k)) {
+                overlappingLevels++;
+            } else {
+                seenLevelKeys.add(k);
+                mergedLevels.push(lvl);
+            }
+        }
+        const hasDisjointLevelGrids = existingLevels.length > 0 && incomingLevels.length > 0 && overlappingLevels === 0;
+
+        const existingIC = Array.isArray(existing?.indicativeContent) ? existing.indicativeContent : [];
+        const incomingIC = Array.isArray(incoming?.indicativeContent) ? incoming.indicativeContent : [];
+        const seenIC = new Set<string>(existingIC.map(normText).filter(Boolean));
+        const mergedIC = [...existingIC];
+        for (const ic of incomingIC) {
+            const k = normText(ic);
+            if (k && !seenIC.has(k)) {
+                seenIC.add(k);
+                mergedIC.push(ic);
+            }
+        }
+
+        const markKey = (m: any) => `${normText(m?.mark)}|${normText(m?.answer).slice(0, 80)}`;
+        const existingMarks = Array.isArray(existing?.marks) ? existing.marks : [];
+        const incomingMarks = Array.isArray(incoming?.marks) ? incoming.marks : [];
+        const seenMarks = new Set<string>(existingMarks.map(markKey));
+        const mergedMarks = [...existingMarks];
+        for (const m of incomingMarks) {
+            const k = markKey(m);
+            if (!seenMarks.has(k)) {
+                seenMarks.add(k);
+                mergedMarks.push(m);
+            }
+        }
+
+        const merged = {
+            ...existing,
+            paradigm: 'LEVEL_OF_RESPONSE',
+            ...(mergedLevels.length > 0 ? { levels: mergedLevels } : {}),
+            ...(mergedIC.length > 0 ? { indicativeContent: mergedIC } : {}),
+            ...(mergedMarks.length > 0 ? { marks: mergedMarks } : {})
+        };
+
+        return { merged, hasDisjointLevelGrids };
+    };
+
     const hasDistinctAnswerConflict = (existing: any, incoming: any): boolean => {
         const normAns = (s: any) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const ansA = normAns(existing?.answer);
@@ -287,9 +401,12 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
             for (const [rawBase, items] of entriesByRawBase.entries()) {
                 const prevChunkIdx = lastChunkIdxByBase.get(rawBase);
                 if (prevChunkIdx === undefined) continue;
+                const isAdjacent = chunkIdx - prevChunkIdx === 1;
                 const isNonAdjacent = chunkIdx - prevChunkIdx >= 2;
                 const hasOverlapConflict = items.some(({ nk, qEntry }) =>
-                    mergedQuestions[nk] && hasDistinctAnswerConflict(mergedQuestions[nk], qEntry)
+                    mergedQuestions[nk] &&
+                    !isAdjacentLorContinuation(mergedQuestions[nk], qEntry, isAdjacent) &&
+                    hasDistinctAnswerConflict(mergedQuestions[nk], qEntry)
                 );
                 if (isNonAdjacent || hasOverlapConflict) {
                     const nextOcc = (occurrenceCountByRawBase.get(rawBase) || 1) + 1;
@@ -308,6 +425,7 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
             return remapPrefix ? `${remapPrefix}${nk}` : nk;
         };
 
+        const prevMaxScoresBeforeChunk: Record<string, number> = { ...mergedSubQuestionMaxScores };
         const chunkScores: Record<string, number> = {};
         if (chunk.subQuestionMaxScores && typeof chunk.subQuestionMaxScores === 'object') {
             for (const [rawKey, rawScore] of Object.entries(chunk.subQuestionMaxScores)) {
@@ -322,6 +440,7 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
             }
         }
 
+        const prevChunkIdxSnapshot = new Map(lastChunkIdxByBase);
         if (chunk.questions && typeof chunk.questions === 'object') {
             for (const [rawKey, qEntry] of Object.entries(chunk.questions)) {
                 const nk = resolveChunkKey(rawKey);
@@ -329,6 +448,8 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
 
                 const scopedBase = getScopedBaseQuestionNumber(nk);
                 const rawBase = getBaseQuestionNumber(nk);
+                const prevChunkIdxForBase = rawBase ? prevChunkIdxSnapshot.get(rawBase) : undefined;
+                const isAdjacentToPrev = prevChunkIdxForBase !== undefined && (chunkIdx - prevChunkIdxForBase) === 1;
                 if (rawBase && !extractQuestionScopePrefix(nk)) {
                     lastChunkIdxByBase.set(rawBase, chunkIdx);
                     if (!occurrenceCountByRawBase.has(rawBase)) occurrenceCountByRawBase.set(rawBase, 1);
@@ -346,6 +467,26 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
                 const existing = mergedQuestions[nk];
                 if (!existing) {
                     mergedQuestions[nk] = qEntry;
+                } else if (isAdjacentLorContinuation(existing, qEntry, isAdjacentToPrev)) {
+                    const existingLevelsMax = extractEntryLevelsMax(existing);
+                    const incomingLevelsMax = extractEntryLevelsMax(qEntry);
+                    const { merged: mergedLor, hasDisjointLevelGrids } = mergeLevelOfResponseEntries(existing, qEntry);
+                    mergedQuestions[nk] = mergedLor;
+
+                    // If two disjoint AO grids (e.g. KAA 12m + Evaluation 8m) each reported only their own
+                    // AO max score in subQuestionMaxScores, sum them to recover the full question max (20m).
+                    const prevScore = prevMaxScoresBeforeChunk[nk] || 0;
+                    const incScore = chunkScores[nk] || 0;
+                    if (
+                        hasDisjointLevelGrids &&
+                        existingLevelsMax > 0 &&
+                        incomingLevelsMax > 0 &&
+                        prevScore === existingLevelsMax &&
+                        incScore === incomingLevelsMax &&
+                        mergedSubQuestionMaxScores[nk] === Math.max(prevScore, incScore)
+                    ) {
+                        mergedSubQuestionMaxScores[nk] = prevScore + incScore;
+                    }
                 } else {
                     const targetScore = toPositiveInt(mergedSubQuestionMaxScores[nk]) ?? toPositiveInt(chunkScores[nk]) ?? 0;
                     const existingWeight = sumMarkCodeWeights(existing?.marks);
@@ -534,6 +675,21 @@ function extractSchemeEntrySignature(entry: any): { norm: string; tokens: Set<st
 }
 
 function areSchemeEntriesConflicting(entryA: any, entryB: any, isAdjacentChunk: boolean): boolean {
+    if (isAdjacentChunk) {
+        const isLor = (e: any) =>
+            Boolean(e && typeof e === 'object') &&
+            (String(e.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                (Array.isArray(e.levels) && e.levels.length > 0) ||
+                (Array.isArray(e.indicativeContent) && e.indicativeContent.length > 0));
+        const packA = normalizePackQuestionNumber(entryA?.packQuestionNumber);
+        const packB = normalizePackQuestionNumber(entryB?.packQuestionNumber);
+        const srcA = normalizeSourcePaperId(entryA?.sourcePaperId);
+        const srcB = normalizeSourcePaperId(entryB?.sourcePaperId);
+        const sameIdentity = !(packA && packB && packA !== packB) && !(srcA && srcB && srcA !== srcB);
+        if (sameIdentity && isLor(entryA) && isLor(entryB)) {
+            return false;
+        }
+    }
     const sigA = extractSchemeEntrySignature(entryA);
     const sigB = extractSchemeEntrySignature(entryB);
     if (!sigA.norm || !sigB.norm) return false;
@@ -1082,6 +1238,52 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     }
 
     /**
+     * Detects stale cached schemes from before the LOR chunk-merge fix:
+     * an official board + paperCode scheme where an adjacent-chunk Level-of-Response
+     * question (e.g. KAA + Evaluation) was falsely split into an `S2-` scoped key
+     * without conflicting pack/source-paper metadata.
+     */
+    static isStaleScopedLorCacheEntry(parsedObj: any): boolean {
+        if (!parsedObj || typeof parsedObj !== 'object') return false;
+        const details = parsedObj.examDetails;
+        const questions = parsedObj.questions;
+        if (!details || !questions || typeof questions !== 'object') return false;
+
+        const board = String(details.board || '').trim();
+        const paperCode = String(details.paperCode || '').trim();
+        if (!isWhitelistedOfficialExamBoard(board)) return false;
+        if (!paperCode || paperCode.length < 3 || !/[0-9]/.test(paperCode) || /^(uploaded|custom|unknown|n\/a|none)$/i.test(paperCode)) {
+            return false;
+        }
+
+        const isLor = (e: any) =>
+            Boolean(e && typeof e === 'object') &&
+            (String(e.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                (Array.isArray(e.levels) && e.levels.length > 0) ||
+                (Array.isArray(e.indicativeContent) && e.indicativeContent.length > 0));
+
+        for (const [k, scopedEntry] of Object.entries(questions)) {
+            const prefix = extractQuestionScopePrefix(k);
+            if (!prefix || !/^S\d+-$/i.test(prefix)) continue;
+            const unscopedKey = k.slice(prefix.length);
+            const baseEntry = questions[unscopedKey];
+            if (!baseEntry || typeof baseEntry !== 'object') continue;
+
+            const packA = normalizePackQuestionNumber((baseEntry as any).packQuestionNumber);
+            const packB = normalizePackQuestionNumber((scopedEntry as any)?.packQuestionNumber);
+            if (packA && packB && packA !== packB) continue;
+            const srcA = normalizeSourcePaperId((baseEntry as any).sourcePaperId);
+            const srcB = normalizeSourcePaperId((scopedEntry as any)?.sourcePaperId);
+            if (srcA && srcB && srcA !== srcB) continue;
+
+            if (isLor(baseEntry) || isLor(scopedEntry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Looks up a previously parsed marking scheme in memory + Firestore `parsedMarkingSchemesCache`
      * using the SHA-256 digest of the raw PDF buffer(s), avoiding PDF rasterization on cache hits.
      */
@@ -1098,10 +1300,15 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         // 1. Check fast in-memory cache
         const memCached = this.memoryCache.get(cacheKey);
         if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
-            console.log(`⚡ [MarkingSchemeParser] Pre-rasterization in-memory PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
-            const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
-            assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
-            return { cacheKey, parsedScheme: canonicalMem };
+            if (this.isStaleScopedLorCacheEntry(memCached)) {
+                console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory PDF cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
+                this.memoryCache.delete(cacheKey);
+            } else {
+                console.log(`⚡ [MarkingSchemeParser] Pre-rasterization in-memory PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
+                const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
+                return { cacheKey, parsedScheme: canonicalMem };
+            }
         }
 
         // 2. Check Firestore persistent cache (`parsedMarkingSchemesCache`)
@@ -1112,15 +1319,19 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 if (docSnap.exists) {
                     const data = docSnap.data();
                     if (data?.parsedScheme && data.parsedScheme.questions && Object.keys(data.parsedScheme.questions).length > 0) {
-                        console.log(`⚡ [MarkingSchemeParser] Pre-rasterization Firestore PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
-                        const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
-                        assertNoDuplicateQuestionsInMarkScheme(canonicalCached, sourceFileName);
-                        if (this.memoryCache.size > 100) {
-                            const firstKey = this.memoryCache.keys().next().value;
-                            if (firstKey) this.memoryCache.delete(firstKey);
+                        if (this.isStaleScopedLorCacheEntry(data.parsedScheme)) {
+                            console.log(`♻️ [MarkingSchemeParser] Bypassing stale Firestore PDF cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${data.parsedScheme.examDetails?.paperCode}" — re-parsing cleanly.`);
+                        } else {
+                            console.log(`⚡ [MarkingSchemeParser] Pre-rasterization Firestore PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
+                            const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
+                            assertNoDuplicateQuestionsInMarkScheme(canonicalCached, sourceFileName);
+                            if (this.memoryCache.size > 100) {
+                                const firstKey = this.memoryCache.keys().next().value;
+                                if (firstKey) this.memoryCache.delete(firstKey);
+                            }
+                            this.memoryCache.set(cacheKey, canonicalCached);
+                            return { cacheKey, parsedScheme: JSON.parse(JSON.stringify(canonicalCached)) };
                         }
-                        this.memoryCache.set(cacheKey, canonicalCached);
-                        return { cacheKey, parsedScheme: JSON.parse(JSON.stringify(canonicalCached)) };
                     }
                 }
             }
@@ -1197,10 +1408,15 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         // 1. Check fast in-memory cache
         const memCached = this.memoryCache.get(cacheKey);
         if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
-            console.log(`⚡ [MarkingSchemeParser] In-memory cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
-            const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
-            assertNoDuplicateQuestionsInMarkScheme(canonicalMem, auditContext?.sourceFileName);
-            return canonicalMem;
+            if (this.isStaleScopedLorCacheEntry(memCached)) {
+                console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
+                this.memoryCache.delete(cacheKey);
+            } else {
+                console.log(`⚡ [MarkingSchemeParser] In-memory cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
+                const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                assertNoDuplicateQuestionsInMarkScheme(canonicalMem, auditContext?.sourceFileName);
+                return canonicalMem;
+            }
         }
 
         // 2. Check Firestore persistent cache
@@ -1211,11 +1427,15 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 if (docSnap.exists) {
                     const data = docSnap.data();
                     if (data?.parsedScheme && data.parsedScheme.questions && Object.keys(data.parsedScheme.questions).length > 0) {
-                        console.log(`⚡ [MarkingSchemeParser] Firestore cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
-                        const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
-                        assertNoDuplicateQuestionsInMarkScheme(canonicalCached, auditContext?.sourceFileName);
-                        this.memoryCache.set(cacheKey, canonicalCached);
-                        return JSON.parse(JSON.stringify(canonicalCached));
+                        if (this.isStaleScopedLorCacheEntry(data.parsedScheme)) {
+                            console.log(`♻️ [MarkingSchemeParser] Bypassing stale Firestore cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${data.parsedScheme.examDetails?.paperCode}" — re-parsing cleanly.`);
+                        } else {
+                            console.log(`⚡ [MarkingSchemeParser] Firestore cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
+                            const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
+                            assertNoDuplicateQuestionsInMarkScheme(canonicalCached, auditContext?.sourceFileName);
+                            this.memoryCache.set(cacheKey, canonicalCached);
+                            return JSON.parse(JSON.stringify(canonicalCached));
+                        }
                     }
                 }
             }

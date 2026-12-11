@@ -189,5 +189,102 @@ describe('UI & Pipeline Score/Placement Fixes', () => {
       // With the guard, it stays right next to the left-column answer (< 950).
       expect(tickX).toBeLessThan(950);
     });
+
+    it('does NOT clamp a wide handwritten sentence (<=32 chars) when inkMap shows handwriting at the mid-line position (Q12b regression)', () => {
+      // Simulates "so chickens are a normal good." spanning x=151..1320 (width=1169) with continuous ink
+      const handwrittenInkMap = {
+        getInkDensity: (rx: number, ry: number, rw: number, rh: number) => {
+          // Handwritten line occupies x=151..1320, y=1500..1580
+          const hOverlap = Math.min(rx + rw, 1320) - Math.max(rx, 151);
+          const vOverlap = Math.min(ry + rh, 1580) - Math.max(ry, 1500);
+          return hOverlap > 10 && vOverlap > 5 ? 0.14 : 0.005;
+        }
+      };
+
+      const svg: string = (SVGOverlayService as any).createSVGOverlay(
+        [
+          {
+            action: 'tick',
+            text: '+2',
+            subQuestion: '12b',
+            studentText: 'so chichens are a normal good.',
+            bbox: [151, 1510, 1169, 65]
+          } as any
+        ],
+        1650,
+        2339,
+        { width: 1650, height: 2339 },
+        undefined,
+        undefined,
+        false,
+        [],
+        false,
+        handwrittenInkMap
+      );
+
+      const tickMatch = svg.match(/<text x="(\d+(?:\.\d+)?)"[^>]*>✓<\/text>/);
+      expect(tickMatch).not.toBeNull();
+      const tickX = parseFloat(tickMatch![1]);
+      // Must stay past the end of the handwritten line (~1320), NOT clamped onto the middle of the sentence (~700)
+      expect(tickX).toBeGreaterThanOrEqual(1320);
+    });
+
+    it('keeps LOR pills inside the right answer-box border, moves them above full-width prose to avoid ink overlap, and suppresses duplicate Final score reasoning (Q14 regression)', () => {
+      // Line 1: full-width handwritten line y=139..195, x=133..1495 (clean whitespace above at y=70..130)
+      // Line 9: last line y=843..895, x=163..680
+      const page27InkMap = {
+        getInkDensity: (rx: number, ry: number, rw: number, rh: number) => {
+          const hitsLine1 = Math.min(rx + rw, 1495) > Math.max(rx, 133) && Math.min(ry + rh, 195) > Math.max(ry, 139);
+          const hitsBody = Math.min(rx + rw, 1480) > Math.max(rx, 133) && Math.min(ry + rh, 830) > Math.max(ry, 200);
+          const hitsLastLine = Math.min(rx + rw, 680) > Math.max(rx, 163) && Math.min(ry + rh, 895) > Math.max(ry, 843);
+          return hitsLine1 || hitsBody || hitsLastLine ? 0.15 : 0.005;
+        }
+      };
+
+      const svg: string = (SVGOverlayService as any).createSVGOverlay(
+        [
+          {
+            action: 'partial',
+            text: 'L2 Conclusion',
+            subQuestion: '14',
+            reasoning: 'Generic timeframe point; lacks comparative weighting.',
+            bbox: [133, 139, 1362, 56]
+          } as any,
+          {
+            action: 'partial',
+            text: '16/20 · L4 KAA (10/12) + L3 Eval (6/8)',
+            subQuestion: '14',
+            reasoning: 'Final score: L4 KAA (10/12) + L3 Eval (6/8).',
+            bbox: [163, 843, 517, 52]
+          } as any
+        ],
+        1650,
+        2339,
+        { width: 1650, height: 2339 },
+        undefined,
+        undefined,
+        false,
+        [],
+        false,
+        page27InkMap
+      );
+
+      // Every pill <rect> must stay inside 95% of page width (1568px) so it never crosses the right exam border
+      const rectMatches = Array.from(svg.matchAll(/<rect x="(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)" width="(\d+(?:\.\d+)?)" height="(\d+(?:\.\d+)?)" rx="/g));
+      expect(rectMatches.length).toBeGreaterThanOrEqual(2);
+      for (const m of rectMatches) {
+        const rx = parseFloat(m[1]);
+        const rw = parseFloat(m[3]);
+        expect(rx + rw).toBeLessThanOrEqual(Math.round(1650 * 0.95));
+      }
+
+      // First pill (L2 Conclusion) must shift ABOVE line 1 (y < 139) so it does not cover "subsidy"
+      const l2PillY = parseFloat(rectMatches[0][2]);
+      const l2PillH = parseFloat(rectMatches[0][4]);
+      expect(l2PillY + l2PillH).toBeLessThanOrEqual(142);
+
+      // Duplicate "Final score: L4 KAA (10/12) + L3 Eval (6/8)" reasoning text must be suppressed
+      expect(svg).not.toContain('Final score:');
+    });
   });
 });

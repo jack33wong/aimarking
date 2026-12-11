@@ -197,4 +197,182 @@ describe('Mark scheme duplicate question number detection', () => {
             geminiSpy.mockRestore();
         }
     });
+
+    it('merges multi-page LOR question (KAA + Evaluation split across adjacent batches) without false scoping or blocking auto-catalog (WEC11/01 regression)', () => {
+        const chunk0 = {
+            examDetails: {
+                board: 'Pearson Edexcel',
+                subject: 'Economics',
+                qualification: 'IAL',
+                paperCode: 'WEC11/01',
+                exam_series: 'January 2024',
+                paperTotalMarks: 80
+            },
+            subQuestionMaxScores: { '1': 1, '2': 1, '13': 20, '14': 20 },
+            questions: {
+                '1': { answer: 'C', marks: [{ mark: '1', answer: 'The only correct answer is C' }] },
+                '2': { answer: 'D', marks: [{ mark: '1', answer: 'The only correct answer is D' }] },
+                '13': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    answer: 'Knowledge, application and analysis (12 marks)',
+                    levels: [
+                        { level: 4, markRange: '10-12', descriptor: 'KAA Level 4 natural disasters' }
+                    ],
+                    indicativeContent: ['Natural disasters reduce supply'],
+                    marks: [{ mark: 'KAA', answer: 'Knowledge, application and analysis (12 marks)' }]
+                },
+                '14': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    answer: 'Knowledge, application and analysis (12 marks)',
+                    levels: [
+                        { level: 4, markRange: '10-12', descriptor: 'KAA Level 4: Demonstrates accurate and precise knowledge' },
+                        { level: 3, markRange: '7-9', descriptor: 'KAA Level 3: Demonstrates accurate knowledge' }
+                    ],
+                    indicativeContent: [
+                        'Knowledge, application and analysis (12 marks):',
+                        'Subsidy - cash grant paid to encourage production',
+                        'Generates 4 000 new jobs in the USA'
+                    ],
+                    marks: [{ mark: 'KAA', answer: 'Knowledge, application and analysis (12 marks)' }]
+                }
+            }
+        };
+
+        const chunk1 = {
+            examDetails: {
+                board: 'Pearson Edexcel',
+                subject: 'Economics',
+                paperCode: 'WEC11/01',
+                exam_series: 'January 2024'
+            },
+            subQuestionMaxScores: { '13': 8, '14': 8 },
+            questions: {
+                '13': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    answer: 'Evaluation (8 marks)',
+                    levels: [
+                        { level: 3, markRange: '6-8', descriptor: 'Evaluation Level 3 natural disasters' }
+                    ],
+                    indicativeContent: ['Magnitude of natural disaster varies'],
+                    marks: [{ mark: 'EV', answer: 'Evaluation (8 marks)' }]
+                },
+                '14': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    answer: 'Evaluation (8 marks)',
+                    levels: [
+                        { level: 3, markRange: '6-8', descriptor: 'Evaluation Level 3: Sustained evaluative judgement' },
+                        { level: 2, markRange: '3-5', descriptor: 'Evaluation Level 2: Some evaluative comments' }
+                    ],
+                    indicativeContent: [
+                        'Evaluation (8 marks):',
+                        'Opportunity cost of $1 billion subsidy',
+                        'Depends on price elasticity of demand for electric vehicles'
+                    ],
+                    marks: [{ mark: 'EV', answer: 'Evaluation (8 marks)' }]
+                }
+            }
+        };
+
+        expect(detectDuplicateQuestionsInParsedSchemeChunks([chunk0, chunk1])).toEqual([]);
+
+        const merged = mergeParsedSchemeChunks([chunk0, chunk1]);
+        expect(merged).not.toBeNull();
+        // Must NOT create S2-13 / S2-14 scoped keys or mark the official paper unofficial
+        expect(merged.questions['S2-13']).toBeUndefined();
+        expect(merged.questions['S2-14']).toBeUndefined();
+        expect(merged.examDetails.isUnofficialOrPractice).toBeUndefined();
+        expect(MarkingSchemeParserService.isOfficialPastPaperScheme(merged)).toBe(true);
+
+        // Must preserve BOTH KAA and Evaluation levels + indicative content on Q14
+        expect(merged.subQuestionMaxScores['14']).toBe(20);
+        expect(merged.questions['14'].levels).toHaveLength(4);
+        expect(merged.questions['14'].indicativeContent).toEqual(
+            expect.arrayContaining([
+                'Subsidy - cash grant paid to encourage production',
+                'Opportunity cost of $1 billion subsidy',
+                'Depends on price elasticity of demand for electric vehicles'
+            ])
+        );
+        expect(merged.questions['14'].marks).toHaveLength(2);
+    });
+
+    it('sums disjoint KAA + Evaluation subQuestionMaxScores when each chunk only saw its own AO max, without double-counting overlapping LOR grids', () => {
+        const kaaChunk = {
+            examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC11/01', exam_series: 'January 2024' },
+            subQuestionMaxScores: { '14': 12 },
+            questions: {
+                '14': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    levels: [{ level: 4, markRange: '10-12', descriptor: 'KAA Level 4' }],
+                    indicativeContent: ['Subsidy reduces production costs'],
+                    marks: [{ mark: 'KAA', answer: 'KAA 12m' }]
+                }
+            }
+        };
+        const evalChunk = {
+            examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC11/01', exam_series: 'January 2024' },
+            subQuestionMaxScores: { '14': 8 },
+            questions: {
+                '14': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    levels: [{ level: 3, markRange: '6-8', descriptor: 'Evaluation Level 3' }],
+                    indicativeContent: ['Opportunity cost of subsidy'],
+                    marks: [{ mark: 'EV', answer: 'Eval 8m' }]
+                }
+            }
+        };
+
+        const mergedDisjoint = mergeParsedSchemeChunks([kaaChunk, evalChunk]);
+        expect(mergedDisjoint.subQuestionMaxScores['14']).toBe(20);
+        expect(mergedDisjoint.questions['14'].levels).toHaveLength(2);
+
+        // Overlapping identical KAA chunk must NOT double-count to 24
+        const mergedOverlap = mergeParsedSchemeChunks([kaaChunk, JSON.parse(JSON.stringify(kaaChunk))]);
+        expect(mergedOverlap.subQuestionMaxScores['14']).toBe(12);
+        expect(mergedOverlap.questions['14'].levels).toHaveLength(1);
+    });
+
+    it('detects and bypasses stale cached official LOR schemes with S2- scoped splits while keeping healthy caches and real topic packs intact', async () => {
+        const staleWec11 = {
+            examDetails: {
+                board: 'Pearson Edexcel',
+                subject: 'Economics',
+                paperCode: 'WEC11/01',
+                exam_series: 'January 2024',
+                isUnofficialOrPractice: true
+            },
+            questions: {
+                '14': { paradigm: 'LEVEL_OF_RESPONSE', levels: [{ level: 4, markRange: '10-12', descriptor: 'KAA' }] },
+                'S2-14': { paradigm: 'LEVEL_OF_RESPONSE', levels: [{ level: 3, markRange: '6-8', descriptor: 'Eval' }] }
+            }
+        };
+        expect(MarkingSchemeParserService.isStaleScopedLorCacheEntry(staleWec11)).toBe(true);
+
+        // Healthy official scheme (no S2- keys) -> NOT stale
+        const healthyWec11 = {
+            examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC11/01' },
+            questions: {
+                '14': { paradigm: 'LEVEL_OF_RESPONSE', levels: [{ level: 4, markRange: '10-12', descriptor: 'KAA' }] }
+            }
+        };
+        expect(MarkingSchemeParserService.isStaleScopedLorCacheEntry(healthyWec11)).toBe(false);
+
+        // Real topic pack (no official paperCode, or non-LOR short answers) -> NOT stale
+        const realTopicPack = {
+            examDetails: { board: 'Edexcel', subject: 'Chemistry', paperCode: 'Uploaded', isUnofficialOrPractice: true },
+            questions: {
+                '2b': { answer: 'heat copper carbonate', marks: [{ mark: 'M1', answer: 'heat' }] },
+                'S2-2b': { answer: 'squeaky pop', marks: [{ mark: 'B1', answer: 'squeaky pop' }] }
+            }
+        };
+        expect(MarkingSchemeParserService.isStaleScopedLorCacheEntry(realTopicPack)).toBe(false);
+
+        // Verify getCachedSchemeByPdfBuffers bypasses and evicts stale in-memory entry
+        const fakePdf = Buffer.from('%PDF-1.4 stale-wec11-test');
+        const cacheKey = MarkingSchemeParserService.computePdfBufferCacheKey([fakePdf]);
+        await MarkingSchemeParserService.cacheSchemeByPdfBuffers(cacheKey, staleWec11, 25);
+
+        const lookup = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers([fakePdf], 'wec11-01-rms-20240307.pdf');
+        expect(lookup.parsedScheme).toBeNull();
+    });
 });
