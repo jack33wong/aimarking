@@ -431,4 +431,118 @@ describe('Mark scheme duplicate question number detection', () => {
         // Must pick the richer 6-mark version of 12c from chunk1
         expect(merged.questions['12c'].marks).toHaveLength(4);
     });
+
+    it('rescues unnumbered continuation LOR Evaluation rubric mis-keyed as "1" in Chunk 2 into Q14 instead of creating S2-1 (WEC11/01 S2-1 regression)', () => {
+        const chunk0 = {
+            examDetails: {
+                board: 'Pearson Edexcel',
+                subject: 'Economics',
+                qualification: 'IAL',
+                paperCode: 'WEC11/01',
+                exam_series: 'January 2024',
+                paperTotalMarks: 80
+            },
+            subQuestionMaxScores: { '1': 1, '2': 1, '3': 1, '4': 1 },
+            questions: {
+                '1': { paradigm: 'KEYWORD_POINT', answer: 'C', marks: [{ mark: '1', answer: 'The only correct answer is C' }] },
+                '2': { paradigm: 'KEYWORD_POINT', answer: 'D', marks: [{ mark: '1', answer: 'The only correct answer is D' }] },
+                '3': { paradigm: 'KEYWORD_POINT', answer: 'B', marks: [{ mark: '1', answer: 'The only correct answer is B' }] },
+                '4': { paradigm: 'KEYWORD_POINT', answer: 'A', marks: [{ mark: '1', answer: 'The only correct answer is A' }] }
+            }
+        };
+        const chunk1 = {
+            examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC11/01', exam_series: 'January 2024' },
+            subQuestionMaxScores: { '14': 20 },
+            questions: {
+                '14': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    answer: 'KAA (12 marks)',
+                    levels: [{ level: 4, markRange: '10-12', descriptor: 'KAA Level 4' }],
+                    indicativeContent: ['Subsidy reduces production costs'],
+                    marks: [{ mark: 'KAA', answer: 'KAA (12 marks)' }]
+                }
+            }
+        };
+        // Chunk 2 contains ONLY the trailing unnumbered Evaluation (8 marks) rubric page, mis-keyed as "1"
+        const chunk2 = {
+            examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC11/01', exam_series: 'January 2024' },
+            subQuestionMaxScores: { '1': 8 },
+            questions: {
+                '1': {
+                    paradigm: 'LEVEL_OF_RESPONSE',
+                    answer: 'Evaluation (8 marks)',
+                    levels: [
+                        { level: 3, markRange: '6-8', descriptor: 'Evaluation Level 3: Sustained judgement' },
+                        { level: 2, markRange: '3-5', descriptor: 'Evaluation Level 2: Some evaluative comments' }
+                    ],
+                    indicativeContent: ['Opportunity cost of $1bn subsidy', 'Depends on PED of EVs'],
+                    marks: [{ mark: 'EV', answer: 'Evaluation (8 marks)' }]
+                }
+            }
+        };
+
+        const merged = mergeParsedSchemeChunks([chunk0, chunk1, chunk2]);
+        expect(merged).not.toBeNull();
+        expect(merged.questions['S2-1']).toBeUndefined();
+        expect(merged.examDetails.isUnofficialOrPractice).toBeUndefined();
+        expect(MarkingSchemeParserService.isOfficialPastPaperScheme(merged)).toBe(true);
+        // Q1 remains the 1-mark MCQ; Q14 now has BOTH KAA + Evaluation levels and indicative content!
+        expect(merged.questions['1'].answer).toBe('C');
+        expect(merged.subQuestionMaxScores['1']).toBe(1);
+        expect(merged.questions['14'].levels).toHaveLength(3);
+        expect(merged.questions['14'].indicativeContent).toEqual(
+            expect.arrayContaining(['Subsidy reduces production costs', 'Opportunity cost of $1bn subsidy'])
+        );
+    });
+
+    it('drops a single stray non-adjacent duplicate key on ANY official single-paper mark scheme while still scoping real multi-question resets', () => {
+        const makeOfficialChunks = (chunk2Questions: Record<string, any>, chunk2Scores: Record<string, number>) => ([
+            {
+                examDetails: { board: 'AQA', subject: 'Physics', paperCode: '7408/1', exam_series: 'June 2024', paperTotalMarks: 85 },
+                subQuestionMaxScores: { '1': 3, '2': 4, '3': 5 },
+                questions: {
+                    '1': { paradigm: 'CALCULATION_STEP', answer: '4.2 m/s', marks: [{ mark: 'M1', answer: 'v = u + at' }] },
+                    '2': { paradigm: 'CALCULATION_STEP', answer: '9.8 N', marks: [{ mark: 'B1', answer: 'F = ma' }] },
+                    '3': { paradigm: 'CALCULATION_STEP', answer: '12 J', marks: [{ mark: 'A1', answer: '12 J' }] }
+                }
+            },
+            {
+                examDetails: { board: 'AQA', subject: 'Physics', paperCode: '7408/1', exam_series: 'June 2024' },
+                subQuestionMaxScores: { '4': 6 },
+                questions: {
+                    '4': { paradigm: 'KEYWORD_POINT', answer: 'Conservation of momentum', marks: [{ mark: 'B1', answer: 'Momentum conserved' }] }
+                }
+            },
+            {
+                examDetails: { board: 'AQA', subject: 'Physics', paperCode: '7408/1', exam_series: 'June 2024' },
+                subQuestionMaxScores: chunk2Scores,
+                questions: chunk2Questions
+            }
+        ]);
+
+        // Case 1: Single stray non-adjacent key ("2") in chunk 2 (e.g. misread table/header number)
+        const mergedSingleStray = mergeParsedSchemeChunks(makeOfficialChunks(
+            {
+                '5': { paradigm: 'CALCULATION_STEP', answer: '50 Hz', marks: [{ mark: 'B1', answer: 'f = 1/T' }] },
+                '2': { paradigm: 'KEYWORD_POINT', answer: 'Stray footnote row', marks: [{ mark: '1', answer: 'Stray footnote' }] }
+            },
+            { '5': 4, '2': 1 }
+        ));
+        expect(mergedSingleStray.questions['S2-2']).toBeUndefined();
+        expect(mergedSingleStray.examDetails.isUnofficialOrPractice).toBeUndefined();
+        expect(MarkingSchemeParserService.isOfficialPastPaperScheme(mergedSingleStray)).toBe(true);
+        expect(mergedSingleStray.questions['2'].answer).toBe('9.8 N');
+
+        // Case 2: Genuine multi-question reset (>= 2 distinct non-adjacent base keys: Q1 AND Q2) -> MUST still scope!
+        const mergedConcatenatedPapers = mergeParsedSchemeChunks(makeOfficialChunks(
+            {
+                '1': { paradigm: 'CALCULATION_STEP', answer: '99 Ohms', marks: [{ mark: 'B1', answer: 'R = V/I' }] },
+                '2': { paradigm: 'CALCULATION_STEP', answer: '0.5 A', marks: [{ mark: 'B1', answer: 'I = Q/t' }] }
+            },
+            { '1': 3, '2': 2 }
+        ));
+        expect(mergedConcatenatedPapers.questions['S2-1']).toBeDefined();
+        expect(mergedConcatenatedPapers.questions['S2-2']).toBeDefined();
+        expect(mergedConcatenatedPapers.examDetails.isUnofficialOrPractice).toBe(true);
+    });
 });

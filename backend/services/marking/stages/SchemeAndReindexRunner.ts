@@ -153,7 +153,9 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                     }
                 });
             })
-            .catch(() => {});
+            .catch((err) => {
+                console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
+            });
     } else if (!hasGeometryUnofficialFlag && individualQuestions.length >= 3) {
         // 📄 [AUTO-CATALOG V2 QP-ONLY]: No marking scheme in DB or upload yet.
         // Persist the official Question Paper to `fullExamPapers` (hasMarkingScheme=false)
@@ -250,7 +252,9 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                         }
                     });
                 })
-                .catch(() => {});
+                .catch((err) => {
+                console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
+            });
         }
     }
 

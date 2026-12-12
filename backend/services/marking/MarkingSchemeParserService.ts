@@ -393,6 +393,69 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
     })();
 
     validChunks.forEach((chunk, chunkIdx) => {
+        // 📐 [UNNUMBERED CONTINUATION RUBRIC RESCUE]:
+        // On multi-page official single-paper mark schemes (e.g. Edexcel WEC11/01), a trailing
+        // Evaluation/AO4 Level grid on a continuation page may lack a printed question number,
+        // causing the parser to mis-file it under key "1" (standalone rubric rule) in Chunk >= 1.
+        // Detect that pattern (official single paper, chunkIdx >= 1, Chunk 0 already has non-LOR Q1,
+        // and this chunk's "1" is a LEVEL_OF_RESPONSE rubric alongside high question numbers) and
+        // merge it into the highest-numbered LOR question instead of creating a spurious "S2-1"!
+        if (
+            chunkIdx >= 1 &&
+            hasOfficialSinglePaperIdentity &&
+            chunk.questions &&
+            typeof chunk.questions === 'object'
+        ) {
+            const rawOneKey = Object.keys(chunk.questions).find(k => normQuestionKey(k) === '1');
+            if (rawOneKey && mergedQuestions['1'] && lastChunkIdxByBase.get('1') === 0) {
+                const incomingOne = chunk.questions[rawOneKey];
+                const existingOne = mergedQuestions['1'];
+                const existingMaxBase = Math.max(
+                    0,
+                    ...Object.keys(mergedQuestions)
+                        .map(k => parseInt(getBaseQuestionNumber(k) || '0', 10))
+                        .filter(n => Number.isFinite(n))
+                );
+                const chunkOtherBases = Object.keys(chunk.questions)
+                    .filter(k => k !== rawOneKey)
+                    .map(k => parseInt(getBaseQuestionNumber(normQuestionKey(k)) || '0', 10))
+                    .filter(n => Number.isFinite(n) && n > 1);
+                const chunkMaxBase = chunkOtherBases.length > 0 ? Math.max(...chunkOtherBases) : 0;
+
+                if (
+                    isLevelOfResponseEntry(incomingOne) &&
+                    !isLevelOfResponseEntry(existingOne) &&
+                    (existingMaxBase >= 4 || chunkMaxBase >= 4) &&
+                    !hasConflictingPackOrSourceIdentity(existingOne, incomingOne)
+                ) {
+                    const chunkLorKeys = Object.keys(chunk.questions)
+                        .filter(k => k !== rawOneKey && isLevelOfResponseEntry(chunk.questions[k]))
+                        .sort((a, b) => Number(getBaseQuestionNumber(normQuestionKey(b)) || 0) - Number(getBaseQuestionNumber(normQuestionKey(a)) || 0));
+                    const mergedLorKeys = Object.keys(mergedQuestions)
+                        .filter(k => !extractQuestionScopePrefix(k) && isLevelOfResponseEntry(mergedQuestions[k]))
+                        .sort((a, b) => Number(getBaseQuestionNumber(b) || 0) - Number(getBaseQuestionNumber(a) || 0));
+
+                    if (chunkLorKeys.length > 0) {
+                        const targetRawKey = chunkLorKeys[0];
+                        const { merged } = mergeLevelOfResponseEntries(chunk.questions[targetRawKey], incomingOne);
+                        chunk.questions[targetRawKey] = merged;
+                        console.log(`🔧 [MarkingSchemeParser] Merged unnumbered continuation rubric (key "1" in chunk ${chunkIdx}) into Q${normQuestionKey(targetRawKey)}.`);
+                    } else if (mergedLorKeys.length > 0) {
+                        const targetKey = mergedLorKeys[0];
+                        const { merged } = mergeLevelOfResponseEntries(mergedQuestions[targetKey], incomingOne);
+                        mergedQuestions[targetKey] = merged;
+                        console.log(`🔧 [MarkingSchemeParser] Merged unnumbered continuation rubric (key "1" in chunk ${chunkIdx}) into Q${targetKey}.`);
+                    }
+                    delete chunk.questions[rawOneKey];
+                    if (chunk.subQuestionMaxScores && typeof chunk.subQuestionMaxScores === 'object') {
+                        for (const sk of Object.keys(chunk.subQuestionMaxScores)) {
+                            if (normQuestionKey(sk) === '1') delete chunk.subQuestionMaxScores[sk];
+                        }
+                    }
+                }
+            }
+        }
+
         // Detect if any unscoped base question in this chunk is actually a NEW distinct question
         // colliding with an earlier chunk (e.g. GradeMax topic pack where Chunk 0 and Chunk 2 both have "Question 2").
         const remapPrefixByRawBase = new Map<string, string>();
@@ -408,11 +471,37 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
                 entriesByRawBase.get(rawBase)!.push({ nk, qEntry });
             }
 
+            // On an official single-paper mark scheme, only allow non-adjacent S-scoping if >= 2
+            // distinct base questions reset non-adjacently (proving two separate papers were
+            // concatenated into one PDF) OR explicit pack/source-paper metadata conflicts.
+            // A single stray non-adjacent key (e.g. an unnumbered rubric/table mis-filed as "1"
+            // or a stray header number) must be dropped rather than poisoning the entire official
+            // paper with `S2-*` + `isUnofficialOrPractice = true`!
+            const nonAdjacentBasesInChunk: string[] = [];
+            for (const [rawBase] of entriesByRawBase.entries()) {
+                const prevChunkIdx = lastChunkIdxByBase.get(rawBase);
+                if (prevChunkIdx !== undefined && chunkIdx - prevChunkIdx >= 2) {
+                    nonAdjacentBasesInChunk.push(rawBase);
+                }
+            }
+            const hasMultiQuestionReset = nonAdjacentBasesInChunk.length >= 2;
+            const strayBasesToDrop = new Set<string>();
+
             for (const [rawBase, items] of entriesByRawBase.entries()) {
                 const prevChunkIdx = lastChunkIdxByBase.get(rawBase);
                 if (prevChunkIdx === undefined) continue;
                 const isAdjacent = chunkIdx - prevChunkIdx === 1;
                 const isNonAdjacent = chunkIdx - prevChunkIdx >= 2;
+                const hasExplicitPackConflict = items.some(({ nk, qEntry }) =>
+                    mergedQuestions[nk] && hasConflictingPackOrSourceIdentity(mergedQuestions[nk], qEntry)
+                );
+
+                if (isNonAdjacent && hasOfficialSinglePaperIdentity && !hasMultiQuestionReset && !hasExplicitPackConflict) {
+                    console.log(`🧹 [MarkingSchemeParser] Dropped stray non-adjacent duplicate Q${rawBase} in chunk ${chunkIdx} on official single-paper scheme "${examDetails.paperCode}" (preventing false S2-${rawBase} split).`);
+                    strayBasesToDrop.add(rawBase);
+                    continue;
+                }
+
                 // On a genuine single-paper official mark scheme (whitelisted board + official paperCode),
                 // the same question number appearing across ADJACENT chunks (1-page overlap) without
                 // conflicting pack/source metadata is a multi-page continuation, NOT a topic-pack duplicate.
@@ -430,6 +519,25 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
                     const nextOcc = (occurrenceCountByRawBase.get(rawBase) || 1) + 1;
                     occurrenceCountByRawBase.set(rawBase, nextOcc);
                     remapPrefixByRawBase.set(rawBase, `S${nextOcc}-`);
+                }
+            }
+
+            if (strayBasesToDrop.size > 0) {
+                for (const rawKey of Object.keys(chunk.questions)) {
+                    const nk = normQuestionKey(rawKey);
+                    const rb = nk ? getBaseQuestionNumber(nk) : '';
+                    if (rb && strayBasesToDrop.has(rb)) {
+                        delete chunk.questions[rawKey];
+                    }
+                }
+                if (chunk.subQuestionMaxScores && typeof chunk.subQuestionMaxScores === 'object') {
+                    for (const rawKey of Object.keys(chunk.subQuestionMaxScores)) {
+                        const nk = normQuestionKey(rawKey);
+                        const rb = nk ? getBaseQuestionNumber(nk) : '';
+                        if (rb && strayBasesToDrop.has(rb)) {
+                            delete chunk.subQuestionMaxScores[rawKey];
+                        }
+                    }
                 }
             }
         }
@@ -863,7 +971,8 @@ CRITICAL EXTRACTION RULES FOR 100% MARKING ACCURACY:
    - SECTION-WIDE MARK ALLOCATIONS & SHARED LEVEL GRIDS:
      * If a section header specifies the mark allocation or Level grid for a range of questions (e.g. "Sections A and B: Questions 1–13 (30 marks)" or "Section B Poetry: Questions 25–26 (30 marks)") and individual question pages only print Indicative Content without repeating "[30 marks]" or the Level table, STILL set each question's "subQuestionMaxScores[key]" to that section's mark allocation (e.g. 30) and attach any shared Level grid visible in this batch to "sharedLevelGrids": [{ "maxMarks": 30, "levels": [...] }].
    - STANDALONE HOLISTIC RUBRIC TABLES (NO QUESTION NUMBERS):
-     * If the uploaded mark scheme is a standalone essay / assessment rubric table (e.g. IB Paper 1C, AP FRQ, or teacher mark-band grid with mark bands like "1-3", "4-6", ..., "13-15" and criteria columns such as Focus, Knowledge, Concepts, Critical Analysis, Organisation, but NO numbered questions), store it under question key "1" in "questions" (with "paradigm": "LEVEL_OF_RESPONSE", every mark band in "levels" combining all criteria column descriptors for that band, and a non-empty "marks" summary entry) and set "subQuestionMaxScores": { "1": <highest band max mark> } (e.g. 15).
+     * ONLY if the ENTIRE batch/document is a standalone essay / assessment rubric table with NO numbered exam questions (e.g. IB Paper 1C, AP FRQ, or teacher mark-band grid with mark bands like "1-3", "4-6", ..., "13-15" and criteria columns such as Focus, Knowledge, Concepts, Critical Analysis, Organisation), store it under question key "1" in "questions" (with "paradigm": "LEVEL_OF_RESPONSE", every mark band in "levels" combining all criteria column descriptors for that band, and a non-empty "marks" summary entry) and set "subQuestionMaxScores": { "1": <highest band max mark> } (e.g. 15).
+     * **NEVER** use key "1" for an unnumbered continuation page (such as an Evaluation / AO4 Level grid) inside a numbered exam mark scheme (e.g. Q12e, Q13, Q14) — attach that Evaluation Level grid and indicative content directly to its parent numbered question (e.g. "14") instead!
 
 Output JSON Schema:
 {
@@ -2078,6 +2187,23 @@ Strict Rules:
         try {
             const schemeProvenance = evaluateMarkSchemeProvenance({ parsedScheme });
             if (!schemeProvenance.isOfficialScheme || !this.isOfficialPastPaperScheme(parsedScheme)) {
+                const details = parsedScheme?.examDetails || {};
+                const diagLabel = `${details.board || 'Unknown'} ${details.paperCode || auditContext?.sourceFileName || 'unknown'} ${details.exam_series || ''}`.trim();
+                const diagReasons: string[] = [];
+                if (!schemeProvenance.isOfficialScheme) diagReasons.push(`provenance=${schemeProvenance.rejectionReason || 'unofficial'}`);
+                if (details.isUnofficialOrPractice === true) diagReasons.push('examDetails.isUnofficialOrPractice=true');
+                if (details.isOfficial === false || details.isPractice === true || details.isMock === true) diagReasons.push('flagged practice/mock');
+                if (!isWhitelistedOfficialExamBoard(String(details.board || '').trim())) diagReasons.push(`board "${details.board || ''}" not whitelisted`);
+                const pc = String(details.paperCode || '').trim();
+                if (!pc || pc.length < 3 || !/[0-9]/.test(pc) || /^(uploaded|custom|unknown|n\/a|none)$/i.test(pc)) diagReasons.push(`invalid paperCode "${pc}"`);
+                if (!String(details.subject || '').trim()) diagReasons.push('missing subject');
+                const qCount = parsedScheme?.questions && typeof parsedScheme.questions === 'object' ? Object.keys(parsedScheme.questions).length : 0;
+                if (qCount < 3) diagReasons.push(`only ${qCount} question(s)`);
+                const scopedKs = parsedScheme?.questions && typeof parsedScheme.questions === 'object'
+                    ? Object.keys(parsedScheme.questions).filter(k => Boolean(extractQuestionScopePrefix(k)))
+                    : [];
+                if (scopedKs.length > 0) diagReasons.push(`scoped keys present (${scopedKs.slice(0, 4).join(', ')})`);
+                console.log(`🚫 [AUTO-CATALOG] Skipped "${diagLabel}" — failed official scheme eligibility (${diagReasons.join('; ') || 'unofficial text indicator matched'}).`);
                 return { persisted: false, schemePersisted: false, paperPersisted: false };
             }
 

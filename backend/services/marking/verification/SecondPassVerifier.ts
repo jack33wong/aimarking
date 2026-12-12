@@ -132,6 +132,7 @@ Rules:
       const schemePayload: Record<string, any> = {
         totalMarks: input.totalMarks,
         levels: rawScheme.levels,
+        indicativeContent: rawScheme.indicativeContent,
         guidance: rawScheme.guidance,
       };
       if (rawScheme.subQuestionMaxScores && Object.keys(rawScheme.subQuestionMaxScores).length > 0) {
@@ -145,7 +146,7 @@ Rules:
       } else if (Array.isArray(rawScheme.marks) && rawScheme.marks.length > 0) {
         schemePayload.marks = rawScheme.marks.slice(0, 25);
       }
-      const schemeSummary = JSON.stringify(schemePayload, null, 2).slice(0, 5000);
+      const schemeSummary = JSON.stringify(schemePayload, null, 2).slice(0, 8000);
 
       const firstPassAnnoSummary = Array.isArray(input.firstPassAnnotations) && input.firstPassAnnotations.length > 0
         ? input.firstPassAnnotations
@@ -159,6 +160,11 @@ Rules:
             .slice(0, 2000)
         : 'N/A';
 
+      const MAX_VERIFIER_STUDENT_CHARS = 18000;
+      const formattedStudentText = studentText.length <= MAX_VERIFIER_STUDENT_CHARS
+        ? studentText
+        : `${studentText.slice(0, 11000)}\n\n[... middle excerpt omitted for prompt length; do NOT treat as cut off ...]\n\n${studentText.slice(-7000)}`;
+
       const userPrompt = `Question ${input.questionId} (Max ${input.totalMarks} marks, Trigger: ${check.reason})
 Question Stem:
 ${String(input.questionText || 'See scheme').slice(0, 1200)}
@@ -167,7 +173,7 @@ Scheme / Rubric Summary:
 ${schemeSummary}
 
 Student Response:
-${studentText.slice(0, 5000)}
+${formattedStudentText}
 
 First-Pass Score: ${input.firstPassAwardedMarks}/${input.totalMarks}${
         typeof input.rawAiStatedAwardedMarks === 'number' ? ` (Raw AI stated: ${input.rawAiStatedAwardedMarks})` : ''

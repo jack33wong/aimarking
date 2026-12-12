@@ -80,7 +80,7 @@ export class CatalogCompletenessValidator {
     if (/(?:^|[^a-z0-9])(8702|1et0|4et1|j352|c720|9et0|7712|7717|0475|9695|8145|1hi0|j410|j411|7041|7042|9hi0|0470|9489|8062|8063|1ra0|1rb0|j625|7062|9rs0|8035|1ga0|1gb0|j383|j384|7037|9ge0|0460|9696|8192|7192|7152|9pl0|wec11|wec12|wec13|wec14|wbs11|wbs12|wbs13|wbs14|9ec0|8ec0|7135|7136|9708)(?:[^a-z0-9]|$)/i.test(c)) {
       return true;
     }
-    return /\b(english\s+literature|literature\s+in\s+english|history|religious\s+studies|geography|sociology|classical\s+civilisation|philosophy|politics|drama|theatre|film\s+studies|media\s+studies|law|economics|business|business\s+studies|psychology)\b/i.test(s);
+    return /\b(english\s+literature|literature\s+in\s+english|history|religious\s+studies|geography|sociology|classical\s+civilisation|philosophy|politics|drama|theatre|film\s+studies|media\s+studies|law|economics|business|business\s+studies|psychology|accounting|physical\s+education|music|design\s+and\s+technology|environmental|global\s+perspectives|travel\s+and\s+tourism|citizenship|health\s+and\s+social\s+care|modern\s+languages|french|spanish|german|chinese|arabic)\b/i.test(s);
   }
 
   static assessSchemeCompleteness(parsedScheme: any, paperStatedTotal?: number | null): CompletenessReport {
@@ -183,8 +183,11 @@ export class CatalogCompletenessValidator {
       expectedTotalSource = 'mark_scheme';
     }
 
+    const guidanceText = String(parsedScheme?.generalMarkingGuidance || '');
+    const hasOptionalGuidanceCue = /\b(?:answer\s+(?:one|two|1|2)\s+question|choose\s+(?:one|two|1|2)\s+question|optional\s+(?:question|section))\b/i.test(guidanceText);
     const isMultiOptionScheme =
       parsedScheme?.examDetails?.hasOptionalQuestions === true ||
+      hasOptionalGuidanceCue ||
       this.isMultiOptionPaperSubject(parsedScheme?.examDetails?.subject, parsedScheme?.examDetails?.paperCode);
     const hasStrongStructuralCompleteness =
       reasons.length === 0 && dc?.isComplete === true && baseNums.length >= 4 && schemeTotalMarks >= 60;
