@@ -9,7 +9,7 @@ import { ModelType, AIModelConfig } from '../types/index.js';
 export const VERTEX_PROJECT_ID = process.env.GCP_PROJECT_ID || 'intellimark-6649e';
 export const VERTEX_LOCATION = process.env.GCP_REGION || 'europe-west2';
 
-export type CanonicalModelId = 'gemini-3.5-flash-lite' | 'gemini-3.8-flash' | 'gemini-4-argon' | 'gemini-3.7-flash' | 'gemini-3.5-flash' | 'gemini-3.1-flash-lite' | 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'openai-gpt-4o' | 'openai-gpt-4o-mini';
+export type CanonicalModelId = 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' | 'gemini-4-carbon' | 'gemini-4-neon' | 'gemini-3.8-flash' | 'gemini-4-argon' | 'gemini-3.7-flash' | 'gemini-3.5-flash' | 'gemini-3.1-flash-lite' | 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'openai-gpt-4o' | 'openai-gpt-4o-mini';
 
 /**
  * Configuration for all supported AI models with pricing in USD per 1M tokens
@@ -22,25 +22,58 @@ export const AI_MODELS: Record<CanonicalModelId, AIModelConfig> = {
     label: 'Lite',
     description: 'Internal fast pre-flight & geometry model',
     inputPricePer1M: 0.30,
-    outputPricePer1M: 2.50
+    outputPricePer1M: 2.50,
+    cachedInputPricePer1M: 0.03
+  },
+  'gemini-4-hydrogen': {
+    name: 'Gemini 4 Hydrogen',
+    apiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
+    maxTokens: 8192,
+    label: 'Fast',
+    description: 'Quick & accurate Gemini 4 standard & deep reasoning marking',
+    inputPricePer1M: 1.50,
+    outputPricePer1M: 7.50,
+    cachedInputPricePer1M: 0.075
+  },
+  'gemini-4-carbon': {
+    name: 'Gemini 4 Carbon',
+    apiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent',
+    maxTokens: 8192,
+    label: 'Pro',
+    description: 'Frontier Gemini 4 Carbon for A-Level & complex proofs',
+    inputPricePer1M: 4.00,
+    outputPricePer1M: 20.00,
+    cachedInputPricePer1M: 0.20
+  },
+  'gemini-4-neon': {
+    name: 'Gemini 4 Neon',
+    apiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent',
+    maxTokens: 8192,
+    label: 'Pro',
+    description: 'Balanced mid-frontier Gemini 4 Neon reasoning model',
+    inputPricePer1M: 3.00,
+    outputPricePer1M: 15.00,
+    cachedInputPricePer1M: 0.15
   },
   'gemini-3.8-flash': {
     name: 'Gemini 3.8 Flash',
     apiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
     maxTokens: 8192,
     label: 'Fast',
-    description: 'Quick & accurate standard marking',
+    description: 'Legacy Gemini 3.8 Flash marking model',
     inputPricePer1M: 0.75,
-    outputPricePer1M: 3.75
+    outputPricePer1M: 3.75,
+    cachedInputPricePer1M: 0.075
   },
   'gemini-4-argon': {
     name: 'Gemini 4 Argon',
     apiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-argon:generateContent',
     maxTokens: 8192,
     label: 'Pro',
-    description: 'Frontier Gemini Argon for A-Level & complex proofs',
+    description: 'Legacy Gemini Argon alias (redirected to Gemini 4 Carbon)',
     inputPricePer1M: 4.00,
-    outputPricePer1M: 20.00
+    outputPricePer1M: 20.00,
+    cachedInputPricePer1M: 0.20
   },
 
   // Legacy / fallback models kept for backward compatibility
@@ -151,7 +184,7 @@ export const MODEL_TIER_DEFINITIONS: Record<LogicalTierId, TierDefinition> = {
   },
   fast: {
     id: 'fast',
-    modelId: process.env.AI_MODEL_FAST || 'gemini-3.8-flash',
+    modelId: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
     thinkingLevel: 'LOW',
     maxOutputTokens: 8192,
     exposeInUi: true,
@@ -160,7 +193,7 @@ export const MODEL_TIER_DEFINITIONS: Record<LogicalTierId, TierDefinition> = {
   },
   thinking: {
     id: 'thinking',
-    modelId: process.env.AI_MODEL_THINKING || 'gemini-3.8-flash',
+    modelId: process.env.AI_MODEL_THINKING || 'gemini-4-hydrogen',
     thinkingLevel: 'HIGH',
     maxOutputTokens: 8192,
     exposeInUi: true,
@@ -169,12 +202,12 @@ export const MODEL_TIER_DEFINITIONS: Record<LogicalTierId, TierDefinition> = {
   },
   pro: {
     id: 'pro',
-    modelId: process.env.AI_MODEL_PRO || 'gemini-4-argon',
+    modelId: process.env.AI_MODEL_PRO || 'gemini-4-carbon',
     thinkingLevel: 'HIGH',
     maxOutputTokens: 8192,
     exposeInUi: true,
     uiLabel: 'Pro',
-    uiDescription: 'Frontier Gemini Argon for A-Level & complex proofs (~3–4x credits)'
+    uiDescription: 'Frontier Gemini 4 Carbon for A-Level & complex proofs (~3–4x credits)'
   }
 };
 
@@ -188,6 +221,7 @@ export interface ExecutionPlan {
   maxOutputTokens: number;
   inputPricePer1M: number;
   outputPricePer1M: number;
+  cachedInputPricePer1M: number;
 }
 
 /**
@@ -214,14 +248,15 @@ export function resolveExecutionPlan(
       thinkingLevel: 'NONE',
       maxOutputTokens: cfg?.maxTokens || 8192,
       inputPricePer1M: cfg?.inputPricePer1M ?? 0.15,
-      outputPricePer1M: cfg?.outputPricePer1M ?? 0.60
+      outputPricePer1M: cfg?.outputPricePer1M ?? 0.60,
+      cachedInputPricePer1M: cfg?.cachedInputPricePer1M ?? ((cfg?.inputPricePer1M ?? 0.15) * 0.5)
     };
   }
 
   let tierId: LogicalTierId = 'fast';
 
   // 1. Utility Phases Locked to Fixed Tiers (Never burn user's Pro credits on preprocessing!)
-  if (phase === 'preInspect' || phase === 'preFlight' || phase === 'mapper') {
+  if (phase === 'preInspect' || phase === 'preFlight' || phase === 'mapper' || phase === 'blankPageCatalog') {
     tierId = 'lite';
   } else if (phase === 'classification' || phase === 'performanceSummary' || phase === 'markingScheme') {
     tierId = 'fast';
@@ -259,12 +294,13 @@ export function resolveExecutionPlan(
   // Question Mode generates authoritative model answers / mark schemes from scratch;
   // ensure at least MEDIUM thinking so fast-tier runs don't emit 0 thought tokens on multi-step maths.
   const effectiveThinkingLevel: ExecutionPlan['thinkingLevel'] =
-    phase === 'preInspect'
+    phase === 'preInspect' || phase === 'preFlight'
       ? 'NONE'
       : phase === 'questionMode' && tierDef.thinkingLevel === 'LOW'
         ? 'MEDIUM'
         : tierDef.thinkingLevel;
 
+  const inputPricePer1M = modelConfig.inputPricePer1M ?? 1.50;
   return {
     requested,
     phase,
@@ -273,8 +309,9 @@ export function resolveExecutionPlan(
     modelName,
     thinkingLevel: effectiveThinkingLevel,
     maxOutputTokens: phase === 'preInspect' ? 512 : tierDef.maxOutputTokens,
-    inputPricePer1M: modelConfig.inputPricePer1M ?? 0.75,
-    outputPricePer1M: modelConfig.outputPricePer1M ?? 3.75
+    inputPricePer1M,
+    outputPricePer1M: modelConfig.outputPricePer1M ?? 7.50,
+    cachedInputPricePer1M: modelConfig.cachedInputPricePer1M ?? (inputPricePer1M * 0.05)
   };
 }
 
@@ -430,6 +467,7 @@ export function getModelPromptTemplate(modelOrTier: string): string {
   const basePrompt = `You are an expert mathematics tutor. Please analyze the provided homework or question and provide detailed feedback, step-by-step solutions, and constructive comments.`;
 
   switch (modelType) {
+    case 'gemini-4-hydrogen':
     case 'gemini-3.8-flash':
     case 'gemini-3.7-flash':
     case 'gemini-2.5-flash':

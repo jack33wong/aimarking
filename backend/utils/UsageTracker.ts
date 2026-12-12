@@ -20,6 +20,7 @@ export interface TokenUsage {
     inputTokens: number;
     outputTokens: number;
     thoughtTokens?: number;
+    cachedInputTokens?: number;
     requestCount: number;  // Number of API requests
     costUsd?: number;
     modelsUsed?: Set<string>;
@@ -103,13 +104,16 @@ export class UsageTracker {
         thoughtTokens: number = 0,
         modelId: string = '',
         costUsd?: number,
-        requestCount: number = 1
+        requestCount: number = 1,
+        cachedInputTokens: number = 0
     ): void {
         const key = (phase in this.usage ? phase : 'other') as keyof Omit<UsageBreakdown, 'mathpixPages'>;
         const bucket = this.usage[key];
+        const safeCached = Math.max(0, Math.min(inputTokens, cachedInputTokens || 0));
         bucket.inputTokens += inputTokens;
         bucket.outputTokens += outputTokens;
         bucket.thoughtTokens = (bucket.thoughtTokens || 0) + (thoughtTokens || 0);
+        bucket.cachedInputTokens = (bucket.cachedInputTokens || 0) + safeCached;
         bucket.requestCount += Math.max(0, requestCount);
         if (!bucket.modelsUsed) bucket.modelsUsed = new Set<string>();
         if (modelId) bucket.modelsUsed.add(modelId);
@@ -117,7 +121,11 @@ export class UsageTracker {
         let callCost = costUsd;
         if (callCost === undefined) {
             const plan = resolveExecutionPlan(modelId || 'auto', key);
-            callCost = (inputTokens / 1_000_000) * plan.inputPricePer1M + (outputTokens / 1_000_000) * plan.outputPricePer1M;
+            const uncachedIn = Math.max(0, inputTokens - safeCached);
+            callCost =
+                (uncachedIn / 1_000_000) * plan.inputPricePer1M +
+                (safeCached / 1_000_000) * plan.cachedInputPricePer1M +
+                (outputTokens / 1_000_000) * plan.outputPricePer1M;
         }
         bucket.costUsd = (bucket.costUsd || 0) + callCost;
     }
@@ -186,6 +194,17 @@ export class UsageTracker {
     }
 
     /**
+     * Get total cached input tokens across all phases
+     */
+    getTotalCachedInputTokens(): number {
+        const { mathpixPages, ...phases } = this.usage;
+        return Object.values(phases).reduce(
+            (sum, phase) => sum + (typeof phase === 'object' ? (phase.cachedInputTokens || 0) : 0),
+            0
+        );
+    }
+
+    /**
      * Get total input and output tokens
      */
     getTotalInputOutput(): { inputTokens: number; outputTokens: number } {
@@ -239,7 +258,10 @@ export class UsageTracker {
             }
             // Fallback: Calculate cost using resolved plan for this phase
             const plan = resolveExecutionPlan(fallbackModel || 'auto', phaseKey);
-            return (phase.inputTokens / 1_000_000 * plan.inputPricePer1M) +
+            const safeCached = Math.max(0, Math.min(phase.inputTokens, phase.cachedInputTokens || 0));
+            const uncachedIn = Math.max(0, phase.inputTokens - safeCached);
+            return (uncachedIn / 1_000_000 * plan.inputPricePer1M) +
+                   (safeCached / 1_000_000 * plan.cachedInputPricePer1M) +
                    (phase.outputTokens / 1_000_000 * plan.outputPricePer1M);
         };
 
@@ -385,11 +407,13 @@ export class UsageTracker {
                     : resolveExecutionPlan(model, key).modelName;
                 const thoughtsStr = tokens.thoughtTokens ? ` (${tokens.thoughtTokens.toLocaleString()} th)` : '';
                 const outStr = `${tokens.outputTokens.toLocaleString()}${thoughtsStr}`;
+                const cachedStr = tokens.cachedInputTokens ? ` (${tokens.cachedInputTokens.toLocaleString()} c)` : '';
+                const inStr = `${tokens.inputTokens.toLocaleString()}${cachedStr}`;
 
                 activeRows.push({
                     name,
                     modelsStr,
-                    inTokensStr: tokens.inputTokens.toLocaleString(),
+                    inTokensStr: inStr,
                     outTokensStr: outStr,
                     reqsStr: String(tokens.requestCount),
                     costStr: `$${phaseCost.toFixed(6)}`,
@@ -414,14 +438,21 @@ export class UsageTracker {
         // Column widths - dynamically expand if any cell exceeds minimum default
         const c1 = 18; // Phase
         let c2 = 25;   // Model(s) Executed
-        const c3 = 12; // In Tokens
+        let c3 = 12;   // In Tokens
         let c4 = 20;   // Out (Thoughts)
         const c5 = 6;  // Reqs
         const c6 = 12; // Cost ($)
         const c7 = 9;  // Credits
 
+        const totalCached = this.getTotalCachedInputTokens();
+        const totalInStr = totalCached > 0
+            ? `${totalInput.toLocaleString()} (${totalCached.toLocaleString()} c)`
+            : totalInput.toLocaleString();
+        if (totalInStr.length > c3) c3 = totalInStr.length;
+
         for (const r of activeRows) {
             if (r.modelsStr.length > c2) c2 = r.modelsStr.length;
+            if (r.inTokensStr.length > c3) c3 = r.inTokensStr.length;
             if (r.outTokensStr.length > c4) c4 = r.outTokensStr.length;
         }
 
@@ -440,7 +471,7 @@ export class UsageTracker {
         });
 
         summary += `${sep}\n`;
-        summary += ` ${'TOTAL'.padEnd(c1)} | ${'-'.padEnd(c2)} | ${totalInput.toLocaleString().padStart(c3)} | ${totalOutput.toLocaleString().padStart(c4)} | ${String(totalRequests).padStart(c5)} | ${('$' + costs.total.toFixed(6)).padStart(c6)} | ${(costs.total * 100).toFixed(2).padStart(c7)}\n`;
+        summary += ` ${'TOTAL'.padEnd(c1)} | ${'-'.padEnd(c2)} | ${totalInStr.padStart(c3)} | ${totalOutput.toLocaleString().padStart(c4)} | ${String(totalRequests).padStart(c5)} | ${('$' + costs.total.toFixed(6)).padStart(c6)} | ${(costs.total * 100).toFixed(2).padStart(c7)}\n`;
         summary += `${border}\n`;
 
         const validation = this.validate();

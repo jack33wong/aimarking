@@ -1507,6 +1507,235 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     }
 
     /**
+     * Hybrid Digital-Text (+ Selective Diagram-Page Image) Fast-Path for born-digital Mark Scheme PDFs.
+     * - Extracts lossless digital UTF-8 text per page via Ghostscript (`txtwrite`) in ~60-100ms.
+     * - Inspects each page for visual diagram cues (graphs, curves, sketches, circuits, structural formulas).
+     *   * 0 diagram pages -> 100% text-only parse (`callGeminiText`), 0 PDF rasterization!
+     *   * 1..10 diagram pages (and <= 50% of PDF) -> rasterizes ONLY those diagram pages at 120 DPI (1200px WebP)
+     *     and sends full 25+ page text + selective diagram images together so NO rubric table is cut across batches
+     *     and NO visual diagram criterion is lost.
+     * - Returns `null` on scanned PDFs, font/CID garbling, >50% diagram pages, or parse errors so the caller
+     *   falls back seamlessly to full 130-DPI Vision parsing.
+     */
+    static async tryParseDigitalPdfScheme(params: {
+        pdfBuffer: Buffer;
+        rawPdfCacheKey?: string;
+        tracker?: UsageTracker;
+        auditContext?: AutoPersistenceAuditContext;
+    }): Promise<any | null> {
+        if (process.env.ENABLE_DIGITAL_MS_TEXT_PARSER === 'false') {
+            return null;
+        }
+        const { pdfBuffer, rawPdfCacheKey, tracker, auditContext } = params;
+        if (!pdfBuffer || pdfBuffer.length < 32) return null;
+
+        try {
+            const { PdfProcessingService } = await import('../pdf/PdfProcessingService.js');
+            const extracted = await PdfProcessingService.extractPdfPagesText(pdfBuffer);
+            if (!extracted || extracted.hasCorruptedGlyphs) {
+                return null;
+            }
+
+            const { pages, totalChars } = extracted;
+            if (pages.length === 0 || totalChars < 350) {
+                return null;
+            }
+
+            // Verify interior pages have clean digital text (reject scanned PDFs that only have a 1-page digital cover/watermark)
+            const interiorPages = pages.length > 3 ? pages.slice(1, pages.length - 1) : pages;
+            const nonBlankInteriorCount = interiorPages.filter(p => p.replace(/\s+/g, '').length >= 45).length;
+            if (interiorPages.length > 0 && (nonBlankInteriorCount / interiorPages.length) < 0.7) {
+                return null;
+            }
+
+            // Detect pages that reference visual diagrams/graphs/sketches/formulas so we attach their visual page images
+            const DIAGRAM_MS_PAGE_REGEX =
+                /\b(?:diagram|sketch|graph|axes|curve\s+shift|shift\s+(?:of\s+)?(?:supply|demand)|shaded\s+area|structural\s+formula|displayed\s+formula|skeletal\s+formula|circuit|ray\s+diagram|vector\s+diagram|tree\s+diagram|venn\s+diagram|number\s+line|plot\s+(?:the\s+)?points?|free[- ]body)\b/i;
+
+            const diagramPageIndices: number[] = [];
+            pages.forEach((pageText, idx) => {
+                // Skip cover page (idx === 0) unless single-page scheme
+                if (idx === 0 && pages.length > 2 && /\bgeneral\s+marking\s+guidance\b/i.test(pageText)) {
+                    return;
+                }
+                if (DIAGRAM_MS_PAGE_REGEX.test(pageText)) {
+                    diagramPageIndices.push(idx);
+                }
+            });
+
+            // If >50% of pages or >10 pages require visual diagram inspection (e.g. geometry/organic-chemistry heavy scheme),
+            // let the full Vision parser handle all pages uniformly.
+            if (diagramPageIndices.length > 10 || (pages.length >= 4 && diagramPageIndices.length > Math.ceil(pages.length * 0.5))) {
+                console.log(
+                    `🖼️  [MarkingSchemeParser] Digital MS has ${diagramPageIndices.length}/${pages.length} diagram-heavy page(s) — routing to full Vision MS parser for maximum visual fidelity.`
+                );
+                return null;
+            }
+
+            const diagramImageByPageIdx = new Map<number, number>(); // pageIdx -> 1-based attached image number
+            const attachedDiagramImages: string[] = [];
+
+            if (diagramPageIndices.length > 0) {
+                const rasterizedDiagPages = await PdfProcessingService.convertPdfToImages(pdfBuffer, {
+                    density: 120,
+                    selectedPageIndices: diagramPageIndices
+                });
+                const lightDiagImages = await Promise.all(
+                    rasterizedDiagPages.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
+                );
+                rasterizedDiagPages.forEach((p, i) => {
+                    const pIdx = diagramPageIndices[i] ?? p.pageIndex;
+                    attachedDiagramImages.push(lightDiagImages[i]);
+                    diagramImageByPageIdx.set(pIdx, attachedDiagramImages.length);
+                });
+            }
+
+            const { resolveExecutionPlan } = await import('../../config/aiModels.js');
+            const PARSER_MODEL = resolveExecutionPlan('fast', 'markingScheme').modelId as any;
+            const systemPrompt = this.getSystemPrompt();
+
+            const buildPagesTextBlock = (startIdx: number, endIdxExclusive: number, localImages?: { images: string[]; noteFn: (pIdx: number) => string }) => {
+                const blocks: string[] = [];
+                for (let idx = startIdx; idx < endIdxExclusive; idx++) {
+                    const txt = pages[idx] || '';
+                    if (!txt) continue;
+                    const diagNote = localImages ? localImages.noteFn(idx) : '';
+                    blocks.push(`=== MARK SCHEME PAGE ${idx + 1} OF ${pages.length}${diagNote} ===\n${txt}`);
+                }
+                return blocks.join('\n\n');
+            };
+
+            let rawParsedObj: any = null;
+            const fullTextChars = pages.reduce((s, p) => s + p.length, 0);
+
+            // Single-shot unified parse whenever <= 30 pages & <= 55k chars (~13k tokens) — eliminates chunk-boundary splits!
+            if (pages.length <= 30 && fullTextChars <= 55000) {
+                const textPayload = buildPagesTextBlock(0, pages.length, {
+                    images: attachedDiagramImages,
+                    noteFn: (pIdx) => {
+                        const imgNum = diagramImageByPageIdx.get(pIdx);
+                        return imgNum ? ` [Attached Image ${imgNum} shows visual diagram(s) on this page]` : '';
+                    }
+                });
+                const userPrompt = `Extract the complete marking scheme data from this official ${pages.length}-page digital Mark Scheme PDF into the requested JSON format.${
+                    attachedDiagramImages.length > 0
+                        ? ` Use the ${attachedDiagramImages.length} attached page image(s) alongside the verbatim digital text to capture any diagram/graph labels accurately.`
+                        : ''
+                }\n\n${textPayload}`;
+
+                console.log(
+                    `⚡ [MarkingSchemeParser] Digital-Text Fast-Path: Parsing ${pages.length}-page MS in 1 unified call (${fullTextChars.toLocaleString()} chars, ${attachedDiagramImages.length} selective diagram image(s))...`
+                );
+
+                const response = attachedDiagramImages.length > 0
+                    ? await ModelProvider.callGeminiChat(
+                        systemPrompt,
+                        userPrompt,
+                        attachedDiagramImages,
+                        PARSER_MODEL,
+                        true,
+                        tracker,
+                        'markingScheme',
+                        undefined,
+                        { maxOutputTokensOverride: 32768 }
+                    )
+                    : await ModelProvider.callGeminiText(
+                        systemPrompt,
+                        userPrompt,
+                        PARSER_MODEL,
+                        true,
+                        tracker,
+                        'markingScheme'
+                    );
+
+                rawParsedObj = JSON.parse(stripJsonCodeFences(response.content));
+            } else {
+                // Very long digital MS (>30 pages or >55k chars): split cleanly into 20-page text chunks (1-page overlap)
+                const TEXT_CHUNK_PAGES = 20;
+                const OVERLAP = 1;
+                const chunkRanges: Array<{ start: number; end: number }> = [];
+                for (let s = 0; s < pages.length; s += (TEXT_CHUNK_PAGES - OVERLAP)) {
+                    const e = Math.min(pages.length, s + TEXT_CHUNK_PAGES);
+                    chunkRanges.push({ start: s, end: e });
+                    if (e >= pages.length) break;
+                }
+                console.log(
+                    `⚡ [MarkingSchemeParser] Digital-Text Fast-Path: Splitting ${pages.length}-page large digital MS into ${chunkRanges.length} parallel text batches...`
+                );
+                const chunkObjs = await Promise.all(
+                    chunkRanges.map(async ({ start, end }, cIdx) => {
+                        const chunkImgs: string[] = [];
+                        const textPayload = buildPagesTextBlock(start, end, {
+                            images: chunkImgs,
+                            noteFn: (pIdx) => {
+                                const globalImgNum = diagramImageByPageIdx.get(pIdx);
+                                if (!globalImgNum) return '';
+                                chunkImgs.push(attachedDiagramImages[globalImgNum - 1]);
+                                return ` [Attached Image ${chunkImgs.length} shows visual diagram(s) on this page]`;
+                            }
+                        });
+                        const userPrompt = `Extract the marking scheme data from pages ${start + 1}–${end} (batch ${cIdx + 1} of ${chunkRanges.length}) into the requested JSON format.\n\n${textPayload}`;
+                        const res = chunkImgs.length > 0
+                            ? await ModelProvider.callGeminiChat(
+                                systemPrompt,
+                                userPrompt,
+                                chunkImgs,
+                                PARSER_MODEL,
+                                true,
+                                tracker,
+                                'markingScheme',
+                                undefined,
+                                { maxOutputTokensOverride: 32768 }
+                            )
+                            : await ModelProvider.callGeminiText(
+                                systemPrompt,
+                                userPrompt,
+                                PARSER_MODEL,
+                                true,
+                                tracker,
+                                'markingScheme'
+                            );
+                        return JSON.parse(stripJsonCodeFences(res.content));
+                    })
+                );
+                rawParsedObj = mergeParsedSchemeChunks(chunkObjs);
+            }
+
+            if (!rawParsedObj || typeof rawParsedObj !== 'object') {
+                return null;
+            }
+
+            const parsedObj = this.canonicalizeParsedScheme(rawParsedObj);
+            assertNoDuplicateQuestionsInMarkScheme(parsedObj, auditContext?.sourceFileName);
+
+            const qCount = parsedObj?.questions ? Object.keys(parsedObj.questions).length : 0;
+            if (qCount === 0 || (pages.length >= 6 && qCount < 2)) {
+                console.warn(
+                    `⚠️ [MarkingSchemeParser] Digital-Text Fast-Path extracted only ${qCount} question(s) from ${pages.length} pages — falling back to 130-DPI Vision parser.`
+                );
+                return null;
+            }
+
+            if (rawPdfCacheKey) {
+                void this.cacheSchemeByPdfBuffers(rawPdfCacheKey, parsedObj, pages.length);
+            }
+            console.log(
+                `✅ [MarkingSchemeParser] Digital-Text Fast-Path extracted ${qCount} question(s) cleanly from ${pages.length}-page PDF (${attachedDiagramImages.length} diagram image(s) rasterized, ${pages.length - attachedDiagramImages.length} text-only page(s) skipped rasterization).`
+            );
+            return parsedObj;
+        } catch (err) {
+            if (err instanceof UserFacingError) {
+                throw err;
+            }
+            console.warn(
+                `⚠️ [MarkingSchemeParser] Digital-Text Fast-Path non-fatal fallback to 130-DPI Vision:`,
+                err instanceof Error ? err.message : String(err)
+            );
+            return null;
+        }
+    }
+
+    /**
      * Parses an array of raw base64 images of a marking scheme into a custom scheme object.
      * Uses SHA-256 fingerprint caching (in-memory + Firestore) and 1200px lightweight copies for speed.
      */
@@ -1515,7 +1744,8 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         tracker?: UsageTracker,
         auditContext?: AutoPersistenceAuditContext
     ): Promise<any> {
-        const PARSER_MODEL = 'gemini-3.7-flash';
+        const { resolveExecutionPlan } = await import('../../config/aiModels.js');
+        const PARSER_MODEL = resolveExecutionPlan('fast', 'markingScheme').modelId as any;
 
         if (!base64Images || base64Images.length === 0) {
             return null;
@@ -1856,6 +2086,10 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         return ExamCatalogRepository.isMathematicsOrEnglishLanguage(subject, paperCode);
     }
 
+    static async getCatalogedSchemeFromDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<any | null> {
+        return ExamCatalogRepository.getCatalogedSchemeFromDatabase(board, paperCode, examSeries);
+    }
+
     static async schemeExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
         return ExamCatalogRepository.schemeExistsInDatabase(board, paperCode, examSeries);
     }
@@ -1972,10 +2206,10 @@ Strict Extraction Guidelines:
                 systemPrompt,
                 userPrompt,
                 lightweightImages,
-                'gemini-3.7-flash',
+                'lite',
                 true,
                 undefined,
-                'markingScheme'
+                'blankPageCatalog'
             );
 
             const parsed = JSON.parse(stripJsonCodeFences(response.content));
@@ -2107,7 +2341,7 @@ Strict Rules:
                     systemPrompt,
                     `Extract self-contained [Diagram: ...] descriptions for the printed visuals on these Maths exam page(s):\n${targetHints}`,
                     lightweightImages,
-                    'gemini-3.7-flash',
+                    'fast',
                     true,
                     undefined,
                     'markingScheme'

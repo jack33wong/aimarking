@@ -6,7 +6,7 @@ import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { withPerformanceLogging } from '../../../utils/markingRouterHelpers.js';
 import type { MarkingSessionContext } from '../../../types/sessionManagement.js';
 import type { QuestionResult } from '../../../types/marking.js';
-import { executeMarkingForQuestion, createMarkingTasksFromClassification } from '../MarkingExecutor.js';
+import { executeMarkingForQuestion, createMarkingTasksFromClassification, precomputeObjectiveMcqBatches } from '../MarkingExecutor.js';
 import { rescueOrphanTopLineSpillover } from '../PageSpilloverUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
@@ -426,6 +426,12 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             // Implement Worker Pool for Marking (Concurrency Limit: Global)
             // This prevents "thundering herd" on the API and network saturation
             const MARKING_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
+            const precomputedMcqResponses = await precomputeObjectiveMcqBatches(
+                tasksWithSchemes,
+                actualModel as ModelType,
+                usageTracker,
+                options.customText
+            );
             const results: QuestionResult[] = [];
             const queue = [...tasksWithSchemes];
             let activeWorkers = 0;
@@ -460,7 +466,8 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
                                 }
                             } as any;
 
-                            executeMarkingForQuestion(task, mockRes, submissionId, actualModel as ModelType, allPagesOcrData, usageTracker, options.customText)
+                            const precomputedRaw = precomputedMcqResponses.get(String(task.questionNumber));
+                            executeMarkingForQuestion(task, mockRes, submissionId, actualModel as ModelType, allPagesOcrData, usageTracker, options.customText, precomputedRaw)
                                 .then(result => {
                                     // [DIAGNOSTIC] Guillotine Trigger Check
                                     const scheme = task.markingScheme;

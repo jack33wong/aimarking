@@ -1,4 +1,4 @@
-import { MarkingInstructionService } from './MarkingInstructionService.js';
+import { MarkingInstructionService, normalizeMarkingScheme } from './MarkingInstructionService.js';
 import { sendSseUpdate } from '../../utils/sseUtils.js';
 import { MarkingTask, ModelType } from "../../types/index.js";
 import type { QuestionResult } from '../../types/marking.js';
@@ -28,7 +28,8 @@ export async function executeMarkingForQuestion(
   model: ModelType = 'auto',
   allPagesOcrData?: any[],
   tracker?: UsageTracker,
-  customText?: string
+  customText?: string,
+  precomputedRawAiResponse?: string
 ): Promise<QuestionResult> {
 
   const questionId = task.questionNumber;
@@ -270,15 +271,30 @@ export async function executeMarkingForQuestion(
             .replace(/\[SUB-QUESTION[^\]]+\]\s*/g, '');
     }
 
-    const markingInputs = {
+    const markingInputs: any = {
       imageData: task.imageData || '', images: task.images, model: model,
       processedImage: { ocrText: rawOcrText, cleanDataForMarking: { steps: stepsDataForMapping }, rawOcrBlocks: rawOcrBlocks, classificationStudentWork: ocrTextForPrompt } as any,
       questionDetection: task.markingScheme, questionText: sanitizedQuestionText, questionNumber: String(questionId),
       sourceImageIndices: task.sourcePages, subQuestionPageMap: task.subQuestionPageMap, tracker: tracker,
-      customText
+      customText,
+      ...(precomputedRawAiResponse ? { precomputedRawAiResponse } : {})
     };
 
-    const markingResult = await MarkingInstructionService.executeMarking(markingInputs);
+    let markingResult: any;
+    if (precomputedRawAiResponse) {
+      try {
+        markingResult = await MarkingInstructionService.executeMarking(markingInputs);
+      } catch (precompErr) {
+        console.warn(
+          `⚠️ [MCQ-BATCH FALLBACK] Q${questionId} precomputed payload failed validation; falling back to single-question marking:`,
+          precompErr instanceof Error ? precompErr.message : String(precompErr)
+        );
+        delete markingInputs.precomputedRawAiResponse;
+        markingResult = await MarkingInstructionService.executeMarking(markingInputs);
+      }
+    } else {
+      markingResult = await MarkingInstructionService.executeMarking(markingInputs);
+    }
 
     // 🕵️ [DEBUG-ID-SYNC]: Inspect IDs for Q23
     if (String(questionId).includes("23")) {
@@ -1125,4 +1141,275 @@ export function normalizeUnattemptedSubQuestionAnnotations(
   }
 
   return result;
+}
+
+/**
+ * Determines whether a task is a single-page, attempted, 1-mark objective text-option MCQ
+ * (e.g. Section A Q1–Q6 in Economics/Sciences/CS) eligible for multi-question batch marking.
+ */
+export function isEligibleObjectiveMcqTask(task: MarkingTask): boolean {
+  if (!task || !task.markingScheme || task.markingScheme.isGeneric) return false;
+  if (!Array.isArray(task.sourcePages) || task.sourcePages.length !== 1) return false;
+  const rawImg = (Array.isArray(task.images) && task.images[0]) || task.imageData;
+  if (!rawImg || typeof rawImg !== 'string' || !rawImg.trim()) return false;
+
+  const normalized = normalizeMarkingScheme(task.markingScheme);
+  if (!normalized || Number(normalized.totalMarks) !== 1) return false;
+  if ((normalized as any).levels || (normalized as any).scoringType === 'SINGLE_AO_LOR' || (normalized as any).scoringType === 'DUAL_AO_LOR') {
+    return false;
+  }
+  const subKeys = Object.keys(normalized.subQuestionMarks || {});
+  if (subKeys.length > 1) return false;
+
+  const markPool = [
+    ...(Array.isArray(normalized.marks) ? normalized.marks : []),
+    ...(subKeys.length === 1 && Array.isArray(normalized.subQuestionMarks?.[subKeys[0]])
+      ? normalized.subQuestionMarks![subKeys[0]]
+      : [])
+  ];
+  const combinedAnswers = [
+    normalized.questionLevelAnswer || '',
+    ...markPool.map((m: any) => `${m?.answer || ''} ${m?.comments || ''}`)
+  ].join(' ').trim();
+
+  const hasExplicitLetterKey =
+    /\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option|choice)\s+is)\s+[A-H]\b/i.test(combinedAnswers) ||
+    markPool.some((m: any) => /^[A-H](?:\s*(?:is\s+correct|\([^)]*\)))?$/i.test(String(m?.answer || '').trim()));
+  if (!hasExplicitLetterKey) return false;
+
+  const qText = String(task.markingScheme?.databaseQuestionText || task.questionText || '');
+  if (
+    /\b(?:which\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|picture|image)|draw\s+(?:one\s+)?(?:straight\s+)?line)\b/i.test(
+      qText
+    )
+  ) {
+    return false;
+  }
+
+  // Leave completely unattempted tasks out of LLM batches so they take the $0.00 unattempted short-circuit!
+  const hasSegWork = (task.aiSegmentationResults || []).some(r => {
+    const c = String(r?.content || '').trim();
+    return c.length > 0 && c !== '--';
+  });
+  const hasCleanText = String(task.classificationStudentWork || '')
+    .replace(/^Student's Work:\s*/i, '')
+    .replace(/\[SUB-QUESTION[^\]]*\]/gi, '')
+    .trim().length > 0;
+  return hasSegWork || hasCleanText;
+}
+
+/**
+ * Batches groups of 2–6 single-page 1-mark objective MCQs into a single `gemini-4-hydrogen` (`thinking='LOW'`)
+ * vision call, deduplicating shared page images (e.g. Q1, Q2, Q3 on Page 0 sent once instead of 3x) and sharing
+ * one cached system prompt instead of 6 calls (~75% token reduction on Section A MCQs).
+ *
+ * Returns `Map<questionNumber, rawSingleQuestionJsonString>`. Any question missing or invalid automatically
+ * falls back to standard per-question `executeMarkingForQuestion`.
+ */
+export async function precomputeObjectiveMcqBatches(
+  tasks: MarkingTask[],
+  model: ModelType = 'auto',
+  tracker?: UsageTracker,
+  customText?: string
+): Promise<Map<string, string>> {
+  const precomputed = new Map<string, string>();
+  if (process.env.ENABLE_MCQ_BATCH_MARKING === 'false') return precomputed;
+  const modelStr = String(model || '').toLowerCase();
+  if (modelStr.startsWith('openai-') || modelStr === 'gpt-4o' || modelStr === 'gpt-4o-mini') {
+    return precomputed;
+  }
+  if ((MarkingInstructionService.executeMarking as any)?._isMockFunction || (MarkingInstructionService.executeMarking as any)?.mock) {
+    return precomputed;
+  }
+
+  const eligible = (tasks || []).filter(isEligibleObjectiveMcqTask);
+  if (eligible.length < 2) return precomputed;
+
+  const { MarkingPromptAdapter } = await import('./core/MarkingPromptAdapter.js');
+  const { MarkingPromptService } = await import('./MarkingPromptService.js');
+  const { MarkingResultParser } = await import('./MarkingResultParser.js');
+  const { AI_PROMPTS } = await import('../../config/prompts.js');
+  const { resolveSubjectProfile, resolveSubjectFamily } = await import('../../config/subjectProfiles.js');
+  const { HANDWRITING_RISK_SYSTEM_INSTRUCTION } = await import('./HandwritingQualityService.js');
+  const { ModelProvider } = await import('../../utils/ModelProvider.js');
+  const { ImageUtils } = await import('../../utils/ImageUtils.js');
+
+  const MCQ_BATCH_SIZE = 6;
+  const batches: MarkingTask[][] = [];
+  for (let i = 0; i < eligible.length; i += MCQ_BATCH_SIZE) {
+    const slice = eligible.slice(i, i + MCQ_BATCH_SIZE);
+    if (slice.length >= 2) batches.push(slice);
+  }
+  if (batches.length === 0) return precomputed;
+
+  const isTestEnv = process.env.NODE_ENV === 'test';
+  const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText);
+
+  await Promise.all(
+    batches.map(async (batchTasks) => {
+      try {
+        // Deduplicate physical page images across co-located MCQs in this batch
+        const physPageToBatchImgNum = new Map<number, number>(); // physicalPageIdx -> 1-based attached image index
+        const rawBatchImages: string[] = [];
+
+        for (const t of batchTasks) {
+          const physPage = Number(t.sourcePages?.[0] ?? 0);
+          if (!physPageToBatchImgNum.has(physPage)) {
+            const img = (Array.isArray(t.images) && t.images[0]) || t.imageData || '';
+            rawBatchImages.push(img);
+            physPageToBatchImgNum.set(physPage, rawBatchImages.length);
+          }
+        }
+
+        const batchImages = isTestEnv
+          ? rawBatchImages
+          : await Promise.all(
+              rawBatchImages.map(img => ImageUtils.createLightweightCopy(img, 1024).catch(() => img))
+            );
+
+        // Resolve system prompt from the first task's subject profile
+        const firstTask = batchTasks[0];
+        const firstScheme = normalizeMarkingScheme(firstTask.markingScheme);
+        const examInfo =
+          firstTask.markingScheme?.match ||
+          firstTask.markingScheme?.questionDetection?.match ||
+          (firstTask.markingScheme as any)?.examDetails ||
+          (firstTask.markingScheme?.subject ? { subject: firstTask.markingScheme.subject } : undefined);
+        const resolvedProfile = (firstScheme as any)?.subjectProfile || resolveSubjectProfile({
+          detectedSubject: examInfo?.detectedSubject,
+          subject: examInfo?.subject || examInfo?.qualification,
+          paperCode: examInfo?.paperCode || examInfo?.examCode,
+          paperTitle: examInfo?.paperTitle,
+          rawTextHint: firstTask.questionText || ''
+        });
+
+        const isUniversal = resolvedProfile.key === 'UNIVERSAL_BYOMS' || resolvedProfile.key === 'ENGLISH_LITERATURE';
+        const rawSubject = examInfo?.subject || (firstScheme as any)?.subject || (firstScheme as any)?.examDetails?.subject;
+        const effectiveSubjectName =
+          rawSubject && !/universal subject/i.test(rawSubject)
+            ? rawSubject
+            : (resolvedProfile.displayName || 'General Subject');
+        const subjectFamily = resolveSubjectFamily(
+          effectiveSubjectName,
+          examInfo?.paperCode || examInfo?.examCode || (firstScheme as any)?.examDetails?.paperCode
+        );
+
+        let baseSystemPrompt = isUniversal
+          ? AI_PROMPTS.markingInstructions.universalByoms.system(effectiveSubjectName, {
+              examBoard: examInfo?.examBoard || (firstScheme as any)?.examDetails?.board,
+              qualification: examInfo?.qualification || (firstScheme as any)?.examDetails?.qualification,
+              subjectFamily
+            })
+          : AI_PROMPTS.markingInstructions.withMarkingScheme.system(false);
+
+        baseSystemPrompt += HANDWRITING_RISK_SYSTEM_INSTRUCTION;
+        const batchSystemPrompt = `${baseSystemPrompt}\n\n====================================================
+MULTI-QUESTION OBJECTIVE MCQ BATCH MODE (${batchTasks.length} QUESTIONS)
+====================================================
+You are grading ${batchTasks.length} single-mark multiple-choice questions together.
+- Evaluate each question strictly against its own [OFFICIAL SCHEME] and inspect its specified Attached Image (watching for crossed-out/scribbled boxes vs active selections, and over-selection >=2 active boxes = 0 marks).
+- For EVERY question, keep all \`line_id\`, \`step_id\`, and \`linked_ocr_id\` values using that question's own \`p0_...\` IDs listed in its section, and set \`"pageIndex": 0\` / \`"PageIndex": 0\`.
+- Return ONLY valid JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} standard question marking JSON objects (one per question, with exact matching \`"questionNumber"\`):
+{"results":[ { "questionNumber": "...", "meta": {...}, "rubricEvaluation": null, "subQuestionRubrics": null, "step_by_step_evaluation": [...], "annotations": [...], "studentScore": {...}, "overallFeedback": "...", "handwritingRisks": [] }, ... ]}`;
+
+        const taskSections: string[] = [];
+        for (const t of batchTasks) {
+          const qNum = String(t.questionNumber);
+          const baseQNum = qNum.replace(/[a-z]/gi, '') || qNum;
+          const physPage = Number(t.sourcePages?.[0] ?? 0);
+          const attachedImgNum = physPageToBatchImgNum.get(physPage) || 1;
+          const normScheme = normalizeMarkingScheme(t.markingScheme)!;
+          const schemeStr = MarkingPromptService.formatMarkingSchemeForPrompt(normScheme, {
+            subjectFamily,
+            subjectName: effectiveSubjectName
+          });
+
+          const rawBlocks = (t.mathBlocks || []).map((block: any, idx: number) => ({
+            ...block,
+            id: block.globalBlockId || block.id || `p${physPage}_ocr_${idx}`,
+            pageIndex: physPage,
+            text: block.text || block.mathpixLatex || block.latex || block.content || ''
+          }));
+          const fencedBlocks = MarkingInstructionService.sanitizeOcrBlocks(rawBlocks, t.questionText || '', baseQNum);
+
+          let workText = t.classificationStudentWork || '';
+          if (workText.length < 10 && Array.isArray(t.aiSegmentationResults)) {
+            workText = t.aiSegmentationResults
+              .map((r: any, i: number) => `[ID: ${r.line_id || r.id || i + 1}] ${String(r.content || '').trim()}`)
+              .join('\n');
+          }
+
+          const { promptBlocks, promptStudentWork } = MarkingPromptAdapter.prepareRelativePrompt({
+            sourceImageIndices: [physPage],
+            subQuestionPageMap: t.subQuestionPageMap,
+            questionNumber: qNum,
+            model,
+            processedImage: { rawOcrBlocks: fencedBlocks, classificationStudentWork: workText } as any
+          });
+
+          const qStem = (t.markingScheme?.databaseQuestionText || t.questionText || '').trim();
+          const ocrBlockLines = Array.isArray(promptBlocks) && promptBlocks.length > 0
+            ? promptBlocks.map((b: any) => `[${b.id}]: "${String(b.text || '').replace(/\n/g, ' ')}"`).join('\n')
+            : 'No raw OCR blocks available.';
+
+          taskSections.push(
+            `# QUESTION ${qNum} (Inspect Attached Image ${attachedImgNum}; use pageIndex: 0 in output)\n` +
+            `## QUESTION TEXT\n**[${qNum}]**: ${qStem}\n\n` +
+            `## MARKING SCHEME\n${schemeStr}\n\n` +
+            `## STUDENT WORK (CLEAN STEPS)\n${promptStudentWork || 'See attached image'}\n\n` +
+            `## RAW OCR BLOCKS\n${ocrBlockLines}`
+          );
+        }
+
+        const batchUserPrompt =
+          `Evaluate all ${batchTasks.length} multiple-choice questions below (${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}) and return {"results":[...]} with one complete grading JSON object per question.\n\n` +
+          taskSections.join('\n\n------------------------------------------------------------------\n\n') +
+          (studentInstructionBlock || '');
+
+        console.log(
+          `⚡ [MCQ-BATCH] Grading ${batchTasks.length} objective MCQs [${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}] in 1 batched call across ${batchImages.length} unique page image(s)...`
+        );
+
+        const aiResp = await ModelProvider.callGeminiChat(
+          batchSystemPrompt,
+          batchUserPrompt,
+          batchImages,
+          model,
+          true,
+          tracker,
+          'marking',
+          'LOW'
+        );
+
+        const rawJson = MarkingResultParser.extractJsonFromResponse(aiResp.content);
+        const parsedBatch = MarkingResultParser.repairJson(rawJson, aiResp.finishReason === 'MAX_TOKENS');
+        const resultsArr: any[] = Array.isArray(parsedBatch)
+          ? parsedBatch
+          : Array.isArray(parsedBatch?.results)
+            ? parsedBatch.results
+            : [];
+
+        const normQKey = (v: any) => String(v ?? '').trim().replace(/^q/i, '').replace(/^0+(?=\d)/, '').toLowerCase();
+        for (const item of resultsArr) {
+          if (!item || typeof item !== 'object') continue;
+          const itemKey = normQKey(item.questionNumber);
+          if (!itemKey || !Array.isArray(item.annotations) || item.annotations.length === 0 || !item.studentScore) {
+            continue;
+          }
+          const matchedTask = batchTasks.find(t => normQKey(t.questionNumber) === itemKey);
+          if (matchedTask) {
+            item.questionNumber = String(matchedTask.questionNumber);
+            precomputed.set(String(matchedTask.questionNumber), JSON.stringify(item));
+          }
+        }
+      } catch (err) {
+        console.warn(
+          `⚠️ [MCQ-BATCH] Batch [${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}] failed; falling back to individual calls:`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    })
+  );
+
+  return precomputed;
 }

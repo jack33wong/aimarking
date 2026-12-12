@@ -19,6 +19,7 @@ import { AdminAlertService } from '../services/AdminAlertService.js';
 import { runWithLogCapture } from '../utils/RequestLogCapture.js';
 import { MarkingPipelineService } from '../services/marking/MarkingPipelineService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
+import { MODEL_TIER_DEFINITIONS } from '../config/aiModels.js';
 import axios from 'axios';
 const router = express.Router();
 
@@ -1280,7 +1281,7 @@ router.get('/usage', async (req: Request, res: Response) => {
         }
       }
       if (!cleanM) {
-        cleanM = 'gemini-3.8-flash';
+        cleanM = MODEL_TIER_DEFINITIONS.fast.modelId;
       }
       userStats.modelsUsed.add(cleanM);
       userStats.modelCounts[cleanM] = (userStats.modelCounts[cleanM] || 0) + 1;

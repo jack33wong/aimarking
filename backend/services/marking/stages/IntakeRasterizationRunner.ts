@@ -3,7 +3,7 @@ import type { MarkingTask } from '../../../types/index.js';
 import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import sharp from 'sharp';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
-import { ImageGeometryService, isRecognizedAcademicSubject } from '../ImageGeometryService.js';
+import { ImageGeometryService, isRecognizedAcademicSubject, type GeometryAnalysisResult } from '../ImageGeometryService.js';
 import { resolveDocumentLayoutPolicy, formatUnsupportedLayoutMessage, hasOneNotePrintoutSignature, resolvePageLimits, type UserConfirmedPaperPayload } from '../PreFlightRules.js';
 import { PreInspectService } from '../PreInspectService.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
@@ -1314,55 +1314,82 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         targetSessionId: options.sessionId || submissionId,
     });
 
-    geometryResults = await Promise.all(
-        lightweightPages.map(async (page, idx) => {
-            const stdPage = standardizedPages[idx] as any;
-            if (stdPage?._isSolidBlackCorrupted) {
-                return {
-                    is_acceptable_quality: false,
-                    rejection_reason: 'Image is blank or solid black due to browser memory limits during upload.',
-                    needs_rotation: 0,
-                    is_two_page_spread: false,
-                    is_marking_scheme: false,
-                    is_supported_doc: false
+    // Pre-populate cached / corrupted slots first, then batch all remaining pages (8 pages/call) via ImageGeometryService.analyzeBatch
+    const resolvedGeoSlots: Array<GeometryAnalysisResult | null> = new Array(lightweightPages.length).fill(null);
+    const uncachedGeoTargets: Array<{
+        slotIdx: number;
+        imageData: string;
+        width?: number;
+        height?: number;
+        isVerifiedDigitalSchemeSource: boolean;
+    }> = [];
+
+    lightweightPages.forEach((page, idx) => {
+        const stdPage = standardizedPages[idx] as any;
+        if (stdPage?._isSolidBlackCorrupted) {
+            resolvedGeoSlots[idx] = {
+                is_acceptable_quality: false,
+                rejection_reason: 'Image is blank or solid black due to browser memory limits during upload.',
+                needs_rotation: 0,
+                is_two_page_spread: false,
+                is_marking_scheme: false,
+                is_supported_doc: false
+            };
+            return;
+        }
+        const fileIdx = stdPage?._sourceIndex ?? stdPage?._fileIndex ?? 0;
+        const sourceFile = Array.isArray(files) ? files[fileIdx] : undefined;
+        const isVerifiedDigitalSchemeSource = Boolean(
+            sourceFile &&
+            sourceFile.mimetype === 'application/pdf' &&
+            pdfHeaderPeekMap.get(sourceFile)?.hasTextLayer &&
+            pdfHeaderPeekMap.get(sourceFile)?.isDigitalMarkScheme
+        );
+        if (preInspectReuse.reusedPageCount > 0) {
+            const isPdfSource = /\.pdf$/i.test(stdPage?.originalFileName || '') && stdPage?._sourceIndex !== undefined;
+            const localRawPageIdx = isPdfSource
+                ? (stdPage?.pageIndex ?? idx)
+                : 0;
+            const globalRawPageIdx = stdPage?._rawPageIndex ?? stdPage?.pageIndex ?? idx;
+            const cachedGeo =
+                preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${localRawPageIdx}`) ||
+                preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${globalRawPageIdx}`);
+            if (cachedGeo) {
+                const isPhysicallyLandscape = (page.width && page.height) ? (page.width > page.height * 1.05) : true;
+                resolvedGeoSlots[idx] = {
+                    ...cachedGeo,
+                    ...(isVerifiedDigitalSchemeSource ? { is_marking_scheme: true } : {}),
+                    is_two_page_spread: Boolean(cachedGeo.is_two_page_spread) && isPhysicallyLandscape,
                 };
+                return;
             }
-            const fileIdx = stdPage?._sourceIndex ?? stdPage?._fileIndex ?? 0;
-            const sourceFile = Array.isArray(files) ? files[fileIdx] : undefined;
-            const isVerifiedDigitalSchemeSource = Boolean(
-                sourceFile &&
-                sourceFile.mimetype === 'application/pdf' &&
-                pdfHeaderPeekMap.get(sourceFile)?.hasTextLayer &&
-                pdfHeaderPeekMap.get(sourceFile)?.isDigitalMarkScheme
-            );
-            if (preInspectReuse.reusedPageCount > 0) {
-                const isPdfSource = /\.pdf$/i.test(stdPage?.originalFileName || '') && stdPage?._sourceIndex !== undefined;
-                const localRawPageIdx = isPdfSource
-                    ? (stdPage?.pageIndex ?? idx)
-                    : 0;
-                const globalRawPageIdx = stdPage?._rawPageIndex ?? stdPage?.pageIndex ?? idx;
-                const cachedGeo =
-                    preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${localRawPageIdx}`) ||
-                    preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${globalRawPageIdx}`);
-                if (cachedGeo) {
-                    const isPhysicallyLandscape = (page.width && page.height) ? (page.width > page.height * 1.05) : true;
-                    return {
-                        ...cachedGeo,
-                        ...(isVerifiedDigitalSchemeSource ? { is_marking_scheme: true } : {}),
-                        is_two_page_spread: Boolean(cachedGeo.is_two_page_spread) && isPhysicallyLandscape,
-                    };
-                }
-            }
-            const analyzedGeo = await ImageGeometryService.analyze(page.imageData, page.width, page.height, 'fast', usageTracker);
-            if (isVerifiedDigitalSchemeSource && analyzedGeo) {
-                return {
-                    ...analyzedGeo,
-                    is_marking_scheme: true,
-                };
-            }
-            return analyzedGeo;
-        })
-    );
+        }
+        uncachedGeoTargets.push({
+            slotIdx: idx,
+            imageData: page.imageData,
+            width: page.width,
+            height: page.height,
+            isVerifiedDigitalSchemeSource
+        });
+    });
+
+    if (uncachedGeoTargets.length > 0) {
+        const batchedGeoResults = await ImageGeometryService.analyzeBatch(
+            uncachedGeoTargets.map(t => ({ imageData: t.imageData, width: t.width, height: t.height })),
+            'lite',
+            usageTracker,
+            'preFlight'
+        );
+        uncachedGeoTargets.forEach((target, bIdx) => {
+            const analyzedGeo = batchedGeoResults[bIdx];
+            resolvedGeoSlots[target.slotIdx] =
+                target.isVerifiedDigitalSchemeSource && analyzedGeo
+                    ? { ...analyzedGeo, is_marking_scheme: true }
+                    : analyzedGeo;
+        });
+    }
+
+    geometryResults = resolvedGeoSlots as GeometryAnalysisResult[];
 
     lastRejectionReason = 'Image is blurry, blank, unreadable, or not mathematics content.';
 

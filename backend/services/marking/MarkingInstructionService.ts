@@ -398,6 +398,18 @@ export class MarkingInstructionService {
     });
 
     const qLandmarkRegex = /^Q\s*(\d+)(?!\d|\s*[-·•.]?\s*(?:19|20)\d{2})/i;
+    const printedInstrLandmarkRegex = /\[PRINTED_INSTRUCTION\s*\[Q(\d+)[a-z0-9.()]*\]\]/i;
+    const extractBlockLandmarkBaseQ = (b: any): string | null => {
+      const m1 = b._cleanText.match(qLandmarkRegex);
+      if (m1) return m1[1].replace(/^0+(?=\d)/, '');
+      const m2 = b._cleanText.match(printedInstrLandmarkRegex);
+      if (m2) return m2[1].replace(/^0+(?=\d)/, '');
+      if (b._isInstruction && b._associatedQuestion) {
+        const m3 = String(b._associatedQuestion).trim().match(/^0*(\d+)/);
+        if (m3) return m3[1];
+      }
+      return null;
+    };
     const normalizedTargetBase = baseQNum
       ? (getBaseQuestionNumber(String(baseQNum)) || String(baseQNum).replace(/^0+(?=\d)/, ''))
       : '';
@@ -413,10 +425,8 @@ export class MarkingInstructionService {
           pageFences.set(pageIdx, { minValidY: 0, maxValidY: Number.MAX_SAFE_INTEGER });
         }
         const fence = pageFences.get(pageIdx)!;
-        const match = b._cleanText.match(qLandmarkRegex);
-        if (match) {
-          const foundNum = match[1].replace(/^0+(?=\d)/, '');
-
+        const foundNum = extractBlockLandmarkBaseQ(b);
+        if (foundNum) {
           if (foundNum === normalizedTargetBase) {
             hasSeenBaseQ = true;
             const startY = Math.max(0, b._y - 5);
@@ -442,10 +452,9 @@ export class MarkingInstructionService {
       }
       const content = b._cleanText;
       if (!content || structuralNoiseRegex.test(content)) return null;
-      const landmarkMatch = content.match(qLandmarkRegex);
-      if (landmarkMatch && normalizedTargetBase) {
-        const foundNum = landmarkMatch[1].replace(/^0+(?=\d)/, '');
-        if (foundNum !== normalizedTargetBase) return null;
+      const foundLandmarkNum = extractBlockLandmarkBaseQ(b);
+      if (foundLandmarkNum && normalizedTargetBase) {
+        if (foundLandmarkNum !== normalizedTargetBase) return null;
       }
       if (content.length < 2 && !/\d/.test(content) && !/[a-zA-Z]/.test(content)) return null;
       let isLikelyInstruction = false;
@@ -733,7 +742,8 @@ export class MarkingInstructionService {
         tracker,
         cleanDataForMarking.steps,
         (processedImage as any).landmarks || [], // Pass landmarks for Sanitization Layer
-        inputs.customText
+        inputs.customText,
+        (inputs as any).precomputedRawAiResponse
       );
 
       if (!annotationData.annotations || !Array.isArray(annotationData.annotations)) {
@@ -877,7 +887,8 @@ export class MarkingInstructionService {
     tracker?: any,
     cleanStudentWorkSteps?: any[],
     landmarks?: Array<{ label: string; y: number }>,
-    customText?: string
+    customText?: string,
+    precomputedRawAiResponse?: string
   ): Promise<MarkingInstructions & { usage?: { llmTokens: number }; cleanedOcrText?: string; markingScheme?: any; schemeTextForPrompt?: string; promptQuestionText?: string; taggedOcrBlocks?: any[] }> {
     const formattedOcrText = MarkingPromptService.formatOcrTextForPrompt(ocrText);
     const formattedGeneralGuidance = this.formatGeneralMarkingGuidance(generalMarkingGuidance);
@@ -1122,7 +1133,15 @@ export class MarkingInstructionService {
     const { ModelProvider } = await import('../../utils/ModelProvider.js');
     let res;
 
-    if (imageData && imageData.trim() !== '') {
+    if (typeof precomputedRawAiResponse === 'string' && precomputedRawAiResponse.trim().startsWith('{')) {
+      res = {
+        content: precomputedRawAiResponse,
+        usageTokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        isTruncated: false
+      };
+    } else if (imageData && imageData.trim() !== '') {
       const isOpenAI = model && model.toString().startsWith('openai-');
       
       try {
@@ -1131,13 +1150,46 @@ export class MarkingInstructionService {
           const visionResult = await ModelProvider.callOpenAIChat(systemPrompt, userPrompt, imageData, openaiModel, true, tracker, 'marking');
           res = { content: visionResult.content, usageTokens: visionResult.usageTokens, inputTokens: visionResult.inputTokens, outputTokens: visionResult.outputTokens };
         } else {
-          const imageInput = (images && images.length > 0) ? images : imageData;
+          const rawImageList = (images && images.length > 0) ? images : [imageData];
+          const schemeBudgetMarks = Number(normalizedScheme?.totalMarks || normalizedScheme?.parentQuestionMarks || 0);
+          const isSingleMarkTextOptionMcq =
+            schemeBudgetMarks === 1 &&
+            Boolean(schemeText && /\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option)\s+is)\s+[A-H]\b/i.test(schemeText)) &&
+            !/\b(?:which\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|picture|image)|draw\s+(?:one\s+)?(?:straight\s+)?line)\b/i.test(questionText || '');
           const needsLoRThinking = isEnglishLoRMode || hasLevelOfResponseSubQuestion(normalizedScheme, 6);
           const needsVisualDiagramThinking =
-            userPrompt.includes('[DRAWING]') ||
-            /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(userPrompt) ||
-            /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(userPrompt);
-          const schemeBudgetMarks = Number(normalizedScheme?.totalMarks || normalizedScheme?.parentQuestionMarks || 0);
+            !isSingleMarkTextOptionMcq && (
+              userPrompt.includes('[DRAWING]') ||
+              /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(userPrompt) ||
+              /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(userPrompt)
+            );
+
+          // Adaptive image sizing: preserve full-res images for relative pages containing [DRAWING]/diagrams,
+          // and downscale pure-prose / checkbox pages to crisp 1200px WebP (~50% fewer vision tile tokens, 0 index shift).
+          const drawingRelPageSet = new Set<number>();
+          if (needsVisualDiagramThinking) {
+            const drawRegex = /\bp(\d+)_visual_drawing_/g;
+            let dm: RegExpExecArray | null;
+            while ((dm = drawRegex.exec(userPrompt)) !== null) {
+              drawingRelPageSet.add(parseInt(dm[1], 10));
+            }
+            if (drawingRelPageSet.size === 0) {
+              rawImageList.forEach((_, idx) => drawingRelPageSet.add(idx));
+            }
+          }
+          const isTestEnv = process.env.NODE_ENV === 'test';
+          const { ImageUtils } = await import('../../utils/ImageUtils.js');
+          const optimizedImageList = isTestEnv
+            ? rawImageList
+            : await Promise.all(
+                rawImageList.map(async (img, relIdx) => {
+                  if (!img || drawingRelPageSet.has(relIdx)) return img;
+                  const targetMaxDim = isSingleMarkTextOptionMcq ? 1024 : 1200;
+                  return ImageUtils.createLightweightCopy(img, targetMaxDim).catch(() => img);
+                })
+              );
+          const imageInput = (images && images.length > 0) ? optimizedImageList : optimizedImageList[0];
+
           const isRoutineLowTariffPointQuestion =
             !needsLoRThinking &&
             !needsVisualDiagramThinking &&

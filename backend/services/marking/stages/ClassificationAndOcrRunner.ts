@@ -1449,6 +1449,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 isVisionVerbatim: subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
                 subjectProfile,
                 paperExistsInDatabaseFn: MarkingSchemeParserService.paperExistsInDatabase.bind(MarkingSchemeParserService),
+                getCatalogedSchemeFn: MarkingSchemeParserService.getCatalogedSchemeFromDatabase.bind(MarkingSchemeParserService),
                 orchestrateLookupFn: MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup.bind(MarkingSchemeOrchestrationService)
             }) as any;
         } catch (preCheckErr) {
@@ -1476,6 +1477,27 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                     console.log(`⚡ [DEFERRED-MS-PDF] Pre-rasterization SHA-256 cache HIT — skipped PDF rasterization & LLM parsing!`);
                     logSchemeParserComplete();
                     return cached.parsedScheme;
+                }
+
+                // ⚡ Hybrid Digital-Text (+ Selective Diagram-Page Image) Fast-Path for born-digital single-PDF Mark Schemes:
+                // Avoids rasterizing 20-30 pure-text pages and avoids chunk-boundary rubric splits while automatically
+                // falling back to full 130-DPI Vision parsing on scanned PDFs or >50% diagram-heavy schemes.
+                if (deferredSchemePdfFiles.length === 1) {
+                    const digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
+                        pdfBuffer: deferredSchemePdfFiles[0].buffer,
+                        rawPdfCacheKey,
+                        tracker: usageTracker,
+                        auditContext: {
+                            userId: userId || 'anonymous',
+                            sessionId: options.sessionId || submissionId,
+                            sourceFileName
+                        }
+                    });
+                    if (digitalParsed && Object.keys(digitalParsed).length > 0) {
+                        logSchemeParserComplete();
+                        console.log(`✅ [SCHEME PARSER] Successfully extracted digital marking scheme via ${schemeParserModel}.`);
+                        return digitalParsed;
+                    }
                 }
             }
 

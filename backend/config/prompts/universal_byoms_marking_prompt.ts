@@ -153,10 +153,10 @@ Return ONLY a valid JSON object matching this exact schema (no markdown code fen
     {
       "step_id": "line_1",
       "PageIndex": 0,
-      "student_work": "Verbatim student text",
+      "student_work": "Short 5–12 word verbatim anchor snippet (do NOT copy whole paragraphs)",
       "status": "correct | incorrect | partial | neutral",
       "is_Correct": true,
-      "feedback": "Concise examiner feedback referencing the mark scheme."
+      "feedback": "Concise 1-sentence examiner feedback referencing the mark scheme."
     }
   ],
   "annotations": [
@@ -182,7 +182,7 @@ Return ONLY a valid JSON object matching this exact schema (no markdown code fen
   "overallFeedback": "Concise, student-friendly summary: (1) strengths, (2) exact reason for any marks lost, and (3) 1–2 actionable tips to reach the next band."
 }
 
-*(Note: If the ENTIRE question is a standalone Level-of-Response essay — Gate 4 Case A — populate \`"rubricEvaluation"\` and leave \`"subQuestionRubrics": null\`. If this is a composite question containing a Level-of-Response sub-question — Gate 4 Case B — keep \`"rubricEvaluation": null\` and populate \`"subQuestionRubrics"\` keyed by that sub-question ID.)*
+*(Note: 1. In \`"step_by_step_evaluation"\`, emit 1 concise entry per distinct evaluated mark point, calculation step, or essay paragraph — omit \`"status": "neutral"\` wrapped-line continuation fragments and never copy whole paragraphs into \`"student_work"\`. 2. If the ENTIRE question is a standalone Level-of-Response essay — Gate 4 Case A — populate \`"rubricEvaluation"\` and leave \`"subQuestionRubrics": null\`. If this is a composite question containing a Level-of-Response sub-question — Gate 4 Case B — keep \`"rubricEvaluation": null\` and populate \`"subQuestionRubrics"\` keyed by that sub-question ID.)*
 `;
 };
 

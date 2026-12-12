@@ -12,23 +12,28 @@ describe('formatModelDisplayName', () => {
   });
 
   test('falls back to tierHint when rawModel is missing/placeholder', () => {
-    expect(formatModelDisplayName(null, { tierHint: 'fast' })).toBe('Fast (Gemini 3.8 Flash)');
-    expect(formatModelDisplayName('N/A', { tierHint: 'thinking' })).toBe('Thinking (Gemini 3.8 Flash)');
-    expect(formatModelDisplayName('auto', { tierHint: 'pro' })).toBe('Pro (Gemini 4 Argon)');
+    expect(formatModelDisplayName(null, { tierHint: 'fast' })).toBe('Fast (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('N/A', { tierHint: 'thinking' })).toBe('Thinking (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('auto', { tierHint: 'pro' })).toBe('Pro (Gemini 4 Carbon)');
     expect(formatModelDisplayName(undefined, { tierHint: 'lite' })).toBe('Lite (Gemini 3.5 Flash-Lite)');
   });
 
   test('formats logical tier strings', () => {
-    expect(formatModelDisplayName('fast')).toBe('Fast (Gemini 3.8 Flash)');
-    expect(formatModelDisplayName('Fast')).toBe('Fast (Gemini 3.8 Flash)');
-    expect(formatModelDisplayName('thinking')).toBe('Thinking (Gemini 3.8 Flash)');
-    expect(formatModelDisplayName('Thinking')).toBe('Thinking (Gemini 3.8 Flash)');
-    expect(formatModelDisplayName('pro')).toBe('Pro (Gemini 4 Argon)');
-    expect(formatModelDisplayName('Pro')).toBe('Pro (Gemini 4 Argon)');
+    expect(formatModelDisplayName('fast')).toBe('Fast (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('Fast')).toBe('Fast (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('thinking')).toBe('Thinking (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('Thinking')).toBe('Thinking (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('pro')).toBe('Pro (Gemini 4 Carbon)');
+    expect(formatModelDisplayName('Pro')).toBe('Pro (Gemini 4 Carbon)');
     expect(formatModelDisplayName('lite')).toBe('Lite (Gemini 3.5 Flash-Lite)');
   });
 
-  test('formats canonical Google model IDs', () => {
+  test('formats canonical Google model IDs (Gemini 4 + legacy compatibility)', () => {
+    expect(formatModelDisplayName('gemini-4-hydrogen')).toBe('Fast (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('gemini-4-hydrogen', { tierHint: 'thinking' })).toBe('Thinking (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('gemini-4-hydrogen', { tierHint: 'fast' })).toBe('Fast (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('gemini-4-carbon')).toBe('Pro (Gemini 4 Carbon)');
+    expect(formatModelDisplayName('gemini-4-neon')).toBe('Pro (Gemini 4 Neon)');
     expect(formatModelDisplayName('gemini-3.8-flash')).toBe('Fast (Gemini 3.8 Flash)');
     expect(formatModelDisplayName('gemini-3.8-flash', { tierHint: 'thinking' })).toBe('Thinking (Gemini 3.8 Flash)');
     expect(formatModelDisplayName('gemini-3.8-flash', { tierHint: 'fast' })).toBe('Fast (Gemini 3.8 Flash)');
@@ -82,12 +87,20 @@ describe('getSessionModel', () => {
     expect(getSessionModel(thinkingSession)).toBe('thinking');
   });
 
-  test('resolves Pro from gemini-4-argon', () => {
-    const session = {
-      sessionStats: { lastModelUsed: 'gemini-4-argon' },
-      messages: []
-    };
-    expect(getSessionModel(session)).toBe('pro');
+  test('resolves Pro from gemini-4-carbon and legacy gemini-4-argon', () => {
+    expect(getSessionModel({ sessionStats: { lastModelUsed: 'gemini-4-carbon' }, messages: [] })).toBe('pro');
+    expect(getSessionModel({ sessionStats: { lastModelUsed: 'gemini-4-argon' }, messages: [] })).toBe('pro');
+  });
+
+  test('resolves Fast/Thinking from gemini-4-hydrogen based on thoughts tokens when user message model missing', () => {
+    expect(getSessionModel({
+      sessionStats: { lastModelUsed: 'gemini-4-hydrogen' },
+      messages: [{ role: 'assistant', processingStats: { thoughtTokens: 1200 } }]
+    })).toBe('thinking');
+    expect(getSessionModel({
+      sessionStats: { lastModelUsed: 'gemini-4-hydrogen' },
+      messages: [{ role: 'assistant', processingStats: { thoughtTokens: 0 } }]
+    })).toBe('fast');
   });
 
   test('resolves Thinking from thoughts tokens when user message model missing', () => {

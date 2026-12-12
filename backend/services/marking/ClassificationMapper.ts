@@ -2,7 +2,7 @@ import { ModelProvider } from '../../utils/ModelProvider.js';
 import { getPrompt } from '../../config/prompts.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { combineQuestionAndPart } from './MarkingHelpers.js';
-import { resolveModelTier, getModelDisplayName } from '../../config/aiModels.js';
+import { resolveModelTier, getModelDisplayName, resolveExecutionPlan } from '../../config/aiModels.js';
 
 export interface PageMap {
     pageIndex: number;
@@ -34,10 +34,9 @@ export class ClassificationMapper {
         debug: boolean = false,
         markingScopeLabel?: string  // Optional explicit user scope (e.g. "Questions 12e and 14") for handwriting disambiguation
     ): Promise<PageMap[]> {
-        // Use user-selected model or default to Flash for cost optimization
-        const MAPPING_MODEL = resolveModelTier(model || 'gemini-2.5-flash');
-        
-        // Convert the internal ID to the real name (e.g. 'Gemini 3.7 Flash') for the log
+        // Resolve actual execution plan for phase='mapper' (locked to 'lite' utility tier for Gemini; preserves explicit OpenAI if requested)
+        const mapperPlan = resolveExecutionPlan(model || 'lite', 'mapper');
+        const MAPPING_MODEL = mapperPlan.modelId as any;
         const displayModelName = getModelDisplayName(MAPPING_MODEL);
 
         console.log(`[MAPPER] Using model: ${displayModelName}`);
@@ -53,11 +52,11 @@ export class ClassificationMapper {
                 ? `${baseUserPrompt}\n\n[STUDENT SCOPE HINT]: The student indicated they want to mark: ${trimmedScope}. Use this ONLY to disambiguate unclear/messy handwritten question numbers on loose answer pages (for example, handwritten "12e)" misread as "2e", or handwritten "14)" misread as "1e"). Do NOT invent questions that are not actually written on a page; if an unnumbered handwritten page continues the previous answer, keep the same question label.`
                 : baseUserPrompt;
 
-            const isOpenAI = MAPPING_MODEL.startsWith('openai-');
+            const isOpenAI = String(MAPPING_MODEL).startsWith('openai-');
             let content: string;
 
             if (isOpenAI) {
-                const openaiModel = MAPPING_MODEL.replace('openai-', '');
+                const openaiModel = String(MAPPING_MODEL).replace('openai-', '');
                 const aiResponse = await ModelProvider.callOpenAIChat(
                     systemPrompt,
                     userPrompt,
@@ -65,7 +64,7 @@ export class ClassificationMapper {
                     openaiModel,
                     true, // forceJsonResponse
                     tracker,
-                    'classification'
+                    'mapper'
                 );
                 content = aiResponse.content;
             } else {
@@ -73,10 +72,10 @@ export class ClassificationMapper {
                     systemPrompt,
                     userPrompt,
                     imagesToProcess.map(img => img.imageData),
-                    MAPPING_MODEL as any,
+                    MAPPING_MODEL,
                     true, // forceJsonResponse
                     tracker,
-                    'classification'
+                    'mapper'
                 );
                 content = aiResponse.content;
             }

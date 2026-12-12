@@ -198,11 +198,12 @@ export async function runFastDbPreCheck(params: {
   isVisionVerbatim?: boolean;
   subjectProfile?: any;
   paperExistsInDatabaseFn: (board?: string, paperCode?: string, examSeries?: string) => Promise<boolean>;
+  getCatalogedSchemeFn?: (board?: string, paperCode?: string, examSeries?: string) => Promise<any | null>;
   orchestrateLookupFn: (
     questions: any[],
     classificationResult: any,
     examPaperHint?: string,
-    unused?: any,
+    inputMarkingScheme?: any,
     isVisionVerbatim?: boolean,
     subjectProfile?: any
   ) => Promise<FastDbPreCheckLookupResult>;
@@ -218,6 +219,7 @@ export async function runFastDbPreCheck(params: {
     isVisionVerbatim,
     subjectProfile,
     paperExistsInDatabaseFn,
+    getCatalogedSchemeFn,
     orchestrateLookupFn,
   } = params;
 
@@ -323,6 +325,40 @@ export async function runFastDbPreCheck(params: {
       `⚡ [FAST-DB-SCHEME] Official marking scheme already exists in DB ("${matchedTitle}", ${matchedDbSchemes.length}/${totalGroups} question groups). Skipping LLM extraction of uploaded mark scheme!`
     );
     return dbPreCheck;
+  }
+
+  // Half-cataloged official scheme rescue: if `markingSchemes/` already holds this official scheme
+  // (e.g. from an earlier separate lined-paper upload) while `fullExamPapers/` does not yet have the QP,
+  // hydrate directly from `markingSchemes/` ($0 MS rasterization & $0 MS LLM parse) and pass it back for QP backfill!
+  if (
+    getCatalogedSchemeFn &&
+    hasCoverVerifiedMetadata &&
+    detectedBoard &&
+    detectedPaperCode &&
+    detectedExamSeries &&
+    hasFourDigitYear
+  ) {
+    const catalogedScheme = await getCatalogedSchemeFn(detectedBoard, detectedPaperCode, detectedExamSeries);
+    if (catalogedScheme?.questions && Object.keys(catalogedScheme.questions).length >= 3) {
+      const directResult = await orchestrateLookupFn(
+        individualQuestions.map((q) => ({ ...q })),
+        classificationResult,
+        effectiveExamPaperHint,
+        catalogedScheme,
+        isVisionVerbatim,
+        subjectProfile
+      );
+      const nonGenericCount = Array.from(directResult.markingSchemesMap.values()).filter((s: any) => !s?.isGeneric).length;
+      if (directResult.markingSchemesMap.size > 0 && nonGenericCount / directResult.markingSchemesMap.size >= 0.7) {
+        console.log(
+          `⚡ [FAST-DB-SCHEME] Official marking scheme "${detectedBoard} ${detectedPaperCode} (${detectedExamSeries})" already cataloged in markingSchemes/ (${nonGenericCount}/${directResult.markingSchemesMap.size} question groups). Skipping MS parse & enabling QP backfill!`
+        );
+        return {
+          ...directResult,
+          catalogedSchemeForBackfill: catalogedScheme,
+        };
+      }
+    }
   }
 
   return null;

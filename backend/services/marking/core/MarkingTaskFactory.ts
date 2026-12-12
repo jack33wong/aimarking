@@ -566,8 +566,30 @@ export class MarkingTaskFactory {
                 return otherPages.some((p: any) => currentPages.includes(p));
             });
 
+            // Prune leading zero-work, zero-OCR section-intro cover page on multi-page tasks (e.g. Q12 Section C intro sheet)
+            // while keeping `effectiveSourceImageIndices` and `questionImages` strictly 1-to-1 aligned for MarkingPromptAdapter.
+            let effectiveSourceImageIndices: number[] = [...group.sourceImageIndices];
+            if (effectiveSourceImageIndices.length >= 2) {
+                const firstPageIdx = effectiveSourceImageIndices[0];
+                const hasSegOnFirstPage = (group.aiSegmentationResults || []).some(
+                    (s: any) => Number(s?.pageIndex) === Number(firstPageIdx)
+                );
+                const hasOcrOnFirstPage = allOcrBlocks.some(
+                    (b: any) => Number(b?.pageIndex) === Number(firstPageIdx)
+                );
+                if (!hasSegOnFirstPage && !hasOcrOnFirstPage) {
+                    const candidatePages = effectiveSourceImageIndices.slice(1);
+                    const stillHasImages = candidatePages.some(imageIdx =>
+                        Boolean(standardizedPages.find(p => p.pageIndex === imageIdx)?.imageData)
+                    );
+                    if (stillHasImages) {
+                        effectiveSourceImageIndices = candidatePages;
+                    }
+                }
+            }
+
             const questionImages: string[] = [];
-            group.sourceImageIndices.forEach((imageIdx: number) => {
+            effectiveSourceImageIndices.forEach((imageIdx: number) => {
                 const page = standardizedPages.find(p => p.pageIndex === imageIdx);
                 if (page?.imageData) questionImages.push(page.imageData);
             });
@@ -763,7 +785,7 @@ export class MarkingTaskFactory {
                 nextQuestionText: nextQuestionText,
                 mathBlocks: allOcrBlocks,
                 markingScheme: group.markingScheme,
-                sourcePages: group.sourceImageIndices,
+                sourcePages: effectiveSourceImageIndices,
                 classificationStudentWork: promptMainWork,
                 classificationBlocks: group.classificationBlocks,
                 isSeparateAnswerSheet: (group.mainQuestion as any)?.isSeparateAnswerSheet,

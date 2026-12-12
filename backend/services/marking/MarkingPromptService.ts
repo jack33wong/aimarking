@@ -435,11 +435,19 @@ ${subQBreakdown}`;
 
         const tieBreakerRuleNum = hasProcessOrMethodMarks ? 5 : 3;
 
+        const hasLoRInOutput =
+            output.includes('LEVEL_OF_RESPONSE') ||
+            output.includes('[LEVEL DESCRIPTORS]') ||
+            Boolean((normalizedScheme as any)?.levels);
+        const totalSchemeMarks = Number(normalizedScheme.totalMarks || 0);
+
         const tieBreakerRules = isHumanitiesOrEnglish
-            ? `> ${tieBreakerRuleNum}. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+            ? (hasLoRInOutput || totalSchemeMarks > 4
+                ? `> ${tieBreakerRuleNum}. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
 >    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
 >    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
 >    - **SEPARATE SPaG / AUXILIARY MARKS**: When \`[SPaG RUBRIC]\` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in \`subQuestionRubrics[subQ].spag\`.`
+                : '')
             : `> ${tieBreakerRuleNum}. **DETERMINISTIC EXAMINER TIE-BREAKER RULES**:
 >    - **CIE COMPENSATORY CODES (\`C1\` + \`A2\`/\`A3\`/\`A4\`)**: When a mark scheme lists compensatory \`C1\` marks alongside a cumulative final-answer code such as \`A2\`, \`A3\`, or \`A4\` (where \`A2\` includes the \`C1\` mark), if you already ticked \`C1\` on the working steps, emit \`A1\` (NOT \`A2\`/\`A3\`/\`A4\`) on the final answer so your ticked mark codes sum exactly to \`[MAX SCORE]\`. Only emit \`A2\`/\`A3\`/\`A4\` standalone when awarding full marks directly on a correct final answer without separate \`C1\` ticks.
 >    - **REQUIRED UNITS ON FINAL ANSWERS**: In Physics/Science calculation questions, if the mark scheme specifies a unit on the final answer (e.g. \`0.90 m/s\`, \`1700 N\`, \`60 Ω\`) and NO unit is pre-printed on the exam paper's answer line, verify that the student actually wrote the correct unit. If the unit is omitted or wrong, withhold the final accuracy mark (\`A0\`) unless \`[Examiner Notes]\` explicitly says "ignore units".

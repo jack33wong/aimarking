@@ -51,14 +51,14 @@ export class ExamCatalogRepository {
     return false;
   }
 
-  static async schemeExistsInDatabase(
+  static async getCatalogedSchemeFromDatabase(
     board?: string,
     paperCode?: string,
     examSeries?: string
-  ): Promise<boolean> {
+  ): Promise<any | null> {
     try {
       const rawCode = String(paperCode || '').trim();
-      if (!rawCode) return false;
+      if (!rawCode) return null;
 
       const db = getFirestore();
       const norm = (s: string) => String(s || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
@@ -74,12 +74,17 @@ export class ExamCatalogRepository {
         for (const seriesSlug of candidateSeriesSlugs) {
           const msDocId = `official_${slug(board)}_${slug(rawCode)}_${seriesSlug}`;
           const msDoc = await db.collection('markingSchemes').doc(msDocId).get();
-          if (msDoc.exists) return true;
+          if (msDoc.exists) {
+            const data = msDoc.data();
+            if (data?.questions && Object.keys(data.questions).length > 0) {
+              return data;
+            }
+          }
         }
       }
 
       const schemes = await QuestionDetectionService.getInstance().getMarkingSchemesList();
-      return (schemes || []).some((s: any) => {
+      const matched = (schemes || []).find((s: any) => {
         const sCode = norm(s?.examDetails?.paperCode || s?.examDetails?.paper || s?.metadata?.exam_code || '');
         if (!sCode || (sCode !== targetNormCode && !sCode.includes(targetNormCode) && !targetNormCode.includes(sCode))) {
           return false;
@@ -89,9 +94,19 @@ export class ExamCatalogRepository {
         if (examSeries && sSeries && areExamSeriesEquivalent(examSeries, sSeries)) return true;
         return sSeries.includes(targetSeriesYear);
       });
+      return matched && matched.questions && Object.keys(matched.questions).length > 0 ? matched : null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  static async schemeExistsInDatabase(
+    board?: string,
+    paperCode?: string,
+    examSeries?: string
+  ): Promise<boolean> {
+    const scheme = await this.getCatalogedSchemeFromDatabase(board, paperCode, examSeries);
+    return Boolean(scheme);
   }
 
   static async examPaperExistsInDatabase(
@@ -301,7 +316,7 @@ export class ExamCatalogRepository {
           triggeredByUserId: auditContext?.userId || null,
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
-          extractionModel: 'gemini-3.7-flash',
+          extractionModel: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
           completenessVerified: auditContext?.completeness?.isComplete === true,
           completeness: auditContext?.completeness
             ? {
@@ -522,7 +537,7 @@ export class ExamCatalogRepository {
           triggeredByUserId: auditContext?.userId || null,
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
-          extractionModel: 'gemini-3.7-flash',
+          extractionModel: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
           completenessVerified: auditContext?.completeness?.isComplete === true,
           completeness: auditContext?.completeness
             ? {
@@ -681,7 +696,7 @@ export class ExamCatalogRepository {
           triggeredByUserId: auditContext?.userId || null,
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
-          extractionModel: 'gemini-3.7-flash',
+          extractionModel: process.env.AI_MODEL_LITE || 'gemini-3.5-flash-lite',
           completenessVerified: true,
         },
         createdAt: nowIso,

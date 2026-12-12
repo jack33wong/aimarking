@@ -30,6 +30,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
 
     // ⏳ Resolve the concurrently-running custom scheme parser (if not already satisfied by fast DB pre-check)
     const parsedCustomScheme = await schemeParserPromise;
+    if (!inputMarkingScheme && (preResolvedOrchestrationResult as any)?.catalogedSchemeForBackfill) {
+        inputMarkingScheme = (preResolvedOrchestrationResult as any).catalogedSchemeForBackfill;
+        inputMarkingSchemeCameFromDb = true;
+    }
 
     // Call question detection for each individual question (started after custom scheme parsing completes so timings don't overlap)
     const logQuestionDetectionComplete = logStep('Question Detection', 'question-detection');

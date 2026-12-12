@@ -1,9 +1,130 @@
 import type { ModelType } from '../types/index.js';
 import * as path from 'path';
+import crypto from 'crypto';
 
-export type ModelPhase = 'preInspect' | 'preFlight' | 'mapper' | 'classification' | 'marking' | 'questionMode' | 'contextChat' | 'modelAnswer' | 'markingScheme' | 'sampleQuestion' | 'analysis' | 'performanceSummary' | 'other';
+export type ModelPhase = 'preInspect' | 'preFlight' | 'mapper' | 'blankPageCatalog' | 'classification' | 'marking' | 'questionMode' | 'contextChat' | 'modelAnswer' | 'markingScheme' | 'sampleQuestion' | 'analysis' | 'performanceSummary' | 'other';
+
+interface PromptCacheEntry {
+  cacheName: string | null;
+  expiresAtMs: number;
+  unsupported?: boolean;
+}
 
 export class ModelProvider {
+  private static systemPromptCache = new Map<string, PromptCacheEntry>();
+  private static pendingPromptCaches = new Map<string, Promise<string | null>>();
+  // Minimum character length (~4,100+ tokens) before attempting explicit Gemini CachedContent creation
+  private static readonly MIN_EXPLICIT_CACHE_CHARS = 16500;
+  private static readonly EXPLICIT_CACHE_TTL_SECONDS = 3600;
+
+  public static clearPromptCacheForTesting(): void {
+    this.systemPromptCache.clear();
+    this.pendingPromptCaches.clear();
+  }
+
+  private static isExplicitContextCacheEnabled(): boolean {
+    if (process.env.ENABLE_GEMINI_CONTEXT_CACHE === 'false') return false;
+    if (process.env.NODE_ENV === 'test' && process.env.ENABLE_GEMINI_CONTEXT_CACHE !== 'true') {
+      return false;
+    }
+    return true;
+  }
+
+  private static computePromptCacheKey(modelName: string, systemPrompt: string): string {
+    return crypto.createHash('sha256').update(`v1:${modelName}:${systemPrompt}`).digest('hex');
+  }
+
+  private static invalidateSystemPromptCache(modelName: string, systemPrompt: string): void {
+    const key = this.computePromptCacheKey(modelName, systemPrompt);
+    this.systemPromptCache.delete(key);
+    this.pendingPromptCaches.delete(key);
+  }
+
+  /**
+   * Deduplicated explicit system-prompt cache lookup/creator via `ai.caches.create`.
+   * Falls back to `null` (standard inline `systemInstruction` + automatic Gemini Implicit Caching)
+   * whenever disabled, below token minimum, or unsupported by the target endpoint.
+   */
+  private static async getOrCreateSystemPromptCache(
+    ai: any,
+    modelName: string,
+    systemPrompt: string
+  ): Promise<string | null> {
+    if (!this.isExplicitContextCacheEnabled()) return null;
+    if (!systemPrompt || systemPrompt.length < this.MIN_EXPLICIT_CACHE_CHARS) return null;
+    if (!ai?.caches || typeof ai.caches.create !== 'function') return null;
+
+    const key = this.computePromptCacheKey(modelName, systemPrompt);
+    const now = Date.now();
+    const existing = this.systemPromptCache.get(key);
+    if (existing && existing.expiresAtMs > now) {
+      return existing.unsupported ? null : existing.cacheName;
+    }
+
+    const inflight = this.pendingPromptCaches.get(key);
+    if (inflight) return inflight;
+
+    const createPromise = (async (): Promise<string | null> => {
+      try {
+        const created = await ai.caches.create({
+          model: modelName,
+          config: {
+            systemInstruction: systemPrompt,
+            displayName: `aimarking-sys-${key.slice(0, 12)}`,
+            ttl: `${this.EXPLICIT_CACHE_TTL_SECONDS}s`
+          }
+        });
+        const cacheName = typeof created?.name === 'string' && created.name.trim() ? created.name.trim() : null;
+        if (cacheName) {
+          this.systemPromptCache.set(key, {
+            cacheName,
+            // Refresh 10 minutes before server-side TTL expiry
+            expiresAtMs: Date.now() + (this.EXPLICIT_CACHE_TTL_SECONDS - 600) * 1000
+          });
+          console.log(`⚡ [CONTEXT-CACHE] Created Gemini system-prompt cache "${cacheName}" for ${modelName} (${systemPrompt.length.toLocaleString()} chars).`);
+          return cacheName;
+        }
+      } catch {
+        // Prompt may be under 4,096 tokens after tokenization or model/tier rejects explicit cache;
+        // memoize for 1h so subsequent calls incur 0ms overhead and rely on Implicit Caching.
+      }
+      this.systemPromptCache.set(key, {
+        cacheName: null,
+        unsupported: true,
+        expiresAtMs: Date.now() + 3600 * 1000
+      });
+      return null;
+    })();
+
+    this.pendingPromptCaches.set(key, createPromise);
+    try {
+      return await createPromise;
+    } finally {
+      this.pendingPromptCaches.delete(key);
+    }
+  }
+
+  private static resolveThinkingConfig(
+    effectiveThinkingLevel: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH',
+    modelName: string,
+    ThinkingLevelEnum: any
+  ): any {
+    if (effectiveThinkingLevel === 'HIGH') {
+      return { thinkingLevel: ThinkingLevelEnum.HIGH };
+    }
+    if (effectiveThinkingLevel === 'MEDIUM') {
+      return { thinkingLevel: ThinkingLevelEnum.MEDIUM };
+    }
+    if (effectiveThinkingLevel === 'LOW') {
+      return { thinkingLevel: ThinkingLevelEnum.LOW };
+    }
+    // CRITICAL GEMINI 4 GUARD: Omitting thinkingConfig on Gemini 4 defaults to HIGH thinking!
+    // Always clamp 'NONE' to LOW on Gemini 4 models, while keeping undefined on 3.5-flash-lite (0 thoughts).
+    if (modelName.toLowerCase().includes('gemini-4')) {
+      return { thinkingLevel: ThinkingLevelEnum.LOW };
+    }
+    return undefined;
+  }
   /**
    * Check if an OpenAI model supports temperature 0
    * Some newer models (e.g., gpt-5-mini) only support default temperature (1)
@@ -83,36 +204,48 @@ export class ModelProvider {
       const ai = new GoogleGenAI({});
       
       const isLowTempPhase = forceJsonResponse || phase === 'marking' || phase === 'classification' || phase === 'performanceSummary';
-      const supportsCustomTemp = !modelName.includes('argon');
+      const lowerModelName = modelName.toLowerCase();
+      const supportsCustomTemp = !lowerModelName.includes('argon') && !lowerModelName.includes('carbon') && !lowerModelName.includes('neon');
 
-      let thinkingConfig: any = undefined;
       const maxTokens = plan.maxOutputTokens;
-      
-      if (plan.thinkingLevel === 'HIGH') {
-        thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-      } else if (plan.thinkingLevel === 'MEDIUM') {
-        thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
-      } else if (plan.thinkingLevel === 'LOW') {
-        thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
+      const thinkingConfig = this.resolveThinkingConfig(plan.thinkingLevel, modelName, ThinkingLevel);
 
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: userPrompt,
-        config: {
-          maxOutputTokens: forceJsonResponse ? Math.min(65536, maxTokens * 2) : maxTokens,
-          ...(forceJsonResponse && { responseMimeType: "application/json" }),
-          systemInstruction: systemPrompt,
-          ...(isLowTempPhase && supportsCustomTemp ? { temperature: 0, topP: 1, topK: 1, seed: 42 } : {}),
-          ...(thinkingConfig ? { thinkingConfig } : {}),
-          safetySettings: [
-            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
-            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
-            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
-            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE }
-          ]
-        }
+      const safetySettings = [
+        { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE }
+      ];
+
+      const cachedContentName = await this.getOrCreateSystemPromptCache(ai, modelName, systemPrompt);
+      const buildTextConfig = (cacheName: string | null) => ({
+        maxOutputTokens: forceJsonResponse ? Math.min(65536, maxTokens * 2) : maxTokens,
+        ...(forceJsonResponse && { responseMimeType: "application/json" }),
+        ...(cacheName ? { cachedContent: cacheName } : { systemInstruction: systemPrompt }),
+        ...(isLowTempPhase && supportsCustomTemp ? { temperature: 0, topP: 1, topK: 1, seed: 42 } : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
+        safetySettings
       });
+
+      let response: any;
+      try {
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: userPrompt,
+          config: buildTextConfig(cachedContentName)
+        });
+      } catch (genErr: any) {
+        if (cachedContentName && /cachedcontent|not[\s_]?found|404|expired/i.test(String(genErr?.message || ''))) {
+          this.invalidateSystemPromptCache(modelName, systemPrompt);
+          response = await ai.models.generateContent({
+            model: modelName,
+            contents: userPrompt,
+            config: buildTextConfig(null)
+          });
+        } else {
+          throw genErr;
+        }
+      }
 
       const content = response.text;
       
@@ -131,6 +264,7 @@ export class ModelProvider {
       const promptTokens = response.usageMetadata?.promptTokenCount || 0;
       const candidateTokens = response.usageMetadata?.candidatesTokenCount || 0;
       const thoughtTokens = (response.usageMetadata as any)?.thoughtsTokenCount || 0;
+      const rawCachedTokens = Number((response.usageMetadata as any)?.cachedContentTokenCount || 0);
       let inputTokens = promptTokens;
       // Google bills thoughtsTokenCount at the output token rate
       let outputTokens = candidateTokens + thoughtTokens;
@@ -142,14 +276,20 @@ export class ModelProvider {
         totalTokens = inputTokens + outputTokens;
       }
 
-      const callCost = (inputTokens / 1_000_000) * plan.inputPricePer1M + (outputTokens / 1_000_000) * plan.outputPricePer1M;
+      const cachedTokens = Math.max(0, Math.min(inputTokens, rawCachedTokens));
+      const uncachedInputTokens = Math.max(0, inputTokens - cachedTokens);
+      const callCost =
+        (uncachedInputTokens / 1_000_000) * plan.inputPricePer1M +
+        (cachedTokens / 1_000_000) * plan.cachedInputPricePer1M +
+        (outputTokens / 1_000_000) * plan.outputPricePer1M;
+      const cacheLogSuffix = cachedTokens > 0 ? ` [cached=${cachedTokens.toLocaleString()}]` : '';
       console.log(
-        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${plan.thinkingLevel}) | in=${inputTokens.toLocaleString()} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
+        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${plan.thinkingLevel}) | in=${inputTokens.toLocaleString()}${cacheLogSuffix} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
       );
 
       if (tracker) {
         if (typeof tracker.recordPhaseUsage === 'function') {
-          tracker.recordPhaseUsage(phase, inputTokens, outputTokens, thoughtTokens, plan.modelName, callCost);
+          tracker.recordPhaseUsage(phase, inputTokens, outputTokens, thoughtTokens, plan.modelName, callCost, 1, cachedTokens);
         } else {
           switch (phase) {
             case 'preInspect': tracker.recordPreInspect?.(inputTokens, outputTokens); break;
@@ -213,18 +353,11 @@ export class ModelProvider {
       });
 
       const isLowTempPhase = forceJsonResponse || phase === 'marking' || phase === 'classification' || phase === 'performanceSummary';
-      const supportsCustomTemp = !modelName.includes('argon');
+      const lowerModelName = modelName.toLowerCase();
+      const supportsCustomTemp = !lowerModelName.includes('argon') && !lowerModelName.includes('carbon') && !lowerModelName.includes('neon');
 
-      let thinkingConfig: any = undefined;
       const maxTokens = plan.maxOutputTokens;
-      
-      if (effectiveThinkingLevel === 'HIGH') {
-        thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-      } else if (effectiveThinkingLevel === 'MEDIUM') {
-        thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
-      } else if (effectiveThinkingLevel === 'LOW') {
-        thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
+      const thinkingConfig = this.resolveThinkingConfig(effectiveThinkingLevel, modelName, ThinkingLevel);
 
       const defaultMaxOutputTokens = forceJsonResponse ? Math.min(65536, maxTokens * 2) : maxTokens;
       const effectiveMaxOutputTokens =
@@ -232,26 +365,48 @@ export class ModelProvider {
           ? Math.min(65536, callOptions.maxOutputTokensOverride)
           : defaultMaxOutputTokens;
 
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: [
-          ...imageParts,
-          { text: userPrompt }
-        ] as any,
-        config: {
-          maxOutputTokens: effectiveMaxOutputTokens,
-          ...(forceJsonResponse && { responseMimeType: "application/json" }),
-          systemInstruction: systemPrompt,
-          ...(isLowTempPhase && supportsCustomTemp ? { temperature: 0, topP: 1, topK: 1, seed: 42 } : {}),
-          ...(thinkingConfig ? { thinkingConfig } : {}),
-          safetySettings: [
-            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
-            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
-            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
-            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE }
-          ]
-        }
+      const safetySettings = [
+        { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+        { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE }
+      ];
+
+      const cachedContentName = await this.getOrCreateSystemPromptCache(ai, modelName, systemPrompt);
+      const buildChatConfig = (cacheName: string | null) => ({
+        maxOutputTokens: effectiveMaxOutputTokens,
+        ...(forceJsonResponse && { responseMimeType: "application/json" }),
+        ...(cacheName ? { cachedContent: cacheName } : { systemInstruction: systemPrompt }),
+        ...(isLowTempPhase && supportsCustomTemp ? { temperature: 0, topP: 1, topK: 1, seed: 42 } : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
+        safetySettings
       });
+
+      let response: any;
+      try {
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            ...imageParts,
+            { text: userPrompt }
+          ] as any,
+          config: buildChatConfig(cachedContentName)
+        });
+      } catch (genErr: any) {
+        if (cachedContentName && /cachedcontent|not[\s_]?found|404|expired/i.test(String(genErr?.message || ''))) {
+          this.invalidateSystemPromptCache(modelName, systemPrompt);
+          response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              ...imageParts,
+              { text: userPrompt }
+            ] as any,
+            config: buildChatConfig(null)
+          });
+        } else {
+          throw genErr;
+        }
+      }
 
       const content = response.text;
       const finishReason = response.candidates?.[0]?.finishReason;
@@ -274,6 +429,7 @@ export class ModelProvider {
       const promptTokens = response.usageMetadata?.promptTokenCount || 0;
       const candidateTokens = response.usageMetadata?.candidatesTokenCount || 0;
       const thoughtTokens = (response.usageMetadata as any)?.thoughtsTokenCount || 0;
+      const rawCachedTokens = Number((response.usageMetadata as any)?.cachedContentTokenCount || 0);
       let inputTokens = promptTokens;
       // Google bills thoughtsTokenCount at the output token rate
       let outputTokens = candidateTokens + thoughtTokens;
@@ -285,14 +441,20 @@ export class ModelProvider {
         totalTokens = inputTokens + outputTokens;
       }
 
-      const callCost = (inputTokens / 1_000_000) * plan.inputPricePer1M + (outputTokens / 1_000_000) * plan.outputPricePer1M;
+      const cachedTokens = Math.max(0, Math.min(inputTokens, rawCachedTokens));
+      const uncachedInputTokens = Math.max(0, inputTokens - cachedTokens);
+      const callCost =
+        (uncachedInputTokens / 1_000_000) * plan.inputPricePer1M +
+        (cachedTokens / 1_000_000) * plan.cachedInputPricePer1M +
+        (outputTokens / 1_000_000) * plan.outputPricePer1M;
+      const cacheLogSuffix = cachedTokens > 0 ? ` [cached=${cachedTokens.toLocaleString()}]` : '';
       console.log(
-        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${effectiveThinkingLevel}) | in=${inputTokens.toLocaleString()} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
+        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${effectiveThinkingLevel}) | in=${inputTokens.toLocaleString()}${cacheLogSuffix} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
       );
 
       if (tracker) {
         if (typeof tracker.recordPhaseUsage === 'function') {
-          tracker.recordPhaseUsage(phase, inputTokens, outputTokens, thoughtTokens, plan.modelName, callCost);
+          tracker.recordPhaseUsage(phase, inputTokens, outputTokens, thoughtTokens, plan.modelName, callCost, 1, cachedTokens);
         } else {
           switch (phase) {
             case 'preInspect': tracker.recordPreInspect?.(inputTokens, outputTokens); break;
