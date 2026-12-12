@@ -566,33 +566,91 @@ export async function executeMarkingForQuestion(
       finalAnnotationsForSorting = reconciled.annotations;
 
       // Scoped Marking Sub-Question Denominator Adjustment:
-      // If a question has partially attempted sub-questions (e.g. student answered 5ai and skipped 5aii, 5bi, 5bii, 5c)
-      // and markingScope is active, subtract the skipped sub-questions' max marks from this question's denominator
-      // so the total reflects ONLY the attempted/marked sub-questions (e.g. 2/2 instead of 2/14).
-      if ((task as any).isScopedMarking && skippedSubQuestionsInScopedMode.size > 0 && task.markingScheme) {
+      // If a question has partially attempted sub-questions (e.g. student answered 5ai and skipped 5aii, 5bi, 5bii, 5c;
+      // or a multi-page question like Q9 had unattempted parts 9a/9b on an excluded page while 9c/9d were marked)
+      // and markingScope is active, subtract the skipped/out-of-scope sub-questions' max marks from this question's
+      // denominator so the total reflects ONLY the attempted/marked sub-questions (e.g. 1/2 instead of 1/7).
+      if ((task as any).isScopedMarking && task.markingScheme) {
         const rawSubMaxScores: Record<string, number> =
           (task.markingScheme as any).subQuestionMaxScores ||
           (task.markingScheme as any).questionMarks?.subQuestionMaxScores ||
           {};
-        let deductedSkippedMarks = 0;
-        const normKey = (k: string) => String(k || '').replace(/^q/i, '').replace(/[()\s]/g, '').toLowerCase();
-        for (const [rawKey, rawVal] of Object.entries(rawSubMaxScores)) {
-          const nk = normKey(rawKey);
-          const maxVal = Number(rawVal) || 0;
-          if (maxVal > 0 && skippedSubQuestionsInScopedMode.has(nk)) {
-            deductedSkippedMarks += maxVal;
+        const normKey = (k: string | number) =>
+          String(k || '').replace(/^q/i, '').replace(/[().\s]/g, '').toLowerCase();
+        const qPrefix = normKey(questionId);
+        const withPrefix = (nk: string) =>
+          qPrefix && nk && !nk.startsWith(qPrefix) ? `${qPrefix}${nk}` : nk;
+
+        const allSubEntries = Object.entries(rawSubMaxScores)
+          .map(([rawKey, rawVal]) => ({
+            key: withPrefix(normKey(rawKey)),
+            maxVal: Number(rawVal) || 0
+          }))
+          .filter(e => e.key && e.key !== qPrefix && e.maxVal > 0);
+
+        // Ignore container keys (e.g. "5a" when "5ai"/"5aii" are also present) to avoid double-counting
+        const schemeSubEntries = allSubEntries.filter(
+          e => !allSubEntries.some(other => other.key !== e.key && other.key.startsWith(e.key))
+        );
+
+        const effectiveSkippedSubQuestions = new Set<string>();
+        skippedSubQuestionsInScopedMode.forEach(k => {
+          const nk = withPrefix(normKey(k));
+          if (nk && nk !== qPrefix) effectiveSkippedSubQuestions.add(nk);
+        });
+
+        if (schemeSubEntries.length > 0) {
+          const markedSubQuestions = new Set<string>();
+          let hasParentLevelAnnotation = false;
+          finalAnnotationsForSorting.forEach((anno: any) => {
+            const nk = withPrefix(normKey(anno.subQuestion || ''));
+            if (!nk || nk === qPrefix) {
+              hasParentLevelAnnotation = true;
+            } else {
+              markedSubQuestions.add(nk);
+            }
+          });
+
+          const pageMapSubQuestions = new Set<string>();
+          Object.keys(task.subQuestionPageMap || {}).forEach(k => {
+            const nk = withPrefix(normKey(k));
+            if (nk && nk !== qPrefix) pageMapSubQuestions.add(nk);
+          });
+
+          for (const entry of schemeSubEntries) {
+            if (effectiveSkippedSubQuestions.has(entry.key)) continue;
+            const isMarked =
+              markedSubQuestions.has(entry.key) ||
+              Array.from(markedSubQuestions).some(mk => mk.startsWith(entry.key));
+            if (isMarked) continue;
+            const excludedUpstream = pageMapSubQuestions.size > 0 && !pageMapSubQuestions.has(entry.key);
+            const unannotatedSibling = !hasParentLevelAnnotation && markedSubQuestions.size > 0;
+            if (excludedUpstream || unannotatedSibling) {
+              effectiveSkippedSubQuestions.add(entry.key);
+            }
           }
         }
-        if (deductedSkippedMarks > 0 && parsedScore.totalMarks > deductedSkippedMarks) {
-          const adjustedTotal = Math.max(parsedScore.awardedMarks, parsedScore.totalMarks - deductedSkippedMarks);
-          console.log(
-            `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${skippedSubQuestionsInScopedMode.size} skipped sub-question(s) (-${deductedSkippedMarks} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
-          );
-          parsedScore.totalMarks = adjustedTotal;
-          parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;
-          if (task.markingScheme) {
-            (task.markingScheme as any).totalMarks = adjustedTotal;
-            (task.markingScheme as any).parentQuestionMarks = adjustedTotal;
+
+        if (effectiveSkippedSubQuestions.size > 0) {
+          let deductedSkippedMarks = 0;
+          const countedKeys = new Set<string>();
+          for (const entry of schemeSubEntries) {
+            if (effectiveSkippedSubQuestions.has(entry.key) && !countedKeys.has(entry.key)) {
+              countedKeys.add(entry.key);
+              deductedSkippedMarks += entry.maxVal;
+            }
+          }
+          if (deductedSkippedMarks > 0 && parsedScore.totalMarks > deductedSkippedMarks) {
+            const adjustedTotal = Math.max(parsedScore.awardedMarks, parsedScore.totalMarks - deductedSkippedMarks);
+            console.log(
+              `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${Array.from(countedKeys).join(', ')}] (-${deductedSkippedMarks} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
+            );
+            parsedScore.totalMarks = adjustedTotal;
+            parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;
+            if (task.markingScheme) {
+              (task.markingScheme as any).totalMarks = adjustedTotal;
+              (task.markingScheme as any).parentQuestionMarks = adjustedTotal;
+            }
           }
         }
       }
