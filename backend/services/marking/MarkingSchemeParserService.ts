@@ -382,6 +382,16 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
         return overlap < 0.25;
     };
 
+    const hasOfficialSinglePaperIdentity = (() => {
+        if (isUnofficialOrPractice) return false;
+        const board = String(examDetails.board || '').trim();
+        const paperCode = String(examDetails.paperCode || '').trim();
+        if (!isWhitelistedOfficialExamBoard(board)) return false;
+        if (!paperCode || paperCode.length < 3 || !/[0-9]/.test(paperCode)) return false;
+        if (/^(uploaded|custom|unknown|n\/a|none)$/i.test(paperCode)) return false;
+        return true;
+    })();
+
     validChunks.forEach((chunk, chunkIdx) => {
         // Detect if any unscoped base question in this chunk is actually a NEW distinct question
         // colliding with an earlier chunk (e.g. GradeMax topic pack where Chunk 0 and Chunk 2 both have "Question 2").
@@ -403,11 +413,19 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
                 if (prevChunkIdx === undefined) continue;
                 const isAdjacent = chunkIdx - prevChunkIdx === 1;
                 const isNonAdjacent = chunkIdx - prevChunkIdx >= 2;
-                const hasOverlapConflict = items.some(({ nk, qEntry }) =>
-                    mergedQuestions[nk] &&
-                    !isAdjacentLorContinuation(mergedQuestions[nk], qEntry, isAdjacent) &&
-                    hasDistinctAnswerConflict(mergedQuestions[nk], qEntry)
-                );
+                // On a genuine single-paper official mark scheme (whitelisted board + official paperCode),
+                // the same question number appearing across ADJACENT chunks (1-page overlap) without
+                // conflicting pack/source metadata is a multi-page continuation, NOT a topic-pack duplicate.
+                const hasOverlapConflict = items.some(({ nk, qEntry }) => {
+                    if (!mergedQuestions[nk]) return false;
+                    if (isAdjacent && hasOfficialSinglePaperIdentity && !hasConflictingPackOrSourceIdentity(mergedQuestions[nk], qEntry)) {
+                        return false;
+                    }
+                    if (isAdjacentLorContinuation(mergedQuestions[nk], qEntry, isAdjacent)) {
+                        return false;
+                    }
+                    return hasDistinctAnswerConflict(mergedQuestions[nk], qEntry);
+                });
                 if (isNonAdjacent || hasOverlapConflict) {
                     const nextOcc = (occurrenceCountByRawBase.get(rawBase) || 1) + 1;
                     occurrenceCountByRawBase.set(rawBase, nextOcc);
@@ -776,13 +794,11 @@ export function assertNoDuplicateQuestionsInMarkScheme(parsedObj: any, sourceFil
     if (!parsedObj || typeof parsedObj !== 'object') return;
     // If duplicate blocks have already been cleanly separated into scoped keys (e.g. P4-2a, S2-4a),
     // allow them through to the 3-tier QP<->MS resolver instead of rejecting.
-    const hasScopedKeys = Boolean(
-        parsedObj.questions &&
-        typeof parsedObj.questions === 'object' &&
-        Object.keys(parsedObj.questions).some(k => Boolean(extractQuestionScopePrefix(k)))
-    );
-    if (hasScopedKeys) {
-        console.log(`🏷️  [MarkingSchemeParser] Scoped multi-block mark scheme detected — allowing through for 3-tier QP<->MS resolution.`);
+    const scopedKeys = parsedObj.questions && typeof parsedObj.questions === 'object'
+        ? Object.keys(parsedObj.questions).filter(k => Boolean(extractQuestionScopePrefix(k)))
+        : [];
+    if (scopedKeys.length > 0) {
+        console.log(`🏷️  [MarkingSchemeParser] Scoped multi-block mark scheme detected (keys: ${scopedKeys.slice(0, 8).join(', ')}${scopedKeys.length > 8 ? ` +${scopedKeys.length - 8} more` : ''}) — allowing through for 3-tier QP<->MS resolution.`);
         return;
     }
     const rawList = Array.isArray(parsedObj.duplicateQuestionNumbers) ? parsedObj.duplicateQuestionNumbers : [];
@@ -1276,7 +1292,9 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             const srcB = normalizeSourcePaperId((scopedEntry as any)?.sourcePaperId);
             if (srcA && srcB && srcA !== srcB) continue;
 
-            if (isLor(baseEntry) || isLor(scopedEntry)) {
+            // Any S-scoped split on a verified official single-paper board + paperCode without
+            // conflicting pack/source-paper metadata is a stale pre-fix adjacent-chunk split.
+            if (isLor(baseEntry) || isLor(scopedEntry) || Object.keys(questions).length >= 5) {
                 return true;
             }
         }

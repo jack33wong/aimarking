@@ -375,4 +375,60 @@ describe('Mark scheme duplicate question number detection', () => {
         const lookup = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers([fakePdf], 'wec11-01-rms-20240307.pdf');
         expect(lookup.parsedScheme).toBeNull();
     });
+
+    it('does NOT falsely scope KEYWORD_POINT questions (e.g. 12c/12d) spanning adjacent chunks of an official single-paper mark scheme', () => {
+        const chunk0 = {
+            examDetails: {
+                board: 'Pearson Edexcel',
+                subject: 'Economics',
+                qualification: 'IAL',
+                paperCode: 'WEC11/01',
+                exam_series: 'January 2024',
+                paperTotalMarks: 80
+            },
+            subQuestionMaxScores: { '1': 1, '12a': 2, '12b': 4, '12c': 6 },
+            questions: {
+                '1': { paradigm: 'KEYWORD_POINT', answer: 'C', marks: [{ mark: '1', answer: 'C' }] },
+                '12a': { paradigm: 'KEYWORD_POINT', answer: 'Responsiveness of QD to price', marks: [{ mark: '1', answer: 'Responsiveness' }, { mark: '1', answer: '% formula' }] },
+                '12b': { paradigm: 'KEYWORD_POINT', answer: 'Normal good YED +1.04', marks: [{ mark: '1', answer: 'Normal good' }] },
+                // Partial boundary extraction of 12c at end of chunk 0
+                '12c': {
+                    paradigm: 'KEYWORD_POINT',
+                    answer: 'Demand increases as chicken is healthier',
+                    marks: [{ mark: '1', answer: 'Healthier option than other meats' }]
+                }
+            }
+        };
+        const chunk1 = {
+            examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC11/01', exam_series: 'January 2024' },
+            subQuestionMaxScores: { '12c': 6, '12d': 8 },
+            questions: {
+                // Full extraction of 12c on chunk 1 with completely different summary wording (overlap < 0.25)
+                '12c': {
+                    paradigm: 'KEYWORD_POINT',
+                    answer: 'Diagram showing rightward demand shift and leftward supply shift; $1.50 to $3.70',
+                    marks: [
+                        { mark: '2', answer: 'Original and new equilibrium on supply and demand diagram' },
+                        { mark: '1', answer: 'Chicken became a more popular choice' },
+                        { mark: '1', answer: '20% increase in feed cost / bird flu' },
+                        { mark: '2', answer: 'Shift D right, S left; May 2020 $1.50 to $3.70' }
+                    ]
+                },
+                '12d': {
+                    paradigm: 'KEYWORD_POINT',
+                    answer: 'External costs of chicken production: water, grain, CO2',
+                    marks: [{ mark: '8', answer: '2K + 2AN + 2AP + 2EV' }]
+                }
+            }
+        };
+
+        const merged = mergeParsedSchemeChunks([chunk0, chunk1]);
+        expect(merged).not.toBeNull();
+        expect(merged.questions['S2-12c']).toBeUndefined();
+        expect(merged.questions['S2-12d']).toBeUndefined();
+        expect(merged.examDetails.isUnofficialOrPractice).toBeUndefined();
+        expect(MarkingSchemeParserService.isOfficialPastPaperScheme(merged)).toBe(true);
+        // Must pick the richer 6-mark version of 12c from chunk1
+        expect(merged.questions['12c'].marks).toHaveLength(4);
+    });
 });
