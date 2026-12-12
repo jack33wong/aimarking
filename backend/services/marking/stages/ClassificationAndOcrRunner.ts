@@ -10,6 +10,7 @@ import { getScopedBaseQuestionNumber } from '../../../utils/TextNormalizationUti
 import { resolveExecutionPlan } from '../../../config/aiModels.js';
 import type { StandardizedPage, PageOcrResult } from '../../../types/markingRouter.js';
 import { OCRService } from '../../ocr/OCRService.js';
+import { extractPageClassificationText, resolvePageOcrStrategy } from '../../ocr/ScriptRoutingUtils.js';
 import { ClassificationService } from '../ClassificationService.js';
 import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
 import { PaperSplitterService } from '../PaperSplitterService.js';
@@ -1556,14 +1557,36 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                     };
                 }
 
-                const ocrResult = await OCRService.processImage(
+                const pageClassText = extractPageClassificationText(allClassificationResults, page.pageIndex);
+                const { strategy: effectiveOcrStrategy, routedForUnsupportedScript } = resolvePageOcrStrategy(
+                    subjectProfile.ocrStrategy,
+                    pageClassText
+                );
+                if (routedForUnsupportedScript) {
+                    console.log(`🌐 [OCR-SCRIPT-ROUTE] Page ${page.pageIndex}: Detected Mathpix-unsupported script -> routing OCR to VISION_VERBATIM (Google Vision)`);
+                }
+
+                let ocrResult = await OCRService.processImage(
                     (page as any).ocrImageData || page.imageData,
-                    { pageIndex: page.pageIndex, ocrStrategy: subjectProfile.ocrStrategy },
+                    { pageIndex: page.pageIndex, ocrStrategy: effectiveOcrStrategy },
                     false,
                     'auto',
                     {}, // Empty hint
                     usageTracker
                 );
+
+                // Safe fallback: if Google Vision returned zero blocks on an unsupported-script route, retry with default strategy
+                if (routedForUnsupportedScript && (!ocrResult?.mathBlocks || ocrResult.mathBlocks.length === 0)) {
+                    console.warn(`⚠️ [OCR-SCRIPT-ROUTE] Page ${page.pageIndex}: Google Vision returned 0 blocks; falling back to ${subjectProfile.ocrStrategy}`);
+                    ocrResult = await OCRService.processImage(
+                        (page as any).ocrImageData || page.imageData,
+                        { pageIndex: page.pageIndex, ocrStrategy: subjectProfile.ocrStrategy },
+                        false,
+                        'auto',
+                        {}, // Empty hint
+                        usageTracker
+                    );
+                }
                 return {
                     pageIndex: page.pageIndex,
                     ocrData: ocrResult,

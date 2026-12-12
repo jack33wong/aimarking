@@ -545,6 +545,12 @@ export class ChatContextBuilder {
             }
         }
 
+        // Deduplicate identical long page-level transcripts shared across multiple questions
+        // (short answers like "42" or "True" are never deduplicated).
+        const seenLongTranscripts = new Map<string, string>();
+        const MIN_DEDUP_TRANSCRIPT_CHARS = 200;
+        const MIN_DEDUP_TRANSCRIPT_LINES = 6;
+
         for (const q of questionsToInclude) {
             prompt += `### Question ${q.number}: ${q.text} \n`;
             if (q.extractedQuestionText && q.extractedQuestionText.trim() !== q.text.trim()) {
@@ -572,7 +578,22 @@ export class ChatContextBuilder {
                         .join('\n')
                     : '';
                 if (rawFullTranscript) {
-                    prompt += `${rawFullTranscript}\n`;
+                    const transcriptLineCount = rawFullTranscript.split('\n').length;
+                    const isLongSharedCandidate =
+                        rawFullTranscript.length >= MIN_DEDUP_TRANSCRIPT_CHARS &&
+                        transcriptLineCount >= MIN_DEDUP_TRANSCRIPT_LINES;
+                    const firstSeenQNum = isLongSharedCandidate
+                        ? seenLongTranscripts.get(rawFullTranscript)
+                        : undefined;
+
+                    if (firstSeenQNum) {
+                        prompt += `(Same full-page transcript as Question ${firstSeenQNum} above)\n`;
+                    } else {
+                        if (isLongSharedCandidate) {
+                            seenLongTranscripts.set(rawFullTranscript, String(q.number));
+                        }
+                        prompt += `${rawFullTranscript}\n`;
+                    }
                 } else {
                     q.parts.forEach(part => {
                         // Display each mark's work

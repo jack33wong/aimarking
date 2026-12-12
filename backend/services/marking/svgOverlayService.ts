@@ -61,7 +61,7 @@ export interface RubricStampItem {
 export class SVGOverlayService {
 
   private static CONFIG: SVGOverlayConfig = {
-    fontFamily: "'Kalam', 'Comic Neue', 'Comic Sans MS', 'DejaVu Sans', cursive, sans-serif",
+    fontFamily: "'Kalam', 'Comic Neue', 'Comic Sans MS', 'DejaVu Sans', 'Noto Sans Sinhala', 'Noto Sans Tamil', 'Noto Sans Devanagari', 'Noto Sans', cursive, sans-serif",
     baseFontSizes: {
       reasoning: 34,
       tick: 50,

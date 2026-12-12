@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y \
     fonts-comic-neue \
     fonts-liberation \
     fonts-dejavu \
+    fonts-noto-core \
     fonts-noto-color-emoji \
     && mkdir -p /usr/local/share/fonts/kalam \
     && (curl -fsSL https://raw.githubusercontent.com/google/fonts/main/ofl/kalam/Kalam-Regular.ttf -o /usr/local/share/fonts/kalam/Kalam-Regular.ttf || true) \
