@@ -57,6 +57,43 @@ describe('English Literature generic rubric, typed student-work role, and typed-
     expect(mathsPrompt).not.toContain('[PARADIGM: LEVEL_OF_RESPONSE]');
   });
 
+  it('emits DYNAMIC_MIXED generic rubric supporting Level-of-Response and native +1/0 notation for SCIENCE_DATA and GENERAL', () => {
+    const sciencePrompt = MarkingPromptService.formatMarkingSchemeForPrompt(
+      {
+        questionNumber: '3',
+        marks: [],
+        totalMarks: 6,
+        isGeneric: true,
+      } as any,
+      { subjectFamily: 'SCIENCE_DATA', subjectName: 'Biology', examBoard: 'AQA', qualification: 'GCSE' }
+    );
+
+    expect(sciencePrompt).toContain('[GENERIC_GCSE_LOGIC] [MAX SCORE: 6] [PARADIGM: DYNAMIC_MIXED]');
+    expect(sciencePrompt).toContain('[DOCUMENT CONTEXT]: AQA | GCSE | Biology');
+    expect(sciencePrompt).toContain('LEVEL_OF_RESPONSE');
+    expect(sciencePrompt).toContain('KEYWORD_POINT');
+    expect(sciencePrompt).toContain('CALCULATION_STEP');
+    expect(sciencePrompt).toContain('m s⁻¹');
+    expect(sciencePrompt).not.toContain('Output `B1`/`M1`/`A1`');
+
+    const generalPrompt = MarkingPromptService.formatMarkingSchemeForPrompt(
+      {
+        questionNumber: '1',
+        marks: [],
+        totalMarks: 8,
+        isGeneric: true,
+      } as any,
+      { subjectFamily: 'GENERAL', subjectName: 'Music' }
+    );
+
+    expect(generalPrompt).toContain('[GENERIC_GCSE_LOGIC] [MAX SCORE: 8] [PARADIGM: DYNAMIC_MIXED]');
+    expect(generalPrompt).toContain('[DOCUMENT CONTEXT]: Music');
+    expect(generalPrompt).toContain('LEVEL_OF_RESPONSE');
+    expect(generalPrompt).toContain('do NOT invent Maths `B1`/`M1`/`A1` codes');
+    expect(generalPrompt).not.toContain('m s⁻¹');
+    expect(generalPrompt).not.toContain('Output `B1`/`M1`/`A1`');
+  });
+
   it('classifies typed digital student work (has_handwriting=false, has_printed_questions=false) as role=student_paper in PreInspectService', async () => {
     jest.spyOn(QuestionDetectionService, 'getInstance').mockReturnValue({
       getMarkingSchemesList: jest.fn(async () => []),

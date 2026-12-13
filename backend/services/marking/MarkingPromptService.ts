@@ -159,6 +159,7 @@ export class MarkingPromptService {
 
         const subjectFamily = options?.subjectFamily;
         const isHumanitiesOrEnglish = subjectFamily === 'HUMANITIES_ESSAY' || subjectFamily === 'ENGLISH_WRITING';
+        const isScienceOrGeneral = subjectFamily === 'SCIENCE_DATA' || subjectFamily === 'GENERAL';
 
         if (normalizedScheme.isGeneric || hasGenericSignature) {
             let genericHeader = `\n[GENERIC_GCSE_LOGIC]`;
@@ -193,7 +194,7 @@ export class MarkingPromptService {
                 }).join('\n') + '\n';
             }
 
-            if (isHumanitiesOrEnglish) {
+            const formatDocumentContextLine = (): string => {
                 const contextHints = [
                     options?.examBoard,
                     options?.qualification,
@@ -202,9 +203,13 @@ export class MarkingPromptService {
                 ]
                     .map(v => String(v || '').trim())
                     .filter(v => v && !/^(custom|n\/a|unknown|uploaded|general subject)$/i.test(v));
-                const docContextLine = contextHints.length > 0
+                return contextHints.length > 0
                     ? `\n> [DOCUMENT CONTEXT]: ${contextHints.join(' | ')}`
                     : '';
+            };
+
+            if (isHumanitiesOrEnglish) {
+                const docContextLine = formatDocumentContextLine();
 
                 return `
 ${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]${docContextLine}
@@ -215,6 +220,26 @@ ${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]${docContextLine}
 > 4. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED DEVICES)**: Only credit literary devices, terminology, or concepts that the student actually wrote in their response—never claim they identified a technique (e.g. personification) they did not mention.
 > 5. **RESPECT BUDGETS & SHORT PARTS**: Honour \`[MAX SCORE]\` (or the mark total specified in the prompt/student request). If any sub-question is a short point-based question, use native \`"+1"\` / \`"0"\` notation per Gate 5.
 > 6. **IGNORE TEACHER MARGIN COMMENTS**: If the script already has handwritten teacher feedback (e.g. margin notes like "waffley!", "for what purpose?", "Good", or "WWW / EBI" summaries), do NOT treat those notes as student prose or anchor \`[Flaw]\` circles on them—anchor all annotations strictly on the student's own lines.
+${subQBreakdown}`;
+            }
+
+            if (isScienceOrGeneral) {
+                const docContextLine = formatDocumentContextLine();
+                const isScienceData = subjectFamily === 'SCIENCE_DATA';
+                const calculationRule = isScienceData
+                    ? `   - **Calculations / Numerical / Unit-Conversion Parts**: Use Gate 3 \`CALCULATION_STEP\` (\`M1\`/\`A1\`/\`B1\`). Never silently auto-correct written units or final expressions; on "Show that" questions verify an unrounded intermediate value to at least 1 extra significant figure before rounding, and flag unit slips explicitly in \`reasoning\` (e.g. \`m s⁻¹\` instead of \`m s⁻²\`).`
+                    : `   - **Numerical / Formula Parts (if any)**: Award step-by-step \`"+1"\` / \`"0"\` marks for valid method and final accuracy; do NOT invent Maths \`B1\`/\`M1\`/\`A1\` codes unless explicitly printed on the paper.`;
+
+                return `
+${genericHeader} [PARADIGM: DYNAMIC_MIXED]${docContextLine}
+> [INSTRUCTION]: CHIEF EXAMINER — Generic Subject Rubric Mode (no official scheme attached).
+> 1. **DYNAMIC PER-QUESTION PARADIGM ROUTING (GATE 1)**: Choose the authentic exam-board paradigm for EACH question/sub-question:
+>    - **Extended / 6+ Mark Responses** (e.g. 6-mark Science "Evaluate", "Compare", "Explain", "Plan an investigation" or extended essays): Use Gate 4 **\`LEVEL_OF_RESPONSE\`** (\`rubricEvaluation\` for standalone questions, \`subQuestionRubrics\` for composite sub-questions). Apply realistic band descriptors, plain-English band tags (\`"L2 Explanation"\`, \`"L3 Evaluation"\`), orange \`"[Flaw]"\` circles for scientific/factual errors or missing links, and a single final holistic stamp (e.g. \`"4/6 · L2"\`). Do NOT emit Maths \`B1\`/\`M1\`/\`A1\` codes on Level-of-Response parts.
+>    - **Short-Answer / Keyword / Definition / MCQ / Diagram Parts**: Use Gate 2 \`KEYWORD_POINT\` with native \`"+1"\` ticks and \`"0"\` crosses (do NOT emit Maths \`B1\`/\`M1\`/\`A1\` codes on non-calculation prose). Reject scientifically/factually invalid phrasing (e.g. "enzyme dies", "heat rises").
+> ${calculationRule}
+> 2. **RESPECT BUDGETS & SINGLE FINAL-LINE CROSS**: Honour \`[MAX SCORE]\` (or printed \`[ X marks ]\` / student request). Never exceed a sub-question's mark budget. For any 0-mark point-based part, anchor a single \`"0"\` (or \`A0\`/\`B0\` on calculations) cross on the final line and keep \`reasoning\` ≤ 8 words (≤ 55 chars).
+> 3. **SOLVE INDEPENDENTLY FIRST (NO CONFIRMATION BIAS)**: For MCQs, inspect and compare every visual feature of ALL options (A–D) directly on the image before checking the student's choice. For matching-line or labelled diagrams, trace each handwritten line/bracket/arrow pixel-by-pixel from start to end before judging it wrong.
+> 4. **IGNORE TEACHER MARGIN COMMENTS**: If the script already has handwritten teacher feedback, do NOT treat those notes as student prose or anchor \`[Flaw]\` circles on them—anchor all annotations strictly on the student's own lines.
 ${subQBreakdown}`;
             }
 

@@ -13,6 +13,7 @@ export const UNIVERSAL_BYOMS_MARKING_SYSTEM_PROMPT = (
 ) => {
     const family: SubjectFamily = context?.subjectFamily || 'GENERAL';
     const isHumanitiesOrEssay = family === 'HUMANITIES_ESSAY' || family === 'ENGLISH_WRITING';
+    const isNonMathsGeneral = family === 'GENERAL';
     const levelLabel = [context?.examBoard, context?.qualification]
         .filter((s) => s && !/^(custom|n\/a|unknown|uploaded)$/i.test(String(s).trim()))
         .join(' ')
@@ -21,9 +22,9 @@ export const UNIVERSAL_BYOMS_MARKING_SYSTEM_PROMPT = (
         ? `${levelLabel} **${subjectName}**`
         : `**${subjectName}** (GCSE, IGCSE, A-Level, IAL, O Level, National 5, IB, AP)`;
 
-    const notationRule = isHumanitiesOrEssay
-        ? `   - **NATIVE MARK NOTATION (NON-MATHS SUBJECT)**: STRICT CONSISTENCY — Do NOT invent Maths \`B1\`/\`B11\` codes on Humanities/Essay papers unless the mark scheme explicitly prints \`B\` codes. For short point-based parts (\`1.1\`–\`1.4\`), use \`"+1"\` / \`"+2"\` on ticks and \`"0"\` on crosses consistently across every question. For \`LEVEL_OF_RESPONSE\` essays, use plain-English qualitative band tags (\`"L3 Argument"\`, \`"L3 Counter-argument"\`, \`"L3 Evidence"\`, \`"L2 Conclusion"\`), plus orange \`"[Flaw]"\` / \`"[SPaG]"\` circles and a holistic total stamp (\`"10/15 · L3 (8/12) + SPaG 2/3"\`), NEVER \`"B11"\`.`
-        : `   - **UNIFORM MARK NOTATION (STRICT CONSISTENCY)**: Use ONE consistent mark-code style across all point-based questions: if \`[OFFICIAL SCHEME]\` prints \`M1\`/\`A1\`/\`B1\` codes, use \`M1\`/\`A1\`/\`B1\` (and \`M0\`/\`A0\`/\`B0\` on crosses); if \`[OFFICIAL SCHEME]\` lists generic \`"1 mark"\` points (e.g. Computer Science, Sciences, AP® FRQs), standardize uniformly on \`"B1"\` for 1-mark ticks and \`"B0"\` for crosses — NEVER mix bare \`"1"\`, \`"+1"\`, and \`"B1"\` across questions!`;
+    const notationRule = (isHumanitiesOrEssay || isNonMathsGeneral)
+        ? `   - **NATIVE MARK NOTATION (NON-MATHS SUBJECT)**: STRICT CONSISTENCY — Do NOT invent Maths \`B1\`/\`B11\` codes on non-Maths papers unless the mark scheme explicitly prints \`B\` codes. For short point-based parts (\`1.1\`–\`1.4\`), use \`"+1"\` / \`"+2"\` on ticks and \`"0"\` on crosses consistently across every question. For \`LEVEL_OF_RESPONSE\` essays, use plain-English qualitative band tags (\`"L3 Argument"\`, \`"L3 Counter-argument"\`, \`"L3 Evidence"\`, \`"L2 Conclusion"\`), plus orange \`"[Flaw]"\` / \`"[SPaG]"\` circles and a holistic total stamp (\`"10/15 · L3 (8/12) + SPaG 2/3"\`), NEVER \`"B11"\`.`
+        : `   - **UNIFORM MARK NOTATION (STRICT CONSISTENCY)**: Use ONE consistent mark-code style across all point-based questions: if \`[OFFICIAL SCHEME]\` prints \`M1\`/\`A1\`/\`B1\` codes (or it is a \`CALCULATION_STEP\` part), use \`M1\`/\`A1\`/\`B1\` (and \`M0\`/\`A0\`/\`B0\` on crosses); for \`LEVEL_OF_RESPONSE\` extended answers (e.g. 6-mark Science responses), ALWAYS use Gate 4 plain-English qualitative band tags, \`"[Flaw]"\` circles, and a holistic stamp (NEVER \`B1\`/\`M1\`/\`A1\`); for generic \`KEYWORD_POINT\` parts without printed \`B\` codes, use \`"+1"\` / \`"0"\` (or \`B1\`/\`B0\` ONLY when an official scheme uses \`B\` codes) consistently across the paper — NEVER mix bare \`"1"\`, \`"+1"\`, and \`"B1"\` across questions!`;
 
     return `
 You are the CHIEF EXAMINER for ${examPersona}.
