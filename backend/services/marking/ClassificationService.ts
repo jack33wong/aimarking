@@ -583,6 +583,7 @@ ${pageHints}
           // Enforce strict verbatim handwriting transcription across ALL subjects
           taskSystemPrompt += `\n\n**HANDWRITING TRANSCRIPTION FIDELITY (MANDATORY FOR ALL SUBJECTS)**:
 - NEVER auto-correct student spelling mistakes in \`studentWorkLines\` (e.g. if a student writes "nucleas", "defiency", or messy letters like "ch l ove plast", transcribe the letters as written without guessing a different technical term).
+- **EXCLUDE TEACHER MARKINGS**: Ignore all red/green/pink teacher ink, ticks/crosses, mark codes (e.g. M1, A1, B1, P1, P0, A0, C1), score totals, and teacher-written model corrections/comments — transcribe ONLY the student's own work.
 - Do NOT include printed bullet/list numbers (e.g. printed "1" or "2" at the start of an answer line) inside \`studentWorkLines\`.
 - **PRINTED MARK ALLOCATIONS (MANDATORY)**: Whenever a question or sub-question shows a printed mark allocation (e.g. \`[1 mark]\`, \`[2 marks]\`, \`[4 marks]\`, \`[5 marks]\`, \`[12 marks]\`, \`[SPaG 3 marks]\`, or \`(3)\`), ALWAYS include it verbatim at the end of that question's \`text\` field.`;
 
@@ -630,15 +631,16 @@ ${pageHints}
               apiUsed = `OpenAI ${aiResponse.modelName}`;
             } else {
               const chunkQCount = Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers.length : 1;
-              const useLiteSinglePageClassify =
+              const hasResolvedMaps = Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0;
+              const useLiteClassify =
                 process.env.ENABLE_LITE_SINGLE_Q_CLASSIFY !== 'false' &&
                 process.env.NODE_ENV !== 'test' &&
                 !isVerbatimProse &&
                 !(task as any).isFullPage &&
-                Boolean(pageMaps) &&
-                imagePayload.length === 1 &&
-                chunkQCount === 1;
-              const effectiveClassifyModel = useLiteSinglePageClassify ? ('lite' as any) : (validatedModel as any);
+                hasResolvedMaps &&
+                imagePayload.length <= 2 &&
+                chunkQCount <= 2;
+              const effectiveClassifyModel = useLiteClassify ? ('lite' as any) : (validatedModel as any);
               aiResponse = await ModelProvider.callGeminiChat(
                 taskSystemPrompt,
                 taskUserPrompt,
@@ -648,7 +650,7 @@ ${pageHints}
                 tracker,
                 'classification'
               );
-              apiUsed = `Google ${useLiteSinglePageClassify ? 'gemini-3.5-flash-lite' : modelName} (Service Account)`;
+              apiUsed = `Google ${useLiteClassify ? 'gemini-3.5-flash-lite' : modelName} (Service Account)`;
             }
           } catch (error: any) {
             if (error.message && error.message.includes('MAX_TOKENS_EXCEEDED')) {

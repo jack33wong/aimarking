@@ -256,7 +256,13 @@ export function resolveExecutionPlan(
   let tierId: LogicalTierId = 'fast';
 
   // 1. Utility Phases Locked to Fixed Tiers (Never burn user's Pro credits on preprocessing!)
-  if (phase === 'preInspect' || phase === 'preFlight' || phase === 'mapper' || phase === 'blankPageCatalog') {
+  if (
+    phase === 'preInspect' ||
+    phase === 'preFlight' ||
+    phase === 'mapper' ||
+    phase === 'blankPageCatalog' ||
+    (phase === 'performanceSummary' && process.env.ENABLE_LITE_PERF_SUMMARY !== 'false')
+  ) {
     tierId = 'lite';
   } else if (phase === 'classification' || phase === 'performanceSummary' || phase === 'markingScheme') {
     tierId = (normalizedReq === 'lite' || normalizedReq === 'gemini-3.5-flash-lite') ? 'lite' : 'fast';

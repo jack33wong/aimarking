@@ -1157,11 +1157,15 @@ export class MarkingInstructionService {
             Boolean(schemeText && /\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option)\s+is)\s+[A-H]\b/i.test(schemeText)) &&
             !/\b(?:which\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|picture|image)|draw\s+(?:one\s+)?(?:straight\s+)?line)\b/i.test(questionText || '');
           const needsLoRThinking = isEnglishLoRMode || hasLevelOfResponseSubQuestion(normalizedScheme, 6);
+          const diagramCheckText = `${structuredQuestionText || ''}\n${questionText || ''}\n${liveQuestion || ''}`;
+          const hasStudentDrawingTag =
+            Boolean(promptStudentWork && promptStudentWork.includes('[DRAWING]')) ||
+            /\bp\d+_visual_drawing_/.test(userPrompt);
           const needsVisualDiagramThinking =
             !isSingleMarkTextOptionMcq && (
-              userPrompt.includes('[DRAWING]') ||
-              /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(userPrompt) ||
-              /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(userPrompt)
+              hasStudentDrawingTag ||
+              /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(diagramCheckText) ||
+              /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(diagramCheckText)
             );
 
           // Adaptive image sizing: preserve full-res images for relative pages containing [DRAWING]/diagrams,
