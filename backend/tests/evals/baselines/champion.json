@@ -1,0 +1,46 @@
+{
+  "updatedAt": "2026-12-13T14:32:28.388Z",
+  "description": "Recorded gemini-3.8-flash production baseline ($0.75/$3.75 intro pricing)",
+  "championRunFile": "runs/2026-12-13_gemini-3.8-flash_baseline.json",
+  "teacherMathsGroundTruth": {
+    "totalMarks": 45,
+    "teacherAwardedMarks": 44,
+    "perQuestion": {
+      "1": {
+        "awarded": 15,
+        "max": 15,
+        "parts": {
+          "1a": 1,
+          "1b": 2,
+          "1ci": 2,
+          "1cii": 2,
+          "1d": 2,
+          "1e": 2,
+          "1fi": 2,
+          "1fii": 2
+        }
+      },
+      "2": {
+        "awarded": 14,
+        "max": 15,
+        "parts": {
+          "2i": 4,
+          "2ii": 6,
+          "2iii": 4
+        },
+        "teacherDeductionNote": "2iii: -1 rounding penalty for using rounded 2.53 instead of unrounded v^2=6.4133"
+      },
+      "3": {
+        "awarded": 15,
+        "max": 15,
+        "parts": {
+          "3i": 2,
+          "3ii": 3,
+          "3iii": 5,
+          "3iva": 3,
+          "3ivb": 2
+        }
+      }
+    }
+  }
+}

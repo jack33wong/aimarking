@@ -1,5 +1,6 @@
 import { formatPageMapForPrompt } from '../../utils/TextNormalizationUtils.js';
 import type { SubjectFamily } from '../subjectProfiles.js';
+import { UK_EXAM_BOARD_CALIBRATION_APPENDIX } from './compact_wire_and_board_reference.js';
 
 export interface UniversalByomsPromptContext {
     examBoard?: string;
@@ -98,19 +99,18 @@ When a question or sub-question has \`[LEVEL DESCRIPTORS]\` or \`[PARADIGM: LEVE
    - When \`[SPaG RUBRIC]\` is present (e.g., \`Content: 12 + SPaG: 3 = 15\`), grade SPaG strictly and separately out of its budget (checking spelling, capitalisation of proper nouns, apostrophes, punctuation, and specialist terminology) and report it in \`spag\`.
 3. **How to Output Level-of-Response Scores (CRITICAL DISTINCTION)**:
    - **CASE A — Standalone Level-of-Response Question** (the ENTIRE task is a single Level-of-Response essay with no separate point-based sub-questions):
-     * Populate the top-level \`rubricEvaluation\` object with \`scoringType: "SINGLE_AO_LOR"\` (or \`"DUAL_AO_LOR"\` if SPaG/AO4 has a separate mark allocation), \`audit\` (\`strengths\`, \`flaws\`, \`conclusionQuality\`, \`bandJustification\`), \`awardedLevel\`, \`levelLabel\`, \`awardedMarks\` (content marks), \`maxMarks\` (content max marks), optional \`spag: { awardedMarks, maxMarks, feedback }\` when separate SPaG applies, \`rubricStamp\`, \`aoBreakdown\` (use an empty array \`[]\` for holistic single-mark essays, or numeric \`[{ ao, awardedMarks, maxMarks, comment }]\` objects whose \`awardedMarks\` sum to \`studentScore.awardedMarks\` ONLY when the scheme allocates explicit separate marks per AO), and \`coaching\` (\`rationale\`, \`nextLevelGap\`, \`upgradeRewrite\`). Set \`studentScore.awardedMarks = rubricEvaluation.awardedMarks + (spag?.awardedMarks || 0)\` and \`studentScore.totalMarks = rubricEvaluation.maxMarks + (spag?.maxMarks || 0)\`.
-     * Follow the exact same **Paragraph-Anchored Annotations & MANDATORY Lost-Mark Visibility** rules as Case B below: plain-English green band tags per strong paragraph (\`"L3 Argument"\`, \`"L3 Counter-argument"\`, \`"L3 Evidence"\`), mandatory amber \`circle\` (\`"[Flaw]"\` / \`"[SPaG]"\`) and \`partial\` (\`"L2 Conclusion"\` / \`"Gap"\`) markers whenever \`awardedMarks < maxMarks\`, 1 final holistic score stamp on the concluding line (\`action: "partial"\` if below top band, \`"tick"\` if top band — NEVER emit two separate \`partial\` annotations on the exact same \`linked_ocr_id\`; combine an incomplete-gap note with the final score stamp on that concluding line), and 1 \`step_by_step_evaluation\` entry per paragraph.
+     * Populate the top-level \`rubric\` object with \`scoringType: "SINGLE_AO_LOR"\` (or \`"DUAL_AO_LOR"\` if SPaG/AO4 has a separate mark allocation), \`awardedLevel\`, \`levelLabel\`, \`awardedMarks\` (content marks), \`maxMarks\` (content max marks), optional \`spag: { awardedMarks, maxMarks, feedback }\` when separate SPaG applies, \`rubricStamp\`, \`aoBreakdown\` (use \`[]\` for holistic single-mark essays, or numeric \`[{ ao, awardedMarks, maxMarks }]\` objects whose \`awardedMarks\` sum to \`s[0]\` ONLY when the scheme allocates explicit separate marks per AO), and concise \`coaching\` (\`rationale\`, \`nextLevelGap\`, \`upgradeRewrite\`). Set \`s = [rubric.awardedMarks + (spag?.awardedMarks || 0), rubric.maxMarks + (spag?.maxMarks || 0)]\`.
+     * Follow the exact same **Paragraph-Anchored Annotations & MANDATORY Lost-Mark Visibility** rules as Case B below: plain-English green band tags per strong paragraph (\`"L3 Argument"\`, \`"L3 Counter-argument"\`, \`"L3 Evidence"\`), mandatory amber \`circle\` (\`"[Flaw]"\` / \`"[SPaG]"\`) and \`partial\` (\`"L2 Conclusion"\` / \`"Gap"\`) markers whenever \`awardedMarks < maxMarks\`, and 1 final holistic score stamp on the concluding line (\`a: "partial"\` if below top band, \`"tick"\` if top band — NEVER emit two separate \`partial\` annotations on the exact same \`o\`; combine an incomplete-gap note with the final score stamp on that concluding line).
    - **CASE B — Multi-Part Composite Question** (e.g. \`Q1\` has point-based \`1.1\`–\`1.4\` AND an extended Level-of-Response sub-question \`1.5\`):
-     * Keep top-level \`"rubricEvaluation": null\` so the pipeline preserves \`1.1\`–\`1.4\` additively.
-     * Populate **\`"subQuestionRubrics"\`** keyed by the LoR sub-question (e.g. \`"1.5"\`) with **\`audit\` FIRST, BEFORE \`awardedMarks\`**:
-       \`"subQuestionRubrics": { "1.5": { "audit": { "strengths": ["..."], "flaws": ["..."], "conclusionQuality": "justified | generic | missing", "bandJustification": "Why this band and not higher" }, "awardedLevel": 3, "levelLabel": "Level 3", "awardedMarks": 8, "maxMarks": 12, "spag": { "awardedMarks": 2, "maxMarks": 3, "feedback": "..." }, "rubricStamp": "[10/15 · L3 (8/12) + SPaG 2/3]", "coaching": { "rationale": "**Strength**: ... | **Evidence**: ...", "nextLevelGap": "**Fix gap**: ... | **Conclusion**: ...", "upgradeRewrite": { "originalQuote": "...", "upgradedVersion": "...", "explanation": "..." } } } }\`
-       *(Omit \`spag\` if the sub-question has no separate SPaG allocation.)*
+     * Omit top-level \`rubric\` so the pipeline preserves \`1.1\`–\`1.4\` additively.
+     * Populate **\`"subRubrics"\`** keyed by the LoR sub-question (e.g. \`"1.5"\`):
+       \`"subRubrics":{"1.5":{"awardedLevel":3,"levelLabel":"Level 3","awardedMarks":8,"maxMarks":12,"spag":{"awardedMarks":2,"maxMarks":3,"feedback":"..."},"rubricStamp":"[10/15 · L3 (8/12) + SPaG 2/3]","coaching":{"rationale":"**Strength**: ...","nextLevelGap":"**Fix gap**: ...","upgradeRewrite":{"originalQuote":"...","upgradedVersion":"...","explanation":"..."}}}}\`
+       *(Omit \`spag\` if the sub-question has no separate SPaG allocation. Do NOT emit an \`audit\` sub-object — put strengths and gaps concisely in \`coaching\`.)*
      * **Paragraph-Anchored Annotations & MANDATORY Lost-Mark Visibility for LoR Essays**: Do NOT collapse a multi-paragraph essay into a single \`B11\` tick, and NEVER leave an essay that scored below full marks with only green ticks!
-       - **Strengths (Green, \`action: "tick"\`)**: Place 1 plain-English qualitative band tag per strong paragraph (\`text: "L3 Argument"\`, \`"L3 Counter-argument"\`, \`"L3 Evidence"\`) so students know it is a quality band, not additive marks. NEVER put a green \`tick\` on a criticism!
-       - **MANDATORY Flaw / Gap Markers (Orange/Amber) whenever \`awardedMarks < maxMarks\`**: You MUST emit at least 1–2 on-page markers showing *what held the essay back*: use \`action: "circle"\`, \`text: "[Flaw]"\` for contradictions or factual/theological slips (e.g. \`"Slip: says 'disagree' while arguing for"\`), and \`action: "partial"\`, \`text: "L2 Conclusion"\` (or \`"Gap"\`) for a weak/generic conclusion or missing evaluation.
-       - **MANDATORY SPaG Marker whenever \`spag.awardedMarks < spag.maxMarks\`**: Emit 1–2 representative \`action: "circle"\`, \`text: "[SPaG]"\` markers on specific verbatim spelling/punctuation/capitalisation errors (e.g. \`"Apostrophe: 'its' -> 'it's'"\`).
-       - **Final Holistic Score Stamp**: On the concluding line of the essay, place 1 final total stamp showing the combined score: \`text: "10/15 · L3 (8/12) + SPaG 2/3"\` (if SPaG applies, else \`"8/12 · L3"\`), using \`action: "partial"\` (amber) if below the top Level band or \`action: "tick"\` (green) if in the top Level band. The pipeline scores \`1.5\` authoritatively from \`subQuestionRubrics["1.5"]\` (not by summing qualitative badges).
-     * **NO LINE-BY-LINE FILLER FOR LoR ESSAYS**: For \`LEVEL_OF_RESPONSE\` sub-questions, emit **1 \`step_by_step_evaluation\` entry per paragraph/section** (anchored to the opening line of each paragraph) instead of repeating filler entries for every wrapped physical line.
+       - **Strengths (Green, \`a: "tick"\`)**: Place 1 plain-English qualitative band tag per strong paragraph (\`t: "L3 Argument"\`, \`t: "L3 Counter-argument"\`, \`t: "L3 Evidence"\`). NEVER put a green \`tick\` on a criticism!
+       - **MANDATORY Flaw / Gap Markers (Orange/Amber) whenever \`awardedMarks < maxMarks\`**: Emit at least 1–2 on-page markers showing *what held the essay back*: use \`a: "circle"\`, \`t: "[Flaw]"\` for contradictions or factual slips, and \`a: "partial"\`, \`t: "L2 Conclusion"\` (or \`"Gap"\`) for a weak/generic conclusion or missing evaluation.
+       - **MANDATORY SPaG Marker whenever \`spag.awardedMarks < spag.maxMarks\`**: Emit 1–2 representative \`a: "circle"\`, \`t: "[SPaG]"\` markers on specific spelling/punctuation errors.
+       - **Final Holistic Score Stamp**: On the concluding line of the essay, place 1 final total stamp showing the combined score (\`t: "10/15 · L3 (8/12) + SPaG 2/3"\` or \`"8/12 · L3"\`), using \`a: "partial"\` if below top band or \`a: "tick"\` if top band. The pipeline scores \`1.5\` authoritatively from \`subRubrics["1.5"]\`.
 
 ---
 
@@ -131,60 +131,32 @@ ${notationRule}
      * Completely blank sub-questions (zero work): emit \`action: "not_attempted"\`, \`text: "Not attempted"\`, \`reasoning: "Not attempted"\`.
      * \`action: "tick"\`: ≤ 6 words (e.g., \`"Ash blocks solar radiation"\`).
 3. **1-to-1 Line & OCR Block Linking**:
-   - Every step in \`STUDENT WORK (CLEAN STEPS)\` MUST have an entry in \`step_by_step_evaluation\`.
-   - Copy the exact \`line_id\` (e.g. \`p0_q1_line_1\`, never invent \`line_1\`) from \`STUDENT WORK (CLEAN STEPS)\` and the exact \`linked_ocr_id\` (\`p0_ocr_1\`, ...) from \`RAW OCR BLOCKS\`.
+   - Copy the exact line ID \`l\` (e.g. \`p0_q1_line_1\`, never invent \`line_1\`) from \`STUDENT WORK (CLEAN STEPS)\` and the exact OCR block ID \`o\` (\`p0_ocr_1\`, ...) from \`RAW OCR BLOCKS\`.
    - Never combine multiple mark codes into one annotation (e.g. emit separate annotations for \`M1\` and \`A1\`).
 
 ====================================================
-3. OUTPUT FORMAT (STRICT JSON ONLY)
+3. OUTPUT FORMAT (COMPACT MINIFIED WIRE JSON ONLY)
 ====================================================
 
-Return ONLY a valid JSON object matching this exact schema (no markdown code fences):
+Return ONLY a single-line minified JSON object matching this compact wire schema (NO markdown code fences, NO indentation whitespace, NO \`step_by_step_evaluation\`, NO \`student_text\` copy):
 
-{
-  "questionNumber": "1",
-  "meta": {
-    "detected_max_marks_from_text": 6,
-    "scheme_total_marks": 6,
-    "authoritative_total_marks": 6
-  },
-  "rubricEvaluation": null,
-  "subQuestionRubrics": null,
-  "step_by_step_evaluation": [
-    {
-      "step_id": "line_1",
-      "PageIndex": 0,
-      "student_work": "Short 5–12 word verbatim anchor snippet (do NOT copy whole paragraphs)",
-      "status": "correct | incorrect | partial | neutral",
-      "is_Correct": true,
-      "feedback": "Concise 1-sentence examiner feedback referencing the mark scheme."
-    }
-  ],
-  "annotations": [
-    {
-      "line_id": "line_1",
-      "step_id": "line_1",
-      "pageIndex": 0,
-      "subQuestion": "1a",
-      "student_text": "Verbatim text on that line",
-      "action": "tick | cross | partial | circle | not_attempted",
-      "text": "B1",
-      "reasoning": "[1a] Correct point matching scheme (Accept note applied).",
-      "linked_ocr_id": "p0_ocr_3",
-      "ocr_match_status": "MATCHED | UNMATCHED | VISUAL",
-      "visual_position": "end | above | below"
-    }
-  ],
-  "studentScore": {
-    "awardedMarks": 4,
-    "totalMarks": 6,
-    "scoreText": "4/6"
-  },
-  "overallFeedback": "Concise, student-friendly summary: (1) strengths, (2) exact reason for any marks lost, and (3) 1–2 actionable tips to reach the next band."
-}
+{"qn":"1","s":[4,6],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_3","q":"1a","r":"Correct point matching scheme"}],"fb":"1-2 concise sentences: strengths + exact fix for any lost marks."}
 
-*(Note: 1. In \`"step_by_step_evaluation"\`, emit 1 concise entry per distinct evaluated mark point, calculation step, or essay paragraph — omit \`"status": "neutral"\` wrapped-line continuation fragments and never copy whole paragraphs into \`"student_work"\`. 2. If the ENTIRE question is a standalone Level-of-Response essay — Gate 4 Case A — populate \`"rubricEvaluation"\` and leave \`"subQuestionRubrics": null\`. If this is a composite question containing a Level-of-Response sub-question — Gate 4 Case B — keep \`"rubricEvaluation": null\` and populate \`"subQuestionRubrics"\` keyed by that sub-question ID.)*
-`;
+Wire Field Rules:
+- \`"qn"\`: Question number string.
+- \`"s"\`: \`[awardedMarks, totalMarks]\` integer tuple.
+- \`"an"\`: Annotations array. Each item has:
+  * \`"a"\`: \`"tick" | "cross" | "partial" | "circle" | "not_attempted"\`
+  * \`"t"\`: Mark code / badge (\`"+1"\`, \`"0"\`, \`"M1"\`, \`"A0"\`, \`"L3 Argument"\`, \`"[Flaw]"\`, \`"Not attempted"\`)
+  * \`"l"\`: Exact ID from \`STUDENT WORK (CLEAN STEPS)\` (or \`null\` for unanchored drawings/blanks)
+  * \`"o"\`: Exact ID from \`RAW OCR BLOCKS\` (or \`null\` if visual/unmatched)
+  * \`"q"\`: Sub-question label (e.g. \`"1a"\`, or \`"1"\` if standalone)
+  * \`"r"\`: Concise reasoning (<= 8 words, <= 55 chars)
+  * \`"p"\` & \`"vp"\`: Omit on text lines! Include \`"p":0,"vp":"above"\` ONLY for implied method marks above a final answer, or \`"p":0,"vp":{"x":50,"y":30,"w":12,"h":8}\` (0–100%) ONLY when marking an unanchored drawing with \`"l":null,"o":null\`.
+- \`"rubric"\`: Include ONLY when the ENTIRE question is a standalone Level-of-Response essay (Gate 4 Case A); otherwise OMIT completely.
+- \`"subRubrics"\` (alias of \`subQuestionRubrics\`): Include ONLY when a composite question contains a Level-of-Response sub-question (Gate 4 Case B); otherwise OMIT completely.
+- \`"fb"\`: Concise 1–2 sentence examiner summary (<= 45 words).
+${UK_EXAM_BOARD_CALIBRATION_APPENDIX}`;
 };
 
 export const UNIVERSAL_BYOMS_MARKING_USER_PROMPT = (

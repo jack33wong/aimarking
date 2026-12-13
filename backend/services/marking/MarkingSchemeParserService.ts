@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { ModelProvider } from '../../utils/ModelProvider.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
+import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
 import { QuestionDetectionService } from './questionDetectionService.js';
 import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix } from '../../utils/TextNormalizationUtils.js';
@@ -1423,13 +1424,18 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         }
 
         const cacheKey = this.computePdfBufferCacheKey(pdfBuffers);
+        if (isEvalColdCache()) {
+            return { cacheKey, parsedScheme: null };
+        }
+        const memKey = namespaceMemoryKey(cacheKey);
+        const schemeCacheCol = resolveCacheCollection('parsedMarkingSchemesCache');
 
         // 1. Check fast in-memory cache
-        const memCached = this.memoryCache.get(cacheKey);
+        const memCached = this.memoryCache.get(memKey);
         if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
             if (this.isStaleScopedLorCacheEntry(memCached)) {
                 console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory PDF cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
-                this.memoryCache.delete(cacheKey);
+                this.memoryCache.delete(memKey);
             } else {
                 console.log(`⚡ [MarkingSchemeParser] Pre-rasterization in-memory PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
                 const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
@@ -1442,7 +1448,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         try {
             const db = getFirestore();
             if (db) {
-                const docSnap = await db.collection('parsedMarkingSchemesCache').doc(cacheKey).get();
+                const docSnap = await db.collection(schemeCacheCol).doc(cacheKey).get();
                 if (docSnap.exists) {
                     const data = docSnap.data();
                     if (data?.parsedScheme && data.parsedScheme.questions && Object.keys(data.parsedScheme.questions).length > 0) {
@@ -1456,7 +1462,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                                 const firstKey = this.memoryCache.keys().next().value;
                                 if (firstKey) this.memoryCache.delete(firstKey);
                             }
-                            this.memoryCache.set(cacheKey, canonicalCached);
+                            this.memoryCache.set(memKey, canonicalCached);
                             return { cacheKey, parsedScheme: JSON.parse(JSON.stringify(canonicalCached)) };
                         }
                     }
@@ -1490,12 +1496,12 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             const firstKey = this.memoryCache.keys().next().value;
             if (firstKey) this.memoryCache.delete(firstKey);
         }
-        this.memoryCache.set(cacheKey, parsedObj);
+        this.memoryCache.set(namespaceMemoryKey(cacheKey), parsedObj);
 
         try {
             const db = getFirestore();
             if (db) {
-                void db.collection('parsedMarkingSchemesCache').doc(cacheKey).set({
+                void db.collection(resolveCacheCollection('parsedMarkingSchemesCache')).doc(cacheKey).set({
                     parsedScheme: parsedObj,
                     pageCount: pageCount ?? null,
                     examDetails: parsedObj.examDetails || null,
@@ -1548,7 +1554,11 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 return null;
             }
 
-            // Detect pages that reference visual diagrams/graphs/sketches/formulas so we attach their visual page images
+            // Detect pages that reference visual diagrams/graphs/sketches/formulas so we attach their visual page images.
+            // Strip repeated student-prompt instructions ("Illustrate your answer with a diagram" / "Include at least one appropriate diagram")
+            // so pure-text essay rubric pages that merely quote the question stem do not trigger unnecessary page rasterization.
+            const PROMPT_DIAGRAM_BOILERPLATE_REGEX =
+                /\b(?:illustrate\s+your\s+answer\s+with\s+a[n]?\s+(?:[\w-]+\s+){0,4}diagram|include\s+at\s+least\s+one\s+appropriate\s+diagram|reward\s+correctly\s+drawn\s+diagram|may\s+(?:also\s+)?include\s+a\s+diagram)\b/gi;
             const DIAGRAM_MS_PAGE_REGEX =
                 /\b(?:diagram|sketch|graph|axes|curve\s+shift|shift\s+(?:of\s+)?(?:supply|demand)|shaded\s+area|structural\s+formula|displayed\s+formula|skeletal\s+formula|circuit|ray\s+diagram|vector\s+diagram|tree\s+diagram|venn\s+diagram|number\s+line|plot\s+(?:the\s+)?points?|free[- ]body)\b/i;
 
@@ -1558,14 +1568,15 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 if (idx === 0 && pages.length > 2 && /\bgeneral\s+marking\s+guidance\b/i.test(pageText)) {
                     return;
                 }
-                if (DIAGRAM_MS_PAGE_REGEX.test(pageText)) {
+                const strippedText = pageText.replace(PROMPT_DIAGRAM_BOILERPLATE_REGEX, ' ');
+                if (DIAGRAM_MS_PAGE_REGEX.test(strippedText)) {
                     diagramPageIndices.push(idx);
                 }
             });
 
-            // If >50% of pages or >10 pages require visual diagram inspection (e.g. geometry/organic-chemistry heavy scheme),
+            // If >55% of pages or >14 pages require visual diagram inspection (e.g. geometry/organic-chemistry heavy scheme),
             // let the full Vision parser handle all pages uniformly.
-            if (diagramPageIndices.length > 10 || (pages.length >= 4 && diagramPageIndices.length > Math.ceil(pages.length * 0.5))) {
+            if (diagramPageIndices.length > 14 || (pages.length >= 4 && diagramPageIndices.length > Math.ceil(pages.length * 0.55))) {
                 console.log(
                     `🖼️  [MarkingSchemeParser] Digital MS has ${diagramPageIndices.length}/${pages.length} diagram-heavy page(s) — routing to full Vision MS parser for maximum visual fidelity.`
                 );
@@ -1591,8 +1602,15 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             }
 
             const { resolveExecutionPlan } = await import('../../config/aiModels.js');
-            const PARSER_MODEL = resolveExecutionPlan('fast', 'markingScheme').modelId as any;
+            const HYDROGEN_PARSER_MODEL = resolveExecutionPlan('fast', 'markingScheme').modelId as any;
+            const LITE_PARSER_MODEL = resolveExecutionPlan('lite', 'markingScheme').modelId as any;
+            // Default to Hydrogen for maximum JSON reliability on 25+ page schemes (runs once before DB auto-catalog);
+            // optional `ENABLE_LITE_DIGITAL_MS_PARSER=true` enables Lite-first with automatic Hydrogen retry.
+            const preferLiteDigitalParser = process.env.ENABLE_LITE_DIGITAL_MS_PARSER === 'true' && process.env.NODE_ENV !== 'test';
+            const PRIMARY_DIGITAL_MODEL = preferLiteDigitalParser ? ('lite' as any) : HYDROGEN_PARSER_MODEL;
             const systemPrompt = this.getSystemPrompt();
+            const conciseWireSuffix =
+                '\n\nCONCISENESS RULE: For 1-mark objective multiple-choice questions, record only the correct answer letter (e.g. "The only correct answer is C") and omit lengthy distractor explanations for why the wrong options are incorrect.';
 
             const buildPagesTextBlock = (startIdx: number, endIdxExclusive: number, localImages?: { images: string[]; noteFn: (pIdx: number) => string }) => {
                 const blocks: string[] = [];
@@ -1621,34 +1639,54 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     attachedDiagramImages.length > 0
                         ? ` Use the ${attachedDiagramImages.length} attached page image(s) alongside the verbatim digital text to capture any diagram/graph labels accurately.`
                         : ''
-                }\n\n${textPayload}`;
+                }${conciseWireSuffix}\n\n${textPayload}`;
 
                 console.log(
-                    `⚡ [MarkingSchemeParser] Digital-Text Fast-Path: Parsing ${pages.length}-page MS in 1 unified call (${fullTextChars.toLocaleString()} chars, ${attachedDiagramImages.length} selective diagram image(s))...`
+                    `⚡ [MarkingSchemeParser] Digital-Text Fast-Path: Parsing ${pages.length}-page MS in 1 unified call (${fullTextChars.toLocaleString()} chars, ${attachedDiagramImages.length} selective diagram image(s), model=${preferLiteDigitalParser ? LITE_PARSER_MODEL : HYDROGEN_PARSER_MODEL})...`
                 );
 
-                const response = attachedDiagramImages.length > 0
-                    ? await ModelProvider.callGeminiChat(
-                        systemPrompt,
-                        userPrompt,
-                        attachedDiagramImages,
-                        PARSER_MODEL,
-                        true,
-                        tracker,
-                        'markingScheme',
-                        undefined,
-                        { maxOutputTokensOverride: 32768 }
-                    )
-                    : await ModelProvider.callGeminiText(
-                        systemPrompt,
-                        userPrompt,
-                        PARSER_MODEL,
-                        true,
-                        tracker,
-                        'markingScheme'
-                    );
+                const runSingleUnifiedCall = async (targetModel: any) => {
+                    const resp = attachedDiagramImages.length > 0
+                        ? await ModelProvider.callGeminiChat(
+                            systemPrompt,
+                            userPrompt,
+                            attachedDiagramImages,
+                            targetModel,
+                            true,
+                            tracker,
+                            'markingScheme',
+                            undefined,
+                            { maxOutputTokensOverride: 32768, defaultMediaResolution: 'MEDIUM' }
+                        )
+                        : await ModelProvider.callGeminiText(
+                            systemPrompt,
+                            userPrompt,
+                            targetModel,
+                            true,
+                            tracker,
+                            'markingScheme'
+                        );
+                    const { MarkingResultParser } = await import('./MarkingResultParser.js');
+                    const extractedJson = MarkingResultParser.extractJsonFromResponse(resp.content);
+                    return MarkingResultParser.repairJson(extractedJson, resp.finishReason === 'MAX_TOKENS');
+                };
 
-                rawParsedObj = JSON.parse(stripJsonCodeFences(response.content));
+                try {
+                    rawParsedObj = await runSingleUnifiedCall(PRIMARY_DIGITAL_MODEL);
+                    const liteQCount = rawParsedObj?.questions ? Object.keys(rawParsedObj.questions).length : 0;
+                    if (preferLiteDigitalParser && (liteQCount === 0 || (pages.length >= 6 && liteQCount < 3))) {
+                        console.warn(
+                            `⚠️ [MarkingSchemeParser] Lite digital parse extracted only ${liteQCount} question(s) — retrying on ${HYDROGEN_PARSER_MODEL}...`
+                        );
+                        rawParsedObj = await runSingleUnifiedCall(HYDROGEN_PARSER_MODEL);
+                    }
+                } catch (liteErr) {
+                    if (!preferLiteDigitalParser) throw liteErr;
+                    console.warn(
+                        `⚠️ [MarkingSchemeParser] Lite digital parse failed (${liteErr instanceof Error ? liteErr.message : String(liteErr)}) — retrying on ${HYDROGEN_PARSER_MODEL}...`
+                    );
+                    rawParsedObj = await runSingleUnifiedCall(HYDROGEN_PARSER_MODEL);
+                }
             } else {
                 // Very long digital MS (>30 pages or >55k chars): split cleanly into 20-page text chunks (1-page overlap)
                 const TEXT_CHUNK_PAGES = 20;
@@ -1674,23 +1712,23 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                                 return ` [Attached Image ${chunkImgs.length} shows visual diagram(s) on this page]`;
                             }
                         });
-                        const userPrompt = `Extract the marking scheme data from pages ${start + 1}–${end} (batch ${cIdx + 1} of ${chunkRanges.length}) into the requested JSON format.\n\n${textPayload}`;
+                        const userPrompt = `Extract the marking scheme data from pages ${start + 1}–${end} (batch ${cIdx + 1} of ${chunkRanges.length}) into the requested JSON format.${conciseWireSuffix}\n\n${textPayload}`;
                         const res = chunkImgs.length > 0
                             ? await ModelProvider.callGeminiChat(
                                 systemPrompt,
                                 userPrompt,
                                 chunkImgs,
-                                PARSER_MODEL,
+                                PRIMARY_DIGITAL_MODEL,
                                 true,
                                 tracker,
                                 'markingScheme',
                                 undefined,
-                                { maxOutputTokensOverride: 32768 }
+                                { maxOutputTokensOverride: 32768, defaultMediaResolution: 'MEDIUM' }
                             )
                             : await ModelProvider.callGeminiText(
                                 systemPrompt,
                                 userPrompt,
-                                PARSER_MODEL,
+                                PRIMARY_DIGITAL_MODEL,
                                 true,
                                 tracker,
                                 'markingScheme'
@@ -1761,44 +1799,48 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             hash.update(`${len}:${img.slice(0, 512)}:${img.slice(Math.max(0, mid - 256), mid + 256)}:${img.slice(-512)}|`);
         }
         const cacheKey = hash.digest('hex');
+        const memKey = namespaceMemoryKey(cacheKey);
+        const schemeCacheCol = resolveCacheCollection('parsedMarkingSchemesCache');
 
-        // 1. Check fast in-memory cache
-        const memCached = this.memoryCache.get(cacheKey);
-        if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
-            if (this.isStaleScopedLorCacheEntry(memCached)) {
-                console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
-                this.memoryCache.delete(cacheKey);
-            } else {
-                console.log(`⚡ [MarkingSchemeParser] In-memory cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
-                const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
-                assertNoDuplicateQuestionsInMarkScheme(canonicalMem, auditContext?.sourceFileName);
-                return canonicalMem;
+        if (!isEvalColdCache()) {
+            // 1. Check fast in-memory cache
+            const memCached = this.memoryCache.get(memKey);
+            if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
+                if (this.isStaleScopedLorCacheEntry(memCached)) {
+                    console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
+                    this.memoryCache.delete(memKey);
+                } else {
+                    console.log(`⚡ [MarkingSchemeParser] In-memory cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
+                    const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                    assertNoDuplicateQuestionsInMarkScheme(canonicalMem, auditContext?.sourceFileName);
+                    return canonicalMem;
+                }
             }
-        }
 
-        // 2. Check Firestore persistent cache
-        try {
-            const db = getFirestore();
-            if (db) {
-                const docSnap = await db.collection('parsedMarkingSchemesCache').doc(cacheKey).get();
-                if (docSnap.exists) {
-                    const data = docSnap.data();
-                    if (data?.parsedScheme && data.parsedScheme.questions && Object.keys(data.parsedScheme.questions).length > 0) {
-                        if (this.isStaleScopedLorCacheEntry(data.parsedScheme)) {
-                            console.log(`♻️ [MarkingSchemeParser] Bypassing stale Firestore cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${data.parsedScheme.examDetails?.paperCode}" — re-parsing cleanly.`);
-                        } else {
-                            console.log(`⚡ [MarkingSchemeParser] Firestore cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
-                            const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
-                            assertNoDuplicateQuestionsInMarkScheme(canonicalCached, auditContext?.sourceFileName);
-                            this.memoryCache.set(cacheKey, canonicalCached);
-                            return JSON.parse(JSON.stringify(canonicalCached));
+            // 2. Check Firestore persistent cache
+            try {
+                const db = getFirestore();
+                if (db) {
+                    const docSnap = await db.collection(schemeCacheCol).doc(cacheKey).get();
+                    if (docSnap.exists) {
+                        const data = docSnap.data();
+                        if (data?.parsedScheme && data.parsedScheme.questions && Object.keys(data.parsedScheme.questions).length > 0) {
+                            if (this.isStaleScopedLorCacheEntry(data.parsedScheme)) {
+                                console.log(`♻️ [MarkingSchemeParser] Bypassing stale Firestore cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${data.parsedScheme.examDetails?.paperCode}" — re-parsing cleanly.`);
+                            } else {
+                                console.log(`⚡ [MarkingSchemeParser] Firestore cache HIT (${cacheKey.slice(0, 12)}, col=${schemeCacheCol}) for ${base64Images.length} scheme page(s).`);
+                                const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
+                                assertNoDuplicateQuestionsInMarkScheme(canonicalCached, auditContext?.sourceFileName);
+                                this.memoryCache.set(memKey, canonicalCached);
+                                return JSON.parse(JSON.stringify(canonicalCached));
+                            }
                         }
                     }
                 }
+            } catch (cacheReadErr) {
+                if (cacheReadErr instanceof UserFacingError) throw cacheReadErr;
+                // Non-fatal: proceed to LLM extraction
             }
-        } catch (cacheReadErr) {
-            if (cacheReadErr instanceof UserFacingError) throw cacheReadErr;
-            // Non-fatal: proceed to LLM extraction
         }
 
         console.log(`🧠 [MarkingSchemeParser] Processing ${base64Images.length} marking scheme images...`);
@@ -1966,7 +2008,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     const firstKey = this.memoryCache.keys().next().value;
                     if (firstKey) this.memoryCache.delete(firstKey);
                 }
-                this.memoryCache.set(cacheKey, parsedObj);
+                this.memoryCache.set(memKey, parsedObj);
 
                 // Fire-and-forget write to Firestore parse cache.
                 // NOTE: Official past-paper auto-persistence is NOT done here — it is gated by a completeness
@@ -1974,7 +2016,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 try {
                     const db = getFirestore();
                     if (db) {
-                        void db.collection('parsedMarkingSchemesCache').doc(cacheKey).set({
+                        void db.collection(schemeCacheCol).doc(cacheKey).set({
                             parsedScheme: parsedObj,
                             pageCount: base64Images.length,
                             examDetails: parsedObj.examDetails || null,

@@ -1,4 +1,5 @@
 import { getFirestore } from '../../../config/firebase.js';
+import { isEvalColdCache, isEvalReadOnlyCatalog } from '../../../utils/EvalEnvironment.js';
 import { QuestionDetectionService } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import {
@@ -56,6 +57,7 @@ export class ExamCatalogRepository {
     paperCode?: string,
     examSeries?: string
   ): Promise<any | null> {
+    if (isEvalColdCache()) return null;
     try {
       const rawCode = String(paperCode || '').trim();
       if (!rawCode) return null;
@@ -157,6 +159,7 @@ export class ExamCatalogRepository {
   }
 
   static async paperExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
+    if (isEvalColdCache()) return false;
     const [hasScheme, hasPaper] = await Promise.all([
       this.schemeExistsInDatabase(board, paperCode, examSeries),
       this.examPaperExistsInDatabase(board, paperCode, examSeries),
@@ -169,6 +172,10 @@ export class ExamCatalogRepository {
     isOfficialValidator: (scheme: any) => boolean,
     auditContext?: AutoPersistenceAuditContext
   ): Promise<string | null> {
+    if (isEvalReadOnlyCatalog()) {
+      console.log('🛡️ [EVAL-READONLY] Skipped production catalog write to markingSchemes.');
+      return null;
+    }
     try {
       if (!isOfficialValidator(parsedObj)) {
         return null;
@@ -350,6 +357,10 @@ export class ExamCatalogRepository {
     isOfficialValidator: (scheme: any) => boolean,
     auditContext?: AutoPersistenceAuditContext
   ): Promise<void> {
+    if (isEvalReadOnlyCatalog()) {
+      console.log('🛡️ [EVAL-READONLY] Skipped production catalog write to fullExamPapers.');
+      return;
+    }
     try {
       if (!isOfficialValidator(parsedScheme)) return;
       if (!Array.isArray(extractedQuestions) || extractedQuestions.length < 3) return;
@@ -581,6 +592,10 @@ export class ExamCatalogRepository {
     extractedMarksSum: number;
     auditContext?: AutoPersistenceAuditContext;
   }): Promise<boolean> {
+    if (isEvalReadOnlyCatalog()) {
+      console.log('🛡️ [EVAL-READONLY] Skipped production standalone QP write to fullExamPapers.');
+      return false;
+    }
     try {
       const db = getFirestore();
       if (!db) return false;
@@ -719,6 +734,7 @@ export class ExamCatalogRepository {
     examSeriesHint?: string,
     options?: { requireExplicitSeriesIfAmbiguous?: boolean }
   ): Promise<any | null> {
+    if (isEvalColdCache()) return null;
     try {
       const rawHint = String(paperCodeHint || '').trim();
       if (!rawHint) return null;

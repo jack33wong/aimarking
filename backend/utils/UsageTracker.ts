@@ -484,6 +484,59 @@ export class UsageTracker {
     }
 
     /**
+     * Export structured per-phase usage & cost snapshot for evaluation persistence
+     */
+    toJSON(requestedModel?: string) {
+        const costs = this.calculateCost(requestedModel);
+        const phaseKeys = [
+            'preInspect', 'preFlight', 'mapper', 'classification', 'marking',
+            'questionMode', 'contextChat', 'modelAnswer', 'markingScheme',
+            'sampleQuestion', 'analysis', 'performanceSummary', 'other'
+        ] as const;
+        const phases: Record<string, any> = {};
+        let totalInputTokens = 0;
+        let totalCachedInputTokens = 0;
+        let totalOutputTokens = 0;
+        let totalThoughtTokens = 0;
+        let totalRequests = 0;
+
+        for (const k of phaseKeys) {
+            const b = this.usage[k];
+            const costUsd = Number((costs as any)[k] || 0);
+            totalInputTokens += b.inputTokens;
+            totalCachedInputTokens += b.cachedInputTokens || 0;
+            totalOutputTokens += b.outputTokens;
+            totalThoughtTokens += b.thoughtTokens || 0;
+            totalRequests += b.requestCount;
+            if (b.requestCount > 0 || b.inputTokens > 0 || b.outputTokens > 0) {
+                phases[k] = {
+                    modelsUsed: b.modelsUsed ? Array.from(b.modelsUsed) : [],
+                    requestCount: b.requestCount,
+                    inputTokens: b.inputTokens,
+                    cachedInputTokens: b.cachedInputTokens || 0,
+                    outputTokens: b.outputTokens,
+                    thoughtTokens: b.thoughtTokens || 0,
+                    costUsd: Number(costUsd.toFixed(6)),
+                };
+            }
+        }
+
+        return {
+            requestedModel: requestedModel || 'auto',
+            totalRequests,
+            totalInputTokens,
+            totalCachedInputTokens,
+            totalOutputTokens,
+            totalThoughtTokens,
+            mathpixPages: this.usage.mathpixPages,
+            mathpixCostUsd: Number(costs.mathpix.toFixed(6)),
+            llmCostUsd: Number((costs.total - costs.mathpix).toFixed(6)),
+            totalCostUsd: Number(costs.total.toFixed(6)),
+            phases,
+        };
+    }
+
+    /**
      * Reset all usage data
      */
     reset(): void {

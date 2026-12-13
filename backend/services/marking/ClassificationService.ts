@@ -10,6 +10,7 @@ import { scopeDuplicateMapperPages, bindScopedQuestionNumbersOnPage } from './Du
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { type MarkingScope, isPageInScope, isQuestionInScope } from './MarkingScopeUtils.js';
+import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
 
 export interface ClassificationResult {
   category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage";
@@ -114,42 +115,47 @@ export class ClassificationService {
     // 1. Check fast in-memory retry cache, then 2. Firestore persistent SHA-256 cache (72h TTL)
     const validatedModelForCache = validateModel(model);
     const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, Boolean(pageMaps), markingScope?.label || '', allowDuplicateQuestionScoping);
-    const memEntry = this.classificationMemoryCache.get(cacheKey);
-    if (memEntry) {
-      if (Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS && memEntry.data.length === images.length) {
-        console.log(`⚡ [CLASSIFICATION] In-memory retry cache HIT (${cacheKey.slice(0, 12)}) for ${images.length} page(s).`);
-        return JSON.parse(JSON.stringify(memEntry.data));
-      }
-      this.classificationMemoryCache.delete(cacheKey);
-    }
+    const memCacheKey = namespaceMemoryKey(cacheKey);
+    const firestoreCollection = resolveCacheCollection(this.FIRESTORE_CACHE_COLLECTION);
 
-    try {
-      const db = getFirestore();
-      if (db) {
-        const docSnap = await db.collection(this.FIRESTORE_CACHE_COLLECTION).doc(cacheKey).get();
-        if (docSnap.exists) {
-          const cached = docSnap.data();
-          const expiresAtMs = cached?.expiresAtMs ? Number(cached.expiresAtMs) : 0;
-          const isFresh = expiresAtMs > Date.now();
-          if (isFresh && typeof cached?.resultsJson === 'string') {
-            const parsedResults = JSON.parse(cached.resultsJson);
-            if (Array.isArray(parsedResults) && parsedResults.length === images.length) {
-              console.log(`⚡ [CLASSIFICATION] Firestore SHA-256 cache HIT (${cacheKey.slice(0, 12)}) for ${images.length} page(s) — skipped LLM classification!`);
-              if (this.classificationMemoryCache.size >= this.MEMORY_CACHE_MAX_ENTRIES) {
-                const oldestKey = this.classificationMemoryCache.keys().next().value;
-                if (oldestKey) this.classificationMemoryCache.delete(oldestKey);
+    if (!isEvalColdCache()) {
+      const memEntry = this.classificationMemoryCache.get(memCacheKey);
+      if (memEntry) {
+        if (Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS && memEntry.data.length === images.length) {
+          console.log(`⚡ [CLASSIFICATION] In-memory retry cache HIT (${cacheKey.slice(0, 12)}) for ${images.length} page(s).`);
+          return JSON.parse(JSON.stringify(memEntry.data));
+        }
+        this.classificationMemoryCache.delete(memCacheKey);
+      }
+
+      try {
+        const db = getFirestore();
+        if (db) {
+          const docSnap = await db.collection(firestoreCollection).doc(cacheKey).get();
+          if (docSnap.exists) {
+            const cached = docSnap.data();
+            const expiresAtMs = cached?.expiresAtMs ? Number(cached.expiresAtMs) : 0;
+            const isFresh = expiresAtMs > Date.now();
+            if (isFresh && typeof cached?.resultsJson === 'string') {
+              const parsedResults = JSON.parse(cached.resultsJson);
+              if (Array.isArray(parsedResults) && parsedResults.length === images.length) {
+                console.log(`⚡ [CLASSIFICATION] Firestore SHA-256 cache HIT (${cacheKey.slice(0, 12)}, col=${firestoreCollection}) for ${images.length} page(s) — skipped LLM classification!`);
+                if (this.classificationMemoryCache.size >= this.MEMORY_CACHE_MAX_ENTRIES) {
+                  const oldestKey = this.classificationMemoryCache.keys().next().value;
+                  if (oldestKey) this.classificationMemoryCache.delete(oldestKey);
+                }
+                this.classificationMemoryCache.set(memCacheKey, {
+                  timestamp: Date.now(),
+                  data: JSON.parse(JSON.stringify(parsedResults))
+                });
+                return parsedResults;
               }
-              this.classificationMemoryCache.set(cacheKey, {
-                timestamp: Date.now(),
-                data: JSON.parse(JSON.stringify(parsedResults))
-              });
-              return parsedResults;
             }
           }
         }
+      } catch {
+        // Non-fatal: fall through to live LLM classification
       }
-    } catch {
-      // Non-fatal: fall through to live LLM classification
     }
 
     // Use heavy classification by default (positions required for marking)
@@ -623,16 +629,26 @@ ${pageHints}
               );
               apiUsed = `OpenAI ${aiResponse.modelName}`;
             } else {
+              const chunkQCount = Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers.length : 1;
+              const useLiteSinglePageClassify =
+                process.env.ENABLE_LITE_SINGLE_Q_CLASSIFY !== 'false' &&
+                process.env.NODE_ENV !== 'test' &&
+                !isVerbatimProse &&
+                !(task as any).isFullPage &&
+                Boolean(pageMaps) &&
+                imagePayload.length === 1 &&
+                chunkQCount === 1;
+              const effectiveClassifyModel = useLiteSinglePageClassify ? ('lite' as any) : (validatedModel as any);
               aiResponse = await ModelProvider.callGeminiChat(
                 taskSystemPrompt,
                 taskUserPrompt,
                 imagePayload,
-                validatedModel as any,
+                effectiveClassifyModel,
                 true, // ⬅️ NEW: FORCE JSON RESPONSE
                 tracker,
                 'classification'
               );
-              apiUsed = `Google ${modelName} (Service Account)`;
+              apiUsed = `Google ${useLiteSinglePageClassify ? 'gemini-3.5-flash-lite' : modelName} (Service Account)`;
             }
           } catch (error: any) {
             if (error.message && error.message.includes('MAX_TOKENS_EXCEEDED')) {
@@ -992,7 +1008,7 @@ ${pageHints}
           const oldestKey = this.classificationMemoryCache.keys().next().value;
           if (oldestKey) this.classificationMemoryCache.delete(oldestKey);
         }
-        this.classificationMemoryCache.set(cacheKey, {
+        this.classificationMemoryCache.set(memCacheKey, {
           timestamp: Date.now(),
           data: JSON.parse(serializedResults)
         });
@@ -1004,7 +1020,7 @@ ${pageHints}
             if (db) {
               const nowMs = Date.now();
               const expiresAtMs = nowMs + this.FIRESTORE_CACHE_TTL_MS;
-              void db.collection(this.FIRESTORE_CACHE_COLLECTION).doc(cacheKey).set({
+              void db.collection(firestoreCollection).doc(cacheKey).set({
                 resultsJson: serializedResults,
                 pageCount: images.length,
                 model: String(validatedModelForCache),

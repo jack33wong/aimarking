@@ -165,7 +165,7 @@ export type LogicalTierId = 'lite' | 'fast' | 'thinking' | 'pro';
 export interface TierDefinition {
   id: LogicalTierId;
   modelId: string;
-  thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'NONE';
+  thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'NONE';
   maxOutputTokens: number;
   exposeInUi: boolean;
   uiLabel: string;
@@ -217,7 +217,7 @@ export interface ExecutionPlan {
   tierId: LogicalTierId;
   modelId: string;
   modelName: string;
-  thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'NONE';
+  thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'NONE';
   maxOutputTokens: number;
   inputPricePer1M: number;
   outputPricePer1M: number;
@@ -259,7 +259,7 @@ export function resolveExecutionPlan(
   if (phase === 'preInspect' || phase === 'preFlight' || phase === 'mapper' || phase === 'blankPageCatalog') {
     tierId = 'lite';
   } else if (phase === 'classification' || phase === 'performanceSummary' || phase === 'markingScheme') {
-    tierId = 'fast';
+    tierId = (normalizedReq === 'lite' || normalizedReq === 'gemini-3.5-flash-lite') ? 'lite' : 'fast';
   } else {
     // 2. Reasoning / User-Facing Phases:
     // Respect the user's selected tier ('fast', 'thinking', 'pro'). If 'auto' or empty, use 'fast'.
@@ -292,11 +292,11 @@ export function resolveExecutionPlan(
   const modelName = modelConfig.apiEndpoint.split('/').pop()?.replace(':generateContent', '') || modelId;
 
   // Question Mode generates authoritative model answers / mark schemes from scratch;
-  // ensure at least MEDIUM thinking so fast-tier runs don't emit 0 thought tokens on multi-step maths.
+  // ensure at least MEDIUM thinking so fast-tier runs don't emit minimal thought tokens on multi-step maths.
   const effectiveThinkingLevel: ExecutionPlan['thinkingLevel'] =
-    phase === 'preInspect' || phase === 'preFlight'
+    phase === 'preInspect' || phase === 'preFlight' || (tierId === 'lite' && phase === 'markingScheme')
       ? 'NONE'
-      : phase === 'questionMode' && tierDef.thinkingLevel === 'LOW'
+      : phase === 'questionMode' && (tierDef.thinkingLevel === 'LOW' || tierDef.thinkingLevel === 'MINIMAL')
         ? 'MEDIUM'
         : tierDef.thinkingLevel;
 

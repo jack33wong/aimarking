@@ -298,8 +298,17 @@ describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression G
         usageTokens: 3200,
       });
 
+      // 1) Default Phase 2 behavior: unambiguous single-[ticked] letter MCQs short-circuit in 0 LLM calls ($0.00)!
+      const rulePrecomp = await precomputeObjectiveMcqBatches([q1, q2, q3, q7DiagramFrq], 'fast');
+      expect(chatSpy).toHaveBeenCalledTimes(0);
+      expect(rulePrecomp.size).toBe(3);
+      expect(JSON.parse(rulePrecomp.get('1')!).studentScore.awardedMarks).toBe(1);
+
+      // 2) Ambiguous / crossed-out or ENABLE_RULE_BASED_MCQ=false falls back cleanly to 1 batched Vision call with deduplicated page image!
+      const prevFlag = process.env.ENABLE_RULE_BASED_MCQ;
+      process.env.ENABLE_RULE_BASED_MCQ = 'false';
       const precomp = await precomputeObjectiveMcqBatches([q1, q2, q3, q7DiagramFrq], 'fast');
-      // 3 MCQs on shared Page 0 -> 1 single LLM call with 1 deduplicated page image!
+      process.env.ENABLE_RULE_BASED_MCQ = prevFlag;
       expect(chatSpy).toHaveBeenCalledTimes(1);
       expect((chatSpy.mock.calls[0][2] as string[]).length).toBe(1);
       expect(precomp.size).toBe(3);

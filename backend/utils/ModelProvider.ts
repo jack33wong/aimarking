@@ -1,6 +1,7 @@
 import type { ModelType } from '../types/index.js';
 import * as path from 'path';
 import crypto from 'crypto';
+import { assertWithinEvalBudget, recordEvalSpend } from './EvalEnvironment.js';
 
 export type ModelPhase = 'preInspect' | 'preFlight' | 'mapper' | 'blankPageCatalog' | 'classification' | 'marking' | 'questionMode' | 'contextChat' | 'modelAnswer' | 'markingScheme' | 'sampleQuestion' | 'analysis' | 'performanceSummary' | 'other';
 
@@ -52,6 +53,8 @@ export class ModelProvider {
   ): Promise<string | null> {
     if (!this.isExplicitContextCacheEnabled()) return null;
     if (!systemPrompt || systemPrompt.length < this.MIN_EXPLICIT_CACHE_CHARS) return null;
+    // gemini-4-hydrogen uses automatic Implicit Prefix Caching and rejects explicit `caches.create` with HTTP 400
+    if (modelName.toLowerCase().includes('gemini-4-hydrogen')) return null;
     if (!ai?.caches || typeof ai.caches.create !== 'function') return null;
 
     const key = this.computePromptCacheKey(modelName, systemPrompt);
@@ -105,7 +108,7 @@ export class ModelProvider {
   }
 
   private static resolveThinkingConfig(
-    effectiveThinkingLevel: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH',
+    effectiveThinkingLevel: 'NONE' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
     modelName: string,
     ThinkingLevelEnum: any
   ): any {
@@ -115,11 +118,11 @@ export class ModelProvider {
     if (effectiveThinkingLevel === 'MEDIUM') {
       return { thinkingLevel: ThinkingLevelEnum.MEDIUM };
     }
-    if (effectiveThinkingLevel === 'LOW') {
+    if (effectiveThinkingLevel === 'LOW' || effectiveThinkingLevel === 'MINIMAL') {
       return { thinkingLevel: ThinkingLevelEnum.LOW };
     }
     // CRITICAL GEMINI 4 GUARD: Omitting thinkingConfig on Gemini 4 defaults to HIGH thinking!
-    // Always clamp 'NONE' to LOW on Gemini 4 models, while keeping undefined on 3.5-flash-lite (0 thoughts).
+    // Always clamp 'NONE' to LOW on Gemini 4 models (which do not support MINIMAL), while keeping undefined on 3.5-flash-lite (0 thoughts).
     if (modelName.toLowerCase().includes('gemini-4')) {
       return { thinkingLevel: ThinkingLevelEnum.LOW };
     }
@@ -156,6 +159,9 @@ export class ModelProvider {
       try {
         return await operation();
       } catch (error: any) {
+        if (error?.isEvalBudgetExceeded) {
+          throw error;
+        }
         attempt++;
 
         // Check if we should retry
@@ -227,6 +233,10 @@ export class ModelProvider {
         safetySettings
       });
 
+      const approxInputEstUsd =
+        (((systemPrompt?.length || 0) + (userPrompt?.length || 0)) / 4 / 1_000_000) * plan.inputPricePer1M;
+      assertWithinEvalBudget(approxInputEstUsd);
+
       let response: any;
       try {
         response = await ai.models.generateContent({
@@ -286,6 +296,7 @@ export class ModelProvider {
       console.log(
         `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${plan.thinkingLevel}) | in=${inputTokens.toLocaleString()}${cacheLogSuffix} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
       );
+      recordEvalSpend(callCost, phase, plan.modelName);
 
       if (tracker) {
         if (typeof tracker.recordPhaseUsage === 'function') {
@@ -321,8 +332,13 @@ export class ModelProvider {
     forceJsonResponse: boolean = true,
     tracker?: any,
     phase: ModelPhase = 'other',
-    thinkingLevelOverride?: 'LOW' | 'MEDIUM' | 'HIGH',
-    callOptions?: { maxOutputTokensOverride?: number; forceThinkingLevel?: boolean }
+    thinkingLevelOverride?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
+    callOptions?: {
+      maxOutputTokensOverride?: number;
+      forceThinkingLevel?: boolean;
+      imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH'>;
+      defaultMediaResolution?: 'LOW' | 'MEDIUM' | 'HIGH';
+    }
   ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
       const { resolveExecutionPlan } = await import('../config/aiModels.js');
@@ -330,25 +346,41 @@ export class ModelProvider {
       const modelName = plan.modelName;
 
       // Never downgrade an already-higher thinking level unless explicitly forced (e.g. MAX_TOKENS retry)
-      const rank: Record<string, number> = { NONE: 0, LOW: 1, MEDIUM: 2, HIGH: 3 };
+      const rank: Record<string, number> = { NONE: 0, MINIMAL: 1, LOW: 2, MEDIUM: 3, HIGH: 4 };
       const effectiveThinkingLevel =
         thinkingLevelOverride &&
         (callOptions?.forceThinkingLevel || (rank[thinkingLevelOverride] ?? 0) > (rank[plan.thinkingLevel] ?? 0))
           ? thinkingLevelOverride
           : plan.thinkingLevel;
 
-      const { GoogleGenAI, HarmCategory, HarmBlockThreshold, ThinkingLevel } = await import('@google/genai');
+      const { GoogleGenAI, HarmCategory, HarmBlockThreshold, ThinkingLevel, PartMediaResolutionLevel } = await import('@google/genai');
       const ai = new GoogleGenAI({});
       
       const images = (Array.isArray(imageData) ? imageData : imageData ? [imageData] : [])
         .filter((img): img is string => typeof img === 'string' && img.length > 0);
-      const imageParts = images.map(img => {
+      const resolvePartRes = (level?: 'LOW' | 'MEDIUM' | 'HIGH') => {
+        if (!level || !PartMediaResolutionLevel || process.env.DISABLE_PART_MEDIA_RESOLUTION === 'true') return undefined;
+        if (level === 'LOW' && PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW) {
+          return { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW };
+        }
+        if (level === 'MEDIUM' && PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM) {
+          return { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM };
+        }
+        if (level === 'HIGH' && PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH) {
+          return { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH };
+        }
+        return undefined;
+      };
+      const imageParts = images.map((img, idx) => {
         const cleanImageData = img.includes('base64,') ? img.split('base64,')[1] : img;
+        const mimeMatch = img.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+        const mediaRes = resolvePartRes(callOptions?.imageMediaResolutions?.[idx] || callOptions?.defaultMediaResolution);
         return {
           inlineData: {
-            mimeType: 'image/jpeg',
+            mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',
             data: cleanImageData
-          }
+          },
+          ...(mediaRes ? { mediaResolution: mediaRes } : {})
         };
       });
 
@@ -382,14 +414,21 @@ export class ModelProvider {
         safetySettings
       });
 
+      const approxChatInputEstUsd =
+        ((((systemPrompt?.length || 0) + (userPrompt?.length || 0)) / 4 + imageParts.length * 516) / 1_000_000) *
+        plan.inputPricePer1M;
+      assertWithinEvalBudget(approxChatInputEstUsd);
+
       let response: any;
+      // Place text prompt BEFORE per-question images so `systemInstruction + userPrompt header` maximizes Gemini Implicit Prefix Caching!
+      const orderedContents = [
+        { text: userPrompt },
+        ...imageParts
+      ] as any;
       try {
         response = await ai.models.generateContent({
           model: modelName,
-          contents: [
-            ...imageParts,
-            { text: userPrompt }
-          ] as any,
+          contents: orderedContents,
           config: buildChatConfig(cachedContentName)
         });
       } catch (genErr: any) {
@@ -397,10 +436,7 @@ export class ModelProvider {
           this.invalidateSystemPromptCache(modelName, systemPrompt);
           response = await ai.models.generateContent({
             model: modelName,
-            contents: [
-              ...imageParts,
-              { text: userPrompt }
-            ] as any,
+            contents: orderedContents,
             config: buildChatConfig(null)
           });
         } else {
@@ -451,6 +487,7 @@ export class ModelProvider {
       console.log(
         `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${effectiveThinkingLevel}) | in=${inputTokens.toLocaleString()}${cacheLogSuffix} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
       );
+      recordEvalSpend(callCost, phase, plan.modelName);
 
       if (tracker) {
         if (typeof tracker.recordPhaseUsage === 'function') {
@@ -476,6 +513,49 @@ export class ModelProvider {
 
       return { content, usageTokens: totalTokens, inputTokens, outputTokens, finishReason };
     }, 5, 2000);
+  }
+
+  /**
+   * Zero-cost exact input token counting via Gemini `countTokens` API ($0 billed).
+   */
+  static async countGeminiTokens(
+    systemPrompt: string,
+    userPrompt: string,
+    imageData?: string | string[],
+    modelName: string = 'gemini-4-hydrogen',
+    imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH'>
+  ): Promise<{ totalTokens: number }> {
+    const { GoogleGenAI, PartMediaResolutionLevel } = await import('@google/genai');
+    const ai = new GoogleGenAI({});
+    const images = (Array.isArray(imageData) ? imageData : imageData ? [imageData] : []).filter(
+      (img): img is string => typeof img === 'string' && img.length > 0
+    );
+    const imageParts = images.map((img, idx) => {
+      const cleanImageData = img.includes('base64,') ? img.split('base64,')[1] : img;
+      const mimeMatch = img.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      const lvl = imageMediaResolutions?.[idx];
+      const mediaResolution =
+        lvl === 'LOW' && PartMediaResolutionLevel?.MEDIA_RESOLUTION_LOW
+          ? { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW }
+          : lvl === 'MEDIUM' && PartMediaResolutionLevel?.MEDIA_RESOLUTION_MEDIUM
+            ? { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM }
+            : lvl === 'HIGH' && PartMediaResolutionLevel?.MEDIA_RESOLUTION_HIGH
+              ? { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH }
+              : undefined;
+      return {
+        inlineData: {
+          mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',
+          data: cleanImageData,
+        },
+        ...(mediaResolution ? { mediaResolution } : {}),
+      };
+    });
+    const combinedText = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
+    const res = await ai.models.countTokens({
+      model: modelName,
+      contents: [...imageParts, { text: combinedText }] as any,
+    });
+    return { totalTokens: Number(res?.totalTokens || 0) };
   }
 
 

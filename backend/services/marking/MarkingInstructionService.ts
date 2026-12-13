@@ -1190,14 +1190,21 @@ export class MarkingInstructionService {
               );
           const imageInput = (images && images.length > 0) ? optimizedImageList : optimizedImageList[0];
 
-          const isRoutineLowTariffPointQuestion =
-            !needsLoRThinking &&
-            !needsVisualDiagramThinking &&
-            schemeBudgetMarks > 0 &&
-            schemeBudgetMarks < 8;
+          // Per-page Gemini 4 mediaResolution: keep HIGH (1,120 tok/page) for [DRAWING] pages, visual tick-box MCQs,
+          // and pages without clean OCR text; use LOW (280 tok/page = -75%) on OCR-backed pure-prose pages!
+          const hasExtractedTranscript =
+            (Array.isArray(cleanStudentWorkSteps) && cleanStudentWorkSteps.length > 0) ||
+            Boolean(classificationStudentWork && classificationStudentWork.trim().length > 20);
+          const imageMediaResolutions: Array<'LOW' | 'HIGH'> = optimizedImageList.map((_, relIdx) =>
+            drawingRelPageSet.has(relIdx) || isSingleMarkTextOptionMcq || !hasExtractedTranscript ? 'HIGH' : 'LOW'
+          );
+
+          // On Gemini 4 Hydrogen, MINIMAL (~0-100 thoughts) handles routine point-based questions and
+          // LOW (~600-2,000 thoughts) provides full examiner depth on LoR essays & diagrams without burning 7,500+ MEDIUM thoughts.
+          // Users who select 'thinking' or 'pro' keep HIGH via ModelProvider's non-downgrade rank guard.
           const resolvedThinkingOverride = (needsLoRThinking || needsVisualDiagramThinking)
-            ? 'MEDIUM'
-            : (isRoutineLowTariffPointQuestion ? 'LOW' : undefined);
+            ? 'LOW'
+            : undefined;
           let visionResult = await ModelProvider.callGeminiChat(
             systemPrompt,
             userPrompt,
@@ -1206,7 +1213,8 @@ export class MarkingInstructionService {
             true,
             tracker,
             'marking',
-            resolvedThinkingOverride
+            resolvedThinkingOverride,
+            isTestEnv ? undefined : { imageMediaResolutions }
           );
 
           // Dynamic MAX_TOKENS recovery: if thinking tokens exhausted maxOutputTokens before the
@@ -1306,6 +1314,31 @@ export class MarkingInstructionService {
     if ((res as any).isTruncated && parsedResponse?.annotations?.length > 0) {
       // Pop the last annotation because it is highly likely to be partially written and corrupted
       parsedResponse.annotations.pop();
+    }
+
+    // Hydrate omitted `student_text` in memory from `steps` / `sanitizedBlocks` at $0 token cost
+    if (Array.isArray(parsedResponse?.annotations)) {
+      const stepTextById = new Map<string, string>();
+      if (Array.isArray(cleanStudentWorkSteps)) {
+        for (const st of cleanStudentWorkSteps as any[]) {
+          if (st?.id && st?.text) stepTextById.set(String(st.id), String(st.text));
+        }
+      }
+      const ocrTextById = new Map<string, string>();
+      if (Array.isArray(sanitizedBlocks)) {
+        for (const b of sanitizedBlocks as any[]) {
+          if (b?.id && b?.text) ocrTextById.set(String(b.id), String(b.text));
+        }
+      }
+      for (const anno of parsedResponse.annotations) {
+        if (!anno.student_text) {
+          const fromStep = anno.line_id ? stepTextById.get(String(anno.line_id)) : undefined;
+          const fromOcr = anno.linked_ocr_id ? ocrTextById.get(String(anno.linked_ocr_id)) : undefined;
+          if (fromStep || fromOcr) {
+            anno.student_text = fromStep || fromOcr || '';
+          }
+        }
+      }
     }
 
     // [RELATIVE-ADAPTER]: Map relative response indices back to physical truth FIRST,

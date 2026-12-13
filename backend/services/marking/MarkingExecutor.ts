@@ -1223,7 +1223,7 @@ export async function precomputeObjectiveMcqBatches(
   }
 
   const eligible = (tasks || []).filter(isEligibleObjectiveMcqTask);
-  if (eligible.length < 2) return precomputed;
+  if (eligible.length === 0) return precomputed;
 
   const { MarkingPromptAdapter } = await import('./core/MarkingPromptAdapter.js');
   const { MarkingPromptService } = await import('./MarkingPromptService.js');
@@ -1234,10 +1234,113 @@ export async function precomputeObjectiveMcqBatches(
   const { ModelProvider } = await import('../../utils/ModelProvider.js');
   const { ImageUtils } = await import('../../utils/ImageUtils.js');
 
+  // Phase 2.2: Deterministic $0 Rule-Based MCQ Short-Circuit for unambiguous single-[ticked] letter options.
+  // Any crossed-out, multi-tick, or non-[ticked] transcript defers safely to the Gemini Vision batch below.
+  const remainingForLlmBatch: MarkingTask[] = [];
+  const enableRuleMcq = process.env.ENABLE_RULE_BASED_MCQ !== 'false';
+
+  for (const t of eligible) {
+    if (!enableRuleMcq) {
+      remainingForLlmBatch.push(t);
+      continue;
+    }
+    const normScheme = normalizeMarkingScheme(t.markingScheme);
+    const subKeys = Object.keys(normScheme?.subQuestionMarks || {});
+    const markPool = [
+      ...(Array.isArray(normScheme?.marks) ? normScheme!.marks : []),
+      ...(subKeys.length === 1 && Array.isArray(normScheme?.subQuestionMarks?.[subKeys[0]])
+        ? normScheme!.subQuestionMarks![subKeys[0]]
+        : []),
+    ];
+    const combinedAnswers = [
+      normScheme?.questionLevelAnswer || '',
+      ...markPool.map((m: any) => `${m?.answer || ''} ${m?.comments || ''}`),
+    ]
+      .join(' ')
+      .trim();
+    const keyMatch =
+      combinedAnswers.match(/\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option|choice)\s+is)\s+\*?([A-H])\b/i) ||
+      (markPool.length === 1
+        ? String(markPool[0]?.answer || '')
+            .trim()
+            .match(/^([A-H])$/i)
+        : null);
+
+    let workText = t.classificationStudentWork || '';
+    if (workText.length < 10 && Array.isArray(t.aiSegmentationResults)) {
+      workText = t.aiSegmentationResults
+        .map((r: any, i: number) => `[ID: ${r.line_id || r.id || i + 1}] ${String(r.content || '').trim()}`)
+        .join('\n');
+    }
+
+    const hasAmbiguity = /\[crossed|struck|erased|changed|\?/i.test(workText);
+    const tickedMatches = Array.from(workText.matchAll(/\[ticked\]\s*([A-H])\b/gi)).map((m) => m[1].toUpperCase());
+    const uniqueTicked = Array.from(new Set(tickedMatches));
+
+    if (keyMatch && !hasAmbiguity && uniqueTicked.length === 1) {
+      const expectedLetter = keyMatch[1].toUpperCase();
+      const tickedLetter = uniqueTicked[0];
+      const isCorrect = tickedLetter === expectedLetter;
+      const qNum = String(t.questionNumber);
+      const baseQNum = qNum.replace(/[a-z]/gi, '') || qNum;
+      const physPage = Number(t.sourcePages?.[0] ?? 0);
+      const rawBlocks = (t.mathBlocks || []).map((block: any, idx: number) => ({
+        ...block,
+        id: block.globalBlockId || block.id || `p${physPage}_ocr_${idx}`,
+        pageIndex: physPage,
+        text: block.text || block.mathpixLatex || block.latex || block.content || '',
+      }));
+      const fencedBlocks = MarkingInstructionService.sanitizeOcrBlocks(rawBlocks, t.questionText || '', baseQNum);
+      const { promptBlocks, promptStudentWork } = MarkingPromptAdapter.prepareRelativePrompt({
+        sourceImageIndices: [physPage],
+        subQuestionPageMap: t.subQuestionPageMap,
+        questionNumber: qNum,
+        model,
+        processedImage: { rawOcrBlocks: fencedBlocks, classificationStudentWork: workText } as any,
+      });
+
+      const tickedLineMatch = String(promptStudentWork || '').match(/\[ID:\s*([^\]]+)\][^\n]*\[ticked\]/i);
+      const lineId = tickedLineMatch ? tickedLineMatch[1].trim() : null;
+      const optRegex = new RegExp(`^\\s*(?:\\\\square\\s*|\\[[^\\]]*\\]\\s*)?${tickedLetter}\\b`, 'i');
+      const matchedOcr = Array.isArray(promptBlocks)
+        ? promptBlocks.find((b: any) => optRegex.test(String(b?.text || '')))
+        : null;
+      const linkedOcrId = matchedOcr?.id || null;
+
+      const isMaths = /\bmath/i.test(String((t as any).subject || (normScheme as any)?.subject || ''));
+      const markCode = isCorrect ? (isMaths ? 'B1' : '+1') : (isMaths ? 'B0' : '0');
+      const reason = isCorrect ? `Correct option (${expectedLetter})` : `Selected ${tickedLetter}; Ans: ${expectedLetter}`;
+
+      const wireObj = {
+        qn: qNum,
+        s: [isCorrect ? 1 : 0, 1],
+        an: [
+          {
+            a: isCorrect ? 'tick' : 'cross',
+            t: markCode,
+            l: lineId,
+            o: linkedOcrId,
+            q: qNum,
+            r: reason,
+          },
+        ],
+        fb: isCorrect ? `Correct (${expectedLetter}).` : `Incorrect: selected ${tickedLetter}, correct answer is ${expectedLetter}.`,
+      };
+      precomputed.set(qNum, JSON.stringify(MarkingResultParser.normalizeWireResponse(wireObj)));
+      console.log(`⚡ [MCQ-RULE $0] Q${qNum}: ticked=${tickedLetter} vs key=${expectedLetter} -> ${isCorrect ? 1 : 0}/1 ($0.00 LLM cost)`);
+    } else {
+      remainingForLlmBatch.push(t);
+    }
+  }
+
+  if (process.env.ENABLE_MCQ_BATCH_MARKING === 'false' || remainingForLlmBatch.length < 2) {
+    return precomputed;
+  }
+
   const MCQ_BATCH_SIZE = 6;
   const batches: MarkingTask[][] = [];
-  for (let i = 0; i < eligible.length; i += MCQ_BATCH_SIZE) {
-    const slice = eligible.slice(i, i + MCQ_BATCH_SIZE);
+  for (let i = 0; i < remainingForLlmBatch.length; i += MCQ_BATCH_SIZE) {
+    const slice = remainingForLlmBatch.slice(i, i + MCQ_BATCH_SIZE);
     if (slice.length >= 2) batches.push(slice);
   }
   if (batches.length === 0) return precomputed;
@@ -1309,8 +1412,8 @@ MULTI-QUESTION OBJECTIVE MCQ BATCH MODE (${batchTasks.length} QUESTIONS)
 You are grading ${batchTasks.length} single-mark multiple-choice questions together.
 - Evaluate each question strictly against its own [OFFICIAL SCHEME] and inspect its specified Attached Image (watching for crossed-out/scribbled boxes vs active selections, and over-selection >=2 active boxes = 0 marks).
 - For EVERY question, keep all \`line_id\`, \`step_id\`, and \`linked_ocr_id\` values using that question's own \`p0_...\` IDs listed in its section, and set \`"pageIndex": 0\` / \`"PageIndex": 0\`.
-- Return ONLY valid JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} standard question marking JSON objects (one per question, with exact matching \`"questionNumber"\`):
-{"results":[ { "questionNumber": "...", "meta": {...}, "rubricEvaluation": null, "subQuestionRubrics": null, "step_by_step_evaluation": [...], "annotations": [...], "studentScore": {...}, "overallFeedback": "...", "handwritingRisks": [] }, ... ]}`;
+- Return ONLY minified single-line JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} compact question marking objects (one per question, with exact matching \`"qn"\`):
+{"results":[{"qn":"1","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_10","q":"1","r":"Correct option C"}],"fb":"Correct."}, ...]}`;
 
         const taskSections: string[] = [];
         for (const t of batchTasks) {
@@ -1377,8 +1480,7 @@ You are grading ${batchTasks.length} single-mark multiple-choice questions toget
           model,
           true,
           tracker,
-          'marking',
-          'LOW'
+          'marking'
         );
 
         const rawJson = MarkingResultParser.extractJsonFromResponse(aiResp.content);

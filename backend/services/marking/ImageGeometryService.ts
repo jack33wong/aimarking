@@ -499,7 +499,9 @@ Evaluate EACH image independently according to ALL Field Rules above and return 
                     'lite',
                     true,
                     tracker,
-                    phase
+                    phase,
+                    undefined,
+                    process.env.NODE_ENV === 'test' ? undefined : { defaultMediaResolution: 'LOW' }
                 );
 
                 let content = response.content.trim();

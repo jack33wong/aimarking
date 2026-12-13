@@ -118,6 +118,128 @@ export class MarkingResultParser {
                 }
             }
         }
+        return this.normalizeWireResponse(parsed);
+    }
+
+    /**
+     * Lossless, idempotent Compact Wire Schema Normalizer.
+     * Expands compact LLM wire keys (`qn`, `s`, `an`, `fb`, `rubric`, `subRubrics`, `qMax`,
+     * and per-annotation `a`, `t`, `l`, `o`, `q`, `r`, `p`, `vp`) into the full canonical
+     * internal TypeScript shape while preserving 100% backward compatibility with legacy verbose JSON.
+     */
+    public static normalizeWireResponse(parsed: any): any {
+        if (!parsed || typeof parsed !== 'object') return parsed;
+
+        // Batch MCQ wrapper (`{"results":[...]}`)
+        if (Array.isArray(parsed.results)) {
+            parsed.results = parsed.results.map((item: any) => this.normalizeWireResponse(item));
+            return parsed;
+        }
+
+        if (parsed.questionNumber === undefined && parsed.qn !== undefined) {
+            parsed.questionNumber = String(parsed.qn);
+        }
+
+        if (!parsed.studentScore && Array.isArray(parsed.s) && parsed.s.length >= 2) {
+            const awarded = Number(parsed.s[0] ?? 0);
+            const total = Number(parsed.s[1] ?? 0);
+            parsed.studentScore = {
+                awardedMarks: awarded,
+                totalMarks: total,
+                scoreText: `${awarded}/${total}`,
+            };
+        }
+
+        if (parsed.overallFeedback === undefined && typeof parsed.fb === 'string') {
+            parsed.overallFeedback = parsed.fb;
+        }
+
+        if (!parsed.meta && typeof parsed.qMax === 'number') {
+            parsed.meta = { question_total_marks: parsed.qMax };
+        }
+
+        if (parsed.rubricEvaluation === undefined && parsed.rubric !== undefined) {
+            parsed.rubricEvaluation = parsed.rubric;
+        }
+
+        if (parsed.subQuestionRubrics === undefined && parsed.subRubrics !== undefined) {
+            parsed.subQuestionRubrics = parsed.subRubrics;
+        }
+
+        const rawAnnos = Array.isArray(parsed.annotations)
+            ? parsed.annotations
+            : Array.isArray(parsed.an)
+                ? parsed.an
+                : Array.isArray(parsed.annos)
+                    ? parsed.annos
+                    : null;
+
+        if (rawAnnos) {
+            const actionAlias: Record<string, string> = {
+                t: 'tick',
+                x: 'cross',
+                p: 'partial',
+                c: 'circle',
+                na: 'not_attempted',
+            };
+
+            parsed.annotations = rawAnnos.map((a: any) => {
+                if (!a || typeof a !== 'object') return a;
+                const rawAction = String(a.action ?? a.a ?? 'tick').trim();
+                const action = actionAlias[rawAction] || rawAction;
+                const text = a.text !== undefined ? a.text : (a.t !== undefined ? a.t : '');
+                const line_id = a.line_id !== undefined ? a.line_id : (a.l !== undefined ? a.l : null);
+                const linked_ocr_id = a.linked_ocr_id !== undefined ? a.linked_ocr_id : (a.o !== undefined ? a.o : null);
+                const subQuestion = a.subQuestion !== undefined ? a.subQuestion : (a.q !== undefined ? a.q : '');
+                const reasoning = a.reasoning !== undefined ? a.reasoning : (a.r !== undefined ? a.r : '');
+
+                let visual_position = a.visual_position !== undefined ? a.visual_position : a.vp;
+                if (visual_position && typeof visual_position === 'object' && !Array.isArray(visual_position)) {
+                    if (visual_position.width === undefined && visual_position.w !== undefined) {
+                        visual_position = {
+                            x: visual_position.x,
+                            y: visual_position.y,
+                            width: visual_position.w,
+                            height: visual_position.h,
+                        };
+                    }
+                } else if (visual_position === undefined) {
+                    visual_position = line_id || linked_ocr_id ? 'end' : null;
+                }
+
+                let pageIndex = typeof a.pageIndex === 'number' ? a.pageIndex : (typeof a.p === 'number' ? a.p : undefined);
+                if (pageIndex === undefined) {
+                    const idProbe = String(line_id || linked_ocr_id || '');
+                    const pm = idProbe.match(/^p(\d+)_/i);
+                    pageIndex = pm ? parseInt(pm[1], 10) : 0;
+                }
+
+                const ocr_match_status =
+                    a.ocr_match_status ||
+                    (linked_ocr_id
+                        ? 'MATCHED'
+                        : String(line_id || '').includes('visual_drawing') ||
+                            (visual_position && typeof visual_position === 'object')
+                          ? 'VISUAL'
+                          : 'UNMATCHED');
+
+                return {
+                    ...a,
+                    action,
+                    text,
+                    line_id,
+                    step_id: a.step_id || line_id || undefined,
+                    linked_ocr_id,
+                    subQuestion,
+                    reasoning,
+                    pageIndex,
+                    visual_position,
+                    ocr_match_status,
+                    student_text: a.student_text ?? a.st ?? '',
+                };
+            });
+        }
+
         return parsed;
     }
 

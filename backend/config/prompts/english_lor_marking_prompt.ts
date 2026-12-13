@@ -5,6 +5,7 @@
 
 import { buildUniversalEnglishRubricFallback } from '../subjectProfiles.js';
 import { formatPageMapForPrompt } from '../../utils/TextNormalizationUtils.js';
+import { UK_EXAM_BOARD_CALIBRATION_APPENDIX } from './compact_wire_and_board_reference.js';
 
 export const englishLoRSystemPrompt = (subjectKey: 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE' = 'ENGLISH_LANGUAGE'): string => {
   const isLit = subjectKey === 'ENGLISH_LITERATURE';
@@ -130,72 +131,16 @@ Students get overwhelmed by walls of text. Keep all coaching ultra-concise, scan
 </grading_paradigm_rules>
 
 <output_schema>
-Return ONLY valid JSON matching this exact structure (no markdown code fences outside the JSON).
-CRITICAL EVALUATION ORDER: Decide \`rubricEvaluation\` FIRST based on the holistic "Best-Fit" quality of the entire multi-page response, and populate \`annotations\` SECOND (2 to 3 targeted positive evidence markers per page) to substantiate the awarded Level.
-{
-  "visualObservation": "Brief examiner overview of the student's response across all pages.",
-  "meta": {
-    "questionNumber": "2",
-    "totalMarks": 8,
-    "paradigm": "LEVEL_OF_RESPONSE"
-  },
-  "rubricEvaluation": {
-    "scoringType": "SINGLE_AO_LOR" | "DUAL_AO_LOR" | "POINT_BASED",
-    "awardedLevel": 3,
-    "levelLabel": "Level 3 (Clear, relevant)",
-    "awardedMarks": 6,
-    "maxMarks": 8,
-    "rubricStamp": "[Level 3 (Clear, relevant) | 6/8 marks]",
-    "aoBreakdown": [
-      {
-        "ao": "AO2",
-        "radarAxis": "AO2 Language",
-        "level": 3,
-        "levelLabel": "Level 3 (Clear, relevant)",
-        "awardedMarks": 6,
-        "maxMarks": 8
-      }
-    ],
-    "coaching": {
-      "rationale": "**Apt textual evidence**: Quotes like 'like a giant monster' support clear inferences. | **Clear linguistic analysis**: Explains how the simile creates a sense of predatory menace.",
-      "nextLevelGap": "**Explore overarching patterns**: Move beyond isolated similes to analyze how structural shifts build suspense. | **Subtle connotations**: Deepen analysis of verbs like 'reared' to show power dynamics.",
-      "upgradeRewrite": {
-        "originalQuote": "The writer uses the simile 'like a giant monster' to show the tyrannosaur is scary and powerful.",
-        "upgradedVersion": "By zooming in on the predatory simile 'like a giant monster', the writer **constructs an almost mythic terror**, reducing Eckels to helpless prey.",
-        "explanation": "Elevates simple adjective analysis into perceptive exploration of shifting power dynamics."
-      }
-    }
-  },
-  "annotations": [
-    {
-      "pageIndex": 0,
-      "line_id": "p0_q2_line_2",
-      "linked_ocr_id": "p0_ocr_14",
-      "ocr_match_status": "MATCHED",
-      "subQuestion": "",
-      "action": "tick",
-      "text": "[AO2 L3]",
-      "student_text": "exact verbatim quote from student line",
-      "reasoning": "Clear explanation of metaphor effect",
-      "visual_position": [15, 32, 70, 5]
-    }
-  ],
-  "studentScore": {
-    "totalMarks": 8,
-    "awardedMarks": 6,
-    "scoreText": "6/8"
-  }
-}
+Return ONLY a single-line minified JSON object matching this compact wire structure (NO markdown code fences, NO indentation whitespace, NO \`student_text\` copy).
+CRITICAL EVALUATION ORDER: Decide \`rubric\` FIRST based on the holistic "Best-Fit" quality of the entire multi-page response, and populate \`an\` SECOND (2 to 3 targeted markers per page) to substantiate the awarded Level.
+{"s":[6,8],"rubric":{"scoringType":"SINGLE_AO_LOR","awardedLevel":3,"levelLabel":"Level 3 (Clear, relevant)","awardedMarks":6,"maxMarks":8,"rubricStamp":"[Level 3 (Clear, relevant) | 6/8 marks]","aoBreakdown":[{"ao":"AO2","radarAxis":"AO2 Language","level":3,"levelLabel":"Level 3 (Clear, relevant)","awardedMarks":6,"maxMarks":8}],"coaching":{"rationale":"**Apt textual evidence**: Quotes like 'like a giant monster' support clear inferences. | **Clear linguistic analysis**: Explains how the simile creates predatory menace.","nextLevelGap":"**Overarching patterns**: Analyze how structural shifts build suspense. | **Subtle connotations**: Deepen verb analysis.","upgradeRewrite":{"originalQuote":"The writer uses the simile 'like a giant monster' to show the tyrannosaur is scary.","upgradedVersion":"By zooming in on the predatory simile 'like a giant monster', the writer **constructs an almost mythic terror**, reducing Eckels to helpless prey.","explanation":"Elevates simple adjective comment into perceptive analysis of power dynamics."}}},"an":[{"a":"tick","t":"[AO2 L3]","l":"p0_q2_line_2","o":"p0_ocr_14","r":"Clear explanation of metaphor effect"}]}
 
-CRITICAL RULES FOR \`rubricEvaluation\`:
+CRITICAL RULES FOR \`rubric\`:
 1. Every \`radarAxis\` in \`aoBreakdown\` MUST be one of: ${validRadarAxes}.
-2. For Dual-AO questions (e.g. 8700 Q5 [40m: AO5 24m + AO6 16m]), \`rubricStamp\` MUST follow the format:
-   \`"[AO5: 16/24 (L3) + AO6: 12/16 (L3) = 28/40]"\`
-   and \`aoBreakdown\` MUST include both \`"AO5 Content & Org"\` (maxMarks: 24) and \`"AO6 Technical SPaG"\` (maxMarks: 16), whose \`awardedMarks\` sum to \`studentScore.awardedMarks\`.
-3. For Single-AO LoR questions (e.g. Q2 [8m], Q3 [8m], Q4 [20m]), \`rubricStamp\` MUST follow the format:
-   \`"[Level 3 (Clear, relevant) | 6/8 marks]"\`.
-4. Remember: In \`SINGLE_AO_LOR\` and \`DUAL_AO_LOR\`, \`studentScore.awardedMarks\` is determined by your \`rubricEvaluation\`, NOT by counting the number of \`annotations\`.
-</output_schema>`;
+2. For Dual-AO questions (e.g. 8700 Q5 [40m: AO5 24m + AO6 16m] or 4EA1 Q7 [45m: AO5 27m + AO6 18m]), \`scoringType\` is \`"DUAL_AO_LOR"\`, \`rubricStamp\` MUST follow \`"[AO5: 16/24 (L3) + AO6: 12/16 (L3) = 28/40]"\`, and \`aoBreakdown\` MUST include both \`"AO5 Content & Org"\` and \`"AO6 Technical SPaG"\` whose \`awardedMarks\` sum to \`s[0]\`.
+3. For Single-AO LoR questions (e.g. Q2 [8m], Q3 [8m], Q4 [20m]), \`rubricStamp\` MUST follow \`"[Level 3 (Clear, relevant) | 6/8 marks]"\`.
+4. Remember: In \`SINGLE_AO_LOR\` and \`DUAL_AO_LOR\`, \`s[0]\` is determined by \`rubric\`, NOT by counting \`an\`.
+</output_schema>${UK_EXAM_BOARD_CALIBRATION_APPENDIX}`;
 };
 
 export const englishLoRUserPrompt = (params: {

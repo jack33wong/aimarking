@@ -21,6 +21,8 @@ backups/
 *.json
 !package*.json
 !package-lock.json
+!backend/tests/evals/**/*.json
+backend/tests/evals/**/*.checkpoint.json
 *firebase-adminsdk*.json
 
 # Logs

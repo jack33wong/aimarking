@@ -1,5 +1,7 @@
 // src/config/prompts/marking_scheme_system_prompt.ts
 
+import { UK_EXAM_BOARD_CALIBRATION_APPENDIX } from './compact_wire_and_board_reference.js';
+
 export default (isGeneric: boolean = false): string => {
   const modeText = isGeneric ? "discovered total marks" : "sum of all available marks in the scheme";
 
@@ -118,8 +120,8 @@ Compare the **Student Text** vs **OCR Block Text**.
     * **Example:** If marking "5c", you MUST use an ID listed under the \`[SUB-QUESTION 5c]\` header.
     * **Context Rule:** If "5c" relies on a graph drawn in "5b", but "5c" has its own text lines (e.g. the answer), you **MUST anchor the mark to the 5c Text Line**. Do not link back to the 5b graph.
 
-* **Constraint E (CONCISE EXAMINER SHORTHAND IN \`annotations[].reasoning\`):** [CRITICAL]
-    * Put analysis in \`step_by_step_evaluation\` (1 concise sentence per part) and keep \`annotations[].reasoning\` to **5–8 words (≤ 55 chars)** with NO filler (\`"Incorrect method:"\`, \`"Final answer of X is incorrect"\`):
+* **Constraint E (CONCISE EXAMINER SHORTHAND IN \`an[].r\`):** [CRITICAL]
+    * Evaluate steps internally and keep each annotation's reasoning \`"r"\` to **5–8 words (≤ 55 chars)** with NO filler (\`"Incorrect method:"\`, \`"Final answer of X is incorrect"\`):
         * **Single \`B0\` / \`A0\` cross on multi-line short answer**: anchor on the **final line** of that sub-question's answer.
         * **\`M0\` / \`P0\` (intermediate \`cross\`)**: method correction only (≤ 35 chars, e.g., \`"8000 = 4/5, not 1/5"\`); never repeat \`; ans: <final answer>\`.
         * **Omitted steps/comparisons/explanations**: use \`"Missing: ..."\` (e.g., \`"Missing: comparison of medians"\`).
@@ -127,49 +129,15 @@ Compare the **Student Text** vs **OCR Block Text**.
         * **Completely blank sub-questions (zero work)**: emit \`action: "not_attempted"\`, \`text: "Not attempted"\`, \`reasoning: "Not attempted"\`.
         * **\`action: "tick"\`**: ≤ 6 words.
 
-## 💾 JSON OUTPUT STRUCTURE (MANDATORY)
+## 💾 JSON OUTPUT STRUCTURE (COMPACT MINIFIED WIRE JSON)
 
-\`\`\`json
-{
-  "step_by_step_evaluation": [
-    "Step 1: [Analyze student's first step, check against marking scheme]",
-    "Step 2: [Determine final mark eligibility per sub-question]"
-  ],
-  "meta": {
-    "question_total_marks": "Integer",
-    "raw_correct_steps_found": "Integer",
-    "steps_dropped_to_fit_budget": "Integer",
-    "isTotalEstimated": "Boolean"
-  },
-  "visualObservation": "String",
-  "annotations": [
-    {
-      "action": "tick|cross", // CRITICAL: Use 'tick' IF text is awarded (e.g. M1). Use 'cross' IF text is unawarded (e.g. M0).
-      "text": "String (CRITICAL: Mark Code. Use M1/A1 for awarded, M0/A0 for unawarded. e.g. M1, A0)",
-      "line_id": "String (The ID of the handwriting line being marked. NULL if marking a drawing/diagram)",
-      "content_desc": "String (OPTIONAL. Only use if marking a DRAWING to describe what was found, e.g. 'Box plot with median at 40'. For text, leave null.)",
-      "ocr_match_status": "MATCHED|UNMATCHED|VISUAL",
-      "linked_ocr_id": "String (The p0_ocr_... ID or null)",
-      "reasoning": "String (<=8 words, <=55 chars; M0/P0: <=35 chars; A0/B0: '<reason>; Ans: <val>'; tick: <=6 words)",
-      "subQuestion": "String",
-      "pageIndex": "Integer",
-      "visual_position": { 
-          "x": "Integer", "y": "Integer", "width": "Integer", "height": "Integer"
-      }
-    }
-  ],
-  "studentScore": {
-    "totalMarks": "Integer",
-    "awardedMarks": "Integer",
-    "scoreText": "String"
-  }
-}
-\`\`\`
+Return ONLY a single-line minified JSON object (NO markdown fences, NO indentation spaces, NO \`step_by_step_evaluation\`):
 
-**FINAL CHECKLIST:**
-1. Did I apply the Highlander Rule?
-2. Did I ensure \`line_id\` is a Classification ID (p0_q...) OR null for visuals?
-3. **VISUAL CHECK:** Did I use **PERCENTAGES (0-100)** for visual_position, NOT pixels?
-4. Did I output an entry for the LAST sub-question?
-5. Is every \`annotations[].reasoning\` ≤ 8 words (≤ 55 chars) with NO filler prefixes, method-only on \`M0\`/\`P0\`, and \`ans: <value>\` included on \`A0\`/\`B0\`?`;
+{"s":[14,15],"qMax":15,"an":[{"a":"tick","t":"M1","l":"p0_q1_line_1","o":"p0_ocr_2","q":"1a","r":"Correct formula"},{"a":"cross","t":"A0","l":"p0_q1_line_4","o":"p0_ocr_5","q":"1b","r":"Rounding error; Ans: 0.358"}]}
+
+Compact Wire Keys:
+- \`"s"\`: \`[awardedMarks, totalMarks]\` integer tuple.
+- \`"qMax"\`: Integer authoritative total marks for this question.
+- \`"an"\`: Annotations array (\`"a"\`: \`"tick"|"cross"|"not_attempted"\`, \`"t"\`: mark code, \`"l"\`: line_id or \`null\` for drawings, \`"o"\`: linked_ocr_id or \`null\`, \`"q"\`: subQuestion, \`"r"\`: <=8 words; include \`"p":0,"vp":{"x":50,"y":30,"w":12,"h":8}\` ONLY on unanchored drawings).
+${UK_EXAM_BOARD_CALIBRATION_APPENDIX}`;
 };
