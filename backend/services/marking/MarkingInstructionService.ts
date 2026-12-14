@@ -441,7 +441,7 @@ export class MarkingInstructionService {
     }
 
     // 3. Filtering & Tagging Pass (with unfenced fail-safe)
-    const structuralNoiseRegex = /DO NOT WRITE|Turn over|BLANK PAGE|Total for Question|Barcode|Isbn|\\\(\s*_+\s*\\\)|_{3,}|^_+$/i;
+    const structuralNoiseRegex = /DO NOT WRITE|Turn over|BLANK PAGE|Total for Question|Barcode|Isbn|\\\(\s*_+\s*\\\)|_{3,}|^_+$|^[SP]\d{5}A\d{2,4}$/i;
 
     const filterPass = (useFences: boolean) => sortedBlocks.map(b => {
       if (useFences && normalizedTargetBase) {
@@ -546,7 +546,7 @@ export class MarkingInstructionService {
   }
 
   // Local helper to format scheme using the original prompt service (with Level-of-Response rubric support)
-  private static formatMarkingSchemeForPrompt(
+  public static formatMarkingSchemeForPrompt(
     scheme: NormalizedMarkingScheme,
     options?: {
       subjectFamily?: SubjectFamily;
@@ -931,6 +931,11 @@ export class MarkingInstructionService {
     let structuredQuestionText = '';
     let liveQuestion = '';
 
+    const preSubQCorpus = normalizedScheme?.subQuestionTexts
+      ? Object.values(normalizedScheme.subQuestionTexts).filter(Boolean).join('\n')
+      : '';
+    const questionTextCorpusForWire = [questionText || '', preSubQCorpus].filter(Boolean).join('\n');
+
     // [CLEAN-PROMPT-FIX]: Filter and map sub-question page assignments using the common adapter.
     const {
       filteredSubQuestionPageMap,
@@ -941,7 +946,11 @@ export class MarkingInstructionService {
       subQuestionPageMap,
       questionNumber: inputQuestionNumber,
       model,
-      processedImage: { rawOcrBlocks: sanitizedBlocks, classificationStudentWork } as any
+      processedImage: {
+        rawOcrBlocks: sanitizedBlocks,
+        classificationStudentWork,
+        questionTextCorpus: questionTextCorpusForWire
+      } as any
     });
 
     if (isEnglishLoRMode) {

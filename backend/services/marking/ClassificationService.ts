@@ -128,8 +128,9 @@ export class ClassificationService {
         this.classificationMemoryCache.delete(memCacheKey);
       }
 
-      try {
-        const db = getFirestore();
+      if (process.env.NODE_ENV !== 'test') {
+        try {
+          const db = getFirestore();
         if (db) {
           const docSnap = await db.collection(firestoreCollection).doc(cacheKey).get();
           if (docSnap.exists) {
@@ -153,8 +154,9 @@ export class ClassificationService {
             }
           }
         }
-      } catch {
-        // Non-fatal: fall through to live LLM classification
+        } catch {
+          // Non-fatal: fall through to live LLM classification
+        }
       }
     }
 
@@ -494,6 +496,80 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
 
 
 
+      // 📦 [MULTI-PAGE TASK PACKING]: Pack independent mapped tasks (up to 4 pages / 5 base questions per call)
+      // within the same category domain ('questionAnswer' vs 'questionOnly') so a 22-page exam executes in ~5-6
+      // Hydrogen calls instead of 20 separate 1-page calls (eliminating ~15x repeated 4,300-token system prompts!).
+      const enableMultiPagePacking =
+        process.env.ENABLE_CLASSIFICATION_MULTI_PAGE_PACKING !== 'false' &&
+        !isVerbatimProse &&
+        (process.env.NODE_ENV !== 'test' || process.env.FORCE_CLASSIFICATION_PACKING === 'true');
+      if (enableMultiPagePacking && markingTasks.length > 1) {
+        const MAX_PACKED_PAGES = Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_PAGES || '4', 10));
+        const MAX_PACKED_QS = Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_QS || '5', 10));
+        const packedTasks: typeof markingTasks = [];
+        let pendingBatch: {
+          questionNumbers: string[];
+          pageIndices: number[];
+          baseQNumbers: string[];
+          domain: 'questionOnly' | 'questionAnswer';
+        } | null = null;
+
+        const flushPending = () => {
+          if (!pendingBatch) return;
+          const uniquePages = Array.from(new Set(pendingBatch.pageIndices)).sort((a, b) => a - b);
+          const uniqueQs = Array.from(new Set(pendingBatch.baseQNumbers));
+          packedTasks.push({
+            questionNumber: uniqueQs.join(', ') || pendingBatch.questionNumbers.join(', '),
+            pageIndices: uniquePages,
+            baseQNumbers: uniqueQs,
+            ...(uniquePages.length > 2 || uniqueQs.length > 1 ? { isMultiPageBatch: true } : {})
+          } as any);
+          pendingBatch = null;
+        };
+
+        for (const t of markingTasks) {
+          const isFullPage = Boolean((t as any).isFullPage);
+          const tPages = Array.isArray(t.pageIndices) ? t.pageIndices : [];
+          const tQs = Array.isArray(t.baseQNumbers) ? t.baseQNumbers : [];
+          const domain: 'questionOnly' | 'questionAnswer' =
+            tPages.length > 0 && tPages.every(idx => (pageCategoryMap.get(idx) || 'questionAnswer') === 'questionOnly')
+              ? 'questionOnly'
+              : 'questionAnswer';
+
+          if (isFullPage || tPages.length === 0 || tPages.length > MAX_PACKED_PAGES || tQs.length > MAX_PACKED_QS) {
+            flushPending();
+            packedTasks.push(t);
+            continue;
+          }
+
+          if (
+            pendingBatch &&
+            pendingBatch.domain === domain &&
+            new Set([...pendingBatch.pageIndices, ...tPages]).size <= MAX_PACKED_PAGES &&
+            new Set([...pendingBatch.baseQNumbers, ...tQs]).size <= MAX_PACKED_QS
+          ) {
+            pendingBatch.questionNumbers.push(t.questionNumber);
+            pendingBatch.pageIndices.push(...tPages);
+            pendingBatch.baseQNumbers.push(...tQs);
+          } else {
+            flushPending();
+            pendingBatch = {
+              questionNumbers: [t.questionNumber],
+              pageIndices: [...tPages],
+              baseQNumbers: [...tQs],
+              domain
+            };
+          }
+        }
+        flushPending();
+
+        if (packedTasks.length < markingTasks.length) {
+          console.log(`📦 [CLASSIFICATION-PACK] Packed ${markingTasks.length} mapped task(s) into ${packedTasks.length} batched call(s) (max ${MAX_PACKED_PAGES} pages / ${MAX_PACKED_QS} Qs per call).`);
+          markingTasks.length = 0;
+          markingTasks.push(...packedTasks);
+        }
+      }
+
       // --- PASS 2: MARKING PASS (User Model, Parallel) ---
       const { PROCESSING_CONSTANTS } = await import('../../config/constants.js');
       const CONCURRENCY_LIMIT = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
@@ -504,7 +580,9 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       const processQuestionTask = async (task: { questionNumber: string; pageIndices: number[]; baseQNumbers?: string[] }) => {
         const { questionNumber, pageIndices, baseQNumbers } = task;
 
-        const BATCH_SIZE = 2;
+        const BATCH_SIZE = (task as any).isMultiPageBatch
+          ? Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_PAGES || '4', 10))
+          : 2;
         let finalParsedPages: any[] = [];
         let finalApiUsed = '';
         let totalUsageTokens = 0;
@@ -557,13 +635,13 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
             }
           } else {
             const qList = Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers : [questionNumber];
-            const pageHints = chunkIndices.map(idx => {
+            const pageHints = chunkIndices.map((idx, localPos) => {
               const partsOnThisPage: string[] = [];
               qList.forEach((bq: string) => {
                 const parts = Array.from(subQuestionPageMap.get(bq)?.get(idx) || []);
                 partsOnThisPage.push(...parts);
               });
-              return `Page ${idx + 1}: [${partsOnThisPage.join(', ')}]`;
+              return `Image ${localPos + 1} (Page ${idx + 1}, pages[${localPos}]): [${partsOnThisPage.join(', ')}]`;
             }).join('\n');
 
             const hasScopedTargets = qList.some((bq: string) => Boolean(extractQuestionScopePrefix(bq)));
@@ -630,16 +708,20 @@ ${pageHints}
               );
               apiUsed = `OpenAI ${aiResponse.modelName}`;
             } else {
-              const chunkQCount = Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers.length : 1;
               const hasResolvedMaps = Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0;
+              const isPureQuestionOnlyChunk =
+                chunkIndices.length > 0 &&
+                chunkIndices.every(idx => (pageCategoryMap.get(idx) || 'questionAnswer') === 'questionOnly');
+              // Gate Lite strictly to printed `questionOnly` pages (`hw=false`): live teacher-ink benchmarks
+              // proved `gemini-3.5-flash-lite` leaks red teacher answers & swaps `[x, y]` boxes on handwritten pages,
+              // whereas 4-page batched `gemini-4-hydrogen` filters teacher ink accurately at low per-page cost!
               const useLiteClassify =
                 process.env.ENABLE_LITE_SINGLE_Q_CLASSIFY !== 'false' &&
                 process.env.NODE_ENV !== 'test' &&
                 !isVerbatimProse &&
                 !(task as any).isFullPage &&
                 hasResolvedMaps &&
-                imagePayload.length <= 2 &&
-                chunkQCount <= 2;
+                isPureQuestionOnlyChunk;
               const effectiveClassifyModel = useLiteClassify ? ('lite' as any) : (validatedModel as any);
               aiResponse = await ModelProvider.callGeminiChat(
                 taskSystemPrompt,
@@ -715,7 +797,13 @@ ${pageHints}
             };
           }
 
-          // ALIGNMENT FIX: Zip parsed pages exactly with chunkIndices
+          // ALIGNMENT FIX: Zip parsed pages exactly with chunkIndices (normalize compact wire keys `c`/`rot`/`qs`)
+          const expandPageCategory = (cat: any): string => {
+            if (cat === 'qa') return 'questionAnswer';
+            if (cat === 'qo') return 'questionOnly';
+            if (cat === 'meta') return 'metadata';
+            return typeof cat === 'string' && cat ? cat : 'questionAnswer';
+          };
           chunkIndices.forEach((globalIdx, localIdxInChunk) => {
             let aiPage = (parsedChunk?.pages && Array.isArray(parsedChunk.pages)) ? parsedChunk.pages[localIdxInChunk] : null;
             if (!aiPage || typeof aiPage !== 'object') {
@@ -725,6 +813,16 @@ ${pageHints}
                  reasoning: "AI dropped this page from its response array.",
                  questions: []
                };
+            } else {
+               if (aiPage.category === undefined && aiPage.c !== undefined) {
+                 aiPage.category = expandPageCategory(aiPage.c);
+               }
+               if (aiPage.rotation === undefined && aiPage.rot !== undefined) {
+                 aiPage.rotation = aiPage.rot;
+               }
+               if (!Array.isArray(aiPage.questions) && Array.isArray(aiPage.qs)) {
+                 aiPage.questions = aiPage.qs;
+               }
             }
             // Bind the absolute global index to the page object
             aiPage._globalPageIndex = globalIdx;
@@ -807,14 +905,16 @@ ${pageHints}
             // a lined continuation page has no printed question number header.
             // Ensure extracted questions on continuation pages retain that base question number.
             const isSingleBaseQTask = Array.isArray(baseQNumbers) && baseQNumbers.length === 1;
+            const pageMappedBaseQs = Array.from(pageToBaseQs.get(globalPageIndex) || []);
+            const pageSingleMappedBaseQ = pageMappedBaseQs.length === 1 ? pageMappedBaseQs[0] : null;
             const allowBinding = !(task as any).isFullPage || (isVerbatimProse && (task as any).isFullPage && isSingleBaseQTask);
-            if (allowBinding && isSingleBaseQTask) {
-              const targetBaseQ = baseQNumbers[0];
+            if (allowBinding && (isSingleBaseQTask || pageSingleMappedBaseQ)) {
+              const targetBaseQ = isSingleBaseQTask ? baseQNumbers![0] : pageSingleMappedBaseQ!;
               processedQuestions.forEach((q: any) => {
                 if (!q || typeof q !== 'object') return;
                 const currentQNum = String(q.questionNumber || '').trim();
                 const currentBaseQ = getScopedBaseQuestionNumber(currentQNum) || '';
-                if (!currentBaseQ || (isVerbatimProse && currentBaseQ !== targetBaseQ)) {
+                if (!currentBaseQ || (isVerbatimProse && isSingleBaseQTask && currentBaseQ !== targetBaseQ)) {
                   q.questionNumber = targetBaseQ;
                 }
               });
@@ -1016,7 +1116,7 @@ ${pageHints}
         });
 
         // Best-effort Firestore persistent SHA-256 cache (72h TTL, structured JSON only — no raw images)
-        if (Buffer.byteLength(serializedResults, 'utf8') <= this.FIRESTORE_MAX_PAYLOAD_BYTES) {
+        if (process.env.NODE_ENV !== 'test' && Buffer.byteLength(serializedResults, 'utf8') <= this.FIRESTORE_MAX_PAYLOAD_BYTES) {
           try {
             const db = getFirestore();
             if (db) {
@@ -1540,28 +1640,71 @@ ${pageHints}
 
     let rawQuestions: any[] = [];
 
-    // Handle 'pages' structure
+    // Handle 'pages' structure (both verbose `questions` and compact `qs`)
     if (Array.isArray(parsed.pages)) {
       parsed.pages.forEach((page: any) => {
-        if (page && Array.isArray(page.questions)) {
-          rawQuestions = rawQuestions.concat(page.questions);
+        if (!page || typeof page !== 'object') return;
+        const pageQs = Array.isArray(page.questions) ? page.questions : (Array.isArray(page.qs) ? page.qs : null);
+        if (pageQs) {
+          rawQuestions = rawQuestions.concat(pageQs);
         }
       });
     }
-    // Handle direct 'questions' structure
+    // Handle direct 'questions' / 'qs' structure
     else if (Array.isArray(parsed.questions)) {
       rawQuestions = parsed.questions;
+    } else if (Array.isArray(parsed.qs)) {
+      rawQuestions = parsed.qs;
     }
 
     if (rawQuestions.length === 0) {
       return [];
     }
 
-    const recursiveParse = (q: any): any => {
-      if (!q || typeof q !== 'object') return null;
+    const recursiveParse = (rawNode: any): any => {
+      if (!rawNode || typeof rawNode !== 'object') return null;
+      const q: any = { ...rawNode };
+      // Expand compact wire keys -> canonical keys (idempotent & backward-compatible)
+      if (q.questionNumber === undefined && q.qn !== undefined) q.questionNumber = q.qn;
+      if (q.part === undefined && q.pt !== undefined) q.part = q.pt;
+      if (q.text === undefined && typeof q.t === 'string') q.text = q.t;
+      if (q.hasStudentDrawing === undefined && q.d !== undefined) q.hasStudentDrawing = Boolean(q.d);
+      if (q.studentDrawingPosition === undefined && q.dp !== undefined) {
+        if (Array.isArray(q.dp) && q.dp.length >= 4) {
+          q.studentDrawingPosition = { x: q.dp[0], y: q.dp[1], width: q.dp[2], height: q.dp[3] };
+        } else if (q.dp && typeof q.dp === 'object') {
+          q.studentDrawingPosition = q.dp;
+        }
+      }
+      if (!Array.isArray(q.subQuestions) && Array.isArray(q.sq)) {
+        q.subQuestions = q.sq;
+      }
 
-      // 1. Normalize Coordinates (0-1000 to 0-100) and Translate Minified JSON
-      const workLines = Array.isArray(q.studentWorkLines) ? q.studentWorkLines : [];
+      // 1. Normalize Coordinates (0-1000 to 0-100) and Translate Minified / Tuple JSON
+      const rawWorkSource = Array.isArray(q.studentWorkLines)
+        ? q.studentWorkLines
+        : (Array.isArray(q.w) ? q.w : []);
+      const workLines = rawWorkSource
+        .map((entry: any) => {
+          if (Array.isArray(entry) && entry.length >= 1) {
+            const tupleText = String(entry[0] ?? '');
+            if (entry.length >= 5) {
+              return {
+                text: tupleText,
+                position: {
+                  x: Number(entry[1]),
+                  y: Number(entry[2]),
+                  width: Number(entry[3]),
+                  height: Number(entry[4])
+                }
+              };
+            }
+            return { text: tupleText };
+          }
+          if (entry && typeof entry === 'object') return { ...entry };
+          return null;
+        })
+        .filter(Boolean);
       workLines.forEach((line: any) => {
         if (!line || typeof line !== 'object') return;
 

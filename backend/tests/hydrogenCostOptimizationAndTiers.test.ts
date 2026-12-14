@@ -7,7 +7,14 @@ import { ModelProvider } from '../utils/ModelProvider.js';
 import { ImageGeometryService } from '../services/marking/ImageGeometryService.js';
 import { ClassificationMapper } from '../services/marking/ClassificationMapper.js';
 import { MarkingInstructionService } from '../services/marking/MarkingInstructionService.js';
-import { isEligibleObjectiveMcqTask, precomputeObjectiveMcqBatches } from '../services/marking/MarkingExecutor.js';
+import {
+  isEligibleObjectiveMcqTask,
+  precomputeObjectiveMcqBatches,
+  isEligiblePointBasedBatchTask,
+  precomputePointBasedBatches,
+} from '../services/marking/MarkingExecutor.js';
+import { MarkingPromptAdapter } from '../services/marking/core/MarkingPromptAdapter.js';
+import { ClassificationService } from '../services/marking/ClassificationService.js';
 import { runFastDbPreCheck } from '../services/marking/stages/SchemeCatalogStage.js';
 
 describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression Guards', () => {
@@ -316,6 +323,135 @@ describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression G
       expect(precomp.has('2')).toBe(true);
       expect(precomp.has('3')).toBe(true);
       expect(precomp.has('7')).toBe(false);
+    });
+
+    it('compacts printed RAW OCR BLOCKS into [QT Q...] dividers while preserving student work, tables, and MCQ options', () => {
+      const qCorpus = `Unilever, a manufacturer of food, personal care and home care products, experienced an increase in total costs of €4.4 billion in 2022. As a result, the company raised its prices, on average, by 13.2% in Europe. Explain what is meant by rational decision making.`;
+      const studentWork = `[ID: p0_q8_line_1] Rational decision making is when consumers maximize utility.`;
+      const rawBlocks = [
+        { id: 'p0_ocr_0', text: '8 Unilever, a manufacturer of food, personal care and home care products, experienced [PRINTED_INSTRUCTION [Q8]]', isPrinted: true, isHandwritten: false },
+        { id: 'p0_ocr_1', text: 'an increase in total costs of €4.4 billion in 2022. As a result, the company raised its', isPrinted: true, isHandwritten: false },
+        { id: 'p0_ocr_2', text: 'prices, on average, by 13.2% in Europe.', isPrinted: true, isHandwritten: false },
+        { id: 'p0_ocr_3', text: '(a) (i) By drawing a line of best fit, find an estimate (2) [PRINTED_INSTRUCTION [Q8ai]]', isPrinted: true, isHandwritten: false },
+        { id: 'p0_ocr_4', text: 'Rational decision making is when consumers maximize utility.', isPrinted: false, isHandwritten: true },
+        { id: 'p0_ocr_5', text: 'A Buyers have more information than sellers', isPrinted: true, isHandwritten: false },
+        { id: 'p0_ocr_6', text: '\\hline y = kx^3 & E', isPrinted: false, isHandwritten: true },
+        { id: 'p0_ocr_7', text: '(4)', isPrinted: true, isHandwritten: false },
+      ];
+
+      const compacted = MarkingPromptAdapter.compactPromptBlocksForWire(rawBlocks, qCorpus, studentWork);
+      expect(compacted.find(b => b.id === 'p0_ocr_0')?.text).toBe('[QT Q8]');
+      expect(compacted.find(b => b.id === 'p0_ocr_3')?.text).toBe('[QT Q8ai (2)]');
+      // Redundant printed body lines omitted
+      expect(compacted.find(b => b.id === 'p0_ocr_1')).toBeUndefined();
+      expect(compacted.find(b => b.id === 'p0_ocr_2')).toBeUndefined();
+      // Student handwriting, MCQ option rows, tables, and mark badges preserved verbatim
+      expect(compacted.find(b => b.id === 'p0_ocr_4')?.text).toContain('Rational decision making');
+      expect(compacted.find(b => b.id === 'p0_ocr_5')?.text).toBe('A Buyers have more information than sellers');
+      expect(compacted.find(b => b.id === 'p0_ocr_6')?.text).toContain('\\hline');
+      expect(compacted.find(b => b.id === 'p0_ocr_7')?.text).toBe('(4)');
+    });
+
+    it('packs 4 single-page mapped Classification tasks into 1 Hydrogen call and normalizes compact tuple wire JSON', async () => {
+      const prevForce = process.env.FORCE_CLASSIFICATION_PACKING;
+      const prevCold = process.env.EVAL_COLD_CACHE;
+      process.env.FORCE_CLASSIFICATION_PACKING = 'true';
+      process.env.EVAL_COLD_CACHE = 'true';
+
+      const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValueOnce({
+        content: JSON.stringify({
+          pages: [
+            { c: 'qa', qs: [{ qn: '2', t: 'Rotate shape S (2)', d: true, dp: [12, 30, 70, 40], sq: [{ pt: 'b', t: 'Describe transformation (1)', w: [['Rotate 90 anticlockwise', 20.5, 65.2, 55.0, 3.5]] }] }] },
+            { c: 'qa', qs: [{ qn: '3', t: 'Two rectangles (5)', w: [['4x(2.5) = 10x', 22.0, 40.0, 35.0, 3.0], ['= 29', 30.0, 80.0, 15.0, 3.0]] }] },
+            { c: 'qa', qs: [{ qn: '4', t: 'Fair 4-sided spinner (4)', sq: [{ pt: 'a', t: 'Tree diagram (2)', w: [['3/4', 45, 30, 8, 3]] }, { pt: 'b', t: 'Probability (2)', w: [['3/16', 50, 72, 10, 3]] }] }] },
+            { c: 'qa', qs: [{ qn: '5', t: 'Calculate S (2)', w: [['355', 60, 45, 12, 3]] }] },
+          ],
+        }),
+        usageTokens: 4800,
+        inputTokens: 4200,
+        outputTokens: 600,
+      });
+
+      try {
+        const fakeImages = [0, 1, 2, 3].map(i => ({ imageData: `data:image/jpeg;base64,FAKE_CLASSIFY_${i}`, pageIndex: i }));
+        const pageMaps = [
+          { pageIndex: 0, questions: ['2b'], category: 'questionAnswer' as const },
+          { pageIndex: 1, questions: ['3'], category: 'questionAnswer' as const },
+          { pageIndex: 2, questions: ['4a', '4b'], category: 'questionAnswer' as const },
+          { pageIndex: 3, questions: ['5'], category: 'questionAnswer' as const },
+        ];
+        const res = await ClassificationService.classifyMultipleImages(fakeImages, 'fast', false, undefined, pageMaps);
+
+        // All 4 pages packed into 1 single Hydrogen call!
+        expect(chatSpy).toHaveBeenCalledTimes(1);
+        expect((chatSpy.mock.calls[0][2] as string[]).length).toBe(4);
+        expect(res.length).toBe(4);
+        expect(res[0].result.questions[0].hasStudentDrawing).toBe(true);
+        expect(res[0].result.questions[0].studentDrawingPosition).toEqual({ x: 12, y: 30, width: 70, height: 40 });
+        expect(res[0].result.questions[0].subQuestions?.[0].studentWorkLines?.[0]).toMatchObject({
+          text: 'Rotate 90 anticlockwise',
+          position: { x: 20.5, y: 65.2, width: 55.0, height: 3.5, pageIndex: 0 },
+        });
+        expect(res[1].result.questions[0].studentWorkLines?.length).toBe(2);
+      } finally {
+        process.env.FORCE_CLASSIFICATION_PACKING = prevForce;
+        process.env.EVAL_COLD_CACHE = prevCold;
+      }
+    });
+
+    it('batches co-located single-page point-based questions in 1 Hydrogen Marking call while excluding LoR essays', async () => {
+      const prevForce = process.env.FORCE_POINT_BASED_BATCH_MARKING;
+      process.env.FORCE_POINT_BASED_BATCH_MARKING = 'true';
+
+      const makePointTask = (qNum: string, pageIdx: number, totalMarks: number, isLoR = false): any => ({
+        questionNumber: qNum,
+        questionText: `Work out the value for question ${qNum}. (Total for Question ${qNum} is ${totalMarks} marks)`,
+        sourcePages: [pageIdx],
+        imageData: `data:image/jpeg;base64,SHARED_PAGE_${pageIdx}`,
+        images: [`data:image/jpeg;base64,SHARED_PAGE_${pageIdx}`],
+        classificationStudentWork: `[ID: p${pageIdx}_q${qNum}_line_1] 355`,
+        aiSegmentationResults: [{ line_id: `p${pageIdx}_q${qNum}_line_1`, content: '355', pageIndex: pageIdx }],
+        mathBlocks: [
+          { globalBlockId: `p${pageIdx}_ocr_0`, pageIndex: pageIdx, text: `${qNum} Work out the value for question ${qNum} [PRINTED_INSTRUCTION [Q${qNum}]]`, coordinates: { x: 10, y: 80 } },
+          { globalBlockId: `p${pageIdx}_ocr_1`, pageIndex: pageIdx, text: '355', coordinates: { x: 10, y: 150 } },
+        ],
+        markingScheme: isLoR
+          ? { questionNumber: qNum, totalMarks: 12, levels: [{ level: 3, minMarks: 9, maxMarks: 12, descriptor: 'Top' }], marks: [] }
+          : { questionNumber: qNum, totalMarks, isGeneric: true, marks: [{ mark: 'M1', answer: 'Method' }] },
+      });
+
+      const q5 = makePointTask('5', 6, 2);
+      const q6 = makePointTask('6', 6, 4); // Shares physical page 6 with Q5!
+      const q7 = makePointTask('7', 7, 3);
+      const q13Essay = makePointTask('13', 12, 12, true);
+
+      expect(isEligiblePointBasedBatchTask(q5)).toBe(true);
+      expect(isEligiblePointBasedBatchTask(q13Essay)).toBe(false);
+
+      const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValueOnce({
+        content: JSON.stringify({
+          results: [
+            { qn: '5', s: [2, 2], qMax: 2, an: [{ a: 'tick', t: 'A1', l: 'p0_q5_line_1', o: 'p0_ocr_1', q: '5', r: 'Correct 355' }] },
+            { qn: '6', s: [4, 4], qMax: 4, an: [{ a: 'tick', t: 'A1', l: 'p0_q6_line_1', o: 'p0_ocr_1', q: '6', r: 'Correct 5/14' }] },
+            { qn: '7', s: [1, 3], qMax: 3, an: [{ a: 'tick', t: 'B1', l: 'p0_q7_line_1', o: 'p0_ocr_1', q: '7a', r: 'Correct 0.2' }] },
+          ],
+        }),
+        usageTokens: 5100,
+      });
+
+      try {
+        const precomp = await precomputePointBasedBatches([q5, q6, q7, q13Essay], 'fast');
+        expect(chatSpy).toHaveBeenCalledTimes(1);
+        // Q5 and Q6 share physical page 6, so 3 questions send only 2 deduplicated page images!
+        expect((chatSpy.mock.calls[0][2] as string[]).length).toBe(2);
+        // Batched userPrompt includes `[QT Q5]` compressed header block
+        expect(String(chatSpy.mock.calls[0][1])).toContain('[QT Q5]');
+        expect(precomp.size).toBe(3);
+        expect(JSON.parse(precomp.get('6')!).studentScore.awardedMarks).toBe(4);
+        expect(precomp.has('13')).toBe(false);
+      } finally {
+        process.env.FORCE_POINT_BASED_BATCH_MARKING = prevForce;
+      }
     });
   });
 });

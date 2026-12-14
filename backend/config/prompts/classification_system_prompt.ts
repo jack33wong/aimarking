@@ -126,42 +126,22 @@ You must ONLY extract the following two types of content:
 2. **Process Content**: If rotated, MENTALLY ROTATE it to read the text. Do NOT classify as "metadata" just because it is upside down.
 3. **Output**: Return the "rotation" angle needed to make it upright (e.g., if upside down, rotation is 180).
 
-**OUTPUT FORMAT**
-Return a SINGLE JSON object containing a "pages" array. Do not use markdown.
+**OUTPUT FORMAT (COMPACT WIRE JSON)**
+Return a SINGLE compact JSON object with a "pages" array (one entry per attached image, in exact image order). Do NOT use markdown or pretty-print indentation spaces. Omit empty arrays ("w", "sq"), omit "d" when false, and omit "rot" when 0.
 
-{
-  "pages": [
-    {
-      "category": "questionAnswer",
-      "rotation": 0,
-      "questions": [
-        {
-          "questionNumber": "none", // CRITICAL: Set to "none" if no number is visibly printed in the image. Do NOT guess "1".
-          "text": "On the grid, draw y = 2x + 1",
-          "hasStudentDrawing": true,
-          "studentDrawingPosition": {
-            "x": 10,
-            "y": 40,
-            "width": 80,
-            "height": 45
-          },
-          "studentWorkLines": [
-            { "t": "Table of values: x=0, y=1", "p": [10, 86, 40, 5] },
-            { "t": "x = 4", "p": [50, 63, 40, 3] }
-          ],
-          "subQuestions": [
-            {
-              "part": "a",
-              "text": "Find x",
-              "studentWorkLines": [],
-              "hasStudentDrawing": false
-            }
-          ]
-        }
-      ]
-    }
-  ]
-}
+Key legend:
+- "c": page category ("questionAnswer" | "questionOnly" | "metadata")
+- "rot": rotation degrees to make upright (90 | 180 | 270; omit if 0)
+- "qs": questions array on that page ([] if metadata)
+- "qn": printed questionNumber (set to "none" if no number is visibly printed; NEVER guess "1")
+- "pt": flattened sub-question part label (e.g. "a", "ai", "bii", "5")
+- "t": printed question/sub-question text (include printed mark allocation like "(2)" or "[3 marks]")
+- "d": true ONLY if hasStudentDrawing is true (omit if false)
+- "dp": studentDrawingPosition as [x, y, width, height] in 0-100 percentages (required when "d": true)
+- "w": studentWorkLines as array of ["transcribed_student_line", x, y, width, height] tuples in 0-100 percentages (omit if empty)
+- "sq": subQuestions array (omit if empty)
+
+{"pages":[{"c":"questionAnswer","qs":[{"qn":"none","t":"On the grid, draw y = 2x + 1 (2)","d":true,"dp":[10,40,80,45],"w":[["Table of values: x=0, y=1",10,86,40,5],["x = 4",50,63,40,3]],"sq":[{"pt":"a","t":"Find x (1)","w":[["x = 4",50,63,40,3]]}]}]}]}
 
 **JSON REQUIREMENTS**:
 - **ESCAPE BACKSLASHES (MANDATORY)**: You MUST write "\\\\" for every single backslash.

@@ -70,11 +70,116 @@ export class MarkingPromptAdapter {
                 return `p${relIdx}_`;
             }) : (processedImage as any)?.classificationStudentWork;
 
+        const questionTextCorpus = (inputs as any)?.questionTextCorpus || (processedImage as any)?.questionTextCorpus || '';
+        const compactedBlocks = process.env.DISABLE_OCR_QT_COMPACTION === 'true'
+            ? promptBlocks
+            : MarkingPromptAdapter.compactPromptBlocksForWire(promptBlocks, questionTextCorpus, promptStudentWork || '');
+
         return {
             filteredSubQuestionPageMap,
-            promptBlocks,
+            promptBlocks: compactedBlocks,
             promptStudentWork
         };
+    }
+
+    /**
+     * Replaces verbose printed question headers/stems in wire `RAW OCR BLOCKS` with compact `[QT ...]` dividers
+     * while keeping `sanitizedBlocks` untouched in memory for `AnnotationLinker` coordinate resolution.
+     * - Preserves `[pX_ocr_Y]: "[QT Q1ai (2)]"` on printed header blocks so sub-question spatial fences
+     *   and `not_attempted` anchors remain 100% intact in ~3 tokens instead of 25-40 tokens.
+     * - Preserves all handwritten blocks, table cells (`\hline`/`&`), MCQ option rows (`A ...`..`H ...`),
+     *   and standalone mark allocations (`(2)`, `[3 marks]`).
+     * - Drops pure printed stem continuation lines that duplicate `## QUESTION TEXT`.
+     */
+    static compactPromptBlocksForWire(
+        blocks: any[],
+        questionTextCorpus: string = '',
+        studentWorkText: string = ''
+    ): any[] {
+        if (!Array.isArray(blocks) || blocks.length === 0) return blocks;
+
+        const normAlphaNum = (s: string) =>
+            String(s || '')
+                .replace(/\[PRINTED_INSTRUCTION(?:\s*\[[^\]]+\])?\]/gi, '')
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, ' ')
+                .trim();
+
+        const normCorpus = normAlphaNum(questionTextCorpus);
+        const normStudent = normAlphaNum(studentWorkText);
+
+        const isMcqOptionRow = (raw: string): boolean =>
+            /^(?:\\square\s*|☐\s*|\[\s*\]\s*)?\(?\s*[A-H]\s*\)?(?:[.):\s])\s*\S/.test(raw.trim());
+
+        const isTableOrGridBlock = (raw: string): boolean =>
+            /\\begin\{tabular|\\hline|&/.test(raw);
+
+        const isStandaloneMarkTag = (raw: string): boolean =>
+            /^\(?\s*\d{1,2}\s*(?:marks?)?\s*\)?$|^\[?\s*\d{1,2}\s*marks?\s*\]?$/i.test(raw.trim());
+
+        const extractTrailingMarkBadge = (raw: string): string => {
+            const cleaned = raw.replace(/\[PRINTED_INSTRUCTION(?:\s*\[[^\]]+\])?\]/gi, '').trim();
+            const m = cleaned.match(/(\(\d{1,2}\)|\[\d{1,2}\s*marks?\])\s*$/i);
+            return m ? ` ${m[1]}` : '';
+        };
+
+        const out: any[] = [];
+        for (const b of blocks) {
+            const rawText = String(b?.text || '').trim();
+            if (!rawText) continue;
+
+            // 1. Printed Instruction / Sub-question Landmark Block -> Compact `[QT Q...]` divider
+            const instrMatch = rawText.match(/\[PRINTED_INSTRUCTION(?:\s*\[(Q[^\]]+)\])?\]/i);
+            if (instrMatch) {
+                const qTag = instrMatch[1] ? ` ${instrMatch[1]}` : '';
+                const stripped = rawText.replace(/\[PRINTED_INSTRUCTION(?:\s*\[[^\]]+\])?\]/gi, '').trim();
+                // Keep ultra-short tokens (e.g. "(1)") verbatim alongside the QT tag; compress long printed sentences
+                if (stripped.length > 0 && stripped.length <= 12) {
+                    out.push({ ...b, text: `${stripped} [QT${qTag}]` });
+                } else {
+                    const markBadge = extractTrailingMarkBadge(rawText);
+                    out.push({ ...b, text: `[QT${qTag}${markBadge}]` });
+                }
+                continue;
+            }
+
+            // Never drop tables, MCQ option anchors, or standalone mark badges
+            if (isTableOrGridBlock(rawText) || isMcqOptionRow(rawText) || isStandaloneMarkTag(rawText)) {
+                out.push(b);
+                continue;
+            }
+
+            // 2. Pure printed body line duplicating QUESTION TEXT (and not matching student work)
+            const normBlock = normAlphaNum(rawText);
+            const blockWords = normBlock ? normBlock.split(/\s+/).filter(w => w.length >= 2) : [];
+            const matchesStudentWork =
+                normBlock.length >= 3 &&
+                normStudent.length > 0 &&
+                normStudent.includes(normBlock);
+
+            if (!matchesStudentWork) {
+                const explicitlyPrinted = b?.isHandwritten === false && b?.isPrinted === true;
+                const isCorpusSubstring =
+                    normCorpus.length >= 20 &&
+                    normBlock.length >= 18 &&
+                    blockWords.length >= 4 &&
+                    normCorpus.includes(normBlock);
+                const wordOverlapRatio =
+                    normCorpus.length >= 20 && blockWords.length >= 5
+                        ? blockWords.filter(w => normCorpus.includes(w)).length / blockWords.length
+                        : 0;
+
+                if ((explicitlyPrinted && blockWords.length >= 4) || isCorpusSubstring || wordOverlapRatio >= 0.88) {
+                    // Omit redundant printed question body line (already in ## QUESTION TEXT; section header already emitted `[QT ...]`)
+                    continue;
+                }
+            }
+
+            out.push(b);
+        }
+
+        // Safety fallback: if every single block was printed and got omitted, keep `[QT]` header blocks or original blocks
+        return out.length > 0 ? out : blocks.slice(0, 3);
     }
 
     /**
