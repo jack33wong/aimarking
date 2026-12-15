@@ -10,6 +10,7 @@ import {
   hasUnofficialPaperIndicators,
   hasVerifiedUnofficialGeometryFlag
 } from './MarkingHelpers.js';
+import { hasSeriesConflict } from './questionDetectionService.js';
 
 export type SupportedUserPlan = 'free' | 'pro' | 'ultra' | 'admin_test';
 
@@ -435,6 +436,9 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
               continue;
             }
             const paperSeries = String(meta.exam_series || meta.series || '').trim();
+            if (examSeriesHint && paperSeries && hasSeriesConflict(examSeriesHint, paperSeries)) {
+              continue;
+            }
             if (hintYear && paperSeries && !paperSeries.includes(hintYear)) {
               continue;
             }
@@ -532,9 +536,10 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
         const matchConfidence = detectRes.match?.confidence || 0;
         const hintYearTier3 = examSeriesHint?.match(/\b(20\d{2})\b/)?.[1];
         const tier3SeriesConflict = Boolean(
-          hintYearTier3 &&
-          detectRes?.match?.examSeries &&
-          !String(detectRes.match.examSeries).includes(hintYearTier3)
+          (examSeriesHint && detectRes?.match?.examSeries && hasSeriesConflict(examSeriesHint, String(detectRes.match.examSeries))) ||
+          (hintYearTier3 &&
+            detectRes?.match?.examSeries &&
+            !String(detectRes.match.examSeries).includes(hintYearTier3))
         );
         if (
           detectRes?.found &&

@@ -23,6 +23,61 @@ import { isPaperAllowedBySubjectGate, type GateableSubjectKey } from '../../conf
 import { SimilarityService } from './SimilarityService.js';
 import { StemInvertedIndex } from './catalog/StemInvertedIndex.js';
 
+/**
+ * Extract normalized exam year + season from a series/hint string
+ * (e.g. "October 2024", "January 2024", "May/June 2023", "Oct/Nov 2022", "Feb/March 2024").
+ */
+export function extractExamSeriesHint(text: string): { year: string | null; season: string | null } {
+  const lower = (text || '').toLowerCase();
+  let year: string | null = null;
+  const fullYearMatch = lower.match(/\b(20\d{2})\b/);
+  if (fullYearMatch) {
+    year = fullYearMatch[1];
+  } else {
+    const shortYearMatch = lower.match(
+      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|summer|winter|autumn|spring)[-/\s]*(\d{2})\b/
+    );
+    if (shortYearMatch) {
+      year = `20${shortYearMatch[1]}`;
+    }
+  }
+
+  let season: string | null = null;
+  if (/\boct(?:ober)?\s*[/&-]\s*nov(?:ember)?\b/.test(lower)) season = 'oct_nov';
+  else if (/\b(?:june?|may|summer)\b/.test(lower)) season = 'summer';
+  else if (/\boct(?:ober)?\b/.test(lower)) season = 'october';
+  else if (/\bnov(?:ember)?\b/.test(lower)) season = 'november';
+  else if (/\bjan(?:uary)?\b/.test(lower)) season = 'january';
+  else if (/\b(?:feb(?:ruary)?|mar(?:ch)?)\b/.test(lower)) season = 'march';
+  else if (/\bautumn\b/.test(lower)) season = 'oct_nov';
+
+  return { year, season };
+}
+
+/**
+ * Returns true if two exam series strings explicitly conflict on year OR season
+ * (e.g. "October 2024" vs "January 2024" -> true; "October 2024" vs "Oct/Nov 2024" -> false).
+ * Missing/unspecified year or season on either side never counts as a conflict.
+ */
+export function hasSeriesConflict(
+  hintSeriesText?: string | null,
+  dbSeriesText?: string | null
+): boolean {
+  if (!hintSeriesText || !dbSeriesText) return false;
+  const a = extractExamSeriesHint(hintSeriesText);
+  const b = extractExamSeriesHint(dbSeriesText);
+  if (a.year && b.year && a.year !== b.year) return true;
+  if (a.season && b.season && a.season !== b.season) {
+    const pair = new Set([a.season, b.season]);
+    // Cambridge "Oct/Nov" is compatible with either "October" or "November"
+    if (pair.has('oct_nov') && (pair.has('october') || pair.has('november'))) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 // --- Type Definitions ---
 export interface ExamPaperMatch {
   board: string;
@@ -181,6 +236,8 @@ export class QuestionDetectionService {
       allowCroppedQ1Exemption?: boolean;
       subjectGateKey?: GateableSubjectKey | null;
       strictProbeBeforeRescue?: boolean;
+      excludedPaperIds?: string[] | Set<string>;
+      requiredSeriesHint?: string | null;
     }
   ): Promise<QuestionDetectionResult> {
     try {
@@ -204,10 +261,32 @@ export class QuestionDetectionService {
       // of a different subject (e.g. never match a Maths upload against an English Language paper).
       // Papers whose subject cannot be determined are kept.
       const subjectGateKey = detectionOptions?.subjectGateKey || null;
+      const excludedPaperIdSet = detectionOptions?.excludedPaperIds
+        ? new Set(
+            Array.from(detectionOptions.excludedPaperIds)
+              .map(id => String(id || '').trim().toLowerCase())
+              .filter(Boolean)
+          )
+        : null;
+      const requiredSeriesHint = (detectionOptions?.requiredSeriesHint || '').trim() || null;
       const unfilteredPapers = await this.getAllExamPapers();
-      const allExamPapers = subjectGateKey
+      let allExamPapers = subjectGateKey
         ? unfilteredPapers.filter(p => isPaperAllowedBySubjectGate(p?.metadata, subjectGateKey))
         : unfilteredPapers;
+      if (excludedPaperIdSet && excludedPaperIdSet.size > 0) {
+        allExamPapers = allExamPapers.filter(p => {
+          const pId = String(p?.id || '').trim().toLowerCase();
+          const pMeta = p?.metadata || {};
+          const compositeKey = `${pMeta.exam_board || ''}|${pMeta.exam_code || pMeta.code || ''}|${pMeta.exam_series || pMeta.series || ''}`.trim().toLowerCase();
+          return !excludedPaperIdSet.has(pId) && !excludedPaperIdSet.has(compositeKey);
+        });
+      }
+      if (requiredSeriesHint) {
+        allExamPapers = allExamPapers.filter(p => {
+          const dbSeries = String(p?.metadata?.exam_series || p?.metadata?.series || p?.exam_series || '');
+          return !hasSeriesConflict(requiredSeriesHint, dbSeries);
+        });
+      }
       const primaryPapers = cleanPaperHint
         ? this.filterPapersByHint(allExamPapers, cleanPaperHint)
         : [];
@@ -358,7 +437,9 @@ export class QuestionDetectionService {
           if (rescue) {
             shouldAccept = winner.score >= rescueThreshold;
           } else if (!narrow && isRelativeWinner && winner.score < strictThreshold) {
-            shouldAccept = winner.scoreDetails.text >= 0.50;
+            // In Global Search without a paper hint, require strong non-boilerplate text similarity (>= 0.62)
+            // so different-series papers sharing generic MCQ/command-word stems cannot false-match as relative winners.
+            shouldAccept = winner.scoreDetails.text >= 0.62;
           } else {
             shouldAccept = (winner.score >= strictThreshold) || isRelativeWinner;
           }
@@ -705,24 +786,7 @@ export class QuestionDetectionService {
 
   // --- Helper Methods ---
   private extractSeriesHint(text: string): { year: string | null; season: string | null } {
-    const lower = (text || '').toLowerCase();
-    let year: string | null = null;
-    const fullYearMatch = lower.match(/\b(20\d{2})\b/);
-    if (fullYearMatch) {
-      year = fullYearMatch[1];
-    } else {
-      const shortYearMatch = lower.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|summer|winter|autumn|spring)[-/\s]*(\d{2})\b/);
-      if (shortYearMatch) {
-        year = `20${shortYearMatch[1]}`;
-      }
-    }
-
-    let season: string | null = null;
-    if (/\b(june?|may|summer)\b/.test(lower)) season = 'summer';
-    else if (/\bnov(?:ember)?\b/.test(lower)) season = 'november';
-    else if (/\bjan(?:uary)?\b/.test(lower)) season = 'january';
-
-    return { year, season };
+    return extractExamSeriesHint(text);
   }
 
   private filterPapersByHint(papers: any[], hint: string): any[] {
@@ -733,8 +797,10 @@ export class QuestionDetectionService {
       return (t || '').toLowerCase()
         .replace(/\bmathematics\b/g, 'maths')
         .replace(/\b(june|may|summer|jun)\b/g, 'summer')
+        .replace(/\boct\b/g, 'october')
         .replace(/\bnov\b/g, 'november')
         .replace(/\bjan\b/g, 'january')
+        .replace(/\b(feb|mar|february)\b/g, 'march')
         .replace(/([a-z]+)(20\d{2})\b/g, '$1 $2') // e.g. "jun2025" -> "jun 2025"
         .replace(/[-,/]/g, ' ')
         .trim();
@@ -762,13 +828,10 @@ export class QuestionDetectionService {
         }
       }
 
-      // Hard-block mismatched exam year/series when explicitly present in the hint (e.g. Jun26 must NEVER match June 2025)
+      // Hard-block mismatched exam year/series when explicitly present in the hint (e.g. October 2024 must NEVER match January 2024)
       if (requiredYear || requiredSeason) {
-        const dbSeries = this.extractSeriesHint(String(metadata.exam_series || paper.exam_series || ''));
-        if (requiredYear && dbSeries.year && dbSeries.year !== requiredYear) {
-          return { paper, score: 0 };
-        }
-        if (requiredSeason && dbSeries.season && dbSeries.season !== requiredSeason) {
+        const dbSeriesStr = String(metadata.exam_series || paper.exam_series || '');
+        if (hasSeriesConflict(normalizedHint, dbSeriesStr)) {
           return { paper, score: 0 };
         }
       }

@@ -43,6 +43,14 @@ You receive four inputs:
 3. **[RAW OCR BLOCKS]**: Physical bounding-box blocks (\`p0_ocr_1\`, ...) for exact visual positioning on the script.
 4. **Page Image(s)**: The actual scan/photo of the student's exam page(s).
 
+### WRONG-SCHEME OVERRIDE GUARDRAIL (STRICT 3-CONDITION LAST RESORT)
+Normally \`[OFFICIAL SCHEME]\` is authoritative. Override it **ONLY** when **ALL THREE** conditions are unmistakably true:
+1. A **printed question** is clearly visible on the attached **Page Image(s)** (NEVER override on handwritten answer-only pages with no printed question).
+2. The printed question on the **Page Image(s)** is unambiguously about a **completely different question/paper/topic** than \`[OFFICIAL SCHEME]\` (ignore \`## QUESTION TEXT\` for this check — compare \`[OFFICIAL SCHEME]\` directly against the printed question on the image; do NOT trigger for minor wording differences or OCR typos).
+3. The student's work answers the printed question visible on the **Page Image(s)**.
+- If **ALL 3** hold: ignore the mismatched \`[OFFICIAL SCHEME]\`, grade fairly against the **printed question and mark tariff shown on the Page Image(s)** using authentic exam-board criteria, and include \`"smo":true\` in your JSON output.
+- If the printed question on the **Page Image(s)** *matches* \`[OFFICIAL SCHEME]\` and the student wrote off-topic, do **NOT** override — award \`0\`.
+
 ====================================================
 2. FIVE EXAMINER ACCURACY GATES (MANDATORY)
 ====================================================
@@ -155,6 +163,7 @@ Wire Field Rules:
   * \`"p"\` & \`"vp"\`: Omit on text lines! Include \`"p":0,"vp":"above"\` ONLY for implied method marks above a final answer, or \`"p":0,"vp":{"x":50,"y":30,"w":12,"h":8}\` (0–100%) ONLY when marking an unanchored drawing with \`"l":null,"o":null\`.
 - \`"rubric"\`: Include ONLY when the ENTIRE question is a standalone Level-of-Response essay (Gate 4 Case A); otherwise OMIT completely.
 - \`"subRubrics"\` (alias of \`subQuestionRubrics\`): Include ONLY when a composite question contains a Level-of-Response sub-question (Gate 4 Case B); otherwise OMIT completely.
+- \`"smo"\`: Include \`"smo":true\` ONLY when the strict 3-condition Wrong-Scheme Override Guardrail was triggered; otherwise OMIT completely.
 - \`"fb"\`: Concise 1–2 sentence examiner summary (<= 45 words).
 ${UK_EXAM_BOARD_CALIBRATION_APPENDIX}`;
 };

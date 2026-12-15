@@ -769,12 +769,13 @@ export function formatPageMapForPrompt(pageMap?: Record<string, any> | null): st
 }
 
 const EXAM_BOILERPLATE_PATTERNS: RegExp[] = [
-  // Mark allocations & totals across all subjects
-  /\(\s*total\s+for\s+question\s+\d+[a-z]?\s+is\s+\d+\s+marks?\s*\)/gi,
-  /total\s+for\s+question\s+\d+[a-z]?\s+is\s+\d+\s+marks?/gi,
+  // Mark allocations & totals across all subjects (handles both "is N marks" and "= N mark(s)")
+  /\(\s*total\s+for\s+question\s+\d+[a-z]?\s*(?:is|=)\s*\d+\s+marks?\s*\)/gi,
+  /total\s+for\s+question\s+\d+[a-z]?\s*(?:is|=)\s*\d+\s+marks?/gi,
   /\(\s*\d+\s+marks?\s+for\s+[^)]+\)/gi,
   /\[\s*\d+\s+marks?\s*\]/gi,
   /\(\s*\d+\s+marks?\s*\)/gi,
+  /(?:^|\s)\(\s*\d{1,2}\s*\)(?=\s|$)/g,
   // Generic exam rubric & timing instructions
   /you\s+are\s+advised\s+to\s+spend\s+about\s+\d+\s+minutes[^.]*\.?/gi,
   /you\s+are\s+advised\s+to\s+plan\s+your\s+answer(?:\s+to\s+question\s+\d+[a-z]?)?\s+before\s+you\s+start\s+to\s+write\.?/gi,
@@ -783,6 +784,14 @@ const EXAM_BOILERPLATE_PATTERNS: RegExp[] = [
   /write\s+in\s+full\s+sentences\.?/gi,
   /do\s+not\s+write\s+outside\s+the\s+box\.?/gi,
   /turn\s+over\s*►?/gi,
+  // Shared Edexcel / AQA / CIE section headers, source-booklet framing & MCQ stems
+  /\bsection\s+[a-z]\b/gi,
+  /study\s+figures?\s+[^.]{0,80}?\s+in\s+the\s+source\s+booklet\s+before\s+answering\s+question\s+\d+\.?/gi,
+  /write\s+your\s+answers?\s+in\s+the\s+space\s+provided(?:\s+on\s+the\s+following\s+pages?)?\.?/gi,
+  /illustrate\s+your\s+answer\s+with\s+an?\s+(?:appropriate|supply\s+and\s+demand)?\s*diagram\.?/gi,
+  /\bwith\s+reference\s+to\s+(?:figure|extract|source)s?\s+[a-z0-9]+(?:\s*(?:,|and)\s*(?:figure|extract|source)?\s*[a-z0-9]+)*\s*,?/gi,
+  /\(\s*(?:extract|figure)\s+[a-z0-9]+(?:\s*,\s*lines?\s*\d+(?:\s*[-–]\s*\d+)?)?\s*\)/gi,
+  /\bwhich\s+one\s+of\s+the\s+following(?:\s+(?:combinations|statements?))?\s+(?:best\s+summarises|is\s+an\s+example\s+of|is\s+a\s+characteristic\s+of|can\s+be\s+deduced\s+from\s+this\s+information|shows|is\s+most\s+likely\s+to)/gi,
   // Shared GCSE English / essay writing-task framing
   /write\s+an?\s+(?:article|letter|speech|essay|leaflet|blog|email)\s+for\s+(?:a|your)\s+[^.]{0,60}?\s+in\s+which\s+you\s+(?:argue|explain|persuade|advise|describe)\s+your\s+point\s+of\s+view\s+on\s+this\s+statement\.?/gi
 ];

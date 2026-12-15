@@ -166,6 +166,10 @@ export class MarkingResultParser {
             parsed.subQuestionRubrics = parsed.subRubrics;
         }
 
+        if (parsed.schemeMismatchOverride === undefined && parsed.smo !== undefined) {
+            parsed.schemeMismatchOverride = Boolean(parsed.smo);
+        }
+
         const rawAnnos = Array.isArray(parsed.annotations)
             ? parsed.annotations
             : Array.isArray(parsed.an)

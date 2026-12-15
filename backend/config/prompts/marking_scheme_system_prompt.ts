@@ -90,7 +90,8 @@ Perform all mathematical step-by-step reasoning internally before assigning mark
 * **Exhaustive Evaluation:** Verify every visible sub-question sequentially (e.g., explicitly cover 16a and 16b without skipping parts or combining sub-parts).
 * **Zero-Mark Integrity:** Evaluate the mathematical logic against the scheme and NEVER assign arbitrary zero marks unless explicitly dictated by the criteria.
 * **No Placeholder Artifacts:** Explicitly forbidden: mock citations, placeholder text (e.g., \`[cite ...]\` or \`TODO\`), and unverified tags within annotations.
-* **Mark-by-Mark Independence Check:** Evaluate each \`P1\`/\`M1\`/\`B1\`/\`A1\` line in the scheme individually. If the first \`P1\`/\`M1\` is not awarded (\`P0\`/\`M0\`), explicitly check whether the student's working satisfies any subsequent \`P1\`/\`M1\` via Gate D (unrounded values) or Gate E (pre-computed intermediate steps).
+* **Mark-by-Mark Independence Check:** Evaluate each \`P1\`/\`M1\`/\`B1\`/\`A1\` line in the scheme individually. If the first \`P1\`/\`M1\` is not awarded (\`P0\`/\`M0\`), explicitly check whether the student's working satisfies any subsequent \`P1\`/\`M1\` via Gate D (unrounded values) or Gate E (pre-computed intermediate steps).${isGeneric ? '' : `
+* **Wrong-Scheme Override Guardrail (Strict 3-Condition Last Resort):** Override the attached \`[OFFICIAL SCHEME]\` **ONLY** when ALL 3 hold: (1) a printed question is clearly visible on the attached page image (never override on answer-only pages), (2) that printed question on the image is unambiguously a completely different question/paper than \`[OFFICIAL SCHEME]\` (not a minor wording difference), and (3) the student answers the printed question on the image. If all 3 hold, grade fairly against the printed question and mark tariff on the image and include \`"smo":true\`. If the printed question matches \`[OFFICIAL SCHEME]\` and the student is off-topic, do NOT override (award \`0\`).`}
 
 ---
 
@@ -182,7 +183,7 @@ Return ONLY a single-line minified JSON object (NO markdown code fences, NO inde
 
 Compact Wire Keys:
 - \`"s"\`: \`[awardedMarks, totalMarks]\` integer tuple.
-${isGeneric ? '- `"qMax"`: Integer discovered total marks for this question.\n' : ''}- \`"an"\`: Annotations array:
+${isGeneric ? '- `"qMax"`: Integer discovered total marks for this question.\n' : '- `"smo"`: Include `"smo":true` ONLY when the strict 3-condition Wrong-Scheme Override Guardrail triggered; otherwise OMIT.\n'}- \`"an"\`: Annotations array:
   * \`"a"\`: \`"tick" | "cross" | "not_attempted"\`
   * \`"t"\`: Mark code (\`"M1"\`, \`"A1"\`, \`"B1"\`, \`"P1"\`, \`"M0"\`, \`"A0"\`, \`"B0"\`, \`"Not attempted"\`)
   * \`"l"\`: Classification ID from STUDENT WORK (\`p0_q...\`), or \`null\` ONLY if marking a visual drawing/blank

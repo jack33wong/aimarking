@@ -271,6 +271,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         interceptedSchemeImages.length > 0 ||
         options.markingScheme
     );
+    const rejectedCandidatePaperIds: string[] = [];
     if (!preResolvedOrchestrationResult && !hasPhysicalUserUploadedScheme && preInspectDbCandidate && individualQuestions.length > 0) {
         const hasPrintedQs = geometryResults.some(
             (g) => g && !g.is_marking_scheme && !g.is_cover_page && g.has_printed_questions !== false
@@ -300,6 +301,14 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             console.warn(
                 `⚠️ [PRE-INSPECT MISMATCH] Candidate paper "${candLabel}" matched 0/${verifyRes.probedCount} extracted questions — rejecting false positive and falling back to full DB detection!`
             );
+            const rejectedPaper = preInspectDbCandidate.paper as any;
+            if (rejectedPaper?.id) {
+                rejectedCandidatePaperIds.push(String(rejectedPaper.id));
+            }
+            const rejectedComposite = `${rejectedPaper?.board || ''}|${rejectedPaper?.paperCode || ''}|${rejectedPaper?.examSeries || ''}`.trim();
+            if (rejectedComposite && rejectedComposite !== '||') {
+                rejectedCandidatePaperIds.push(rejectedComposite);
+            }
             if (inputMarkingSchemeCameFromDb) {
                 inputMarkingScheme = undefined;
                 inputMarkingSchemeCameFromDb = false;
@@ -339,6 +348,16 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         !userConfirmedPaper;
 
     // Orchestrate marking scheme lookup (reuse pre-resolved DB match if available, otherwise run lookup)
+    const orchestrationOpts = (shouldSkipDbDetectionForAnswerOnly || rejectedCandidatePaperIds.length > 0)
+        ? {
+            ...(shouldSkipDbDetectionForAnswerOnly
+                ? { skipDbDetectionReason: 'Answer-only submission (no printed questions detected)' }
+                : {}),
+            ...(rejectedCandidatePaperIds.length > 0
+                ? { excludedPaperIds: rejectedCandidatePaperIds }
+                : {})
+        }
+        : undefined;
     const orchestrationResult = preResolvedOrchestrationResult || await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
         individualQuestions,
         classificationResult,
@@ -348,9 +367,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         subjectProfile,
         subjectGate,
         coverMeta,
-        shouldSkipDbDetectionForAnswerOnly
-            ? { skipDbDetectionReason: 'Answer-only submission (no printed questions detected)' }
-            : undefined
+        orchestrationOpts
     );
 
     const markingSchemesMap = orchestrationResult.markingSchemesMap;

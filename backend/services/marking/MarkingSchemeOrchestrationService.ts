@@ -8,7 +8,7 @@
  */
 
 import { logDetectionAudit, getQuestionSortValue, cleanSubjectAndQualification } from './MarkingHelpers.js';
-import { questionDetectionService } from './questionDetectionService.js';
+import { questionDetectionService, hasSeriesConflict } from './questionDetectionService.js';
 import { getBaseQuestionNumber, getScopedBaseQuestionNumber, normalizeSubQuestionPart, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
 import {
   resolveSubjectProfile,
@@ -180,9 +180,13 @@ export class MarkingSchemeOrchestrationService {
     subjectProfile?: SubjectProfile,
     subjectGate?: SubjectGate | null,
     coverMeta?: { examBoard?: string; examSeries?: string; subject?: string },
-    orchestrationOptions?: { skipDbDetectionReason?: string }
+    orchestrationOptions?: { skipDbDetectionReason?: string; excludedPaperIds?: string[] }
   ): Promise<MarkingSchemeOrchestrationResult> {
     const markingSchemesMap: Map<string, any> = new Map();
+    const excludedPaperIds = orchestrationOptions?.excludedPaperIds || [];
+    const requiredSeriesHint = coverMeta?.examSeries && !/^n\/a$/i.test(String(coverMeta.examSeries).trim())
+      ? String(coverMeta.examSeries).trim()
+      : null;
     const hasCustomSchemeQuestions = Boolean(
       inputMarkingScheme &&
       inputMarkingScheme.questions &&
@@ -501,7 +505,12 @@ export class MarkingSchemeOrchestrationService {
             combinedAnchor,
             baseNum,
             examPaperHint,
-            { allowCroppedQ1Exemption: individualQuestions.length <= 1, subjectGateKey }
+            {
+              allowCroppedQ1Exemption: individualQuestions.length <= 1,
+              subjectGateKey,
+              excludedPaperIds,
+              requiredSeriesHint
+            }
           );
 
           if (groupDetectionResult.found) {
@@ -600,6 +609,28 @@ export class MarkingSchemeOrchestrationService {
             found: false,
             match: null,
             message: `Match stripped: paper subject ${paperKey} conflicts with upload subject ${subjectGateKey}`
+          };
+        }
+      }
+    }
+
+    // --- STEP 2.4b: COVER SERIES CONFLICT SAFETY NET ---
+    // Never allow a DB paper from a conflicting exam series (e.g. January 2024) when the cover page
+    // explicitly verified a different series (e.g. October 2024).
+    if (requiredSeriesHint && !inputMarkingScheme) {
+      for (const dr of detectionResults) {
+        const match = dr.detectionResult?.match;
+        if (!dr.detectionResult?.found || !match || match.isGeneric) continue;
+        const dbSeries = String(match.examSeries || match.examPaper?.metadata?.exam_series || '').trim();
+        if (dbSeries && hasSeriesConflict(requiredSeriesHint, dbSeries)) {
+          console.log(
+            `🛡️ [SERIES-GATE] Dropped Q${dr.question.questionNumber} match "${match.paperTitle || match.paperCode}" (DB series "${dbSeries}" conflicts with cover series "${requiredSeriesHint}")`
+          );
+          dr.detectionResult = {
+            ...dr.detectionResult,
+            found: false,
+            match: null,
+            message: `Match stripped: DB series ${dbSeries} conflicts with cover series ${requiredSeriesHint}`
           };
         }
       }
@@ -765,7 +796,9 @@ export class MarkingSchemeOrchestrationService {
           inputMarkingScheme,
           guardContaminatedStems,
           subjectProfile,
-          subjectGate
+          subjectGate,
+          coverMeta,
+          orchestrationOptions
         );
       }
     }
@@ -805,7 +838,12 @@ export class MarkingSchemeOrchestrationService {
             rescueAnchorText,
             baseNum || dr.question.questionNumber,
             forcedHint,
-            { allowCroppedQ1Exemption: false, subjectGateKey }
+            {
+              allowCroppedQ1Exemption: false,
+              subjectGateKey,
+              excludedPaperIds,
+              requiredSeriesHint
+            }
           );
 
           if (process.env.LOG_QUESTION_DETECTION === 'true') {

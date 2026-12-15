@@ -549,6 +549,24 @@ export async function executeMarkingForQuestion(
     const parsedScore = { ...rawFirstPassParsedScore };
     const rawRubricEval = (markingResult as any).rubricEvaluation;
     const isLoRQuestion = Boolean(rawRubricEval && rawRubricEval.scoringType !== 'POINT_BASED');
+    const isSchemeMismatchOverride = Boolean((markingResult as any).schemeMismatchOverride);
+
+    let effectiveSchemeForAudit = task.markingScheme;
+    if (isSchemeMismatchOverride) {
+      console.warn(
+        `⚠️ [SCHEME-MISMATCH-OVERRIDE] Q${questionId}: Marking AI detected that the attached [OFFICIAL SCHEME] contradicts the printed question on the page image — relaxing scheme budget clamp and grading against the printed question.`
+      );
+      effectiveSchemeForAudit = {
+        ...(task.markingScheme || {}),
+        isGeneric: true,
+        hasIncompleteSubQuestionBudgets: true,
+        subQuestionMaxScores: undefined,
+        markBreakdown: undefined,
+        subQuestions: undefined,
+        totalMarks: parsedScore.totalMarks > 0 ? parsedScore.totalMarks : undefined,
+        parentQuestionMarks: parsedScore.totalMarks > 0 ? parsedScore.totalMarks : undefined
+      } as any;
+    }
 
     let finalAnnotationsForSorting = enrichedAnnotations;
     let reconciledRubricEval = rawRubricEval;
@@ -557,7 +575,7 @@ export async function executeMarkingForQuestion(
       const lorReconciled = ScoreAuditor.reconcileLevelOfResponseScore(
         rawRubricEval,
         markingResult.studentScore,
-        task.markingScheme,
+        effectiveSchemeForAudit,
         enrichedAnnotations,
         questionId
       );
@@ -568,7 +586,7 @@ export async function executeMarkingForQuestion(
     } else {
       const reconciled = ScoreAuditor.reconcilePointBasedScore({
         enrichedAnnotations,
-        scheme: task.markingScheme,
+        scheme: effectiveSchemeForAudit,
         studentScore: markingResult.studentScore,
         meta: (markingResult as any).meta,
         subQuestionRubrics: (markingResult as any).subQuestionRubrics
@@ -1410,7 +1428,7 @@ export async function precomputeObjectiveMcqBatches(
 MULTI-QUESTION OBJECTIVE MCQ BATCH MODE (${batchTasks.length} QUESTIONS)
 ====================================================
 You are grading ${batchTasks.length} single-mark multiple-choice questions together.
-- Evaluate each question strictly against its own [OFFICIAL SCHEME] and inspect its specified Attached Image (watching for crossed-out/scribbled boxes vs active selections, and over-selection >=2 active boxes = 0 marks).
+- Evaluate each question strictly against its own [OFFICIAL SCHEME] and inspect its specified Attached Image (watching for crossed-out/scribbled boxes vs active selections, and over-selection >=2 active boxes = 0 marks). If the printed question clearly visible on the Attached Image is unambiguously a completely different question than its [OFFICIAL SCHEME] and the student answers the printed question, grade against the printed question on the image and include \`"smo":true\`.
 - For EVERY question, keep all \`line_id\`, \`step_id\`, and \`linked_ocr_id\` values using that question's own \`p0_...\` IDs listed in its section, and set \`"pageIndex": 0\` / \`"PageIndex": 0\`.
 - Return ONLY minified single-line JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} compact question marking objects (one per question, with exact matching \`"qn"\`):
 {"results":[{"qn":"1","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_10","q":"1","r":"Correct option C"}],"fb":"Correct."}, ...]}`;
