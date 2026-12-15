@@ -36,6 +36,7 @@ export class RemarkPipelineService {
             model?: string;
             userId?: string;
             aiMessageId?: string;
+            customText?: string;
         },
         progressCallback: (data: any) => void,
         usageTracker: UsageTracker
@@ -335,6 +336,34 @@ export class RemarkPipelineService {
         const detectionResults = orchestrationResult.detectionResults;
         classificationResult = orchestrationResult.updatedClassificationResult;
 
+        // 📚 [AUTO-CATALOG REMARK]: Persist uploaded official mark schemes to Firestore
+        // in the background (completeness-gated & duplicate-safe, same as main pipeline).
+        if (parsedCustomScheme && !targetQNum) {
+            import('./MarkingSchemeParserService.js')
+                .then(({ MarkingSchemeParserService }) => {
+                    const questionsSnapshot = (individualQuestions || []).map((q: any) => ({
+                        questionNumber: q.questionNumber,
+                        text: q.text || q.questionText || '',
+                        parentText: q.parentText || ''
+                    }));
+                    void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+                        parsedScheme: parsedCustomScheme,
+                        extractedQuestions: questionsSnapshot,
+                        paperStatedTotal: null,
+                        isUnofficialOrPracticePaper: false,
+                        hasSeparateOfficialSchemeUpload: true,
+                        auditContext: {
+                            userId: options.userId || 'anonymous',
+                            sessionId: resolvedSessionId,
+                            sourceFileName: options.uploadedSchemeFiles?.[0]?.originalName
+                        }
+                    });
+                })
+                .catch((err) => {
+                    console.warn('⚠️ [AUTO-CATALOG REMARK] Background auto-catalog dispatch failed:', err);
+                });
+        }
+
         const firstMatch = detectionResults.find((dr: any) => dr?.detectionResult?.found && dr?.detectionResult?.match)?.detectionResult?.match;
         if (firstMatch) {
             const dbResolvedProfile = resolveSubjectProfile({
@@ -391,40 +420,75 @@ export class RemarkPipelineService {
         const selectedTier = (options.model && options.model !== 'auto') ? options.model : getDefaultModel();
         const actualModel = selectedTier;
 
-        const allQuestionResults: any[] = [];
-        for (const task of markingTasks) {
-            const mockRes = {
-                write: (data: string) => {
-                    if (data.startsWith('data: ')) {
-                        try {
-                            const parsed = JSON.parse(data.substring(6));
-                            progressCallback(parsed);
-                        } catch (e) {}
-                    }
+        // Preserve original student instruction (e.g. "Ignore the red and green markings.") across Re-mark.
+        let resolvedCustomText: string | undefined =
+            (typeof options.customText === 'string' && options.customText.trim())
+                ? options.customText.trim()
+                : (typeof cacheData?.customText === 'string' && cacheData.customText.trim())
+                    ? cacheData.customText.trim()
+                    : undefined;
+
+        if (!resolvedCustomText) {
+            try {
+                const sessionSnapForText = await db.collection('unifiedSessions').doc(resolvedSessionId).get();
+                const sessionMsgs: any[] = sessionSnapForText.exists ? (sessionSnapForText.data()?.messages || []) : [];
+                const origUserMsg = sessionMsgs.find((m: any) => m?.role === 'user' && typeof m?.content === 'string' && m.content.trim());
+                const candidate = origUserMsg?.content?.trim() || '';
+                if (candidate && !/^I have uploaded \d+ file\(s\) for marking\.?$/i.test(candidate)) {
+                    resolvedCustomText = candidate;
                 }
-            } as any;
-            const result = await executeMarkingForQuestion(
-                task,
-                mockRes,
-                resolvedSessionId,
-                actualModel as ModelType,
-                allPagesOcrData,
-                usageTracker
-            );
-            if (!result.studentWork) {
-                result.studentWork = task.classificationStudentWork || task.formattedOcrText || '';
+            } catch {
+                // Non-fatal: continue without customText fallback
             }
-            if (!result.classificationBlocks && task.classificationBlocks) {
-                result.classificationBlocks = task.classificationBlocks;
-            }
-            if (task.questionText && !result.questionText) {
-                result.questionText = task.questionText;
-            }
-            if (task.databaseQuestionText && !result.databaseQuestionText) {
-                result.databaseQuestionText = task.databaseQuestionText;
-            }
-            allQuestionResults.push(result);
         }
+
+        const { PROCESSING_CONSTANTS } = await import('../../config/constants.js');
+        const REMARK_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
+        const orderedResults: any[] = new Array(markingTasks.length);
+        let nextTaskIdx = 0;
+
+        const runWorker = async () => {
+            while (nextTaskIdx < markingTasks.length) {
+                const currentIdx = nextTaskIdx++;
+                const task = markingTasks[currentIdx];
+                const mockRes = {
+                    write: (data: string) => {
+                        if (data.startsWith('data: ')) {
+                            try {
+                                const parsed = JSON.parse(data.substring(6));
+                                progressCallback(parsed);
+                            } catch (e) {}
+                        }
+                    }
+                } as any;
+                const result = await executeMarkingForQuestion(
+                    task,
+                    mockRes,
+                    resolvedSessionId,
+                    actualModel as ModelType,
+                    allPagesOcrData,
+                    usageTracker,
+                    resolvedCustomText
+                );
+                if (!result.studentWork) {
+                    result.studentWork = task.classificationStudentWork || task.formattedOcrText || '';
+                }
+                if (!result.classificationBlocks && task.classificationBlocks) {
+                    result.classificationBlocks = task.classificationBlocks;
+                }
+                if (task.questionText && !result.questionText) {
+                    result.questionText = task.questionText;
+                }
+                if (task.databaseQuestionText && !result.databaseQuestionText) {
+                    result.databaseQuestionText = task.databaseQuestionText;
+                }
+                orderedResults[currentIdx] = result;
+            }
+        };
+
+        const workerCount = Math.min(REMARK_CONCURRENCY, Math.max(1, markingTasks.length));
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        const allQuestionResults: any[] = orderedResults.filter(Boolean);
 
         progressCallback(createProgressData(3, 'Updating grade boundaries & annotations...', REMARK_STEPS));
 

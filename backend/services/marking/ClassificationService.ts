@@ -53,16 +53,41 @@ export class ClassificationService {
   private static readonly FIRESTORE_CACHE_COLLECTION = 'classificationCache';
   private static readonly FIRESTORE_MAX_PAYLOAD_BYTES = 900_000; // Stay safely under Firestore's 1 MiB doc limit
 
+  /**
+   * Builds a targeted visual-transcription exclusion note when the student explicitly asks
+   * to ignore colored ink, teacher annotations, or self-marking corrections (e.g.
+   * "Ignore the red and green markings."). Returns empty string for unrelated instructions
+   * so the classification cache key stays stable for normal submissions.
+   */
+  public static buildInkExclusionNote(customText?: string): string {
+    const trimmed = (customText || '').trim();
+    if (!trimmed) return '';
+    const hasIgnoreIntent =
+      /\b(ignore|exclude|skip|disregard|omit|don'?t\s+(?:mark|read|count|include|transcribe|grade)|do\s+not\s+(?:mark|read|count|include|transcribe|grade))\b/i.test(trimmed) &&
+      /\b(red|green|blue|purple|pink|orange|colou?r|ink|pen|marking|markings|marks|annotation|annotations|correction|corrections|tick|ticks|cross|crosses|teacher|comment|comments|feedback)\b/i.test(trimmed);
+    if (!hasIgnoreIntent) return '';
+
+    const safeInstruction = trimmed.replace(/\s+/g, ' ').slice(0, 300);
+    return (
+      `\n\n**CRITICAL USER INK-EXCLUSION INSTRUCTION (MANDATORY):**\n` +
+      `The student explicitly requested: "${safeInstruction}"\n` +
+      `- Inspect the ink color and writing style directly on the page image before transcribing.\n` +
+      `- DO NOT transcribe, include, or merge any handwritten text, self-corrections, mark-scheme additions, ticks, crosses, scores, or margin comments written in the excluded ink color(s) or teacher-marking style into \`studentWorkLines\`.\n` +
+      `- ONLY transcribe the student's own original attempt.`
+    );
+  }
+
   private static computeImagesCacheKey(
     images: Array<{ imageData: string; pageIndex?: number }>,
     modelKey: string,
     isVerbatimProse: boolean,
     hasPageMaps: boolean,
     scopeLabel: string = '',
-    allowDuplicateQuestionScoping: boolean = false
+    allowDuplicateQuestionScoping: boolean = false,
+    inkExclusionKey: string = ''
   ): string {
     const hash = crypto.createHash('sha256');
-    hash.update(`cls_v2:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}:`);
+    hash.update(`cls_v2:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}${inkExclusionKey ? `:inkExcl=${inkExclusionKey}` : ''}:`);
     for (let i = 0; i < images.length; i++) {
       const img = images[i]?.imageData || '';
       hash.update(`${i}:${img.length}:`);
@@ -105,16 +130,24 @@ export class ClassificationService {
     pageMapsOrVerbatim?: Array<{ pageIndex: number; questions: string[]; category?: "frontPage" | "questionAnswer" | "questionOnly" }> | boolean,
     isVerbatimProseArg?: boolean,
     markingScope?: MarkingScope | null,
-    allowDuplicateQuestionScoping: boolean = false
+    allowDuplicateQuestionScoping: boolean = false,
+    customText?: string
   ): Promise<Array<{ pageIndex: number; mapperCategory?: string; result: ClassificationResult }>> {
     if (images.length === 0) return [];
 
     const pageMaps = Array.isArray(pageMapsOrVerbatim) ? pageMapsOrVerbatim : undefined;
     const isVerbatimProse = typeof pageMapsOrVerbatim === 'boolean' ? pageMapsOrVerbatim : Boolean(isVerbatimProseArg);
+    const inkExclusionNote = this.buildInkExclusionNote(customText);
+    const inkExclusionKey = inkExclusionNote
+      ? crypto.createHash('sha256').update(inkExclusionNote).digest('hex').slice(0, 12)
+      : '';
+    if (inkExclusionNote) {
+      console.log(`🎨 [CLASSIFICATION] Active user ink-exclusion instruction applied to transcription prompt.`);
+    }
 
     // 1. Check fast in-memory retry cache, then 2. Firestore persistent SHA-256 cache (72h TTL)
     const validatedModelForCache = validateModel(model);
-    const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, Boolean(pageMaps), markingScope?.label || '', allowDuplicateQuestionScoping);
+    const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, Boolean(pageMaps), markingScope?.label || '', allowDuplicateQuestionScoping, inkExclusionKey);
     const memCacheKey = namespaceMemoryKey(cacheKey);
     const firestoreCollection = resolveCacheCollection(this.FIRESTORE_CACHE_COLLECTION);
 
@@ -161,7 +194,7 @@ export class ClassificationService {
     }
 
     // Use heavy classification by default (positions required for marking)
-    const systemPrompt = getPrompt('classification.heavy.system');
+    const systemPrompt = getPrompt('classification.heavy.system') + inkExclusionNote;
     const userPrompt = getPrompt('classification.heavy.user');
 
     // Enhanced prompt for multi-image context
@@ -593,9 +626,9 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         // CRITICAL: ALWAYS use heavy mode. We need bounding boxes for ALL pages
         const useLight = false;
 
-        const baseSystemPrompt = useLight
+        const baseSystemPrompt = (useLight
           ? getPrompt('classification.light.system')
-          : getPrompt('classification.heavy.system');
+          : getPrompt('classification.heavy.system')) + inkExclusionNote;
         const baseUserPrompt = useLight
           ? getPrompt('classification.light.user')
           : getPrompt('classification.heavy.user');

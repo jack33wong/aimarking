@@ -105,7 +105,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         subjectProfile.ocrStrategy === 'VISION_VERBATIM',
         undefined,
         markingScope,
-        allowDuplicateQuestionScoping
+        allowDuplicateQuestionScoping,
+        options.customText
     );
 
     logClassificationComplete();

@@ -363,6 +363,7 @@ export class MarkingPersistenceService {
 
                         const pipelineCachePayload = {
                             subjectProfileKey: (Array.from(markingSchemesMap?.values() || [])[0] as any)?.subjectProfile?.key || 'MATHS',
+                            ...(options.customText ? { customText: options.customText } : {}),
                             classificationResult,
                             allClassificationResults,
                             allPagesOcrData: allPagesOcrData.map((p: any) => ({
