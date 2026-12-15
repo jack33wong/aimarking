@@ -337,6 +337,54 @@ export class ImageUtils {
   }
 
   /**
+   * Fast grayscale check to detect completely blank split tiles (e.g. the empty half of a
+   * single-sided sheet scanned on a 2-up flatbed). Ignores a 4% outer border to avoid
+   * false ink counts from scanner edge shadows.
+   */
+  static async isImageBlank(
+    imageData: string,
+    maxInkRatio: number = 0.0015
+  ): Promise<{ isBlank: boolean; inkRatio: number }> {
+    try {
+      const isDataUrl = imageData.startsWith('data:');
+      const base64Data = isDataUrl ? imageData.split(',')[1] : imageData;
+      if (!base64Data) {
+        return { isBlank: false, inkRatio: 1 };
+      }
+      const imageBuffer = Buffer.from(base64Data, 'base64');
+      const { data: gray, info } = await sharp(imageBuffer)
+        .resize({ width: 200, withoutEnlargement: true })
+        .grayscale()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      const w = info.width;
+      const h = info.height;
+      if (w < 20 || h < 20) {
+        return { isBlank: false, inkRatio: 1 };
+      }
+
+      const marginX = Math.floor(w * 0.04);
+      const marginY = Math.floor(h * 0.04);
+      let inkPixels = 0;
+      let totalPixels = 0;
+
+      for (let y = marginY; y < h - marginY; y++) {
+        const row = y * w;
+        for (let x = marginX; x < w - marginX; x++) {
+          totalPixels++;
+          if (gray[row + x] < 225) inkPixels++;
+        }
+      }
+
+      const inkRatio = totalPixels > 0 ? inkPixels / totalPixels : 0;
+      return { isBlank: inkRatio <= maxInkRatio, inkRatio };
+    } catch {
+      return { isBlank: false, inkRatio: 1 };
+    }
+  }
+
+  /**
    * Splits a wide image down the middle vertically into two separate images (Left and Right).
    * @param imageData Base64 image data (Data URL or raw base64)
    * @returns Array of two Base64 Data URLs [LeftHalf, RightHalf]

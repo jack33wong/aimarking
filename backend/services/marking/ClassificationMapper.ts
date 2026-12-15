@@ -94,6 +94,11 @@ export class ClassificationMapper {
             // 2. Use img.pageIndex to set the result ID.
 
             console.log(`\n🔍 [MAPPER AUDIT] Batch of ${imagesToProcess.length} images:`);
+            if (pages.length !== imagesToProcess.length) {
+                console.warn(
+                    `⚠️ [MAPPER PAGE-COUNT MISMATCH] Expected ${imagesToProcess.length} page entries but AI returned ${pages.length} (possible unsplit spread or merged page drift).`
+                );
+            }
 
             imagesToProcess.forEach((img, localIdx) => {
                 // Fetch AI result by LOCAL index (0, 1, 2...)

@@ -787,6 +787,7 @@ export function resolveDocumentLayoutPolicy(params: {
     .filter(idx => {
       const g = geometryResults[idx];
       if (!g) return false;
+      if (g.is_acceptable_quality === false) return false;
       if (g.is_marking_scheme) return false;
       if (g.detected_subject === 'NON_ACADEMIC') return false;
       return true;

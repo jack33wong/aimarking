@@ -1226,6 +1226,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                     const rotatedBuffer = await ImageUtils.rotateImage(page.imageData, rotationNeeded);
                     const mimeType = page.imageData.startsWith('data:') ? page.imageData.split(';')[0] : 'data:image/jpeg';
                     page.imageData = `${mimeType};base64,${rotatedBuffer.toString('base64')}`;
+                    (page as any)._visionRotatedDegrees = rotationNeeded;
 
                     if (rotationNeeded === 90 || rotationNeeded === 270) {
                         const temp = page.width;
@@ -1345,7 +1346,8 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             pdfHeaderPeekMap.get(sourceFile)?.hasTextLayer &&
             pdfHeaderPeekMap.get(sourceFile)?.isDigitalMarkScheme
         );
-        if (preInspectReuse.reusedPageCount > 0) {
+        const visionRotatedDegrees = Number(stdPage?._visionRotatedDegrees || 0);
+        if (preInspectReuse.reusedPageCount > 0 && visionRotatedDegrees === 0) {
             const isPdfSource = /\.pdf$/i.test(stdPage?.originalFileName || '') && stdPage?._sourceIndex !== undefined;
             const localRawPageIdx = isPdfSource
                 ? (stdPage?.pageIndex ?? idx)
@@ -1363,6 +1365,10 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 };
                 return;
             }
+        } else if (preInspectReuse.reusedPageCount > 0 && visionRotatedDegrees > 0) {
+            console.log(
+                `🔄 [PRE-INSPECT CACHE INVALIDATED] Page ${stdPage?.pageIndex ?? idx} was rotated ${visionRotatedDegrees}° by Vision Orientation — re-running upright geometry check.`
+            );
         }
         uncachedGeoTargets.push({
             slotIdx: idx,

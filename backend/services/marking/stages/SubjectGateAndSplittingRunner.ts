@@ -643,9 +643,26 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 `${resolvedLayout === '1x2' && !geo.is_two_page_spread ? ' (Batch Landscape Spread Sweep)' : ''}.`
             );
             const splitTiles = await ImageUtils.splitImageGrid(stdPage.imageData, rows, cols);
-            // Generate full 800px lightweight copies from each split tile (instead of cutting an 800px image into tiny halves/quadrants!)
+            // Drop completely blank split tiles (e.g. empty scanner-bed half of a single-sided sheet in a spread batch),
+            // as long as at least one sibling tile has real content.
+            const tileBlankChecks = splitTiles.length > 1
+                ? await Promise.all(splitTiles.map(tile => ImageUtils.isImageBlank(tile.imageData)))
+                : splitTiles.map(() => ({ isBlank: false, inkRatio: 1 }));
+            const hasAnyNonBlankTile = tileBlankChecks.some(c => !c.isBlank);
+            const activeTileEntries = splitTiles
+                .map((tile, tileIdx) => ({ tile, tileIdx, blankCheck: tileBlankChecks[tileIdx] }))
+                .filter(({ tileIdx, blankCheck }) => {
+                    if (hasAnyNonBlankTile && blankCheck.isBlank) {
+                        console.log(
+                            `🧹 [GEOMETRY] Dropping blank split tile ${tileIdx + 1}/${splitTiles.length} of Page ${stdPage.pageIndex} (inkRatio=${(blankCheck.inkRatio * 100).toFixed(3)}%).`
+                        );
+                        return false;
+                    }
+                    return true;
+                });
+            // Generate full 800px lightweight copies from each kept split tile (instead of cutting an 800px image into tiny halves/quadrants!)
             const splitLightImages = await Promise.all(
-                splitTiles.map(tile => ImageUtils.createLightweightCopy(tile.imageData, 800))
+                activeTileEntries.map(({ tile }) => ImageUtils.createLightweightCopy(tile.imageData, 800))
             );
 
             const rawBookletPage =
@@ -670,7 +687,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 return Math.min(100, rawBookletPage + tileIdx);
             };
 
-            splitTiles.forEach((tile, tileIdx) => {
+            activeTileEntries.forEach(({ tile, tileIdx }, keptIdx) => {
                 newStandardizedPages.push({
                     ...stdPage,
                     imageData: tile.imageData,
@@ -679,7 +696,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 });
                 newLightweightPages.push({
                     ...lightPage,
-                    imageData: splitLightImages[tileIdx],
+                    imageData: splitLightImages[keptIdx],
                     width: Math.round((lightPage.width || 0) / cols),
                     height: Math.round((lightPage.height || 0) / rows)
                 });

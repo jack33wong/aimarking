@@ -242,4 +242,54 @@ describe('sanitizePageLayout & resolveDocumentLayoutPolicy (Zero False Alarms)',
         expect(policy2x2.shouldRejectUnsupportedLayout).toBe(false);
         expect(policy2x2.effectivePageLayouts).toEqual(['2x2', '2x2', '2x2', '2x2']);
     });
+
+    test('excludes dropped blank pages (is_acceptable_quality: false) from spread majority denominator', () => {
+        // 2 blank pages + 2 landscape 1x2 spreads + 1 landscape single-half page:
+        // Without excluding blank pages: 2/5 = 40% (< 50%, majority sweep fails).
+        // With excluding blank pages: 2/3 = 67% (>= 50%, majority sweep succeeds).
+        const pages = [
+            { width: 2000, height: 1414 }, // single half-sheet landscape (e.g. Q26)
+            { width: 1414, height: 2000 }, // blank back #1
+            { width: 1414, height: 2000 }, // blank back #2
+            { width: 2000, height: 1414 }, // 1x2 spread #1
+            { width: 2000, height: 1414 }  // 1x2 spread #2
+        ];
+        const geos = [
+            makeGeo({ page_layout: '1x1', is_two_page_spread: false }),
+            makeGeo({ is_acceptable_quality: false, page_layout: '1x1' }),
+            makeGeo({ is_acceptable_quality: false, page_layout: '1x1' }),
+            makeGeo({ page_layout: '1x2', is_two_page_spread: true }),
+            makeGeo({ page_layout: '1x2', is_two_page_spread: true })
+        ];
+        const policy = resolveDocumentLayoutPolicy({ pages, geometryResults: geos });
+        expect(policy.isMajoritySpreadBatch).toBe(true);
+        expect(policy.effectivePageLayouts[0]).toBe('1x2');
+        expect(policy.effectivePageLayouts[3]).toBe('1x2');
+        expect(policy.effectivePageLayouts[4]).toBe('1x2');
+    });
+});
+
+describe('Blank Split Tile Detection (ImageUtils.isImageBlank)', () => {
+    test('detects a completely blank white tile (even with thin outer scanner-edge shadow) as blank', async () => {
+        const blankTile = await createSyntheticImage(200, 280, (x, y) => {
+            // Thin dark scanner-edge line on the outermost 2px border
+            if (x < 2 || y < 2) return [80, 80, 80];
+            return [255, 255, 255];
+        });
+        const res = await ImageUtils.isImageBlank(blankTile);
+        expect(res.isBlank).toBe(true);
+        expect(res.inkRatio).toBeLessThanOrEqual(0.0015);
+    });
+
+    test('does NOT flag a tile with printed/handwritten question ink as blank', async () => {
+        const contentTile = await createSyntheticImage(200, 280, (x, y) => {
+            if (x >= 25 && x <= 175 && y >= 40 && y <= 140 && y % 12 < 2) {
+                return [30, 30, 30];
+            }
+            return [255, 255, 255];
+        });
+        const res = await ImageUtils.isImageBlank(contentTile);
+        expect(res.isBlank).toBe(false);
+        expect(res.inkRatio).toBeGreaterThan(0.01);
+    });
 });
