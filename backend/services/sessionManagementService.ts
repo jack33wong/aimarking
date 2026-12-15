@@ -11,6 +11,7 @@ import { ImageStorageService } from './imageStorageService.js';
 import { getBaseQuestionNumber, sanitizePaperCodeForTitle } from '../utils/TextNormalizationUtils.js';
 import { formatMarkingSchemeAsBullets } from '../config/prompts.js';
 import { generateSessionTitleFromDetectionResults } from './marking/questionDetectionService.js';
+import { parseMarkingScope } from './marking/MarkingScopeUtils.js';
 import type {
   SessionContext,
   MarkingSessionContext,
@@ -1995,15 +1996,20 @@ export class SessionManagementService {
           };
         });
 
+      const parsedScope = parseMarkingScope(customText);
       let finalPredictedGrade = resolvedPredictedGrade && String(resolvedPredictedGrade).trim() !== '' ? String(resolvedPredictedGrade) : 'N/A';
       const isPartialUpload = hasBoundaries && resolvedBoundaries && totalMarks > 0 && (() => {
         const maxB = Math.max(...Object.values(resolvedBoundaries).map((v: any) => Number(v) || 0));
-        return maxB > 0 && totalMarks < maxB * 0.65;
+        const fullPaperMax = maxB > 100 ? 160 : (maxB > 45 ? 80 : 100);
+        return (
+          (maxB > 0 && totalMarks < maxB * 0.65) ||
+          (Boolean(parsedScope) && totalMarks < fullPaperMax)
+        );
       })();
 
-      if (isPartialUpload && resolvedBoundaries && finalPredictedGrade === 'N/A') {
+      if (isPartialUpload && resolvedBoundaries && (finalPredictedGrade === 'N/A' || finalPredictedGrade === 'U')) {
         const maxBoundaryMark = Math.max(...Object.values(resolvedBoundaries).map((v: any) => Number(v) || 0));
-        const fullPaperMax = maxBoundaryMark > 45 ? 80 : 100;
+        const fullPaperMax = maxBoundaryMark > 100 ? 160 : (maxBoundaryMark > 45 ? 80 : 100);
         const proratedMark = Math.round((overallPct / 100) * fullPaperMax);
         const sorted = Object.entries(resolvedBoundaries)
           .map(([g, m]) => ({ grade: g, mark: Number(m) }))
@@ -2011,12 +2017,16 @@ export class SessionManagementService {
         const match = sorted.find(b => proratedMark >= b.mark);
         if (match) {
           finalPredictedGrade = `~Grade ${match.grade}`;
+        } else {
+          finalPredictedGrade = 'N/A';
         }
       }
 
       const finalGrade = isPartialUpload
         ? 'Partial Paper'
-        : (resolvedGrade && String(resolvedGrade).trim() !== '' ? String(resolvedGrade) : 'N/A');
+        : (resolvedGrade && String(resolvedGrade).trim() !== '' && String(resolvedGrade).trim() !== 'N/A'
+          ? String(resolvedGrade)
+          : (hasBoundaries ? 'U' : 'N/A'));
 
       const unattemptedQSet = new Set<string>();
       for (const qr of allQuestionResults as any[]) {

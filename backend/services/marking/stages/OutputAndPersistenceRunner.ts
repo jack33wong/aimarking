@@ -148,7 +148,8 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
                 preOverall,
                 preTotal,
                 detectedQuestionForGradePre,
-                markingSchemesMap
+                markingSchemesMap,
+                { isScopedPartial: Boolean(markingScope) }
             );
         } catch (gradeErr) {
             console.warn('⚠️ [PRE-GRADE] Failed to calculate grade before output generation:', gradeErr);

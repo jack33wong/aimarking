@@ -866,7 +866,9 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
     (!markingSource?.type || markingSource.type === 'general');
   const isPastPaperWithBoundaries = sortedBoundariesDesc.length > 0 && !isGeneralEstimatedOnly;
   const maxBoundaryMark = sortedBoundariesDesc[0]?.mark || 0;
-  const isPartialPaper = isPastPaperWithBoundaries && score.totalMarks > 0 && score.totalMarks < maxBoundaryMark * 0.65;
+  const isPartialPaper =
+    (isPastPaperWithBoundaries && score.totalMarks > 0 && score.totalMarks < maxBoundaryMark * 0.65) ||
+    grading?.grade === 'Partial Paper';
   const isFullMarksOverall = score.totalMarks > 0 && score.awardedMarks >= score.totalMarks;
 
   // 3-tier adaptive layout: Compact (1 Q) | Standard (2-5 Qs or partial) | Full (6+ Qs or full paper)
@@ -1159,8 +1161,15 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                     <span>Full Marks</span>
                   </span>
                 )}
-                {isPastPaperWithBoundaries && (
-                  <div className={`tmua-grade-badge ${!hasAchievedGrade ? 'na' : ''}`}>
+                {isPastPaperWithBoundaries && (gradeAchieved === 'Partial Paper' || hasAchievedGrade) && (
+                  <div
+                    className={`tmua-grade-badge ${!hasAchievedGrade ? 'na' : ''}`}
+                    title={
+                      gradeAchieved === 'U'
+                        ? `Unclassified (below Grade ${sortedBoundariesDesc[sortedBoundariesDesc.length - 1]?.grade ?? '1'} boundary)`
+                        : undefined
+                    }
+                  >
                     {gradeAchieved === 'Partial Paper' ? (
                       <span className="tmua-grade-fallback">
                         <span className="pill-text-desktop">Partial Paper</span>

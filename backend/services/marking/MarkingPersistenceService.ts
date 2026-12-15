@@ -3,6 +3,7 @@ import type { StandardizedPage } from '../../types/markingRouter.js';
 import type { QuestionResult } from '../../types/marking.js';
 import { SessionManagementService } from '../sessionManagementService.js';
 import { GradeBoundaryService } from './GradeBoundaryService.js';
+import { parseMarkingScope } from './MarkingScopeUtils.js';
 import { MarkingServiceLocator } from './MarkingServiceLocator.js';
 import { handleAIMessageIdForEndpoint } from '../../utils/messageUtils.js';
 import { getSuggestedFollowUps } from './MarkingHelpers.js';
@@ -196,13 +197,15 @@ export class MarkingPersistenceService {
                 detectedQuestionForGrade = firstSchemeEntry?.questionDetection || undefined;
             }
 
+            const isScopedPartial = Boolean((options as any).scopeLabel || parseMarkingScope(options.customText));
             const gradeResult = isModifiedPaper
                 ? { grade: undefined, predictedGrade: undefined, boundaryType: undefined, boundaries: undefined }
                 : await GradeBoundaryService.calculateGradeWithOrchestration(
                     overallScore,
                     totalPossibleScore,
                     detectedQuestionForGrade,
-                    markingSchemesMap
+                    markingSchemesMap,
+                    { isScopedPartial }
                 );
             const calculatedGrade = gradeResult.grade;
             const predictedGrade = gradeResult.predictedGrade;

@@ -51,7 +51,8 @@ export class GradeBoundaryService {
     tier: string,
     studentScore: number,
     totalMarks: number,
-    qualification?: string
+    qualification?: string,
+    options?: { isScopedPartial?: boolean }
   ): Promise<GradeResult> {
     try {
       // Find matching grade boundary entry
@@ -156,7 +157,8 @@ export class GradeBoundaryService {
           examCode,
           studentScore,
           totalMarks,
-          boundaryEntry
+          boundaryEntry,
+          options
         );
         if (paperSpecificResult.boundaries && Object.keys(paperSpecificResult.boundaries).length > 0) {
           return paperSpecificResult;
@@ -180,7 +182,17 @@ export class GradeBoundaryService {
           for (const [g, mark] of Object.entries(overallTotalBoundaries)) {
             scaledBoundaries[g] = Math.round(Number(mark) * scaleRatio);
           }
-          const grade = this.findGradeFromBoundaries(studentScore, scaledBoundaries);
+          if (options?.isScopedPartial) {
+            const proratedGrade = this.findGradeFromBoundaries(studentScore, scaledBoundaries);
+            return {
+              grade: null,
+              predictedGrade: proratedGrade ? `~Grade ${proratedGrade}` : null,
+              boundaryType: 'Paper-Specific',
+              matchedBoundary: boundaryEntry,
+              boundaries: scaledBoundaries
+            };
+          }
+          const grade = this.findGradeFromBoundaries(studentScore, scaledBoundaries) ?? 'U';
           return {
             grade,
             predictedGrade: grade,
@@ -195,7 +207,8 @@ export class GradeBoundaryService {
           matchingSubject,
           studentScore,
           totalMarks,
-          boundaryEntry
+          boundaryEntry,
+          options
         );
         return result;
       }
@@ -337,7 +350,8 @@ export class GradeBoundaryService {
     examCode: string,
     studentScore: number,
     currentPossibleScore: number,
-    boundaryEntry: GradeBoundaryEntry
+    boundaryEntry: GradeBoundaryEntry,
+    options?: { isScopedPartial?: boolean }
   ): GradeResult {
     if (!tier.papers || tier.papers.length === 0) {
       return {
@@ -388,7 +402,10 @@ export class GradeBoundaryService {
 
     const highestBoundary = Math.max(...Object.values(paperBoundaries).map(v => Number(v) || 0));
     const fullPaperMaxMark = Number(matchingPaper.max_mark) || (highestBoundary > 45 ? 80 : 100);
-    const isPartialPaperUpload = currentPossibleScore > 0 && currentPossibleScore < fullPaperMaxMark * 0.65;
+    const isPartialPaperUpload =
+      currentPossibleScore > 0 &&
+      (currentPossibleScore < fullPaperMaxMark * 0.65 ||
+        (Boolean(options?.isScopedPartial) && currentPossibleScore < fullPaperMaxMark));
 
     if (isPartialPaperUpload) {
       const proratedScore = Math.round((studentScore / currentPossibleScore) * fullPaperMaxMark);
@@ -403,8 +420,8 @@ export class GradeBoundaryService {
       };
     }
 
-    // Calculate grade from boundaries
-    const grade = this.findGradeFromBoundaries(studentScore, paperBoundaries);
+    // Calculate grade from boundaries (full paper below lowest boundary is official 'U')
+    const grade = this.findGradeFromBoundaries(studentScore, paperBoundaries) ?? 'U';
 
     let predictedGrade = grade;
 
@@ -425,7 +442,8 @@ export class GradeBoundaryService {
     subject: GradeBoundaryEntry['subjects'][0],
     studentScore: number,
     currentPossibleScore: number,
-    boundaryEntry: GradeBoundaryEntry
+    boundaryEntry: GradeBoundaryEntry,
+    options?: { isScopedPartial?: boolean }
   ): GradeResult {
     if (!tier.overall_total_boundaries) {
       return {
@@ -438,7 +456,10 @@ export class GradeBoundaryService {
 
     const highestBoundary = Math.max(...Object.values(tier.overall_total_boundaries).map(v => Number(v) || 0));
     const fullMaxMark = Number(subject.max_mark) || (highestBoundary > 100 ? 160 : (highestBoundary > 45 ? 80 : 100));
-    const isPartialUpload = currentPossibleScore > 0 && currentPossibleScore < fullMaxMark * 0.65;
+    const isPartialUpload =
+      currentPossibleScore > 0 &&
+      (currentPossibleScore < fullMaxMark * 0.65 ||
+        (Boolean(options?.isScopedPartial) && currentPossibleScore < fullMaxMark));
 
     if (isPartialUpload) {
       const proratedScore = Math.round((studentScore / currentPossibleScore) * fullMaxMark);
@@ -453,8 +474,8 @@ export class GradeBoundaryService {
       };
     }
 
-    // Calculate grade from boundaries
-    const grade = this.findGradeFromBoundaries(studentScore, tier.overall_total_boundaries);
+    // Calculate grade from boundaries (full paper below lowest boundary is official 'U')
+    const grade = this.findGradeFromBoundaries(studentScore, tier.overall_total_boundaries) ?? 'U';
 
     let predictedGrade = grade;
 
@@ -655,7 +676,8 @@ export class GradeBoundaryService {
     overallScore: number,
     totalPossibleScore: number,
     questionDetection?: any,
-    markingSchemesMap?: Map<string, any>
+    markingSchemesMap?: Map<string, any>,
+    options?: { isScopedPartial?: boolean }
   ): Promise<{ grade: string | null; predictedGrade: string | null; boundaryType: 'Paper-Specific' | 'Overall-Total' | null; boundaries?: { [grade: string]: number } }> {
     let calculatedGrade: string | null = null;
     let predictedGrade: string | null = null;
@@ -686,7 +708,8 @@ export class GradeBoundaryService {
           firstExamPaper.tier,
           overallScore,
           totalPossibleScore,
-          firstExamPaper.qualification || (firstExamPaper as any).level
+          firstExamPaper.qualification || (firstExamPaper as any).level,
+          options
         );
 
         // Always store boundaries if available
