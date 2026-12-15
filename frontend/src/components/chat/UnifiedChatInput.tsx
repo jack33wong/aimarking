@@ -1669,11 +1669,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       }
     }, 4000);
 
+    const alreadyInspectedIndices = new Set<number>();
+    attachedFilesList.forEach((f, idx) => {
+      const summary = inspectedFileMapRef.current.get(fileKey(f));
+      if (summary?.sampledPages && summary.sampledPages.length > 0) {
+        alreadyInspectedIndices.add(idx);
+      }
+    });
+
     const timer = window.setTimeout(async () => {
       try {
         const res = await preInspectUploadedFiles(attachedFilesList, {
           sessionId: currentSession?.id || null,
           signal: controller.signal,
+          alreadyInspectedIndices,
         });
         if (!controller.signal.aborted) {
           window.clearTimeout(failOpenTimer);

@@ -368,25 +368,42 @@ export class PreInspectService {
       };
     }
 
-    // Determine which loose image files should be inspected ([0, mid] when >= 3 images, matching client compression quota)
+    // Determine which loose image files should be inspected ([0, mid] when >= 3 images, matching client compression quota).
+    // If >= MAX_INSPECTED_IMAGES loose images in this batch are already cached from earlier incremental
+    // photo-by-photo uploads, do not shift the midpoint to trigger redundant LLM calls on every 2nd photo.
+    const precomputedFileHashes = files.map((file, fileIdx) =>
+      originalHashes[fileIdx] && /^[a-f0-9]{64}$/i.test(originalHashes[fileIdx])
+        ? originalHashes[fileIdx].toLowerCase()
+        : sha256Hex(file.buffer)
+    );
     const imageFileIndices: number[] = [];
     files.forEach((file, idx) => {
       const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
       if (!isPdf) imageFileIndices.push(idx);
     });
-    const selectedLoosePositions = new Set(selectStrategicLooseImageIndices(imageFileIndices.length));
-    const selectedFileIdxSet = new Set<number>(
-      Array.from(selectedLoosePositions).map((pos) => imageFileIndices[pos]).filter((idx) => idx !== undefined)
-    );
+    const cacheCheckNowMs = Date.now();
+    const cachedImageFileIdxSet = new Set<number>();
+    for (const idx of imageFileIndices) {
+      const cached = this.fileCache.get(`${userId}:${precomputedFileHashes[idx]}`);
+      if (cached && cached.expiresAt > cacheCheckNowMs && cached.geometryByPageIndex.size > 0) {
+        cachedImageFileIdxSet.add(idx);
+      }
+    }
+    const selectedFileIdxSet = new Set<number>();
+    if (cachedImageFileIdxSet.size < MAX_INSPECTED_IMAGES) {
+      const selectedLoosePositions = selectStrategicLooseImageIndices(imageFileIndices.length);
+      for (const pos of selectedLoosePositions) {
+        const idx = imageFileIndices[pos];
+        if (idx !== undefined) selectedFileIdxSet.add(idx);
+      }
+    }
     const shouldInspectImageAtIndex = files.map((_file, idx) => selectedFileIdxSet.has(idx));
 
     // Process all files in PARALLEL (huge latency win for multi-PDF / Paper + MS uploads!)
     const perFileResults = await Promise.all(
       files.map(async (file, fileIdx) => {
         const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
-        const fileHash = (originalHashes[fileIdx] && /^[a-f0-9]{64}$/i.test(originalHashes[fileIdx]))
-          ? originalHashes[fileIdx].toLowerCase()
-          : sha256Hex(file.buffer);
+        const fileHash = precomputedFileHashes[fileIdx];
         const fileCacheKey = `${userId}:${fileHash}`;
 
         // ⚡ Instant 0ms cache hit if this exact file was just inspected recently
@@ -482,7 +499,7 @@ export class PreInspectService {
               console.warn(`⚠️ [PRE-INSPECT] PDF rasterization failed for "${file.originalname}": ${pdfErr?.message || pdfErr}`);
             }
           }
-        } else if (shouldInspectImageAtIndex[fileIdx]) {
+        } else if (shouldInspectImageAtIndex[fileIdx] && file.buffer && file.buffer.length > 1) {
           sampledPages = [0];
           const base64DataUrl = `data:${file.mimetype || 'image/jpeg'};base64,${file.buffer.toString('base64')}`;
           const lightImg = file.buffer.length > 350_000
@@ -534,7 +551,10 @@ export class PreInspectService {
           : entries.map(() => false);
 
         const summary = this.summarizeSingleFile(file.originalname || `file-${fileIdx + 1}`, pageCount, sampledPages, geos);
-        const sizeKb = file.buffer ? Math.max(1, Math.round(file.buffer.length / 1024)) : 0;
+        const isPlaceholder = !isPdf && sampledPages.length === 0 && file.buffer?.length === 1;
+        const sizeLabel = isPlaceholder
+          ? 'skipped'
+          : `${file.buffer ? Math.max(1, Math.round(file.buffer.length / 1024)) : 0}KB`;
         const obsList = geos
           .map((g) => (g.visual_observations || '').replace(/\s+/g, ' ').trim())
           .filter(Boolean)
@@ -545,7 +565,7 @@ export class PreInspectService {
           .slice(0, 2);
         const qNum = geos.map((g) => g.first_question_number).find((n) => n != null);
         console.log(
-          `📄 [PRE-INSPECT FILE] ${summary.fileName} (${file.mimetype || 'unknown'}, ${sizeKb}KB, ${pageCount}p) | role=${summary.role} | subj=${summary.subject || 'N/A'} | hw=${Boolean(summary.hasHandwriting)} | printedQ=${summary.hasPrintedQuestions !== false} | firstQ=${qNum ?? 'N/A'}${obsList.length > 0 ? ` | obs="${obsList.join(' / ').slice(0, 160)}"` : ''}${snippetList.length > 0 ? ` | snippet="${snippetList.join(' / ').slice(0, 160)}"` : ''}`
+          `📄 [PRE-INSPECT FILE] ${summary.fileName} (${file.mimetype || 'unknown'}, ${sizeLabel}, ${pageCount}p) | role=${summary.role} | subj=${summary.subject || 'N/A'} | hw=${Boolean(summary.hasHandwriting)} | printedQ=${summary.hasPrintedQuestions !== false} | firstQ=${qNum ?? 'N/A'}${obsList.length > 0 ? ` | obs="${obsList.join(' / ').slice(0, 160)}"` : ''}${snippetList.length > 0 ? ` | snippet="${snippetList.join(' / ').slice(0, 160)}"` : ''}`
         );
         const cachedEntry: CachedPreInspectFileEntry = {
           sha256: fileHash,

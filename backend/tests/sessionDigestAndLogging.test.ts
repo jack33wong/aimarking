@@ -486,3 +486,69 @@ test('Guest-to-auth conversion promotes pre-inspect digests and flushImmediately
     process.env.MARKING_LOG_IDLE_TIMEOUT_MS = prevIdle;
   }
 });
+
+test('Multiple guest PRE_INSPECT turns merge into one single digest email when guest drops off at auth wall', async () => {
+  const prevEmail = process.env.ADMIN_ALERT_EMAIL;
+  const prevSmtpUser = process.env.SMTP_USER;
+  const prevSmtpPass = process.env.SMTP_PASS;
+  const prevMode = process.env.MARKING_LOG_EMAIL_MODE;
+  const prevIdle = process.env.MARKING_LOG_IDLE_TIMEOUT_MS;
+
+  process.env.ADMIN_ALERT_EMAIL = 'admin@example.com';
+  process.env.SMTP_USER = 'bot@example.com';
+  process.env.SMTP_PASS = 'secret';
+  process.env.MARKING_LOG_EMAIL_MODE = 'all';
+  process.env.MARKING_LOG_IDLE_TIMEOUT_MS = '60000';
+
+  const { transporter, sentEmails } = createMockTransporter();
+  AdminAlertService.setTransporterForTesting(transporter);
+
+  try {
+    AdminAlertService.recordSessionTurn({
+      sessionId: 'pre-inspect-2001-aaaa1',
+      turnType: 'PRE_INSPECT',
+      userId: 'guest:165.99.40.174',
+      sessionTitle: 'Physics · Ready to mark',
+      model: 'lite',
+      userInput: 'photo1.jpg (95KB)',
+      logsText: 'pre-inspect turn 1',
+      lineCount: 1,
+      durationMs: 1200,
+    });
+    AdminAlertService.recordSessionTurn({
+      sessionId: 'pre-inspect-2002-bbbb2',
+      turnType: 'PRE_INSPECT',
+      userId: 'guest:165.99.40.174',
+      sessionTitle: 'Pearson Edexcel · Physics · Ready to mark',
+      model: 'lite',
+      userInput: 'photo1.jpg (95KB), photo2.jpg (87KB), photo3.jpg (skipped)',
+      logsText: 'pre-inspect turn 2',
+      lineCount: 1,
+      durationMs: 1500,
+    });
+
+    // Funnel event references the second (merged) pre-inspect session ID
+    const appended = AdminAlertService.appendFunnelEventToPreInspectDigest({
+      actor: 'guest:165.99.40.174',
+      preInspectSessionId: 'pre-inspect-2002-bbbb2',
+      line: '📊 [FUNNEL] auth_wall_google_error | guest:165.99.40.174 | code=auth/network-request-failed',
+    });
+    assert.equal(appended, true);
+    assert.equal(AdminAlertService.getPendingSessionDigestCount(), 1);
+
+    await AdminAlertService.flushAllSessionDigests();
+    assert.equal(sentEmails.length, 1);
+    const mail = sentEmails[0];
+    assert.match(mail.attachments[0].content, /TURN 1: PRE_INSPECT[\s\S]*pre-inspect turn 1/);
+    assert.match(mail.attachments[0].content, /TURN 2: PRE_INSPECT[\s\S]*pre-inspect turn 2/);
+    assert.match(mail.attachments[0].content, /auth_wall_google_error/);
+  } finally {
+    await AdminAlertService.flushAllSessionDigests();
+    AdminAlertService.setTransporterForTesting(null);
+    process.env.ADMIN_ALERT_EMAIL = prevEmail;
+    process.env.SMTP_USER = prevSmtpUser;
+    process.env.SMTP_PASS = prevSmtpPass;
+    process.env.MARKING_LOG_EMAIL_MODE = prevMode;
+    process.env.MARKING_LOG_IDLE_TIMEOUT_MS = prevIdle;
+  }
+});

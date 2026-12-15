@@ -66,6 +66,16 @@ export class AdminAlertService {
   private static signupTimers = new Map<string, { timer: NodeJS.Timeout; expiresAt: number }>();
   // Track idle-timeout session digests (keyed by sessionId)
   private static sessionDigests = new Map<string, SessionDigestEntry>();
+  // Map merged sibling pre-inspect-* IDs to their canonical digest sessionId so funnel events still match
+  private static preInspectSessionAliases = new Map<string, string>();
+
+  private static clearPreInspectAliasesFor(sessionId: string): void {
+    for (const [alias, target] of this.preInspectSessionAliases.entries()) {
+      if (alias === sessionId || target === sessionId) {
+        this.preInspectSessionAliases.delete(alias);
+      }
+    }
+  }
 
   private static transporter: Transporter | null = null;
 
@@ -825,7 +835,9 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
       let target: SessionDigestEntry | undefined;
       if (preInspectSessionId && typeof preInspectSessionId === 'string') {
-        target = this.sessionDigests.get(preInspectSessionId.trim());
+        const trimmed = preInspectSessionId.trim();
+        const canonicalId = this.preInspectSessionAliases.get(trimmed) || trimmed;
+        target = this.sessionDigests.get(canonicalId);
       }
 
       if (!target && actor) {
@@ -1010,20 +1022,33 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
       let targetSessionId = resolvedSessionId;
       if (turnType === 'PRE_INSPECT' && resolvedSessionId.startsWith('pre-inspect-')) {
-        // If the user's real marking session already exists within the merge window, attach directly to it
-        let latestMatchingSessionId: string | null = null;
-        let latestTs = 0;
+        // Prefer attaching to an existing real (non-pre-inspect) marking session for the same actor;
+        // otherwise merge into the most recent active pre-inspect-* digest for the same actor so
+        // incremental photo-by-photo uploads never fan out into multiple separate digest emails.
+        let latestRealSessionId: string | null = null;
+        let latestRealTs = 0;
+        let latestPreInspectSessionId: string | null = null;
+        let latestPreInspectTs = 0;
         for (const [key, candidate] of this.sessionDigests.entries()) {
-          if (key.startsWith('pre-inspect-')) continue;
           if (!isSameActor(candidate)) continue;
           const ts = Date.parse(candidate.lastActivityAt || candidate.createdAt);
-          if (Number.isFinite(ts) && nowMs - ts <= PRE_INSPECT_AUTOMERGE_WINDOW_MS && ts >= latestTs) {
-            latestTs = ts;
-            latestMatchingSessionId = key;
+          if (!Number.isFinite(ts) || nowMs - ts > PRE_INSPECT_AUTOMERGE_WINDOW_MS) continue;
+          if (key.startsWith('pre-inspect-')) {
+            if (ts >= latestPreInspectTs) {
+              latestPreInspectTs = ts;
+              latestPreInspectSessionId = key;
+            }
+          } else if (ts >= latestRealTs) {
+            latestRealTs = ts;
+            latestRealSessionId = key;
           }
         }
-        if (latestMatchingSessionId) {
-          targetSessionId = latestMatchingSessionId;
+        if (latestRealSessionId) {
+          targetSessionId = latestRealSessionId;
+          this.preInspectSessionAliases.set(resolvedSessionId, targetSessionId);
+        } else if (latestPreInspectSessionId) {
+          targetSessionId = latestPreInspectSessionId;
+          this.preInspectSessionAliases.set(resolvedSessionId, targetSessionId);
         }
       }
 
@@ -1060,14 +1085,17 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           !existing.sessionTitle;
         const canReplacePreInspectTitle =
           Boolean(existing.titleFromPreInspect) &&
-          turnType !== 'PRE_INSPECT' &&
           extractedTitle !== 'Marking Session' &&
           extractedTitle !== 'Chat Session';
         if (extractedTitle && (isGenericTitle || canReplacePreInspectTitle)) {
           existing.sessionTitle = extractedTitle;
           existing.titleFromPreInspect = turnType === 'PRE_INSPECT';
         }
-        if (turnType === 'PRE_INSPECT' && targetSessionId !== resolvedSessionId) {
+        if (
+          turnType === 'PRE_INSPECT' &&
+          targetSessionId !== resolvedSessionId &&
+          !targetSessionId.startsWith('pre-inspect-')
+        ) {
           existing.turns.unshift(turn);
         } else {
           existing.turns.push(turn);
@@ -1165,6 +1193,13 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
     clearTimeout(preEntry.timer);
     this.sessionDigests.delete(preInspectDigestId);
+    // Retarget any sibling pre-inspect aliases that pointed to preInspectDigestId
+    this.preInspectSessionAliases.set(preInspectDigestId, targetSessionId);
+    for (const [alias, mappedTarget] of this.preInspectSessionAliases.entries()) {
+      if (mappedTarget === preInspectDigestId) {
+        this.preInspectSessionAliases.set(alias, targetSessionId);
+      }
+    }
 
     const existing = this.sessionDigests.get(targetSessionId);
     const idleMs = this.getSessionDigestIdleMs();
@@ -1204,6 +1239,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     if (!entry) return false;
     clearTimeout(entry.timer);
     this.sessionDigests.delete(sessionId);
+    this.clearPreInspectAliasesFor(sessionId);
     await this.flushSessionDigestEntry(entry);
     return true;
   }

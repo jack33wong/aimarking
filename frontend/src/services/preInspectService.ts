@@ -286,7 +286,7 @@ async function sliceOversizedPdfForPreInspect(
 
 export async function preInspectUploadedFiles(
   files: File[],
-  options?: { sessionId?: string | null; signal?: AbortSignal }
+  options?: { sessionId?: string | null; signal?: AbortSignal; alreadyInspectedIndices?: Set<number> }
 ): Promise<PreInspectResult | null> {
   if (!files || files.length === 0) return null;
 
@@ -302,21 +302,32 @@ export async function preInspectUploadedFiles(
     return null;
   }
 
-  // Mirror backend loose-image sampling ([0, mid] for >= 3 images) so the exact 2 inspected images are compressed & uploaded
+  // Mirror backend loose-image sampling ([0, mid] for >= 3 images) so the exact 2 inspected images are compressed & uploaded.
+  // If >= 2 loose images in this batch were already inspected in an earlier incremental upload, keep those 2
+  // instead of shifting the midpoint and compressing/inspecting a new photo every 2nd attachment.
   const imageFileIndices: number[] = [];
   eligibleFiles.forEach((f, idx) => {
     const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
     if (!isPdf) imageFileIndices.push(idx);
   });
-  const selectedLoosePositions =
-    imageFileIndices.length <= 1
-      ? [0]
-      : imageFileIndices.length === 2
-        ? [0, 1]
-        : [0, Math.floor(imageFileIndices.length / 2)];
-  const selectedFileIdxSet = new Set<number>(
-    selectedLoosePositions.map((pos) => imageFileIndices[pos]).filter((idx) => idx !== undefined)
-  );
+  const alreadyInspectedLooseIndices = options?.alreadyInspectedIndices
+    ? imageFileIndices.filter((idx) => options.alreadyInspectedIndices!.has(idx))
+    : [];
+  const selectedFileIdxSet = new Set<number>();
+  if (alreadyInspectedLooseIndices.length >= 2) {
+    alreadyInspectedLooseIndices.slice(0, 2).forEach((idx) => selectedFileIdxSet.add(idx));
+  } else {
+    const selectedLoosePositions =
+      imageFileIndices.length <= 1
+        ? [0]
+        : imageFileIndices.length === 2
+          ? [0, 1]
+          : [0, Math.floor(imageFileIndices.length / 2)];
+    selectedLoosePositions
+      .map((pos) => imageFileIndices[pos])
+      .filter((idx): idx is number => idx !== undefined)
+      .forEach((idx) => selectedFileIdxSet.add(idx));
+  }
   const shouldCompressImageAtIdx = eligibleFiles.map((_f, idx) => selectedFileIdxSet.has(idx));
 
   const createPlaceholderFile = (file: File) =>

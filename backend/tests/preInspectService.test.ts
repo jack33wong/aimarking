@@ -616,4 +616,82 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(res.bannerTitle).not.toContain('tell us which paper this is from');
     expect(res.suggestions.map((s) => s.action)).toEqual(['attach_file']);
   });
+
+  it('does not trigger extra LLM calls on incremental loose-image uploads once 2 images are already cached', async () => {
+    const makeImg = (name: string, payload: string): Express.Multer.File => ({
+      fieldname: 'files',
+      originalname: name,
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from(payload),
+      size: payload.length,
+    } as Express.Multer.File);
+
+    const makePlaceholder = (name: string): Express.Multer.File => ({
+      fieldname: 'files',
+      originalname: name,
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from([0]),
+      size: 1,
+    } as Express.Multer.File);
+
+    const analyzeSpy = jest.spyOn(ImageGeometryService, 'analyze').mockResolvedValue({
+      is_acceptable_quality: true,
+      needs_rotation: 0,
+      is_two_page_spread: false,
+      is_marking_scheme: false,
+      is_supported_doc: true,
+      detected_subject: 'MATHS',
+      exam_board: 'Pearson Edexcel',
+      is_cover_page: false,
+      has_handwriting: true,
+      has_printed_questions: true,
+    });
+
+    const img1 = makeImg('p1.jpg', 'physics-photo-1-data');
+    const img2 = makeImg('p2.jpg', 'physics-photo-2-data');
+    const img3 = makePlaceholder('p3.jpg');
+    const img4 = makeImg('p4.jpg', 'physics-photo-4-data');
+    const img5 = makePlaceholder('p5.jpg');
+    const img6 = makeImg('p6.jpg', 'physics-photo-6-data');
+
+    // Photo 1 attached -> 1st LLM call
+    await PreInspectService.inspectFiles({
+      files: [img1],
+      userId: 'guest:incremental-test',
+      digestSessionId: 'pre-inspect-inc-1',
+      usageTracker: new UsageTracker(),
+    });
+    expect(analyzeSpy).toHaveBeenCalledTimes(1);
+
+    // Photo 2 attached -> img1 cached, img2 inspected (2nd LLM call)
+    await PreInspectService.inspectFiles({
+      files: [img1, img2],
+      userId: 'guest:incremental-test',
+      digestSessionId: 'pre-inspect-inc-2',
+      usageTracker: new UsageTracker(),
+    });
+    expect(analyzeSpy).toHaveBeenCalledTimes(2);
+
+    // Photos 3..6 attached incrementally -> img1 & img2 are already cached (>= MAX_INSPECTED_IMAGES),
+    // so midpoint shifts must NOT trigger new LLM calls on photo 4 or photo 6
+    await PreInspectService.inspectFiles({
+      files: [img1, img2, img3, img4],
+      userId: 'guest:incremental-test',
+      digestSessionId: 'pre-inspect-inc-4',
+      usageTracker: new UsageTracker(),
+    });
+    expect(analyzeSpy).toHaveBeenCalledTimes(2);
+
+    const res6 = await PreInspectService.inspectFiles({
+      files: [img1, img2, img3, img4, img5, img6],
+      userId: 'guest:incremental-test',
+      digestSessionId: 'pre-inspect-inc-6',
+      usageTracker: new UsageTracker(),
+    });
+    expect(analyzeSpy).toHaveBeenCalledTimes(2);
+    expect(res6.overallStatus).toBe('ready');
+    expect(res6.subject).toBe('Mathematics');
+  });
 });

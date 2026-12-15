@@ -1263,7 +1263,9 @@ export class MarkingController {
                     model: 'lite',
                     userInput: files
                         .map((f) => {
-                            const kb = f.buffer ? Math.max(1, Math.round(f.buffer.length / 1024)) : (f.size ? Math.max(1, Math.round(f.size / 1024)) : 0);
+                            const bytes = f.buffer ? f.buffer.length : (f.size || 0);
+                            if (bytes === 1) return `${f.originalname} (skipped)`;
+                            const kb = bytes > 0 ? Math.max(1, Math.round(bytes / 1024)) : 0;
                             return kb > 0 ? `${f.originalname} (${kb}KB)` : f.originalname;
                         })
                         .join(', '),
@@ -1288,7 +1290,9 @@ export class MarkingController {
                     error,
                     userInput: files
                         .map((f) => {
-                            const kb = f.buffer ? Math.max(1, Math.round(f.buffer.length / 1024)) : (f.size ? Math.max(1, Math.round(f.size / 1024)) : 0);
+                            const bytes = f.buffer ? f.buffer.length : (f.size || 0);
+                            if (bytes === 1) return `${f.originalname} (skipped)`;
+                            const kb = bytes > 0 ? Math.max(1, Math.round(bytes / 1024)) : 0;
                             return kb > 0 ? `${f.originalname} (${kb}KB)` : f.originalname;
                         })
                         .join(', '),
