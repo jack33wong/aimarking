@@ -4,6 +4,9 @@ import {
 } from '../services/marking/MarkingHelpers.js';
 import { normalizeOptionalGroups } from '../services/marking/ClassificationService.js';
 import { isPdfUploadedFile } from '../services/marking/PreInspectService.js';
+import { computeGeoSubjectVote } from '../services/marking/stages/IntakePreFlightStage.js';
+import { generateSessionTitleFromDetectionResults } from '../services/marking/questionDetectionService.js';
+import { resolveSubjectProfile } from '../config/subjectProfiles.js';
 
 describe('Classification optionalGroups guardrail & misnamed PDF detection', () => {
   describe('normalizeOptionalGroups & extractOptionalGroupsFromClassification', () => {
@@ -146,6 +149,61 @@ describe('Classification optionalGroups guardrail & misnamed PDF detection', () 
       };
 
       expect(isPdfUploadedFile(realPng)).toBe(false);
+    });
+  });
+
+  describe('computeGeoSubjectVote & session title generation (past paper vs practice paper)', () => {
+    it('returns undefined (not fake MATHS) when geometry pages have no explicit detected_subject, allowing English Language routing', () => {
+      const emptyGeos = [{ is_marking_scheme: false }, { is_marking_scheme: false }];
+      const geoVote = computeGeoSubjectVote(emptyGeos);
+      expect(geoVote).toBeUndefined();
+
+      const profile = resolveSubjectProfile({
+        detectedSubject: geoVote,
+        fileNames: ['4ea1-01r-que-20230606.png'],
+        rawTextHint: 'How does the writer use language and structure?'
+      });
+      expect(profile.key).toBe('ENGLISH_LANGUAGE');
+    });
+
+    it('generates official past-paper title for uncataloged 4EA1/01R instead of "Practice Paper · Q1–Q7"', () => {
+      const detectionResults = ['1', '2', '3', '4', '5', '6', '7'].map(qn => ({
+        question: { questionNumber: qn, text: `Question ${qn}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'Edexcel',
+            paperCode: '4EA1/01R',
+            examSeries: 'June 2023',
+            subject: 'English Language',
+            questionNumber: qn,
+            isGeneric: true
+          }
+        }
+      }));
+
+      const title = generateSessionTitleFromDetectionResults(detectionResults, 'Marking');
+      expect(title).toBe('Edexcel Eng Lang 4EA1/01R · June 2023 Q1–Q7');
+    });
+
+    it('includes subject in practice-paper title (e.g. "English Language Paper · Q1–Q7") when no paper code is present', () => {
+      const detectionResults = ['1', '2', '3', '4', '5', '6', '7'].map(qn => ({
+        question: { questionNumber: qn, text: `Question ${qn}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'Unknown',
+            paperCode: 'Generic Question',
+            examSeries: 'N/A',
+            subject: 'English Language',
+            questionNumber: qn,
+            isGeneric: true
+          }
+        }
+      }));
+
+      const title = generateSessionTitleFromDetectionResults(detectionResults, 'Marking');
+      expect(title).toBe('Eng Lang Paper · Q1–Q7');
     });
   });
 });

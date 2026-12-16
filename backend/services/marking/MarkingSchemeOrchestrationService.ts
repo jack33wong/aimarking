@@ -927,19 +927,19 @@ export class MarkingSchemeOrchestrationService {
     const inferBoardFromPaperCode = (code?: string): string => {
       if (!code) return 'Unknown';
       const upper = code.toUpperCase();
-      if (/^(1MA1|9MA0|8MA0|9FM0|8FM0|WMA\d+|WME\d+|WST\d+|WFM\d+|WDM\d+|4MA1|4MB1|1BI0|1CH0|1PH0|1EN0|1ET0|1SC0)\b/.test(upper)) {
+      if (/^(1MA1|9MA0|8MA0|9FM0|8FM0|WMA\d+|WME\d+|WST\d+|WFM\d+|WDM\d+|4MA1|4MB1|4EA1|4EB1|4ET1|4BI1|4CH1|4PH1|1BI0|1CH0|1PH0|1EN0|1ET0|1SC0)\b/.test(upper)) {
         return 'Edexcel';
       }
       if (/^(8300|8700|8702|8461|8462|8463|8464|7357|7356|7367|7366)\b/.test(upper)) {
         return 'AQA';
       }
-      if (/^(J560|J351|H240|H230|H245|H235)\b/.test(upper)) {
+      if (/^(J560|J351|J352|H240|H230|H245|H235)\b/.test(upper)) {
         return 'OCR';
       }
-      if (/^(9709|9231|0580|0606)\b/.test(upper)) {
+      if (/^(9709|9231|0580|0606|0500|0522|0990)\b/.test(upper)) {
         return 'Cambridge';
       }
-      if (/^C\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
+      if (/^(C700|C720)\b/.test(upper) || /^C\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
         return 'WJEC Eduqas';
       }
       if (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
@@ -953,6 +953,19 @@ export class MarkingSchemeOrchestrationService {
       if (/^(8FM0|9FM0|WFM\d+|7366|7367|H235|H245|9231)\b/.test(upper)) {
         return 'Further Mathematics';
       }
+      if (/^(4EA1|4EB1|1EN0|8700|J351|C700|0500|0522|0990)\b/.test(upper)) {
+        return 'English Language';
+      }
+      if (/^(4ET1|1ET0|8702|J352|C720)\b/.test(upper)) {
+        return 'English Literature';
+      }
+      if (/^(1MA1|4MA1|4MB1|8300|9MA0|8MA0|J560|H240|H230|7357|7356|9709|0580|0606|WMA\d+|WME\d+|WST\d+|WDM\d+)\b/.test(upper)) {
+        return 'Mathematics';
+      }
+      if (/^(1BI0|4BI1|8461)\b/.test(upper)) return 'Biology';
+      if (/^(1CH0|4CH1|8462)\b/.test(upper)) return 'Chemistry';
+      if (/^(1PH0|4PH1|8463)\b/.test(upper)) return 'Physics';
+      if (/^(1SC0|8464)\b/.test(upper)) return 'Combined Science';
       return undefined;
     };
     const parsedHint = parseExamPaperHint(examPaperHint);
@@ -963,12 +976,30 @@ export class MarkingSchemeOrchestrationService {
     const inferredHintSubject = inferSubjectFromPaperCode(explicitHintCode) || coverMeta?.subject;
     const inferredHintSeries = coverMeta?.examSeries || parsedHint.examSeries || 'N/A';
 
+    // Paper-wide text sample so generic fallback subject detection sees the whole paper
+    // (not just Q1's short 1-line stem) when a cover page or DB match is missing.
+    const combinedPaperQuestionText = detectionResults
+      .map(dr => String(dr?.question?.text || ''))
+      .filter(Boolean)
+      .join(' ')
+      .substring(0, 3000);
+    const paperWideResolvedProfile = (subjectProfile && subjectProfile.key !== 'MATHS')
+      ? subjectProfile
+      : resolveSubjectProfile({
+          paperCode: examPaperHint || undefined,
+          subject: inferredHintSubject,
+          rawTextHint: combinedPaperQuestionText
+        });
+    const hasPositiveMathsSignal =
+      Boolean(inferredHintSubject && /math/i.test(inferredHintSubject)) ||
+      /\b(solve|simplify|factorise|factorize|expand|work out|calculate the value|differentiate|integrate|gradient|equation|simultaneous|quadratic|trigonometr|pythagoras|histogram|cumulative frequency|probability|vector|matrix|matrices|polynomial|inequality|circumference|perimeter|area of|volume of|standard form|significant figures|decimal places)\b|\\frac|\\sqrt|\\pi|\\theta|\\int/i.test(combinedPaperQuestionText);
+
     for (const item of detectionResults) {
       if (!item.detectionResult.match) {
         const qNum = item.question.questionNumber || '1';
         const detectedMarks = this.smartEstimateMaxMarks(item.question.text);
-        const effectiveProfile = (subjectProfile && subjectProfile.key !== 'MATHS')
-          ? subjectProfile
+        const effectiveProfile = (paperWideResolvedProfile && paperWideResolvedProfile.key !== 'MATHS')
+          ? paperWideResolvedProfile
           : resolveSubjectProfile({
               paperCode: examPaperHint || undefined,
               rawTextHint: item.question.text
@@ -1014,15 +1045,23 @@ export class MarkingSchemeOrchestrationService {
             console.log(`\n🔴 [GENERIC MODE ACTIVATED] Q${qNum}: No match found, creating fallback scheme with ${detectedMarks} marks`);
           }
 
+          const fallbackSubject =
+            inferredHintSubject ||
+            (explicitHintCode
+              ? effectiveProfile.displayName
+              : (effectiveProfile.key !== 'MATHS'
+                  ? effectiveProfile.displayName
+                  : (hasPositiveMathsSignal ? 'Mathematics' : 'General')));
+
           item.detectionResult.match = {
             board: inferredHintBoard,
             qualification: 'General',
             paperCode: explicitHintCode || 'Generic Question',
             examSeries: inferredHintSeries,
             tier: 'N/A',
-            subject: inferredHintSubject || (explicitHintCode ? effectiveProfile.displayName : (effectiveProfile.key === 'UNIVERSAL_BYOMS' ? effectiveProfile.displayName : 'General')),
+            subject: fallbackSubject,
             ...(effectiveProfile.key === 'UNIVERSAL_BYOMS' ? { detectedSubject: effectiveProfile.key } : {}),
-            paperTitle: explicitHintCode ? `${explicitHintCode} (No Match)` : 'General (No Match)',
+            paperTitle: explicitHintCode ? `${explicitHintCode} (No Match)` : `${fallbackSubject} (No Match)`,
             questionNumber: qNum,
             confidence: 0,
             marks: detectedMarks,

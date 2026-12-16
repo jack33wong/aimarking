@@ -1173,7 +1173,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     const fileNamePaperHintMatch = uploadedFileNames
         .join(' ')
         .replace(/1m11/ig, '1MA1')
-        .match(/(?:^|[^a-z0-9]|edexcel|aqa|ocr|wjec|eduqas|cie)(1ma1|8300|8700|8702|8461|8462|8463|8464|j560|j351|9ma0|8ma0|9fm0|8fm0|wma1[1-4]|wma0[1-3]|wme0[1-3]|wst0[1-3]|wfm0[1-3]|wdm11|wdm01|1bi0|1ch0|1ph0|1en0)[-_\/ ]([0-9]{1,2}[a-z]?|[a-z][0-9]{1,2})\b/i);
+        .match(/(?:^|[^a-z0-9]|edexcel|aqa|ocr|wjec|eduqas|cie)(1ma1|4ma1|4mb1|8300|8700|8702|8461|8462|8463|8464|j560|j351|j352|h230|h235|h240|h245|7356|7357|7366|7367|9ma0|8ma0|9fm0|8fm0|wma1[1-4]|wma0[1-3]|wme0[1-3]|wst0[1-3]|wfm0[1-3]|wdm11|wdm01|1bi0|1ch0|1ph0|1sc0|1en0|1et0|4ea1|4eb1|4et1|4bi1|4ch1|4ph1|0500|0522|0990|0580|0606|9709|9231|c700|c720)[-_\/ ]([0-9]{1,2}[a-z]?|[a-z][0-9]{1,2})\b/i);
     const fileNamePaperHint = fileNamePaperHintMatch
         ? `${fileNamePaperHintMatch[1].toUpperCase()}/${fileNamePaperHintMatch[2].toUpperCase()}`
         : undefined;
@@ -1213,10 +1213,22 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     const coverSeriesMatch = !geoExamSeries
         ? coverEvidenceText.match(/\b((?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s*\/\s*(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec))?|Summer|Winter|Autumn|Spring)\s+(20\d{2})\b/i)
         : null;
-    const coverYearOnlyMatch = (!geoExamSeries && !coverSeriesMatch) ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/) : null;
+    const coverCompactDateMatch = (!geoExamSeries && !coverSeriesMatch)
+        ? uploadedFileNames.join(' ').match(/\b(20[12]\d)(0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\b/)
+        : null;
+    const COMPACT_MONTH_NAMES: Record<string, string> = {
+        '01': 'January', '02': 'February', '03': 'March', '04': 'April',
+        '05': 'May', '06': 'June', '07': 'July', '08': 'August',
+        '09': 'September', '10': 'October', '11': 'November', '12': 'December'
+    };
+    const coverYearOnlyMatch = (!geoExamSeries && !coverSeriesMatch && !coverCompactDateMatch)
+        ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/)
+        : null;
     const coverExamSeries = geoExamSeries || (coverSeriesMatch
         ? `${coverSeriesMatch[1].split(/\s*\/\s*/).map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('/')} ${coverSeriesMatch[2]}`
-        : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined));
+        : (coverCompactDateMatch
+            ? `${COMPACT_MONTH_NAMES[coverCompactDateMatch[2]] || ''} ${coverCompactDateMatch[1]}`.trim()
+            : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined)));
     const coverSubjectHint = /\bfurther\s+math(?:ematics|s)?\b/i.test(coverEvidenceText)
         ? 'Further Mathematics'
         : undefined;

@@ -102,10 +102,11 @@ export function extractCoverPaperMetadata(params: {
 export function computeGeoSubjectVote(
   geometryResults: Array<{ is_marking_scheme?: boolean; detected_subject?: string } | null | undefined>
 ): string | undefined {
-  const nonSchemeGeo = geometryResults.filter((g) => g && !g.is_marking_scheme);
+  const nonSchemeGeo = geometryResults.filter((g) => g && !g.is_marking_scheme && g.detected_subject);
   const subjectVoteCounts = new Map<string, number>();
   nonSchemeGeo.forEach((g) => {
-    const s = g?.detected_subject || 'MATHS';
+    const s = String(g!.detected_subject).trim();
+    if (!s) return;
     subjectVoteCounts.set(s, (subjectVoteCounts.get(s) || 0) + 1);
   });
   let geoSubjectVote: string | undefined = undefined;
