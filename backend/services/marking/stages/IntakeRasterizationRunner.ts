@@ -1348,7 +1348,9 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         );
         const visionRotatedDegrees = Number(stdPage?._visionRotatedDegrees || 0);
         if (preInspectReuse.reusedPageCount > 0 && visionRotatedDegrees === 0) {
-            const isPdfSource = /\.pdf$/i.test(stdPage?.originalFileName || '') && stdPage?._sourceIndex !== undefined;
+            const isPdfSource =
+                (sourceFile?.mimetype === 'application/pdf' || /\.pdf$/i.test(stdPage?.originalFileName || '')) &&
+                stdPage?._sourceIndex !== undefined;
             const localRawPageIdx = isPdfSource
                 ? (stdPage?.pageIndex ?? idx)
                 : 0;
@@ -1356,7 +1358,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             const cachedGeo =
                 preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${localRawPageIdx}`) ||
                 preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${globalRawPageIdx}`);
-            if (cachedGeo) {
+            if (cachedGeo && !cachedGeo._analysisFailed) {
                 const isPhysicallyLandscape = (page.width && page.height) ? (page.width > page.height * 1.05) : true;
                 resolvedGeoSlots[idx] = {
                     ...cachedGeo,

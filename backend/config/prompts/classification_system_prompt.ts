@@ -140,6 +140,7 @@ Key legend:
 - "dp": studentDrawingPosition as [x, y, width, height] in 0-100 percentages (required when "d": true)
 - "w": studentWorkLines as array of ["transcribed_student_line", x, y, width, height] tuples in 0-100 percentages (omit if empty)
 - "sq": subQuestions array (omit if empty)
+- "og": optional-question groups ONLY when the page explicitly states a choice rule (e.g. "Answer ONE question from Section B", "EITHER Question 6 ... OR Question 7 ...", "Choose TWO from Q8, Q9, Q10") as [{"qs":["6","7"],"ch":1}] where "qs" lists base question numbers in the group and "ch" is how many to answer (omit when all questions are compulsory)
 
 {"pages":[{"c":"questionAnswer","qs":[{"qn":"none","t":"On the grid, draw y = 2x + 1 (2)","d":true,"dp":[10,40,80,45],"w":[["Table of values: x=0, y=1",10,86,40,5],["x = 4",50,63,40,3]],"sq":[{"pt":"a","t":"Find x (1)","w":[["x = 4",50,63,40,3]]}]}]}]}
 

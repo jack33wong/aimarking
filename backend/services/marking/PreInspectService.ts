@@ -246,6 +246,20 @@ function pickDominantSubjectLabel(geos: GeometryAnalysisResult[], paperCode?: st
   return best;
 }
 
+/**
+ * Detect whether an uploaded file is a PDF, including misnamed files (e.g. `.png` containing `%PDF-` bytes).
+ */
+export function isPdfUploadedFile(file?: { mimetype?: string; originalname?: string; buffer?: Buffer }): boolean {
+  if (!file) return false;
+  if (file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '')) {
+    return true;
+  }
+  if (file.buffer && file.buffer.length >= 5 && file.buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return true;
+  }
+  return false;
+}
+
 export class PreInspectService {
   private static cache = new Map<string, CachedPreInspectEntry>();
   /** Per-file cache keyed by `${userId}:${sha256}` so adding/removing a 2nd file is an instant 0ms hit for unchanged files */
@@ -302,7 +316,7 @@ export class PreInspectService {
     let structuralErrorTitle: string | null = null;
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
+      const isPdf = isPdfUploadedFile(file);
       if (!isPdf) {
         preScannedPageCounts.push(1);
         continue;
@@ -378,7 +392,7 @@ export class PreInspectService {
     );
     const imageFileIndices: number[] = [];
     files.forEach((file, idx) => {
-      const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
+      const isPdf = isPdfUploadedFile(file);
       if (!isPdf) imageFileIndices.push(idx);
     });
     const cacheCheckNowMs = Date.now();
@@ -402,7 +416,7 @@ export class PreInspectService {
     // Process all files in PARALLEL (huge latency win for multi-PDF / Paper + MS uploads!)
     const perFileResults = await Promise.all(
       files.map(async (file, fileIdx) => {
-        const isPdf = file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
+        const isPdf = isPdfUploadedFile(file);
         const fileHash = precomputedFileHashes[fileIdx];
         const fileCacheKey = `${userId}:${fileHash}`;
 
@@ -483,7 +497,9 @@ export class PreInspectService {
                 if (isVerifiedDigitalMarkScheme) {
                   geo.is_marking_scheme = true;
                 }
-                geometryByPageIndex.set(rawPageIdx, geo);
+                if (!geo._analysisFailed) {
+                  geometryByPageIndex.set(rawPageIdx, geo);
+                }
                 sampledImagesByPageIndex.set(rawPageIdx, lightImg);
                 pageDimensionsByPageIndex.set(rawPageIdx, { width: page.width, height: page.height });
               })
@@ -513,7 +529,9 @@ export class PreInspectService {
             usageTracker,
             'preInspect'
           );
-          geometryByPageIndex.set(0, geo);
+          if (!geo._analysisFailed) {
+            geometryByPageIndex.set(0, geo);
+          }
           sampledImagesByPageIndex.set(0, lightImg);
           pageDimensionsByPageIndex.set(0, {});
         }
@@ -719,7 +737,9 @@ export class PreInspectService {
       if (!matchingIndices || matchingIndices.length === 0) continue;
       for (const fileIdx of matchingIndices) {
         for (const [pageIdx, geo] of cachedFile.geometryByPageIndex.entries()) {
-          reusedByFileAndPage.set(`${fileIdx}:${pageIdx}`, { ...geo });
+          if (geo && !geo._analysisFailed) {
+            reusedByFileAndPage.set(`${fileIdx}:${pageIdx}`, { ...geo });
+          }
         }
       }
     }

@@ -12,6 +12,40 @@ import { getFirestore } from '../../config/firebase.js';
 import { type MarkingScope, isPageInScope, isQuestionInScope } from './MarkingScopeUtils.js';
 import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
 
+export interface OptionalQuestionGroup {
+  questions: string[]; // Base question numbers in this mutually-exclusive group (e.g. ["6", "7"])
+  choose: number;      // How many questions a student must answer from this group (e.g. 1)
+}
+
+export function normalizeOptionalGroups(raw: any): OptionalQuestionGroup[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const groups: OptionalQuestionGroup[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rawQs = Array.isArray(item.questions) ? item.questions : (Array.isArray(item.qs) ? item.qs : []);
+    const rawChoose = Number(item.choose ?? item.ch);
+    const normalizedQs: string[] = [];
+    const seen = new Set<string>();
+    for (const q of rawQs) {
+      const s = String(q ?? '').trim().replace(/^(?:question|q)\s*/i, '');
+      const base = getScopedBaseQuestionNumber(s) || getBaseQuestionNumber(s) || s;
+      if (base && !seen.has(base)) {
+        seen.add(base);
+        normalizedQs.push(base);
+      }
+    }
+    if (
+      normalizedQs.length >= 2 &&
+      Number.isInteger(rawChoose) &&
+      rawChoose >= 1 &&
+      rawChoose < normalizedQs.length
+    ) {
+      groups.push({ questions: normalizedQs, choose: rawChoose });
+    }
+  }
+  return groups.length > 0 ? groups : undefined;
+}
+
 export interface ClassificationResult {
   category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage";
   reasoning: string;
@@ -40,6 +74,7 @@ export interface ClassificationResult {
   text?: string; // Fallback text
   extractedQuestionText?: string; // Enhanced question text extracted by classification
   mapperHints?: string[]; // Questions detected by Mapper (Pass 1) to be used as fallback
+  optionalGroups?: OptionalQuestionGroup[]; // Optional-question choice rules detected on this page (e.g. Answer ONE of Q6/Q7)
 }
 
 export class ClassificationService {
@@ -856,6 +891,12 @@ ${pageHints}
                if (!Array.isArray(aiPage.questions) && Array.isArray(aiPage.qs)) {
                  aiPage.questions = aiPage.qs;
                }
+               if (aiPage.optionalGroups === undefined && aiPage.og !== undefined) {
+                 aiPage.optionalGroups = aiPage.og;
+               }
+            }
+            if (aiPage.optionalGroups === undefined && (parsedChunk?.optionalGroups !== undefined || parsedChunk?.og !== undefined) && localIdxInChunk === 0) {
+              aiPage.optionalGroups = parsedChunk.optionalGroups ?? parsedChunk.og;
             }
             // Bind the absolute global index to the page object
             aiPage._globalPageIndex = globalIdx;
@@ -968,6 +1009,8 @@ ${pageHints}
             ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
             : rawMapperCategory;
 
+          const normalizedOptionalGroups = normalizeOptionalGroups(pageResult.optionalGroups ?? pageResult.og);
+
           results.push({
             pageIndex: globalPageIndex,
             mapperCategory: effectiveCategory,  // Add mapper category for mode detection
@@ -979,7 +1022,8 @@ ${pageHints}
               usageTokens: isFirstPageOfQuestion ? totalUsageTokens : 0,
               llmInputTokens: isFirstPageOfQuestion ? totalInputTokens : 0,
               llmOutputTokens: isFirstPageOfQuestion ? totalOutputTokens : 0,
-              mapperHints
+              mapperHints,
+              ...(normalizedOptionalGroups ? { optionalGroups: normalizedOptionalGroups } : {})
             }
           });
         });

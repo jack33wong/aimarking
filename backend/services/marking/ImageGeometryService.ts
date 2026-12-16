@@ -40,6 +40,8 @@ export interface GeometryAnalysisResult {
     first_question_number?: number;
     /** True if the page carries third-party/unofficial branding, practice/mock/rewritten paper labels, or non-endorsement disclaimers. */
     is_unofficial_or_practice_paper?: boolean;
+    /** Internal flag set when LLM analysis threw and returned a fail-open default; must NOT be cached/reused across runs. */
+    _analysisFailed?: boolean;
     /** Short verbatim phrase/brand proving why is_unofficial_or_practice_paper is true (e.g. "Practice Paper - MarkMe", "Not produced or endorsed by AQA"). */
     unofficial_reason?: string;
 }
@@ -648,7 +650,8 @@ Evaluate EACH image independently according to ALL Field Rules above and return 
                 needs_rotation: 0,
                 is_two_page_spread: false,
                 is_marking_scheme: false,
-                is_supported_doc: true // Fall open to let OCR handle it
+                is_supported_doc: true, // Fall open to let OCR handle it
+                _analysisFailed: true
             };
         }
     }

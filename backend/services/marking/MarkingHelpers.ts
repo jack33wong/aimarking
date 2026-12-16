@@ -8,6 +8,7 @@ import { createAutoProgressTracker } from '../../utils/autoProgressTracker.js';
 import { getStepsForMode } from '../../utils/progressTracker.js';
 import { formatMarkingSchemeAsBullets } from '../../config/prompts.js';
 import type { QuestionResult } from '../../types/marking.js';
+import type { OptionalQuestionGroup } from './ClassificationService.js';
 import {
   getBaseQuestionNumber,
   getScopedBaseQuestionNumber,
@@ -1315,13 +1316,51 @@ function resolveQuestionTotalMarks(qr: QuestionResult): number {
 }
 
 /**
+ * Aggregate and deduplicate optional-question choice rules detected during Classification
+ * (e.g. [{ questions: ["6", "7"], choose: 1 }] from "Answer ONE question from Section B").
+ */
+export function extractOptionalGroupsFromClassification(
+  allClassificationResults?: Array<{ result?: { optionalGroups?: OptionalQuestionGroup[] } }> | null
+): OptionalQuestionGroup[] {
+  if (!Array.isArray(allClassificationResults) || allClassificationResults.length === 0) return [];
+  const merged = new Map<string, OptionalQuestionGroup>();
+  for (const entry of allClassificationResults) {
+    const groups = entry?.result?.optionalGroups;
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) {
+      if (!group || !Array.isArray(group.questions)) continue;
+      const normalizedQs: string[] = [];
+      const seen = new Set<string>();
+      for (const rawQ of group.questions) {
+        const s = String(rawQ ?? '').trim().replace(/^(?:question|q)\s*/i, '');
+        const base = getScopedBaseQuestionNumber(s) || getBaseQuestionNumber(s) || s;
+        if (base && !seen.has(base)) {
+          seen.add(base);
+          normalizedQs.push(base);
+        }
+      }
+      const choose = Number(group.choose);
+      if (normalizedQs.length < 2 || !Number.isInteger(choose) || choose < 1 || choose >= normalizedQs.length) {
+        continue;
+      }
+      const key = `${[...normalizedQs].sort().join(',')}::${choose}`;
+      if (!merged.has(key)) {
+        merged.set(key, { questions: normalizedQs, choose });
+      }
+    }
+  }
+  return Array.from(merged.values());
+}
+
+/**
  * Calculate overall score from question results
  * Avoids double-counting sub-questions that share the same parent question
  */
 export function calculateOverallScore(
   allQuestionResults: QuestionResult[],
   scopeLabel?: string,
-  authoritativePaperTotalMarks?: number | null
+  authoritativePaperTotalMarks?: number | null,
+  optionalGroups?: OptionalQuestionGroup[]
 ): {
   overallScore: number;
   totalPossibleScore: number;
@@ -1332,31 +1371,87 @@ export function calculateOverallScore(
   // For total marks: Use parent marks from database (marking scheme) - single source of truth
   // Group by EXACT question number (e.g. "5a", "5b") and only count once per unique question part.
   const questionToTotalMarks = new Map<string, number>();
+  const baseQuestionToTotalMarks = new Map<string, number>();
+  const baseQuestionAttempted = new Set<string>();
 
   allQuestionResults.forEach((qr, index) => {
     // [V28 FIX] Group by full question number (e.g. "12a") instead of base number ("12")
     // This allows sub-questions 12a, 12b to sum up correctly (2+2=4 instead of squashing to 2)
     const fullQNum = String(qr.questionNumber || index);
+    const baseQNum = getScopedBaseQuestionNumber(fullQNum) || getBaseQuestionNumber(fullQNum) || fullQNum;
+
+    const hasAttempt =
+      (qr.score?.awardedMarks || 0) > 0 ||
+      (Array.isArray(qr.annotations) && qr.annotations.some((a: any) => a?.action && a.action !== 'not_attempted'));
+    if (hasAttempt) {
+      baseQuestionAttempted.add(baseQNum);
+    }
 
     // Only set if not already set (first occurrence wins)
     if (!questionToTotalMarks.has(fullQNum)) {
-      questionToTotalMarks.set(fullQNum, resolveQuestionTotalMarks(qr));
+      const qMarks = resolveQuestionTotalMarks(qr);
+      questionToTotalMarks.set(fullQNum, qMarks);
+      baseQuestionToTotalMarks.set(baseQNum, (baseQuestionToTotalMarks.get(baseQNum) || 0) + qMarks);
     }
   });
 
   const rawTotalPossibleScore = Array.from(questionToTotalMarks.values()).reduce((sum, marks) => sum + marks, 0);
+
+  // Primary LLM guardrail: Classification-extracted optionalGroups (e.g. "Answer ONE of Q6/Q7").
+  // Works even when the front cover is missing or on partial-paper uploads.
+  let optionalDeductedMarks = 0;
+  const accountedOptionalBaseQs = new Set<string>();
+  if (Array.isArray(optionalGroups) && optionalGroups.length > 0) {
+    for (const group of optionalGroups) {
+      if (!group || !Array.isArray(group.questions)) continue;
+      const choose = Number(group.choose);
+      if (!Number.isInteger(choose) || choose < 1) continue;
+
+      const presentBaseQs = group.questions
+        .map(q => {
+          const s = String(q ?? '').trim().replace(/^(?:question|q)\s*/i, '');
+          return getScopedBaseQuestionNumber(s) || getBaseQuestionNumber(s) || s;
+        })
+        .filter((bq, idx, arr) =>
+          Boolean(bq) &&
+          arr.indexOf(bq) === idx &&
+          baseQuestionToTotalMarks.has(bq) &&
+          !accountedOptionalBaseQs.has(bq)
+        );
+
+      if (presentBaseQs.length <= choose) continue;
+
+      // Keep the `choose` questions that the student attempted (breaking ties by highest marks),
+      // and deduct the remaining unchosen sibling questions from the denominator.
+      const sorted = [...presentBaseQs].sort((a, b) => {
+        const attDiff = Number(baseQuestionAttempted.has(b)) - Number(baseQuestionAttempted.has(a));
+        if (attDiff !== 0) return attDiff;
+        return (baseQuestionToTotalMarks.get(b) || 0) - (baseQuestionToTotalMarks.get(a) || 0);
+      });
+      const unchosen = sorted.slice(choose);
+      unchosen.forEach(bq => {
+        optionalDeductedMarks += baseQuestionToTotalMarks.get(bq) || 0;
+      });
+      presentBaseQs.forEach(bq => accountedOptionalBaseQs.add(bq));
+    }
+  }
+
+  const optionalAdjustedTotal =
+    optionalDeductedMarks > 0 && overallScore <= rawTotalPossibleScore - optionalDeductedMarks
+      ? rawTotalPossibleScore - optionalDeductedMarks
+      : rawTotalPossibleScore;
+
   const trimmedScope = scopeLabel?.trim();
   const capTotal = Number(authoritativePaperTotalMarks || 0);
-  // Full-paper optional-question guard: when grading a full paper that contains optional sections
-  // (e.g. Geography/History papers where students answer Q8 OR Q9 and Q10 OR Q11), summing every
-  // question exceeds the printed paper maximum. Cap at the authoritative printed paper total.
+  // Secondary fallback guard: when grading a full paper with a known printed cover/scheme total
+  // (e.g. Geography/History papers where students answer Q8 OR Q9), cap at the authoritative paper total.
   const totalPossibleScore =
     !trimmedScope &&
     capTotal > 0 &&
-    rawTotalPossibleScore > capTotal &&
+    optionalAdjustedTotal > capTotal &&
     overallScore <= capTotal
       ? capTotal
-      : rawTotalPossibleScore;
+      : optionalAdjustedTotal;
   // console.log(`[TOTAL TRAP] Grand Total Possible Score: ${totalPossibleScore}`);
   const overallScoreText = trimmedScope
     ? `${overallScore}/${totalPossibleScore} (${trimmedScope})`

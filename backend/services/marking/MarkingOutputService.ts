@@ -4,6 +4,7 @@ import type { EnrichedAnnotation } from '../../types/index.js';
 import { SVGOverlayService } from './svgOverlayService.js';
 import { ImageStorageService } from '../imageStorageService.js';
 import { calculateOverallScore, calculateQuestionFirstPageScores, buildClassificationPageToSubQuestionMap, getQuestionSortValue } from './MarkingHelpers.js';
+import type { OptionalQuestionGroup } from './ClassificationService.js';
 import { createProgressData } from '../../utils/sseUtils.js';
 
 /**
@@ -48,7 +49,7 @@ export class MarkingOutputService {
         allPagesOcrData: PageOcrResult[],
         files: Express.Multer.File[],
         submissionId: string,
-        options: { userId?: string; scopeLabel?: string; gradeText?: string; gradeTextPromise?: Promise<string | undefined>; authoritativePaperTotalMarks?: number | null },
+        options: { userId?: string; scopeLabel?: string; gradeText?: string; gradeTextPromise?: Promise<string | undefined>; authoritativePaperTotalMarks?: number | null; optionalGroups?: OptionalQuestionGroup[] },
         markingSchemesMap: Map<string, any>,
         progressCallback: (data: any) => void,
         MULTI_IMAGE_STEPS: string[]
@@ -87,7 +88,7 @@ export class MarkingOutputService {
             const imageDimensions = { width: page.width, height: page.height };
 
             // Calculate scores like before
-            const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks);
+            const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks, options.optionalGroups);
             const questionFirstPageScores = calculateQuestionFirstPageScores(markingResults, classificationResult);
 
             const scoresToDraw = questionFirstPageScores.get(pageIndex);
@@ -290,7 +291,7 @@ export class MarkingOutputService {
         });
 
         // --- 5. Calculate Totals (Recalculate for return) ---
-        const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks);
+        const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks, options.optionalGroups);
 
         // ========================= 🔍 [DEBUG: CONTENT VERIFICATION] =========================
         // Map Page Index -> Sub-Content to prove exactly what lives on each page

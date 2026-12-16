@@ -2,7 +2,7 @@ import { MarkingOutputService } from '../MarkingOutputService.js';
 import { MarkingPersistenceService } from '../MarkingPersistenceService.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
 import { GradeBoundaryService } from '../GradeBoundaryService.js';
-import { logPerformanceSummary, logAnnotationSummary, calculateOverallScore } from '../MarkingHelpers.js';
+import { logPerformanceSummary, logAnnotationSummary, calculateOverallScore, extractOptionalGroupsFromClassification } from '../MarkingHelpers.js';
 import UsageTracker from '../../../utils/UsageTracker.js';
 import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
@@ -115,11 +115,17 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     const coverPaperTotalForScore = Array.from(paperTotalVotesForScore.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
     const schemePaperTotalForScore = Number((inputMarkingScheme as any)?.examDetails?.paperTotalMarks || 0) || null;
     const authoritativePaperTotalMarks = coverPaperTotalForScore || schemePaperTotalForScore;
+    const classificationOptionalGroups = extractOptionalGroupsFromClassification(allClassificationResults);
+    if (classificationOptionalGroups.length > 0) {
+        console.log(
+            `🎯 [OPTIONAL-GROUPS] Classification guardrail detected ${classificationOptionalGroups.length} optional group(s): ${classificationOptionalGroups.map(g => `choose ${g.choose} of [Q${g.questions.join(', Q')}]`).join('; ')}`
+        );
+    }
 
     // Pre-calculate past-paper grade once so both the parallel Performance Summary
     // and the Meta / Front Cover page SVG annotation can use it.
     const { overallScore: preOverall, totalPossibleScore: preTotal, overallScoreText: preScoreText } =
-        calculateOverallScore(allQuestionResults, markingScope?.label, authoritativePaperTotalMarks);
+        calculateOverallScore(allQuestionResults, markingScope?.label, authoritativePaperTotalMarks, classificationOptionalGroups);
     const isModifiedPaperForOutput = detectionResults?.some((r: any) => r.detectionResult?.isModifiedQuestion === true) || false;
     const validDetectionEntryForOutput = detectionResults?.find((r: any) => {
         const m = r?.detectionResult?.match;
@@ -273,7 +279,7 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
         allPagesOcrData,
         files,
         submissionId,
-        { ...options, scopeLabel: markingScope?.label, gradeText: metaPageGradeText, gradeTextPromise: metaPageGradeTextPromise, authoritativePaperTotalMarks },
+        { ...options, scopeLabel: markingScope?.label, gradeText: metaPageGradeText, gradeTextPromise: metaPageGradeTextPromise, authoritativePaperTotalMarks, optionalGroups: classificationOptionalGroups },
         markingSchemesMap,
         progressCallback,
         MULTI_IMAGE_STEPS
