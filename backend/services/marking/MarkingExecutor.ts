@@ -1442,7 +1442,9 @@ You are grading ${batchTasks.length} single-mark multiple-choice questions toget
           const normScheme = normalizeMarkingScheme(t.markingScheme)!;
           const schemeStr = MarkingPromptService.formatMarkingSchemeForPrompt(normScheme, {
             subjectFamily,
-            subjectName: effectiveSubjectName
+            subjectName: effectiveSubjectName,
+            paradigm: 'POINT_BASED',
+            isMcq: true
           });
 
           const rawBlocks = (t.mathBlocks || []).map((block: any, idx: number) => ({
@@ -1817,7 +1819,8 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
         const normScheme = normalizeMarkingScheme(t.markingScheme)!;
         const schemeStr = MarkingInstructionService.formatMarkingSchemeForPrompt(normScheme, {
           subjectFamily,
-          subjectName: effectiveSubjectName
+          subjectName: effectiveSubjectName,
+          paradigm: 'POINT_BASED'
         });
 
         let structuredQText = '';

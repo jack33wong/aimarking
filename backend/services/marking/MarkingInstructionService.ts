@@ -554,6 +554,8 @@ export class MarkingInstructionService {
       subjectName?: string;
       examBoard?: string;
       qualification?: string;
+      paradigm?: string;
+      isMcq?: boolean;
     }
   ): string {
     const anyScheme = scheme as any;
@@ -1019,12 +1021,18 @@ export class MarkingInstructionService {
         subjectFamily
       });
 
+      const looksLikeMcq =
+        /\bA\.\s+[\s\S]*\bB\.\s+[\s\S]*\bC\.\s+[\s\S]*\bD\.\s+/i.test(questionText || '') &&
+        (!normalizedScheme.totalMarks || normalizedScheme.totalMarks <= 1);
+
       schemeText = this.formatMarkingSchemeForPrompt(normalizedScheme, {
         subjectFamily,
         paperTitle: examInfo?.paperTitle || (normalizedScheme as any)?.paperTitle,
         subjectName: effectiveSubjectName,
         examBoard: effectiveBoard,
-        qualification: effectiveQualification
+        qualification: effectiveQualification,
+        paradigm: looksLikeMcq ? 'POINT_BASED' : undefined,
+        isMcq: looksLikeMcq
       });
       liveQuestion = this.extractLiveQuestion(sanitizedBlocks, baseQNum);
 

@@ -257,7 +257,7 @@ export class ModelProvider {
         }
       }
 
-      const content = response.text;
+      let content = response.text;
       
       if (!content) {
          throw new Error(`Gemini API error: No content in response`);
@@ -268,6 +268,9 @@ export class ModelProvider {
       // Log abnormal stops (e.g., 'MAX_TOKENS', 'SAFETY', 'RECITATION')
       if (finishReason !== 'STOP' && finishReason !== undefined) {
           console.warn(`⚠️ [GEMINI FINISH REASON] Abnormal termination detected: ${finishReason}`);
+          if (finishReason === 'MAX_TOKENS' && !forceJsonResponse) {
+            content = `${content.trimEnd()}\n\n*(Response reached the length limit — reply "continue" to see the rest.)*`;
+          }
       }
       // ---------------------
 

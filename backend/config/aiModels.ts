@@ -306,6 +306,13 @@ export function resolveExecutionPlan(
         ? 'MEDIUM'
         : tierDef.thinkingLevel;
 
+  const effectiveMaxOutputTokens =
+    phase === 'preInspect'
+      ? 512
+      : (phase === 'contextChat' || phase === 'questionMode')
+        ? Math.max(16384, tierDef.maxOutputTokens)
+        : tierDef.maxOutputTokens;
+
   const inputPricePer1M = modelConfig.inputPricePer1M ?? 1.50;
   return {
     requested,
@@ -314,7 +321,7 @@ export function resolveExecutionPlan(
     modelId,
     modelName,
     thinkingLevel: effectiveThinkingLevel,
-    maxOutputTokens: phase === 'preInspect' ? 512 : tierDef.maxOutputTokens,
+    maxOutputTokens: effectiveMaxOutputTokens,
     inputPricePer1M,
     outputPricePer1M: modelConfig.outputPricePer1M ?? 7.50,
     cachedInputPricePer1M: modelConfig.cachedInputPricePer1M ?? (inputPricePer1M * 0.05)

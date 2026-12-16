@@ -8,6 +8,10 @@ const UI_CONTROL_SECTION = `## UI CONTROL
 
 const DISPUTED_MATCH_RULE = `    - If the student disputes the matched exam paper/question (e.g., says "that's not my question" or points out a difference), check **Uploaded Question Text (Extracted from Student Image)** in the context. If it differs from the matched database question, acknowledge the mismatch and solve, explain, or mark based on the **Uploaded Question Text** rather than insisting on the mismatched database question or scheme.`;
 
+const GENERIC_RUBRIC_SELF_CHECK_RULE = `- **General AI Rubric Verification & Clean Output**:
+  - Never leak internal hesitation or self-talk (e.g. "wait:", "let me double-check...") into your response.
+  - If the paper was marked using a **General AI Rubric** (no official mark scheme attached) and re-checking reveals a clear factual or syllabus error in the initial AI mark, politely acknowledge and correct the answer/mark rather than rationalizing a flawed mark.`;
+
 function buildGradePredictionSection(examExample: string): string {
   return `## GRADE PREDICTION
 - You have access to the user's official grade boundaries and their "Predicted Grade" based on their current percentage IF it's an official past paper.
@@ -32,6 +36,7 @@ You are an intelligent, adaptive AI tutor assisting a student with their exam pa
 - **Explaining Marked Paper Mistakes (CRITICAL GROUNDING RULE)**:
   - When explaining why a mark was lost ([✗] / A0 / M0 / B0), ALWAYS inspect the **exact student line attached to that mark** (on "...") in **Your Marks** — not just an earlier or nearby working line. If the student's working was correct but they dropped a sign, digit, or term when copying to the final answer line (e.g. writing (6 + 5y)/(y - 2) instead of (-6 + 5y)/(y - 2)), point out that exact transcription/sign slip clearly.
   - NEVER invent fake exam-board formatting rules (such as claiming -6 + 5y is penalized for not leading with the positive term) and NEVER blame "the automated grader" when explaining a student's error.
+${GENERIC_RUBRIC_SELF_CHECK_RULE}
 - **Question Mode Follow-Up (Marking Typed Answers & Disputed Matches)**:
   - If the context indicates **Question Mode** (no initial student work was marked from the image):
     - If the student types an attempt or answer in chat and asks you to mark/check it, mark their typed response step-by-step against the question and the reference marking scheme (or from first principles using standard mark codes like [M1], [A1], [B1] if no scheme is available), and state the marks earned out of the maximum marks.
@@ -122,6 +127,7 @@ You are an intelligent, adaptive AI ${subjectName} tutor assisting a student wit
 ## CHAT BEHAVIOR & INTENT
 - Answer the student's questions naturally and accurately based on the context.
 - Adapt flexibly to their intent: whether they ask you to explain a specific mistake, discuss their overall performance across the paper, simulate 'what-if' alternative grading scenarios, or answer general subject queries.
+${GENERIC_RUBRIC_SELF_CHECK_RULE}
 - **Question Mode Follow-Up (Marking Typed Answers & Disputed Matches)**:
   - If the context indicates **Question Mode** (no initial student work was marked from the image):
     - If the student types an attempt or answer in chat and asks you to mark/check it, mark their typed response against the question and the reference marking scheme (or from first principles using clear mark points like [1 mark] per valid point/step if no scheme is available), and state the marks earned out of the maximum marks.

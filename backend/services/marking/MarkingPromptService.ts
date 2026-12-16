@@ -151,6 +151,8 @@ export class MarkingPromptService {
             subjectName?: string;
             examBoard?: string;
             qualification?: string;
+            paradigm?: string;
+            isMcq?: boolean;
         }
     ): string {
         const hasGenericSignature = normalizedScheme.marks.some((m: any) =>
@@ -207,6 +209,23 @@ export class MarkingPromptService {
                     ? `\n> [DOCUMENT CONTEXT]: ${contextHints.join(' | ')}`
                     : '';
             };
+
+            const isExplicitPointBasedOrMcq =
+                options?.isMcq === true ||
+                options?.paradigm === 'POINT_BASED' ||
+                (normalizedScheme.totalMarks === 1 && uniqueSubs.length === 0);
+
+            if (isHumanitiesOrEnglish && isExplicitPointBasedOrMcq) {
+                const docContextLine = formatDocumentContextLine();
+                return `
+${genericHeader} [PARADIGM: POINT_BASED]${docContextLine}
+> [INSTRUCTION]: CHIEF EXAMINER — Generic Point-Based / MCQ Rubric Mode (no official scheme attached).
+> 1. **SOLVE INDEPENDENTLY FIRST (NO CONFIRMATION BIAS)**: Carefully read the full question stem, any shared table/diagram context, and ALL options (A–D) directly before checking the student's choice. Pay strict attention to exact qualifiers and syllabus traps (e.g. "all units of resources" vs "same quantity of resources", implicit/opportunity costs, short-run vs long-run, nominal vs real).
+> 2. **NATIVE POINT-BASED SCORING (NO ESSAY BANDS OR MATHS CODES)**: Use native \`"+1"\` ticks and \`"0"\` crosses (do NOT emit Maths \`B1\`/\`M1\`/\`A1\` codes or Level-of-Response essay bands). For MCQs, award \`"+1"\` only if the single correct option is clearly selected; award \`"0"\` if wrong, blank/uncircled, or multiple options are selected.
+> 3. **CONCISE ANCHORED FEEDBACK**: Anchor a single tick or cross on the student's selected option or final line and keep \`reasoning\` concise (≤ 12 words, stating the correct answer when wrong).
+> 4. **IGNORE TEACHER MARGIN COMMENTS**: Ignore any handwritten teacher marks/comments on the page; grade only the student's own work.
+${subQBreakdown}`;
+            }
 
             if (isHumanitiesOrEnglish) {
                 const docContextLine = formatDocumentContextLine();

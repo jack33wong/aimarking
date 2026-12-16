@@ -108,7 +108,7 @@ export class MarkingServiceLocator {
     try {
       const { ModelProvider } = await import('../../utils/ModelProvider.js');
       // Pass tracker and phase to get real token counts
-      const response = await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, 'questionMode');
+      const response = await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, 'contextChat');
 
       if (logResponse) {
         console.log('\n========================================');

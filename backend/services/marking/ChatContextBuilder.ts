@@ -528,9 +528,9 @@ export class ChatContextBuilder {
 
         const formatPartLabel = (qNum: string, pNum: string) => pNum.toLowerCase().startsWith(qNum.toLowerCase()) ? pNum : `${qNum}${pNum}`;
 
-        // Deduplicate repeated [GENERIC_GCSE_LOGIC] boilerplate when multiple questions are included
+        // Strip marking-time [GENERIC_GCSE_LOGIC] boilerplate in follow-up chat (it is for grading, not tutoring)
         let sharedGenericRubricBlock: string | null = null;
-        if (markingContext.sessionType !== 'Question' && questionsToInclude.length > 1) {
+        if (markingContext.sessionType !== 'Question') {
             const firstGeneric = questionsToInclude.find(q => q.scheme && q.scheme.includes('[GENERIC_GCSE_LOGIC]'));
             if (firstGeneric?.scheme) {
                 const startIdx = firstGeneric.scheme.indexOf('[GENERIC_GCSE_LOGIC]');
@@ -540,7 +540,7 @@ export class ChatContextBuilder {
                     : firstGeneric.scheme.slice(startIdx)
                 ).trim();
                 if (sharedGenericRubricBlock) {
-                    prompt += `** Shared Generic Marking Criteria (applies to generic-marked questions below) **:\n${sharedGenericRubricBlock}\n\n`;
+                    prompt += `*(Marked with General AI Rubric — no official mark scheme attached.)*\n\n`;
                 }
             }
         }
@@ -577,7 +577,16 @@ export class ChatContextBuilder {
                         .filter((l: string) => l && !/^student'?s?\s*work:?$/i.test(l))
                         .join('\n')
                     : '';
-                if (rawFullTranscript) {
+                const hasAnchoredMarkWork = Array.isArray(q.parts) && q.parts.some(
+                    part => Array.isArray(part.marks) && part.marks.some(m => Boolean(m.work && String(m.work).trim()))
+                );
+                const isRawPageOcrDump = /^\[p\d+_ocr_\d+\]:/m.test(rawFullTranscript);
+                const useCompactAnchoredWork =
+                    questionsToInclude.length >= 10 &&
+                    isRawPageOcrDump &&
+                    hasAnchoredMarkWork;
+
+                if (rawFullTranscript && !useCompactAnchoredWork) {
                     const transcriptLineCount = rawFullTranscript.split('\n').length;
                     const isLongSharedCandidate =
                         rawFullTranscript.length >= MIN_DEDUP_TRANSCRIPT_CHARS &&
