@@ -3676,6 +3676,25 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               })()
             : null);
         const modalPaperMeta = modalResolvedPaper ? parsePaperCardMeta(modalResolvedPaper) : null;
+        const modalPm = modalResolvedPaper ? metadata.paperMeta?.[modalResolvedPaper] : null;
+        const modalCleanLabel = modalResolvedPaper
+          ? (() => {
+              if (modalPm) {
+                const shortBoard = /^pearson\s+edexcel$/i.test(modalPm.board || '')
+                  ? 'Edexcel'
+                  : /^wjec\s+eduqas$/i.test(modalPm.board || '')
+                    ? 'Eduqas'
+                    : (modalPm.board || '').trim();
+                const subjectLabel = normalizeSubjectName(modalPm.subject || getPaperSubject(modalResolvedPaper));
+                const primary = [shortBoard, subjectLabel, modalPm.code].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+                const secondary = [modalPm.series, modalPm.tier].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+                return primary && secondary ? `${primary} · ${secondary}` : (primary || modalResolvedPaper);
+              }
+              return modalPaperMeta
+                ? `${modalPaperMeta.title} (${modalPaperMeta.subtitle})`
+                : modalResolvedPaper;
+            })()
+          : undefined;
         const modalPaperLabel = modalPaperMeta
           ? `${modalPaperMeta.title} (${modalPaperMeta.subtitle})`
           : pendingModelAnswerPaper;
@@ -3701,9 +3720,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             onConfirm={() => {
               if (pendingModelAnswerPaper) {
                 if (isMarkScheme) {
-                  onExplainMarkingScheme(pendingModelAnswerPaper);
+                  (onExplainMarkingScheme as any)(pendingModelAnswerPaper, modalCleanLabel);
                 } else {
-                  onGenerateModelAnswer(pendingModelAnswerPaper);
+                  (onGenerateModelAnswer as any)(pendingModelAnswerPaper, modalCleanLabel);
                 }
               }
               setSelectedPaper(null);

@@ -85,6 +85,8 @@ export class MarkingSchemeController {
             const db = getFirestore();
             let detectedQuestion: any = null;
             let metadataHeader = '';
+            let finalPaperLabel = paper || '';
+            let finalSessionTitle = `Marking Scheme: ${paper}`;
 
             if (paper) {
                 sendSseUpdate(res, {
@@ -99,6 +101,13 @@ export class MarkingSchemeController {
 
                 if (paperDoc) {
                     const meta = paperDoc.metadata;
+                    const {
+                        paperLabel: canonicalPaperLabel,
+                        sessionTitle: canonicalSessionTitle,
+                        subject: resolvedSubject
+                    } = ExamReferenceService.formatCanonicalPaperTitle(meta, 'Marking Scheme');
+                    finalPaperLabel = canonicalPaperLabel || paper;
+                    finalSessionTitle = canonicalSessionTitle || `Marking Scheme: ${paper}`;
 
                     // Build metadata header HTML
                     const { series: formattedSeries, tier: formattedTier, qualification: qualName } = ExamReferenceService.formatMetadataDisplay(meta);
@@ -148,7 +157,7 @@ export class MarkingSchemeController {
                             examCode: meta.exam_code,
                             examSeries: meta.exam_series,
                             tier: meta.tier,
-                            subject: meta.subject || (meta.exam_code && /\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b/i.test(meta.exam_code) ? 'English Language' : 'Mathematics'),
+                            subject: resolvedSubject,
                             paperTitle: `${meta.exam_board} ${meta.exam_code}`,
                             sourceExtracts: paperDoc.sourceExtracts || schemeData?.sourceExtracts || null,
                             examinerReport: paperDoc.examinerReport || schemeData?.examinerReport || (schemeResult as any)?.examinerReport || null,
@@ -330,7 +339,7 @@ export class MarkingSchemeController {
             });
 
             const userMessage = createUserMessage({
-                content: `Explain marking scheme for: ${paper}`,
+                content: `Explain marking scheme for: ${finalPaperLabel}`,
                 sessionId: sessionId,
                 model: model
             });
@@ -338,11 +347,12 @@ export class MarkingSchemeController {
             if (isAuthenticated) {
                 await FirestoreService.createUnifiedSessionWithMessages({
                     sessionId: sessionId,
-                    title: `Marking Scheme: ${paper}`,
+                    title: finalSessionTitle,
                     userId: userId,
                     messageType: 'Chat',
                     messages: [userMessage],
-                    usageMode: 'marking-scheme'
+                    usageMode: 'marking-scheme',
+                    detectedQuestion: detectedQuestion
                 });
             }
 
@@ -381,6 +391,7 @@ export class MarkingSchemeController {
                 messageId: providedAiMessageId,
                 markingContext: markingContext,
                 category: 'questionOnly', // Ensure message is typed as question_response
+                detectedQuestion: detectedQuestion,
                 progressData: {
                     type: 'marking-scheme',
                     currentStepDescription: 'Marking schemes retrieved',
@@ -412,7 +423,7 @@ export class MarkingSchemeController {
             void FirestoreService.upsertMarkingJob(sessionId, {
                 userId,
                 status: 'completed',
-                title: `Marking Scheme: ${paper}`,
+                title: finalSessionTitle,
                 progressData: aiMessage.progressData
             });
 
@@ -421,7 +432,7 @@ export class MarkingSchemeController {
                 result: {
                     success: true,
                     sessionId,
-                    sessionTitle: `Marking Scheme: ${paper}`,
+                    sessionTitle: finalSessionTitle,
                     aiMessage
                 }
             });

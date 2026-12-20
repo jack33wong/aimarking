@@ -85,6 +85,8 @@ export class ModelAnswerController {
             const db = getFirestore();
             let detectedQuestion: any = null;
             let metadataHeader = '';
+            let finalPaperLabel = paper || '';
+            let finalSessionTitle = `Model Answer: ${paper}`;
 
             if (paper) {
                 sendSseUpdate(res, {
@@ -99,6 +101,13 @@ export class ModelAnswerController {
 
                 if (paperDoc) {
                     const meta = paperDoc.metadata;
+                    const {
+                        paperLabel: canonicalPaperLabel,
+                        sessionTitle: canonicalSessionTitle,
+                        subject: resolvedSubject
+                    } = ExamReferenceService.formatCanonicalPaperTitle(meta, 'Model Answer');
+                    finalPaperLabel = canonicalPaperLabel || paper;
+                    finalSessionTitle = canonicalSessionTitle || `Model Answer: ${paper}`;
 
                     // Build metadata header HTML
                     const { series: formattedSeries, tier: formattedTier, qualification: qualName } = ExamReferenceService.formatMetadataDisplay(meta);
@@ -142,7 +151,7 @@ export class ModelAnswerController {
                             examCode: meta.exam_code,
                             examSeries: meta.exam_series,
                             tier: meta.tier,
-                            subject: meta.subject || (meta.exam_code && /\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b/i.test(meta.exam_code) ? 'English Language' : 'Mathematics'),
+                            subject: resolvedSubject,
                             paperTitle: `${meta.exam_board} ${meta.exam_code}`,
                             sourceExtracts: paperDoc.sourceExtracts || schemeData?.sourceExtracts || null,
                             examinerReport: paperDoc.examinerReport || schemeData?.examinerReport || (schemeResult as any)?.examinerReport || null,
@@ -269,7 +278,7 @@ export class ModelAnswerController {
 
             // Create user message
             const userMessage = createUserMessage({
-                content: `Generate model answers for: ${paper}`,
+                content: `Generate model answers for: ${finalPaperLabel}`,
                 sessionId: sessionId,
                 model: model
             });
@@ -278,7 +287,7 @@ export class ModelAnswerController {
             if (isAuthenticated) {
                 await FirestoreService.createUnifiedSessionWithMessages({
                     sessionId: sessionId,
-                    title: `Model Answer: ${paper}`,
+                    title: finalSessionTitle,
                     userId: userId,
                     messageType: 'Chat',
                     messages: [userMessage],
@@ -355,7 +364,7 @@ export class ModelAnswerController {
             void FirestoreService.upsertMarkingJob(sessionId, {
                 userId,
                 status: 'completed',
-                title: `Model Answer: ${paper}`,
+                title: finalSessionTitle,
                 progressData: aiMessage.progressData
             });
 
@@ -364,7 +373,7 @@ export class ModelAnswerController {
                 result: {
                     success: true,
                     sessionId,
-                    sessionTitle: `Model Answer: ${paper}`,
+                    sessionTitle: finalSessionTitle,
                     aiMessage
                 }
             });

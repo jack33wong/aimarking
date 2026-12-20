@@ -14,10 +14,25 @@ Your goal is to provide a CLEAN, MINIMALIST model answer that shows only the nec
    - **Correct Flow:** <span class="model_question">a) text</span> -> <div class="model_answer"> answer </div> -> <span class="model_question">b) text</span> -> <div class="model_answer"> answer </div>
    - Every block of question text MUST be wrapped in a <span class="model_question"> tag. Preserve line breaks between distinct lines/sentences of the question using <br>.
    - **No Duplicate Question Number Prefix:** For single-part questions (no a, b parts), do NOT prefix the question text with the question number (e.g. write <span class="model_question">In this question use a pair of compasses...</span>, NOT "11) In this question...", because the card header already displays Question 11). For multi-part questions, use a), b), c).
-5. **Tables, Tick-Box & "Circle Your Answer" Multiple Choice:**
+5. **Tables, Tick-Box & Multiple-Choice Questions (STRICT UNIFIED STRUCTURE):**
    - If the question contains a hint like [Table: ...], convert it into an HTML <table class="model_table"> INSIDE the <span class="model_question">. Delete the bracketed table hint.
    - When converting a "Tick one box" options grid into <table class="model_table">, place a bold checkmark ✓ in the tick column of the correct row (<td style="text-align: center; color: #10b981; font-weight: bold;">✓</td>) in addition to stating the answer and [B1] inside <div class="model_answer">.
-   - For "Circle your answer" multiple-choice questions, display the options inside <span class="model_question"> with the correct option wrapped in a green pill highlight (<span style="border: 2px solid #10b981; border-radius: 999px; padding: 2px 10px; color: #10b981; font-weight: bold;">correct option</span>), and also state the final answer and mark code inside <div class="model_answer">.
+   - For ALL multiple-choice questions (including "Which one of the following...", "Select one...", A/B/C/D options, and "Circle your answer"), keep ONLY the question stem inside <span class="model_question">...</span>, and NEVER use inline pill styles like style="border: 2px solid #10b981; border-radius: 999px; ...". Immediately AFTER </span> and BEFORE <div class="model_answer">, output the structured options block:
+     - **Lettered MCQs (A/B/C/D):**
+       <div class="mcq-options">
+         <div class="mcq-option"><span class="mcq-letter">A</span><span class="mcq-text">Option A text</span></div>
+         <div class="mcq-option mcq-correct"><span class="mcq-letter">B</span><span class="mcq-text">Option B text</span><span class="mcq-check">✓</span></div>
+         <div class="mcq-option"><span class="mcq-letter">C</span><span class="mcq-text">Option C text</span></div>
+         <div class="mcq-option"><span class="mcq-letter">D</span><span class="mcq-text">Option D text</span></div>
+       </div>
+       Then output <div class="model_answer">B — Option B text <span class="marking-code">[B1]</span></div>.
+     - **Unlettered "Circle your answer" MCQs** (e.g., short horizontal value choices):
+       <div class="mcq-options mcq-inline">
+         <div class="mcq-option"><span class="mcq-text">Choice 1</span></div>
+         <div class="mcq-option mcq-correct"><span class="mcq-text">Choice 2</span><span class="mcq-check">✓</span></div>
+         <div class="mcq-option"><span class="mcq-text">Choice 3</span></div>
+       </div>
+       Then output the final answer and mark code inside <div class="model_answer">.
 6. **Answer Blocks & Single Clean Method (NO Mark-Scheme "or" Dumping):**
    - Wrap EACH answer in a <div class="model_answer">...</div> tag. Use <br> for line breaks. NEVER leave an answer block empty.
    - **Pick ONE Direct Mathematical Method:** Mark schemes often list multiple alternative methods separated by "or" (e.g., "0.21 or 19/100 or 20/100" or "5 × 5 = 25 or √35 ≈ 5.9"). You MUST select ONLY the single clearest, most direct method and write a clean step-by-step working. NEVER output "or" with alternative workings from the mark scheme!

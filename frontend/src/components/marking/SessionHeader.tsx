@@ -338,7 +338,26 @@ const SessionHeader: React.FC = () => {
         examCode === 'Unknown' ||
         examCode === 'N/A';
 
-      const baseMainTitle = cleanTitle || [examBoard, subject, examCode].filter(Boolean).join(' ');
+      const shortenBoard = (raw?: string): string => {
+        const trimmed = String(raw || '').trim();
+        if (/^pearson\s+edexcel$/i.test(trimmed)) return 'Edexcel';
+        if (/^wjec\s+eduqas$/i.test(trimmed)) return 'Eduqas';
+        return trimmed;
+      };
+      const legacySystemCodeMatch = cleanTitle.match(/^(Model Answer|Marking Scheme):\s*[A-Z0-9][A-Z0-9/_-]{3,}$/i);
+      const legacyModeLabel = legacySystemCodeMatch
+        ? (/^model/i.test(legacySystemCodeMatch[1]) ? 'Model Answer' : 'Marking Scheme')
+        : null;
+      const canRescueLegacyTitle = Boolean(
+        legacyModeLabel &&
+        !isGeneric &&
+        examBoard &&
+        (subject || examCode)
+      );
+
+      const baseMainTitle = canRescueLegacyTitle
+        ? [shortenBoard(examBoard), subject, examCode].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+        : (cleanTitle || [shortenBoard(examBoard), subject, examCode].filter(Boolean).join(' '));
       const mainTitle = (detectedQuestion.isModifiedPaper && baseMainTitle && !/^modified\b/i.test(baseMainTitle))
         ? `Modified ${baseMainTitle}`
         : baseMainTitle;
@@ -352,6 +371,9 @@ const SessionHeader: React.FC = () => {
         if (tier && tier !== 'N/A' && !lowerMain.includes(String(tier).toLowerCase())) {
           subtitleParts.push(tier);
         }
+      }
+      if (canRescueLegacyTitle && legacyModeLabel && !lowerMain.includes(legacyModeLabel.toLowerCase())) {
+        subtitleParts.push(legacyModeLabel);
       }
 
       return (

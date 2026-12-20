@@ -1,5 +1,7 @@
 import { getFirestore } from '../config/firebase.js';
-import { detectCanonicalQualification } from './marking/MarkingHelpers.js';
+import { detectCanonicalQualification, getShortExamBoard, getShortSubjectName } from './marking/MarkingHelpers.js';
+import { sanitizePaperCodeForTitle } from '../utils/TextNormalizationUtils.js';
+import { inferSubjectFromCode } from '../domain/curriculum/index.js';
 
 export class ExamReferenceService {
     private static db = getFirestore();
@@ -356,5 +358,50 @@ export class ExamReferenceService {
             isAlevel,
             isGcse
         };
+    }
+
+    /**
+     * Builds a canonical, human-readable paper title from Firestore paper metadata
+     * (e.g. "Edexcel Economics WEC11/01 · January 2025 · Model Answer") instead of raw doc IDs.
+     */
+    public static formatCanonicalPaperTitle(
+        meta: any,
+        modeLabel?: 'Model Answer' | 'Marking Scheme'
+    ): { paperLabel: string; sessionTitle: string; subject: string } {
+        const isMeaningful = (v: any): boolean => {
+            const s = String(v ?? '').trim();
+            return Boolean(s) && !/^(n\/a|na|n\.a\.?|unknown|none|general|untiered|all)$/i.test(s);
+        };
+
+        const rawCode = meta?.exam_code || meta?.paperCode || meta?.code || '';
+        const rawSubject = String(meta?.subject || '').trim();
+        const subject = isMeaningful(rawSubject)
+            ? rawSubject
+            : (inferSubjectFromCode(rawCode) || 'Mathematics');
+
+        const { series: formattedSeries, tier: formattedTier } = this.formatMetadataDisplay(meta || {});
+        let compactTier = '';
+        if (isMeaningful(formattedTier)) {
+            if (/^higher\s+tier$/i.test(formattedTier)) compactTier = 'Higher';
+            else if (/^foundation\s+tier$/i.test(formattedTier)) compactTier = 'Foundation';
+            else compactTier = formattedTier.trim();
+        }
+
+        const rawBoard = meta?.exam_board || meta?.board || '';
+        const boardShort = isMeaningful(rawBoard) ? getShortExamBoard(String(rawBoard)) : '';
+        const subjectShort = isMeaningful(subject) ? getShortSubjectName(subject) : '';
+        const cleanCode = isMeaningful(rawCode) ? sanitizePaperCodeForTitle(String(rawCode)) : '';
+        const cleanSeries = isMeaningful(formattedSeries) ? String(formattedSeries).trim() : '';
+
+        const primary = [boardShort, subjectShort, cleanCode].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+        const secondary = [cleanSeries, compactTier].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+        const paperLabel = primary && secondary
+            ? `${primary} · ${secondary}`
+            : (primary || secondary || '');
+        const sessionTitle = modeLabel
+            ? (paperLabel ? `${paperLabel} · ${modeLabel}` : modeLabel)
+            : paperLabel;
+
+        return { paperLabel, sessionTitle, subject };
     }
 }

@@ -1109,6 +1109,87 @@ html.dark .skeleton-label {
   margin-bottom: 1.5em;
 }
 
+/* Unified Multiple-Choice Option List (Model Answers) */
+.markdown-math-renderer .mcq-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0 12px 0;
+}
+
+.markdown-math-renderer .mcq-option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  transition: background-color 0.15s ease;
+}
+
+.markdown-math-renderer .mcq-option.mcq-correct {
+  background: rgba(16, 185, 129, 0.10);
+  border-color: rgba(16, 185, 129, 0.38);
+  color: var(--text-primary);
+}
+
+.markdown-math-renderer .mcq-letter {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8em;
+  font-weight: 600;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.markdown-math-renderer .mcq-option.mcq-correct .mcq-letter {
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.markdown-math-renderer .mcq-text {
+  flex: 1;
+  line-height: 1.45;
+}
+
+.markdown-math-renderer .mcq-option.mcq-correct .mcq-text {
+  font-weight: 500;
+}
+
+.markdown-math-renderer .mcq-check {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: #10b981;
+  font-weight: 700;
+  font-size: 0.95em;
+  padding-left: 8px;
+}
+
+.markdown-math-renderer .mcq-options.mcq-inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.markdown-math-renderer .mcq-options.mcq-inline .mcq-option {
+  padding: 5px 12px;
+  border-color: var(--border-subtle);
+  background: var(--bg-surface-2);
+}
+
+.markdown-math-renderer .mcq-options.mcq-inline .mcq-option.mcq-correct {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.12);
+}
+
 /* Question Mode Response Styling — Replaced hardcoded white */
 .question-mode-response .chat-message-renderer {
   border: 1px solid var(--border-main);

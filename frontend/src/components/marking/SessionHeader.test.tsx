@@ -174,4 +174,84 @@ describe('SessionHeader', () => {
     expect(screen.getByText('May 2023 Higher Q1–Q4')).toBeInTheDocument();
     expect(screen.getByText('OCR Maths J560/04 · May 2023 Higher Q1–Q4')).toBeInTheDocument();
   });
+
+  it('renders canonical Model Answer and Marking Scheme titles without duplicating series', () => {
+    mockMarkingPageState = {
+      ...mockMarkingPageState,
+      isProcessing: false,
+      sessionTitle: 'Edexcel Economics WEC11/01 · January 2025 · Model Answer',
+      currentSession: {
+        id: 'session-model-1',
+        title: 'Edexcel Economics WEC11/01 · January 2025 · Model Answer',
+        detectedQuestion: {
+          found: true,
+          examPapers: [
+            {
+              examBoard: 'Pearson Edexcel',
+              examCode: 'WEC11/01',
+              paperTitle: 'Pearson Edexcel WEC11/01',
+              subject: 'Economics',
+              examSeries: 'January 2025',
+            },
+          ],
+        },
+        messages: [],
+      },
+    };
+
+    const { rerender } = render(<SessionHeader />);
+    expect(screen.getByText('Edexcel Economics WEC11/01')).toBeInTheDocument();
+    expect(screen.getByText('January 2025 · Model Answer')).toBeInTheDocument();
+
+    mockMarkingPageState = {
+      ...mockMarkingPageState,
+      sessionTitle: 'Edexcel Economics WEC11/01 · January 2025 · Marking Scheme',
+    };
+    rerender(<SessionHeader />);
+    expect(screen.getByText('Edexcel Economics WEC11/01')).toBeInTheDocument();
+    expect(screen.getByText('January 2025 · Marking Scheme')).toBeInTheDocument();
+  });
+
+  it('rescues legacy raw system-code Model Answer and Marking Scheme titles from detectedQuestion', () => {
+    mockMarkingPageState = {
+      ...mockMarkingPageState,
+      isProcessing: false,
+      sessionTitle: 'Model Answer: WEC11-01-JAN2025',
+      currentSession: {
+        id: 'session-legacy-1',
+        title: 'Model Answer: WEC11-01-JAN2025',
+        detectedQuestion: {
+          found: true,
+          examPapers: [
+            {
+              examBoard: 'Pearson Edexcel',
+              examCode: 'WEC11/01',
+              paperTitle: 'Pearson Edexcel WEC11/01',
+              subject: 'Economics',
+              examSeries: 'January 2025',
+            },
+          ],
+        },
+        messages: [],
+      },
+    };
+
+    const { rerender } = render(<SessionHeader />);
+    expect(screen.getByText('Edexcel Economics WEC11/01')).toBeInTheDocument();
+    expect(screen.getByText('January 2025 · Model Answer')).toBeInTheDocument();
+    expect(screen.queryByText(/WEC11-01-JAN2025/)).not.toBeInTheDocument();
+
+    mockMarkingPageState = {
+      ...mockMarkingPageState,
+      sessionTitle: 'Marking Scheme: WEC11-01-JAN2025',
+      currentSession: {
+        ...mockMarkingPageState.currentSession,
+        title: 'Marking Scheme: WEC11-01-JAN2025',
+      },
+    };
+    rerender(<SessionHeader />);
+    expect(screen.getByText('Edexcel Economics WEC11/01')).toBeInTheDocument();
+    expect(screen.getByText('January 2025 · Marking Scheme')).toBeInTheDocument();
+    expect(screen.queryByText(/WEC11-01-JAN2025/)).not.toBeInTheDocument();
+  });
 });

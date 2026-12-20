@@ -10,6 +10,8 @@ import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSc
 import { extractPaperCodeFromHint } from '../services/marking/stages/IntakePreFlightStage.js';
 import { extractQualTierAndPaperNumberFromGeometry } from '../domain/curriculum/index.js';
 import { resolveSubjectProfile } from '../config/subjectProfiles.js';
+import { ExamReferenceService } from '../services/ExamReferenceService.js';
+import modelAnswerHtmlSystemPrompt from '../config/prompts/model_answer_html_system_prompt.js';
 
 describe('Session Title & Canonical Formatting', () => {
   it('preserves readable inline math while rejecting pure-math-only stems without date fallback', () => {
@@ -375,6 +377,66 @@ describe('Session Title & Canonical Formatting', () => {
 
       expect(generateSessionTitleFromDetectionResults(orchestration.detectionResults, 'Marking'))
         .toBe('AQA Chemistry 8462 · June 2023 Higher Q1–Q9');
+    });
+  });
+
+  describe('ExamReferenceService.formatCanonicalPaperTitle & unified MCQ prompt', () => {
+    it('formats canonical Model Answer and Marking Scheme titles for WEC11/01 January 2025', () => {
+      const meta = {
+        exam_board: 'Pearson Edexcel',
+        subject: 'Economics',
+        exam_code: 'WEC11/01',
+        exam_series: 'January 2025',
+        tier: 'N/A',
+      };
+
+      expect(ExamReferenceService.formatCanonicalPaperTitle(meta, 'Model Answer')).toEqual({
+        paperLabel: 'Edexcel Economics WEC11/01 · January 2025',
+        sessionTitle: 'Edexcel Economics WEC11/01 · January 2025 · Model Answer',
+        subject: 'Economics',
+      });
+
+      expect(ExamReferenceService.formatCanonicalPaperTitle(meta, 'Marking Scheme')).toEqual({
+        paperLabel: 'Edexcel Economics WEC11/01 · January 2025',
+        sessionTitle: 'Edexcel Economics WEC11/01 · January 2025 · Marking Scheme',
+        subject: 'Economics',
+      });
+    });
+
+    it('compacts Higher Tier and falls back to inferSubjectFromCode when subject is omitted', () => {
+      expect(
+        ExamReferenceService.formatCanonicalPaperTitle(
+          {
+            exam_board: 'Pearson Edexcel',
+            exam_code: '1MA1/1H',
+            exam_series: 'June 2026',
+            tier: 'Higher Tier',
+          },
+          'Marking Scheme'
+        )
+      ).toEqual({
+        paperLabel: 'Edexcel Maths 1MA1/1H · June 2026 Higher',
+        sessionTitle: 'Edexcel Maths 1MA1/1H · June 2026 Higher · Marking Scheme',
+        subject: 'Mathematics',
+      });
+
+      expect(
+        ExamReferenceService.formatCanonicalPaperTitle(
+          {
+            exam_board: 'Pearson Edexcel',
+            exam_code: 'WEC11/01',
+            exam_series: 'January 2025',
+          },
+          'Model Answer'
+        ).subject
+      ).toBe('Economics');
+    });
+
+    it('prescribes structured .mcq-options markup instead of inline green pill spans', () => {
+      expect(modelAnswerHtmlSystemPrompt).toContain('<div class="mcq-options">');
+      expect(modelAnswerHtmlSystemPrompt).toContain('<div class="mcq-option mcq-correct">');
+      expect(modelAnswerHtmlSystemPrompt).toContain('<div class="mcq-options mcq-inline">');
+      expect(modelAnswerHtmlSystemPrompt).toContain('NEVER use inline pill styles');
     });
   });
 });

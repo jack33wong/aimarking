@@ -1045,9 +1045,12 @@ export const MarkingPageProvider = ({
     graceFollowUpUsedBySession
   ]);
 
-  const onGenerateModelAnswer = useCallback(async (input) => {
+  const onGenerateModelAnswer = useCallback(async (input, displayLabel) => {
     const trimmedInput = input.trim();
     if (!trimmedInput) return;
+    const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
+      ? displayLabel.trim()
+      : trimmedInput;
 
     if (!user) {
       pendingUploadRef.current = { type: 'model_answer', paper: trimmedInput };
@@ -1086,7 +1089,7 @@ export const MarkingPageProvider = ({
       await addMessage({
         id: userMessageId,
         role: 'user',
-        content: `Generate model answers for: ${trimmedInput}`,
+        content: `Generate model answers for: ${visiblePaperLabel}`,
         timestamp: new Date().toISOString(),
         type: 'text'
       }, clientSubmissionId);
@@ -1139,7 +1142,7 @@ export const MarkingPageProvider = ({
           result?.session?.title ||
           result?.unifiedSession?.title ||
           (liveAfter?.id === clientSubmissionId ? liveAfter?.title : undefined) ||
-          `Model Answer: ${trimmedInput}`;
+          `${visiblePaperLabel} · Model Answer`;
         completeJob(clientSubmissionId, resolvedTitle);
         refreshCredits();
       }).catch(err => {
@@ -1190,9 +1193,12 @@ export const MarkingPageProvider = ({
     }
   }, [user, isNegative, checkNegativeCredits, selectedModel, currentSession, routeSessionId, navigate, addMessage, clearSession, startProcessing, stopProcessing, startAIThinking, stopAIThinking, handleError, apiProcessor, registerJob, updateJobProgress, completeJob, failJob, startPollingJob, refreshCredits]);
 
-  const onExplainMarkingScheme = useCallback(async (input) => {
+  const onExplainMarkingScheme = useCallback(async (input, displayLabel) => {
     const trimmedInput = input.trim();
     if (!trimmedInput) return;
+    const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
+      ? displayLabel.trim()
+      : trimmedInput;
 
     if (!user) {
       pendingUploadRef.current = { type: 'marking_scheme', paper: trimmedInput };
@@ -1231,7 +1237,7 @@ export const MarkingPageProvider = ({
       await addMessage({
         id: userMessageId,
         role: 'user',
-        content: `Explain marking scheme for: ${trimmedInput}`,
+        content: `Explain marking scheme for: ${visiblePaperLabel}`,
         timestamp: new Date().toISOString(),
         type: 'text'
       }, clientSubmissionId);
@@ -1283,7 +1289,7 @@ export const MarkingPageProvider = ({
           result?.session?.title ||
           result?.unifiedSession?.title ||
           (liveAfter?.id === clientSubmissionId ? liveAfter?.title : undefined) ||
-          `Marking Scheme: ${trimmedInput}`;
+          `${visiblePaperLabel} · Marking Scheme`;
         completeJob(clientSubmissionId, resolvedTitle);
         refreshCredits();
       }).catch(err => {

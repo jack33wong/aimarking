@@ -22,7 +22,7 @@ interface FollowUpChatInputProps {
   setContextQuestionId?: (id: string | null) => void;
   isNegative?: boolean;
   isFollowUp?: boolean;
-  onGenerateModelAnswer?: (text: string) => Promise<boolean> | any;
+  onGenerateModelAnswer?: (text: string, displayLabel?: string) => Promise<boolean> | any;
   isModelAnswerMode?: boolean;
   setIsModelAnswerMode?: (active: boolean) => void;
   initialInput?: string;
