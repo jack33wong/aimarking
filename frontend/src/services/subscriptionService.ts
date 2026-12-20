@@ -19,7 +19,7 @@ class SubscriptionService {
       return existing;
     }
 
-    const request = (async () => {
+    const request: Promise<SubscriptionResponse> = (async () => {
       try {
         const response = await fetch(`${this.API_BASE}/user-subscription/${userId}`);
 
@@ -35,14 +35,15 @@ class SubscriptionService {
           hasSubscription: false,
           subscription: null,
         };
-      } finally {
-        if (this.inFlightRequests.get(userId) === request) {
-          this.inFlightRequests.delete(userId);
-        }
       }
     })();
 
     this.inFlightRequests.set(userId, request);
+    request.finally(() => {
+      if (this.inFlightRequests.get(userId) === request) {
+        this.inFlightRequests.delete(userId);
+      }
+    });
     return request;
   }
 
