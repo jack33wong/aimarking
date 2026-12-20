@@ -650,23 +650,36 @@ export function logAnnotationSummary(allQuestionResults: QuestionResult[], marki
 }
 
 
-// Helper function to generate session title
+// Helper function to generate session title (3-tier hierarchy: DB/BYOMS match -> Pre-Inspect/Pre-Flight meta -> Generic)
 export function generateSessionTitle(questionDetection: any, extractedQuestionText: string, mode: 'Question' | 'Marking'): string {
-  if (questionDetection?.found && questionDetection.match) {
-    const { board, examSeries, tier, subject, qualification, paperCode } = questionDetection.match;
+  if (questionDetection?.match) {
+    const { board, examSeries, tier, subject, qualification, paperCode, paperNumber } = questionDetection.match;
 
     const isMeaningful = (v: any) => Boolean(v && !/^(n\/a|unknown|none|general|generic question)$/i.test(String(v).trim()));
-    const boardPart = isMeaningful(board) ? getShortExamBoard(board) : '';
-    const subjectPart = isMeaningful(subject || qualification) ? getShortSubjectName(subject || qualification || '') : '';
-    const codePart = isMeaningful(paperCode) ? sanitizePaperCodeForTitle(paperCode) : '';
-    const seriesPart = isMeaningful(examSeries) ? String(examSeries).trim() : '';
-    const tierPart = isMeaningful(tier) ? String(tier).trim() : '';
+    const hasIdentityMeta =
+      Boolean(questionDetection.found) ||
+      isMeaningful(board) ||
+      isMeaningful(paperCode) ||
+      isMeaningful(examSeries) ||
+      isMeaningful(paperNumber);
 
-    const primary = [boardPart, subjectPart, codePart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    const secondary = [seriesPart, tierPart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    if (hasIdentityMeta) {
+      const boardPart = isMeaningful(board) ? getShortExamBoard(board) : '';
+      const subjectPart = isMeaningful(subject || qualification) ? getShortSubjectName(subject || qualification || '') : '';
+      const codePart = isMeaningful(paperCode) ? sanitizePaperCodeForTitle(paperCode) : '';
+      const paperNumPart = !codePart && isMeaningful(paperNumber) ? String(paperNumber).trim() : '';
+      const seriesPart = isMeaningful(examSeries) ? String(examSeries).trim() : '';
+      const tierPart = isMeaningful(tier) ? String(tier).trim() : '';
 
-    if (primary && secondary) return `${primary} · ${secondary}`;
-    if (primary) return primary;
+      let primary = [boardPart, subjectPart, codePart || paperNumPart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+      if (!primary && (seriesPart || tierPart)) {
+        primary = 'Past Paper';
+      }
+      const secondary = [seriesPart, tierPart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+
+      if (primary && secondary) return `${primary} · ${secondary}`;
+      if (primary) return primary;
+    }
   }
   const detectedSubject = questionDetection?.match?.subject
     ? getShortSubjectName(questionDetection.match.subject)

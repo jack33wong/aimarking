@@ -19,6 +19,7 @@ import type { QuestionSessionContext } from '../../types/sessionManagement.js';
 import type { Express } from 'express-serve-static-core';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { resolveSubjectProfile, type SubjectProfile } from '../../config/subjectProfiles.js';
+import type { CoverExamMetadata } from '../../domain/curriculum/index.js';
 
 const MULTI_IMAGE_STEPS = [
   'Input Validation',
@@ -57,7 +58,8 @@ export class QuestionModeHandlerService {
     usageTracker,  // Add tracker parameter
     suppressSseCompletion = false,  // Skip SSE completion in mixed mode
     examPaperHint = null, // ✅ Accept optional paper hint
-    subjectProfile // ✅ Optional SubjectProfile from MarkingPipelineService
+    subjectProfile, // ✅ Optional SubjectProfile from MarkingPipelineService
+    coverMeta
   }: {
     classificationResult: any;
     standardizedPages: StandardizedPage[];
@@ -73,6 +75,7 @@ export class QuestionModeHandlerService {
     suppressSseCompletion?: boolean;  // Optional flag for mixed mode
     examPaperHint?: string | null; // ✅ Optional hint for mixed mode
     subjectProfile?: SubjectProfile;
+    coverMeta?: CoverExamMetadata;
   }): Promise<QuestionModeResult> {
     console.log(`📚 [QUESTION MODE] Processing ${standardizedPages.length} question-only image(s)`);
 
@@ -95,7 +98,9 @@ export class QuestionModeHandlerService {
       examPaperHint, // ✅ Pass paper hint for consistent detection
       undefined,
       subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
-      subjectProfile
+      subjectProfile,
+      undefined,
+      coverMeta
     );
 
     const { detectionStats, detectionResults } = orchestrationResult;

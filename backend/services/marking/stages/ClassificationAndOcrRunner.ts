@@ -21,7 +21,15 @@ import { hasExplicitWrittenQuestionNumber, matchUnnumberedSeparateAnswerToRefere
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { resolveSubjectProfile, computeSubjectGate, type SubjectProfile, type SubjectGate } from '../../../config/subjectProfiles.js';
-import { isValidExamPaperHint, computeGeoSubjectVote } from './IntakePreFlightStage.js';
+import { isValidExamPaperHint, computeGeoSubjectVote, extractPaperCodeFromHint } from './IntakePreFlightStage.js';
+import {
+    inferExamBoardFromCode,
+    inferSubjectFromCode,
+    inferQualificationFromCode,
+    normalizeExamBoardName,
+    extractQualTierAndPaperNumberFromGeometry,
+    type CoverExamMetadata
+} from '../../../domain/curriculum/index.js';
 import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers } from './ClassificationMappingStage.js';
 import { runFastDbPreCheck } from './SchemeCatalogStage.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
@@ -1177,15 +1185,12 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     const fileNamePaperHint = fileNamePaperHintMatch
         ? `${fileNamePaperHintMatch[1].toUpperCase()}/${fileNamePaperHintMatch[2].toUpperCase()}`
         : undefined;
-    const rawGeoPaperCode = geoPaperCodeHint
-        ? geoPaperCodeHint.match(/\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d|[0-9A-Z]{4,6}[\/-][0-9A-Z]{1,3}|8700[\/-][12]|8300[\/-][123][FH]|1MA1[\/-][123][FH]|J560[\/-]0[1-6])\b/i)?.[1]
-        : undefined;
-    const extractedGeoPaperCode = rawGeoPaperCode
-        ? (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i.test(rawGeoPaperCode)
-            ? rawGeoPaperCode.toUpperCase()
-            : rawGeoPaperCode.replace(/-/g, '/').toUpperCase())
-        : undefined;
-    const cleanGeoPaperHint = extractedGeoPaperCode || fileNamePaperHint;
+    const extractedGeoPaperCode = extractPaperCodeFromHint(geoPaperCodeHint);
+    const preInspectMeta = !preInspectRejected ? preInspectReuse?.extractedMeta : undefined;
+    const cleanGeoPaperHint =
+        extractedGeoPaperCode ||
+        fileNamePaperHint ||
+        extractPaperCodeFromHint(preInspectMeta?.paperCode);
     const validatedCustomHint = isValidExamPaperHint(options.customText) ? options.customText!.trim() : undefined;
     const userConfirmedHintStr = userConfirmedPaper
         ? [userConfirmedPaper.board, userConfirmedPaper.paperCode, userConfirmedPaper.examSeries].filter(Boolean).join(' ').trim() || userConfirmedPaper.displayLabel
@@ -1200,40 +1205,103 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         preInspectMatchedHintStr ||
         (preInspectRejected ? undefined : cleanGeoPaperHint);
 
-    // Extract cover/geometry metadata (board, series, subject) so DB-miss fallback titles stay meaningful (e.g. "Edexcel Further Maths 8FM0/01 · May 2019 Q1–Q10")
-    const coverEvidenceText = [
-        ...geometryResults.map(g => g?.evidence_text_snippet || ''),
-        ...uploadedFileNames
-    ].filter(Boolean).join(' ');
-    const coverExamBoard = geometryResults.find(g => g?.exam_board && !/^(unknown|n\/a|none)$/i.test(g.exam_board.trim()))?.exam_board?.trim();
-    const geoExamSeries = geometryResults
+    // Extract cover/geometry & pre-inspect metadata (board, series, subject, paperCode, tier, paperNumber, qualification)
+    // so DB-miss fallback titles stay meaningful (e.g. "AQA Chemistry 8462 · June 2023 Higher Q1–Q9")
+    const nonSchemeGeos = geometryResults.filter(g => g && !g.is_marking_scheme);
+    const coverTextOnly = nonSchemeGeos
+        .map(g => `${g?.evidence_text_snippet || ''} ${g?.visual_observations || ''}`.trim())
+        .filter(Boolean)
+        .join(' ');
+    const SCAN_APP_FILENAME_REGEX = /\b(?:adobe\s*scan|camscanner|scanner|scan|screenshot|whatsapp|img_\d|photo)\b/i;
+    const examFileNames = uploadedFileNames.filter(name => !SCAN_APP_FILENAME_REGEX.test(name));
+    const examFileNamesJoined = examFileNames.join(' ');
+    const coverEvidenceText = [coverTextOnly, examFileNamesJoined].filter(Boolean).join(' ');
+
+    const isMeaningfulCoverField = (v?: string | null): boolean =>
+        Boolean(v && !/^(unknown|n\/a|none|general|generic question)$/i.test(String(v).trim()));
+
+    const coverPaperCode =
+        extractedGeoPaperCode ||
+        fileNamePaperHint ||
+        (isMeaningfulCoverField(preInspectMeta?.paperCode) ? preInspectMeta!.paperCode!.trim() : undefined);
+
+    const rawGeoBoard = nonSchemeGeos
+        .find(g => isMeaningfulCoverField(g?.exam_board))
+        ?.exam_board?.trim();
+    const coverExamBoard =
+        (rawGeoBoard ? normalizeExamBoardName(rawGeoBoard) : undefined) ||
+        (isMeaningfulCoverField(preInspectMeta?.examBoard) ? normalizeExamBoardName(preInspectMeta!.examBoard) : undefined) ||
+        inferExamBoardFromCode(coverPaperCode);
+
+    const geoExamSeries = nonSchemeGeos
         .map(g => g?.exam_series)
-        .find(s => Boolean(s && !/^(unknown|n\/a|none)$/i.test(String(s).trim())))
+        .find(s => isMeaningfulCoverField(s))
         ?.trim();
-    const coverSeriesMatch = !geoExamSeries
+    const preInspectSeries = isMeaningfulCoverField(preInspectMeta?.examSeries)
+        ? preInspectMeta!.examSeries!.trim()
+        : undefined;
+    const coverSeriesMatch = (!geoExamSeries && !preInspectSeries)
         ? coverEvidenceText.match(/\b((?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)(?:\s*\/\s*(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec))?|Summer|Winter|Autumn|Spring)\s+(20\d{2})\b/i)
         : null;
-    const coverCompactDateMatch = (!geoExamSeries && !coverSeriesMatch)
-        ? uploadedFileNames.join(' ').match(/\b(20[12]\d)(0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\b/)
+    const coverCompactDateMatch = (!geoExamSeries && !preInspectSeries && !coverSeriesMatch && examFileNamesJoined)
+        ? examFileNamesJoined.match(/\b(20[12]\d)(0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\b/)
         : null;
     const COMPACT_MONTH_NAMES: Record<string, string> = {
         '01': 'January', '02': 'February', '03': 'March', '04': 'April',
         '05': 'May', '06': 'June', '07': 'July', '08': 'August',
         '09': 'September', '10': 'October', '11': 'November', '12': 'December'
     };
-    const coverYearOnlyMatch = (!geoExamSeries && !coverSeriesMatch && !coverCompactDateMatch)
-        ? uploadedFileNames.join(' ').match(/\b(20[12]\d)\b/)
+    const coverYearOnlyMatch = (!geoExamSeries && !preInspectSeries && !coverSeriesMatch && !coverCompactDateMatch && examFileNamesJoined)
+        ? examFileNamesJoined.match(/\b(20[12]\d)\b/)
         : null;
-    const coverExamSeries = geoExamSeries || (coverSeriesMatch
-        ? `${coverSeriesMatch[1].split(/\s*\/\s*/).map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('/')} ${coverSeriesMatch[2]}`
-        : (coverCompactDateMatch
-            ? `${COMPACT_MONTH_NAMES[coverCompactDateMatch[2]] || ''} ${coverCompactDateMatch[1]}`.trim()
-            : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined)));
-    const coverSubjectHint = /\bfurther\s+math(?:ematics|s)?\b/i.test(coverEvidenceText)
+    const coverExamSeries =
+        geoExamSeries ||
+        preInspectSeries ||
+        (coverSeriesMatch
+            ? `${coverSeriesMatch[1].split(/\s*\/\s*/).map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('/')} ${coverSeriesMatch[2]}`
+            : (coverCompactDateMatch
+                ? `${COMPACT_MONTH_NAMES[coverCompactDateMatch[2]] || ''} ${coverCompactDateMatch[1]}`.trim()
+                : (coverYearOnlyMatch ? coverYearOnlyMatch[1] : undefined)));
+
+    const geoSubjectLabel =
+        geoSubjectVote === 'MATHS'
+            ? 'Mathematics'
+            : geoSubjectVote === 'ENGLISH_LANGUAGE'
+                ? 'English Language'
+                : geoSubjectVote === 'ENGLISH_LITERATURE'
+                    ? 'English Literature'
+                    : undefined;
+    const coverSubjectHint = /\bfurther\s+math(?:ematics|s)?\b/i.test(coverTextOnly)
         ? 'Further Mathematics'
-        : undefined;
-    const coverMeta = (coverExamBoard || coverExamSeries || coverSubjectHint)
-        ? { examBoard: coverExamBoard, examSeries: coverExamSeries, subject: coverSubjectHint }
+        : (inferSubjectFromCode(coverPaperCode) ||
+            (isMeaningfulCoverField(preInspectMeta?.subject) ? preInspectMeta!.subject!.trim() : undefined) ||
+            (isMeaningfulCoverField(geoUnsupportedSubjName) ? String(geoUnsupportedSubjName).trim() : undefined) ||
+            geoSubjectLabel);
+
+    const { qualification: geoQual, tier: geoTier, paperNumber: geoPaperNum } =
+        extractQualTierAndPaperNumberFromGeometry(geometryResults, coverPaperCode);
+    const coverTier = geoTier || preInspectMeta?.tier;
+    const coverPaperNumber = geoPaperNum || preInspectMeta?.paperNumber;
+    const coverQualification = geoQual || preInspectMeta?.qualification || inferQualificationFromCode(coverPaperCode);
+
+    const coverMeta: CoverExamMetadata | undefined = (
+        coverExamBoard ||
+        coverExamSeries ||
+        coverSubjectHint ||
+        coverPaperCode ||
+        coverTier ||
+        coverPaperNumber ||
+        coverQualification
+    )
+        ? {
+            ...(coverExamBoard ? { examBoard: coverExamBoard } : {}),
+            ...(coverExamSeries ? { examSeries: coverExamSeries } : {}),
+            ...(coverSubjectHint ? { subject: coverSubjectHint } : {}),
+            ...(coverPaperCode ? { paperCode: coverPaperCode } : {}),
+            ...(coverTier ? { tier: coverTier } : {}),
+            ...(coverPaperNumber ? { paperNumber: coverPaperNumber } : {}),
+            ...(coverQualification ? { qualification: coverQualification } : {})
+        }
         : undefined;
 
     // Propagate verified geometry examSeries into cleanGeoPaperHint (e.g. "4EA1/01" -> "4EA1/01 May 2025")
@@ -1379,7 +1447,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             logStep,
             usageTracker,
             examPaperHint: effectiveExamPaperHint ?? null,
-            subjectProfile
+            subjectProfile,
+            coverMeta
         });
 
         const pureQuestionResult: any = {

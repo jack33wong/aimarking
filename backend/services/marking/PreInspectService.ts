@@ -11,7 +11,11 @@ import {
   normalizeExamBoardName,
   inferExamBoardFromCode,
   inferSubjectFromCode,
+  extractQualTierAndPaperNumberFromGeometry,
+  type CoverExamMetadata,
 } from '../../domain/curriculum/index.js';
+
+export type PreInspectExtractedMeta = CoverExamMetadata;
 import {
   resolvePageLimits,
   checkRawCombinedPageLimit,
@@ -152,6 +156,7 @@ interface CachedPreInspectEntry {
   consumed: boolean;
   matchedPaper?: PreInspectMatchedPaper;
   catalogedScheme?: any;
+  extractedMeta?: CoverExamMetadata;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -631,6 +636,24 @@ export class PreInspectService {
       modelsUsed: Array.from(breakdown.modelsUsed || []),
     };
 
+    const nonSchemeGeos = allGeometries.filter((g) => g && !g.is_marking_scheme && !g._analysisFailed);
+    const fallbackExamSeries =
+      combined.examSeries ||
+      perFileRoles.find((f) => f.role !== 'mark_scheme' && f.examSeries)?.examSeries ||
+      nonSchemeGeos.map((g) => g.exam_series).find(Boolean);
+    const { qualification: metaQual, tier: metaTier, paperNumber: metaPaperNumber } =
+      extractQualTierAndPaperNumberFromGeometry(nonSchemeGeos, combined.paperCode);
+    const extractedMeta: CoverExamMetadata = {
+      ...(combined.examBoard ? { examBoard: combined.examBoard } : {}),
+      ...(combined.subject ? { subject: combined.subject } : {}),
+      ...(combined.paperCode ? { paperCode: combined.paperCode } : {}),
+      ...(fallbackExamSeries ? { examSeries: fallbackExamSeries } : {}),
+      ...(metaQual ? { qualification: metaQual } : {}),
+      ...(metaTier ? { tier: metaTier } : {}),
+      ...(metaPaperNumber ? { paperNumber: metaPaperNumber } : {}),
+    };
+    const hasAnyExtractedMeta = Object.keys(extractedMeta).length > 0;
+
     this.cache.set(token, {
       token,
       userId,
@@ -642,6 +665,7 @@ export class PreInspectService {
       consumed: false,
       ...(combined.matchedPaper ? { matchedPaper: combined.matchedPaper } : {}),
       ...(catalogedScheme ? { catalogedScheme } : {}),
+      ...(hasAnyExtractedMeta ? { extractedMeta } : {}),
     });
 
     console.log(
@@ -679,6 +703,7 @@ export class PreInspectService {
     mergedUsage?: PreInspectUsageSnapshot;
     matchedPaper?: PreInspectMatchedPaper;
     catalogedScheme?: any;
+    extractedMeta?: CoverExamMetadata;
   } {
     const empty = { reusedByFileAndPage: new Map<string, GeometryAnalysisResult>(), reusedPageCount: 0 };
     const { preInspectToken, userId, files, usageTracker, targetSessionId } = params;
@@ -774,6 +799,7 @@ export class PreInspectService {
       mergedUsage: entry.usageSnapshot,
       ...(entry.matchedPaper ? { matchedPaper: entry.matchedPaper } : {}),
       ...(entry.catalogedScheme ? { catalogedScheme: entry.catalogedScheme } : {}),
+      ...(entry.extractedMeta ? { extractedMeta: entry.extractedMeta } : {}),
     };
   }
 

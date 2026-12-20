@@ -17,6 +17,15 @@ import {
   type SubjectProfile,
   type SubjectGate
 } from '../../config/subjectProfiles.js';
+import {
+  inferExamBoardFromCode,
+  inferSubjectFromCode,
+  inferQualificationFromCode,
+  normalizeExamBoardName,
+  type CoverExamMetadata
+} from '../../domain/curriculum/index.js';
+
+export type { CoverExamMetadata };
 
 // --- CONFIGURATION ---
 /** Minimum raw text similarity for a lone matched question to set the dominant paper on 1–2 question uploads. */
@@ -179,7 +188,7 @@ export class MarkingSchemeOrchestrationService {
     guardContaminatedStems?: boolean,
     subjectProfile?: SubjectProfile,
     subjectGate?: SubjectGate | null,
-    coverMeta?: { examBoard?: string; examSeries?: string; subject?: string },
+    coverMeta?: CoverExamMetadata,
     orchestrationOptions?: { skipDbDetectionReason?: string; excludedPaperIds?: string[] }
   ): Promise<MarkingSchemeOrchestrationResult> {
     const markingSchemesMap: Map<string, any> = new Map();
@@ -463,12 +472,13 @@ export class MarkingSchemeOrchestrationService {
         groupDetectionResult = {
           found: true,
           match: {
-            board: inputMarkingScheme.examDetails?.board || 'Custom',
-            qualification: cleanQual || inputMarkingScheme.examDetails?.qualification || 'GCSE',
-            paperCode: inputMarkingScheme.examDetails?.paperCode || 'Uploaded',
-            examSeries: inputMarkingScheme.examDetails?.exam_series || 'N/A',
-            tier: inputMarkingScheme.examDetails?.tier || 'N/A',
-            subject: cleanSubj || inputMarkingScheme.examDetails?.subject || subjectProfile?.displayName || 'General Subject',
+            board: inputMarkingScheme.examDetails?.board || coverMeta?.examBoard || 'Custom',
+            qualification: cleanQual || inputMarkingScheme.examDetails?.qualification || coverMeta?.qualification || 'GCSE',
+            paperCode: inputMarkingScheme.examDetails?.paperCode || coverMeta?.paperCode || 'Uploaded',
+            examSeries: inputMarkingScheme.examDetails?.exam_series || coverMeta?.examSeries || 'N/A',
+            tier: inputMarkingScheme.examDetails?.tier || coverMeta?.tier || 'N/A',
+            ...(coverMeta?.paperNumber ? { paperNumber: coverMeta.paperNumber } : {}),
+            subject: cleanSubj || inputMarkingScheme.examDetails?.subject || coverMeta?.subject || subjectProfile?.displayName || 'General Subject',
             paperTitle: 'Custom Uploaded Marking Scheme',
             questionNumber: baseNum,
             confidence: 1.0,
@@ -924,57 +934,35 @@ export class MarkingSchemeOrchestrationService {
     // --- STEP 5: MERGE & FORMAT OUTPUT (SIMPLIFIED PREFIX-FIRST) ---
 
     // 0. Pre-processing: Create "Virtual Matches" for Generic Questions
-    const inferBoardFromPaperCode = (code?: string): string => {
-      if (!code) return 'Unknown';
-      const upper = code.toUpperCase();
-      if (/^(1MA1|9MA0|8MA0|9FM0|8FM0|WMA\d+|WME\d+|WST\d+|WFM\d+|WDM\d+|4MA1|4MB1|4EA1|4EB1|4ET1|4BI1|4CH1|4PH1|1BI0|1CH0|1PH0|1EN0|1ET0|1SC0)\b/.test(upper)) {
-        return 'Edexcel';
-      }
-      if (/^(8300|8700|8702|8461|8462|8463|8464|7357|7356|7367|7366)\b/.test(upper)) {
-        return 'AQA';
-      }
-      if (/^(J560|J351|J352|H240|H230|H245|H235)\b/.test(upper)) {
-        return 'OCR';
-      }
-      if (/^(9709|9231|0580|0606|0500|0522|0990)\b/.test(upper)) {
-        return 'Cambridge';
-      }
-      if (/^(C700|C720)\b/.test(upper) || /^C\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
-        return 'WJEC Eduqas';
-      }
-      if (/^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/.test(upper)) {
-        return 'WJEC';
-      }
-      return 'Unknown';
-    };
-    const inferSubjectFromPaperCode = (code?: string): string | undefined => {
-      if (!code) return undefined;
-      const upper = code.toUpperCase();
-      if (/^(8FM0|9FM0|WFM\d+|7366|7367|H235|H245|9231)\b/.test(upper)) {
-        return 'Further Mathematics';
-      }
-      if (/^(4EA1|4EB1|1EN0|8700|J351|C700|0500|0522|0990)\b/.test(upper)) {
-        return 'English Language';
-      }
-      if (/^(4ET1|1ET0|8702|J352|C720)\b/.test(upper)) {
-        return 'English Literature';
-      }
-      if (/^(1MA1|4MA1|4MB1|8300|9MA0|8MA0|J560|H240|H230|7357|7356|9709|0580|0606|WMA\d+|WME\d+|WST\d+|WDM\d+)\b/.test(upper)) {
-        return 'Mathematics';
-      }
-      if (/^(1BI0|4BI1|8461)\b/.test(upper)) return 'Biology';
-      if (/^(1CH0|4CH1|8462)\b/.test(upper)) return 'Chemistry';
-      if (/^(1PH0|4PH1|8463)\b/.test(upper)) return 'Physics';
-      if (/^(1SC0|8464)\b/.test(upper)) return 'Combined Science';
-      return undefined;
-    };
+    const isMeaningfulMetaField = (v?: string | null): boolean =>
+      Boolean(v && !/^(n\/a|unknown|none|general|generic question)$/i.test(String(v).trim()));
     const parsedHint = parseExamPaperHint(examPaperHint);
     const explicitHintCode = parsedHint.paperCode;
-    const inferredHintBoard = inferBoardFromPaperCode(explicitHintCode) !== 'Unknown'
-      ? inferBoardFromPaperCode(explicitHintCode)
-      : (coverMeta?.examBoard || 'Unknown');
-    const inferredHintSubject = inferSubjectFromPaperCode(explicitHintCode) || coverMeta?.subject;
-    const inferredHintSeries = coverMeta?.examSeries || parsedHint.examSeries || 'N/A';
+    const effectiveHintCode =
+      explicitHintCode ||
+      (isMeaningfulMetaField(coverMeta?.paperCode) ? coverMeta!.paperCode!.trim() : undefined);
+
+    const inferredBoardFromCode = inferExamBoardFromCode(effectiveHintCode);
+    const inferredHintBoard = inferredBoardFromCode
+      ? inferredBoardFromCode
+      : (isMeaningfulMetaField(coverMeta?.examBoard) ? (normalizeExamBoardName(coverMeta!.examBoard) || coverMeta!.examBoard!.trim()) : 'Unknown');
+    const inferredHintSubject = (effectiveHintCode && /^(8FM0|9FM0|WFM\d+|7366|7367|H235|H245|9231)\b/i.test(effectiveHintCode))
+      ? 'Further Mathematics'
+      : (inferSubjectFromCode(effectiveHintCode) || (isMeaningfulMetaField(coverMeta?.subject) ? coverMeta!.subject!.trim() : undefined));
+    const inferredHintSeries = (isMeaningfulMetaField(coverMeta?.examSeries) ? coverMeta!.examSeries!.trim() : undefined) || parsedHint.examSeries || 'N/A';
+    const inferredHintTier = isMeaningfulMetaField(coverMeta?.tier) ? coverMeta!.tier!.trim() : 'N/A';
+    const inferredHintPaperNumber = isMeaningfulMetaField(coverMeta?.paperNumber) ? coverMeta!.paperNumber!.trim() : undefined;
+    const inferredHintQualification =
+      (isMeaningfulMetaField(coverMeta?.qualification) ? coverMeta!.qualification!.trim() : undefined) ||
+      inferQualificationFromCode(effectiveHintCode);
+
+    const buildNoMatchPaperTitle = (fallbackLabel: string): string => {
+      const boardLabel = inferredHintBoard !== 'Unknown'
+        ? (/^pearson\s+edexcel$/i.test(inferredHintBoard) ? 'Edexcel' : inferredHintBoard)
+        : '';
+      const identityParts = [boardLabel, inferredHintSubject || (effectiveHintCode ? undefined : fallbackLabel), effectiveHintCode].filter(Boolean);
+      return identityParts.length > 0 ? `${identityParts.join(' ')} (No Match)` : `${fallbackLabel} (No Match)`;
+    };
 
     // Paper-wide text sample so generic fallback subject detection sees the whole paper
     // (not just Q1's short 1-line stem) when a cover page or DB match is missing.
@@ -1019,13 +1007,14 @@ export class MarkingSchemeOrchestrationService {
 
           item.detectionResult.match = {
             board: inferredHintBoard,
-            qualification: 'GCSE',
-            paperCode: explicitHintCode || 'Generic Question',
+            qualification: inferredHintQualification || 'GCSE',
+            paperCode: effectiveHintCode || 'Generic Question',
             examSeries: inferredHintSeries,
-            tier: 'N/A',
+            tier: inferredHintTier,
+            ...(inferredHintPaperNumber ? { paperNumber: inferredHintPaperNumber } : {}),
             subject: inferredHintSubject || effectiveProfile.displayName,
             detectedSubject: effectiveProfile.key,
-            paperTitle: `${effectiveProfile.displayName} (No Match)`,
+            paperTitle: buildNoMatchPaperTitle(effectiveProfile.displayName),
             questionNumber: qNum,
             confidence: 0,
             marks: detectedMarks,
@@ -1047,7 +1036,7 @@ export class MarkingSchemeOrchestrationService {
 
           const fallbackSubject =
             inferredHintSubject ||
-            (explicitHintCode
+            (effectiveHintCode
               ? effectiveProfile.displayName
               : (effectiveProfile.key !== 'MATHS'
                   ? effectiveProfile.displayName
@@ -1055,13 +1044,14 @@ export class MarkingSchemeOrchestrationService {
 
           item.detectionResult.match = {
             board: inferredHintBoard,
-            qualification: 'General',
-            paperCode: explicitHintCode || 'Generic Question',
+            qualification: inferredHintQualification || 'General',
+            paperCode: effectiveHintCode || 'Generic Question',
             examSeries: inferredHintSeries,
-            tier: 'N/A',
+            tier: inferredHintTier,
+            ...(inferredHintPaperNumber ? { paperNumber: inferredHintPaperNumber } : {}),
             subject: fallbackSubject,
             ...(effectiveProfile.key === 'UNIVERSAL_BYOMS' ? { detectedSubject: effectiveProfile.key } : {}),
-            paperTitle: explicitHintCode ? `${explicitHintCode} (No Match)` : `${fallbackSubject} (No Match)`,
+            paperTitle: buildNoMatchPaperTitle(fallbackSubject),
             questionNumber: qNum,
             confidence: 0,
             marks: detectedMarks,

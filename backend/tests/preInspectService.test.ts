@@ -96,6 +96,80 @@ describe('PreInspectService: strategic page selection, usage tracking, digest me
     expect(mergeSpy).toHaveBeenCalledWith('pre-inspect-sess-1', 'sub-real-session-1');
   });
 
+  it('preserves extractedMeta (board, subject, paperCode, examSeries, tier, paperNumber) on DB miss', async () => {
+    const coverFile = {
+      fieldname: 'files',
+      originalname: 'Adobe Scan Dec 16, 2026 (2).jpg',
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('fake-aqa-chem-cover-bytes'),
+      size: 25,
+    } as Express.Multer.File;
+    const workFile = {
+      fieldname: 'files',
+      originalname: 'Adobe Scan Dec 16, 2026 (2)-p2.jpg',
+      encoding: '7bit',
+      mimetype: 'image/jpeg',
+      buffer: Buffer.from('fake-aqa-chem-work-bytes'),
+      size: 24,
+    } as Express.Multer.File;
+
+    jest.spyOn(ImageGeometryService, 'analyze')
+      .mockResolvedValueOnce({
+        is_acceptable_quality: true,
+        needs_rotation: 0,
+        is_two_page_spread: false,
+        is_marking_scheme: false,
+        is_supported_doc: false,
+        detected_subject: 'UNSUPPORTED_SUBJECT',
+        unsupported_subject_name: 'Chemistry',
+        exam_board: 'AQA',
+        paper_code_hint: '8462',
+        exam_series: 'June 2023',
+        is_cover_page: true,
+        has_handwriting: false,
+        visual_observations: 'AQA GCSE Chemistry Higher Tier Paper 2 cover page',
+      })
+      .mockResolvedValueOnce({
+        is_acceptable_quality: true,
+        needs_rotation: 0,
+        is_two_page_spread: false,
+        is_marking_scheme: false,
+        is_supported_doc: false,
+        detected_subject: 'UNSUPPORTED_SUBJECT',
+        unsupported_subject_name: 'Chemistry',
+        exam_board: 'AQA',
+        is_cover_page: false,
+        has_handwriting: true,
+        has_printed_questions: true,
+      });
+
+    const res = await PreInspectService.inspectFiles({
+      files: [coverFile, workFile],
+      userId: 'user-chem-miss',
+      digestSessionId: 'pre-inspect-chem-miss-1',
+      usageTracker: new UsageTracker(),
+    });
+
+    expect(res.matchedPaper).toBeUndefined();
+    const reused = PreInspectService.consumeCachedGeometry({
+      preInspectToken: res.preInspectToken,
+      userId: 'user-chem-miss',
+      files: [coverFile, workFile],
+    });
+
+    expect(reused.matchedPaper).toBeUndefined();
+    expect(reused.extractedMeta).toEqual({
+      examBoard: 'AQA',
+      subject: 'Chemistry',
+      paperCode: '8462',
+      examSeries: 'June 2023',
+      qualification: 'GCSE',
+      tier: 'Higher',
+      paperNumber: 'Paper 2',
+    });
+  });
+
   it('prompts for Mark Scheme or AI General Rubric when a non-Maths/English academic subject is uploaded alone', async () => {
     const fakeBuffer = Buffer.from('fake-bio-page');
     const mockFile = {

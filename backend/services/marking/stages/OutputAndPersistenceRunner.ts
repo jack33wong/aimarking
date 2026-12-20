@@ -18,7 +18,7 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
         allPagesOcrData, markingTasks, pdfContext,
         subjectProfile, markingScope, allClassificationResults, questionOnlyPages, questionOnlyClassificationResults,
         classificationResult, globalQuestionText, isMixedContent, markingSchemesMap, detectionResults, oldToNewIndex, dominantPaperHint,
-        allQuestionResults
+        allQuestionResults, coverMeta
     } = ctx;
     // ========================= PROCESS QUESTION-ONLY PAGES (FILTERED EARLIER) =========================
     // Process the questionOnly pages we filtered out earlier for text responses
@@ -76,7 +76,8 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
             usageTracker,
             suppressSseCompletion: true,  // CRITICAL: Suppress completion in mixed mode!
             examPaperHint: dominantPaperHint, // ✅ Pass paper hint from marking pass
-            subjectProfile
+            subjectProfile,
+            coverMeta
         });
 
         console.log(`✅ [QUESTION-ONLY] Processed ${questionOnlyPages.length} page(s)`);

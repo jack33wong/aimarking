@@ -5,6 +5,11 @@ import {
   stripLatexAndMathForTitle
 } from '../utils/TextNormalizationUtils.js';
 import { generateSessionTitleFromDetectionResults } from '../services/marking/questionDetectionService.js';
+import { generateSessionTitle } from '../services/marking/MarkingHelpers.js';
+import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
+import { extractPaperCodeFromHint } from '../services/marking/stages/IntakePreFlightStage.js';
+import { extractQualTierAndPaperNumberFromGeometry } from '../domain/curriculum/index.js';
+import { resolveSubjectProfile } from '../config/subjectProfiles.js';
 
 describe('Session Title & Canonical Formatting', () => {
   it('preserves readable inline math while rejecting pure-math-only stems without date fallback', () => {
@@ -155,5 +160,221 @@ describe('Session Title & Canonical Formatting', () => {
 
     expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
       .toBe('Edexcel Further Maths 8FM0/01 · May 2019 Q1–Q10');
+  });
+
+  describe('3-tier title hierarchy & DB-miss metadata preservation', () => {
+    it('handles bare syllabus code AQA Chemistry 8462 June 2023 Higher Q1–Q9 (exact log scenario)', () => {
+      const detectionResults = Array.from({ length: 9 }, (_, i) => ({
+        question: { questionNumber: String(i + 1), text: `Chemistry Q${i + 1}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'AQA',
+            qualification: 'GCSE',
+            paperCode: '8462',
+            examSeries: 'June 2023',
+            tier: 'Higher',
+            paperNumber: 'Paper 2',
+            subject: 'Chemistry',
+            questionNumber: String(i + 1),
+            marks: 7,
+            isGeneric: true
+          }
+        }
+      }));
+
+      expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
+        .toBe('AQA Chemistry 8462 · June 2023 Higher Q1–Q9');
+    });
+
+    it('uses paperNumber when paperCode is Generic Question (no code extracted)', () => {
+      const detectionResults = Array.from({ length: 9 }, (_, i) => ({
+        question: { questionNumber: String(i + 1), text: `Chemistry Q${i + 1}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'AQA',
+            qualification: 'GCSE',
+            paperCode: 'Generic Question',
+            examSeries: 'June 2023',
+            tier: 'Higher',
+            paperNumber: 'Paper 2',
+            subject: 'Chemistry',
+            questionNumber: String(i + 1),
+            marks: 7,
+            isGeneric: true
+          }
+        }
+      }));
+
+      expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
+        .toBe('AQA Chemistry Paper 2 · June 2023 Higher Q1–Q9');
+    });
+
+    it('uses board + subject + series when neither paperCode nor paperNumber is present', () => {
+      const detectionResults = Array.from({ length: 9 }, (_, i) => ({
+        question: { questionNumber: String(i + 1), text: `Chemistry Q${i + 1}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'AQA',
+            paperCode: 'Generic Question',
+            examSeries: 'June 2023',
+            tier: 'N/A',
+            subject: 'Chemistry',
+            questionNumber: String(i + 1),
+            isGeneric: true
+          }
+        }
+      }));
+
+      expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
+        .toBe('AQA Chemistry · June 2023 Q1–Q9');
+    });
+
+    it('uses board + subject when only board is present on DB miss', () => {
+      const detectionResults = Array.from({ length: 9 }, (_, i) => ({
+        question: { questionNumber: String(i + 1), text: `Chemistry Q${i + 1}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'AQA',
+            paperCode: 'Generic Question',
+            examSeries: 'N/A',
+            tier: 'N/A',
+            subject: 'Chemistry',
+            questionNumber: String(i + 1),
+            isGeneric: true
+          }
+        }
+      }));
+
+      expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
+        .toBe('AQA Chemistry · Q1–Q9');
+    });
+
+    it('falls back to Tier 3 ("Chemistry Paper · Q1–Q9") for custom worksheet with no board/code/series/paperNumber', () => {
+      const detectionResults = Array.from({ length: 9 }, (_, i) => ({
+        question: { questionNumber: String(i + 1), text: `Worksheet Q${i + 1}` },
+        detectionResult: {
+          found: false,
+          match: {
+            board: 'Unknown',
+            paperCode: 'Generic Question',
+            examSeries: 'N/A',
+            tier: 'N/A',
+            subject: 'Chemistry',
+            questionNumber: String(i + 1),
+            isGeneric: true
+          }
+        }
+      }));
+
+      expect(generateSessionTitleFromDetectionResults(detectionResults, 'Marking'))
+        .toBe('Chemistry Paper · Q1–Q9');
+    });
+
+    it('supports Tier 2 in MarkingHelpers.generateSessionTitle when found is false', () => {
+      expect(
+        generateSessionTitle(
+          {
+            found: false,
+            match: {
+              board: 'AQA',
+              subject: 'Chemistry',
+              paperCode: '8462',
+              examSeries: 'June 2023',
+              tier: 'Higher'
+            }
+          },
+          'Some question text',
+          'Marking'
+        )
+      ).toBe('AQA Chemistry 8462 · June 2023 Higher');
+
+      expect(
+        generateSessionTitle(
+          {
+            found: false,
+            match: {
+              board: 'Unknown',
+              subject: 'Chemistry',
+              paperCode: 'Generic Question',
+              examSeries: 'N/A'
+            }
+          },
+          'Explain dynamic equilibrium in a sealed syringe.',
+          'Marking'
+        )
+      ).toBe('Chemistry · Explain dynamic equilibrium in a sealed syringe');
+    });
+
+    it('extractPaperCodeFromHint preserves bare syllabus codes while rejecting years and artwork IDs', () => {
+      expect(extractPaperCodeFromHint('8462')).toBe('8462');
+      expect(extractPaperCodeFromHint('8462/2H')).toBe('8462/2H');
+      expect(extractPaperCodeFromHint('8462-2h')).toBe('8462/2H');
+      expect(extractPaperCodeFromHint('AQA 8462 June 2023')).toBe('8462');
+      expect(extractPaperCodeFromHint('C112U10-1 Summer 2024')).toBe('C112U10-1');
+      expect(extractPaperCodeFromHint('2026')).toBeUndefined();
+      expect(extractPaperCodeFromHint('P71234A')).toBeUndefined();
+    });
+
+    it('extractQualTierAndPaperNumberFromGeometry extracts GCSE Higher Paper 2 without science-prose false positives', () => {
+      expect(
+        extractQualTierAndPaperNumberFromGeometry(
+          [
+            {
+              is_cover_page: true,
+              visual_observations: 'AQA GCSE Chemistry Higher Tier Paper 2 cover page'
+            }
+          ],
+          '8462'
+        )
+      ).toEqual({
+        qualification: 'GCSE',
+        tier: 'Higher',
+        paperNumber: 'Paper 2'
+      });
+
+      expect(
+        extractQualTierAndPaperNumberFromGeometry([
+          {
+            is_cover_page: false,
+            evidence_text_snippet: 'At higher temperature and higher pressure the rate increases.'
+          }
+        ])
+      ).toEqual({});
+    });
+
+    it('end-to-end orchestration with skipDbDetectionReason + coverMeta produces AQA Chemistry 8462 · June 2023 Higher Q1–Q9', async () => {
+      const individualQuestions = Array.from({ length: 9 }, (_, i) => ({
+        questionNumber: String(i + 1),
+        text: `Question ${i + 1} about reversible reactions`,
+        sourceImageIndex: i
+      }));
+      const profile = resolveSubjectProfile({ subject: 'Chemistry', paperCode: '8462' });
+      const orchestration = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+        individualQuestions,
+        { category: 'questionAnswer', questions: individualQuestions },
+        '8462',
+        undefined,
+        false,
+        profile,
+        null,
+        {
+          examBoard: 'AQA',
+          subject: 'Chemistry',
+          paperCode: '8462',
+          examSeries: 'June 2023',
+          tier: 'Higher',
+          paperNumber: 'Paper 2',
+          qualification: 'GCSE'
+        },
+        { skipDbDetectionReason: 'Test DB miss' }
+      );
+
+      expect(generateSessionTitleFromDetectionResults(orchestration.detectionResults, 'Marking'))
+        .toBe('AQA Chemistry 8462 · June 2023 Higher Q1–Q9');
+    });
   });
 });

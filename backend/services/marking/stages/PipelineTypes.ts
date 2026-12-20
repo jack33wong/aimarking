@@ -9,6 +9,7 @@ import type { InterceptedSchemeImageMeta } from '../PaperSplitterService.js';
 import type { parseMarkingScope } from '../MarkingScopeUtils.js';
 import type { SubjectProfile, SubjectGate } from '../../../config/subjectProfiles.js';
 import type { DetectedPaperGroup } from '../../../utils/UserFacingError.js';
+import type { CoverExamMetadata } from '../../../domain/curriculum/index.js';
 import { resolveExecutionPlan } from '../../../config/aiModels.js';
 
 export interface FreeTierPartialMarkingInfo {
@@ -209,7 +210,7 @@ export interface PipelineExecutionContext {
     isMixedContent: boolean;
     validatedCustomHint?: string;
     effectiveExamPaperHint?: string;
-    coverMeta?: any;
+    coverMeta?: CoverExamMetadata;
     individualQuestions: any[];
     hasGeometryUnofficialFlag: boolean;
     preResolvedOrchestrationResult: any;

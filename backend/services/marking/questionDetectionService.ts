@@ -1169,7 +1169,9 @@ export function buildExamPaperStructure(detectionResults: any[]) {
     const series = match.examSeries || '';
     const rawTier = String(match.tier || '').trim();
     const tier = /^(n\/a|unknown|none)$/i.test(rawTier) ? '' : rawTier;
-    const paperKey = `${board}_${code}_${series}_${tier}`;
+    const rawPaperNumber = String(match.paperNumber || '').trim();
+    const paperNumber = /^(n\/a|unknown|none)$/i.test(rawPaperNumber) ? '' : rawPaperNumber;
+    const paperKey = `${board}_${code}_${series}_${tier}_${paperNumber}`;
 
     if (!examPaperGroups.has(paperKey)) {
       // Get subject from match
@@ -1183,6 +1185,7 @@ export function buildExamPaperStructure(detectionResults: any[]) {
         examCode: code,
         examSeries: series,
         tier: tier,
+        ...(paperNumber ? { paperNumber } : {}),
         subject: subject,
         qualification: match.qualification || match.level || '',
         // Pattern: Exam Series + Board Short + Subject Short + Tier
@@ -1336,30 +1339,49 @@ export function generateSessionTitleFromDetectionResults(detectionResults: any[]
     return qRange ? `${primary} · ${qRange}` : primary;
   }
 
-  // Fallback when DB match was missed, but hint/subject metadata is present (e.g., WMA14/01)
-  const hintPapers = examPapers.filter(p =>
-    p.examCode &&
-    p.examCode !== 'Generic Question' &&
-    p.examCode !== 'Unknown' &&
-    p.examCode !== 'N/A'
+  // Tier 2 — Pre-Inspect / Pre-Flight Metadata:
+  // When DB detection fails (No Match), assemble the title from any non-empty exam identity fields
+  // extracted during pre-inspect / pre-flight (board, paperCode, paperNumber, examSeries, tier).
+  // Never trigger when only `subject` is known (that stays in Tier 3 for custom worksheets).
+  const metaPapers = examPapers.filter(p =>
+    isMeaningfulMeta(p.examCode) ||
+    isMeaningfulMeta(p.examBoard) ||
+    isMeaningfulMeta(p.examSeries) ||
+    isMeaningfulMeta(p.paperNumber)
   );
-  if (hintPapers.length > 0) {
+  if (metaPapers.length > 0) {
     const codePart = Array.from(
-      new Set(hintPapers.map(hp => sanitizePaperCodeForTitle(hp.examCode)).filter(isMeaningfulMeta))
+      new Set(
+        metaPapers
+          .filter(hp => isMeaningfulMeta(hp.examCode))
+          .map(hp => sanitizePaperCodeForTitle(hp.examCode))
+          .filter(isMeaningfulMeta)
+      )
     ).join(', ');
+    const paperNumList = Array.from(
+      new Set(metaPapers.map(hp => String(hp.paperNumber || '').trim()).filter(isMeaningfulMeta))
+    );
+    const paperNumPart = !codePart && paperNumList.length === 1 ? paperNumList[0] : '';
     const boardPart = Array.from(
-      new Set(hintPapers.map(hp => getShortExamBoard(hp.examBoard)).filter(isMeaningfulMeta))
+      new Set(metaPapers.map(hp => getShortExamBoard(hp.examBoard)).filter(isMeaningfulMeta))
     ).join(' / ');
     const subjectPart = Array.from(
-      new Set(hintPapers.map(hp => getShortSubjectName(hp.subject || '')).filter(isMeaningfulMeta))
+      new Set(metaPapers.map(hp => getShortSubjectName(hp.subject || '')).filter(isMeaningfulMeta))
     ).join(' & ');
     const seriesPart = Array.from(
-      new Set(hintPapers.map(hp => hp.examSeries).filter(isMeaningfulMeta))
+      new Set(metaPapers.map(hp => hp.examSeries).filter(isMeaningfulMeta))
     )[0] || '';
-    const qRange = hintPapers.length === 1 ? formatQRange(hintPapers[0].questions || []) : '';
+    const tierList = Array.from(
+      new Set(metaPapers.map(hp => String(hp.tier || '').trim()).filter(isMeaningfulMeta))
+    );
+    const tierPart = tierList.length === 1 ? tierList[0] : '';
+    const qRange = metaPapers.length === 1 ? formatQRange(metaPapers[0].questions || []) : '';
 
-    const primary = [boardPart, subjectPart, codePart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    const secondary = [seriesPart, qRange].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    let primary = [boardPart, subjectPart, codePart || paperNumPart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    if (!primary && (seriesPart || tierPart)) {
+      primary = 'Past Paper';
+    }
+    const secondary = [seriesPart, tierPart, qRange].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
     if (primary && secondary) return `${primary} · ${secondary}`;
     if (primary) return primary;
   }

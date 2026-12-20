@@ -415,20 +415,24 @@ export class SessionManagementService {
         // Same exam paper - use canonical front-loaded title
         const firstQuestionDetection = firstQuestionScheme.questionDetection;
         if (firstQuestionDetection?.match) {
-          const { board, examSeries, tier, subject, qualification, paperCode } = firstQuestionDetection.match;
+          const { board, examSeries, tier, subject, qualification, paperCode, paperNumber } = firstQuestionDetection.match;
           const isMeaningful = (v: any) => Boolean(v && !/^(n\/a|unknown|none|general|generic question)$/i.test(String(v).trim()));
 
-          if (paperCode === 'Generic Question' || board === 'Unknown') {
+          if (!isMeaningful(paperCode) && !isMeaningful(board) && !isMeaningful(examSeries) && !isMeaningful(paperNumber)) {
             return generateSessionTitle(firstQuestionDetection, context.globalQuestionText || '', 'Marking');
           }
 
           const boardShort = isMeaningful(board) ? getShortExamBoard(board) : '';
           const subjectShort = isMeaningful(subject || qualification) ? getShortSubjectName(subject || qualification || '') : '';
           const cleanCode = isMeaningful(paperCode) ? sanitizePaperCodeForTitle(paperCode) : '';
+          const paperNumPart = !cleanCode && isMeaningful(paperNumber) ? String(paperNumber).trim() : '';
           const seriesPart = isMeaningful(examSeries) ? String(examSeries).trim() : '';
           const tierPart = isMeaningful(tier) ? String(tier).trim() : '';
 
-          const primary = [boardShort, subjectShort, cleanCode].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+          let primary = [boardShort, subjectShort, cleanCode || paperNumPart].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+          if (!primary && (seriesPart || tierPart)) {
+            primary = 'Past Paper';
+          }
           const secondary = [seriesPart, tierPart, questionNumberDisplay].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
           if (primary && secondary) return `${primary} · ${secondary}`;
           if (primary) return primary;

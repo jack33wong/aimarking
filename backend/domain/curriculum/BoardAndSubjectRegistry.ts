@@ -203,6 +203,140 @@ export function inferSubjectFromCode(paperCode?: string | null): string | undefi
 }
 
 /**
+ * Infers canonical qualification from a paper component code when unambiguous.
+ */
+export function inferQualificationFromCode(paperCode?: string | null): CanonicalQualification | undefined {
+  if (!paperCode) return undefined;
+  const code = paperCode.trim().toUpperCase().replace(/_/g, '/');
+  for (const rule of PAPER_CODE_RULES) {
+    if (rule.qualification && rule.pattern.test(code)) return rule.qualification;
+  }
+  return undefined;
+}
+
+export interface CoverExamMetadata {
+  examBoard?: string;
+  examSeries?: string;
+  subject?: string;
+  paperCode?: string;
+  tier?: string;
+  paperNumber?: string;
+  qualification?: string;
+}
+
+const NON_TIER_FOLLOWING_NOUN_REGEX =
+  /^\s+(?:temperature|pressure|concentration|rate|energy|order|value|number|mass|density|frequency|level|education|yield|melting|boiling)/i;
+
+const GCSE_TIER_SUFFIX_REGEX =
+  /\b(?:1MA1|8300|8461|8462|8463|8464|J560|1BI0|1CH0|1PH0|1SC0)[\/-](?:[A-Z][\/-])?[1-6]([HF])\b/i;
+
+const QUALIFICATION_REGEX =
+  /\b(IGCSE|GCSE|IAL|International\s+A-?Level|AS-?Level|A-?Level|O[\s-]Level|National\s*5)\b/i;
+
+function normalizeExtractedQualification(raw: string): CanonicalQualification {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'igcse') return 'IGCSE';
+  if (lower === 'gcse') return 'GCSE';
+  if (lower === 'ial' || /international\s+a/.test(lower)) return 'IAL';
+  if (/^as/.test(lower)) return 'AS-Level';
+  if (/^a/.test(lower)) return 'A-Level';
+  if (/^o[\s-]level/.test(lower)) return 'O Level';
+  if (/national/.test(lower)) return 'National 5';
+  return 'GCSE';
+}
+
+/**
+ * Extracts qualification, tier (Higher/Foundation), and paper number (e.g. "Paper 2")
+ * from non-scheme geometry results while avoiding false positives from science/math prose.
+ */
+export function extractQualTierAndPaperNumberFromGeometry(
+  geos: Array<{
+    is_marking_scheme?: boolean;
+    is_cover_page?: boolean;
+    paper_code_hint?: string;
+    visual_observations?: string;
+    evidence_text_snippet?: string;
+  } | null | undefined>,
+  paperCode?: string
+): Pick<CoverExamMetadata, 'qualification' | 'tier' | 'paperNumber'> {
+  const nonScheme = (geos || []).filter((g): g is NonNullable<typeof g> => Boolean(g) && !g!.is_marking_scheme);
+  const coverGeos = nonScheme.filter((g) => g.is_cover_page === true);
+  const otherGeos = nonScheme.filter((g) => g.is_cover_page !== true);
+  const orderedGeos = [...coverGeos, ...otherGeos];
+
+  const getGeoText = (g: NonNullable<(typeof geos)[number]>) =>
+    `${g.visual_observations || ''} ${g.evidence_text_snippet || ''}`.trim();
+
+  // 1. Tier
+  let tier: string | undefined;
+  for (const g of orderedGeos) {
+    const text = getGeoText(g);
+    const explicitTier = text.match(/\b(Higher|Foundation)\s+Tier\b/i);
+    if (explicitTier) {
+      tier = explicitTier[1].charAt(0).toUpperCase() + explicitTier[1].slice(1).toLowerCase();
+      break;
+    }
+  }
+  if (!tier) {
+    for (const g of coverGeos) {
+      const text = getGeoText(g);
+      const regex = /\b(Higher|Foundation)\b/gi;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(text)) !== null) {
+        const trailing = text.slice(match.index + match[0].length);
+        if (!NON_TIER_FOLLOWING_NOUN_REGEX.test(trailing)) {
+          tier = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
+          break;
+        }
+      }
+      if (tier) break;
+    }
+  }
+  if (!tier) {
+    const codeCandidates = [paperCode, ...orderedGeos.map((g) => g.paper_code_hint)];
+    for (const code of codeCandidates) {
+      if (!code) continue;
+      const suffixMatch = String(code).match(GCSE_TIER_SUFFIX_REGEX);
+      if (suffixMatch) {
+        tier = suffixMatch[1].toUpperCase() === 'H' ? 'Higher' : 'Foundation';
+        break;
+      }
+    }
+  }
+
+  // 2. Paper number (cover pages prioritized)
+  let paperNumber: string | undefined;
+  for (const g of orderedGeos) {
+    const text = getGeoText(g);
+    const paperMatch = text.match(/\bPaper\s+([1-6][A-Z]?)\b/i);
+    if (paperMatch) {
+      paperNumber = `Paper ${paperMatch[1].toUpperCase()}`;
+      break;
+    }
+  }
+
+  // 3. Qualification (cover pages prioritized, fallback to code rule)
+  let qualification: CanonicalQualification | undefined;
+  for (const g of orderedGeos) {
+    const text = getGeoText(g);
+    const qualMatch = text.match(QUALIFICATION_REGEX);
+    if (qualMatch) {
+      qualification = normalizeExtractedQualification(qualMatch[1]);
+      break;
+    }
+  }
+  if (!qualification && paperCode) {
+    qualification = inferQualificationFromCode(paperCode);
+  }
+
+  return {
+    ...(qualification ? { qualification } : {}),
+    ...(tier ? { tier } : {}),
+    ...(paperNumber ? { paperNumber } : {}),
+  };
+}
+
+/**
  * Returns true if the paper belongs to our built-in official mark-scheme & grade-boundary tier
  * (GCSE & A-Level Mathematics and GCSE / IGCSE English Language).
  */

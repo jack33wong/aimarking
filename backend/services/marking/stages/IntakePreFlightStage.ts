@@ -3,8 +3,51 @@
  * Extracted from `MarkingPipelineService.ts` for modular maintainability.
  */
 
+import { inferExamBoardFromCode } from '../../../domain/curriculum/index.js';
+
 const PAPER_CODE_PATTERN =
   /(?<![a-z0-9])((?=[0-9a-z]*\d)[0-9a-z]{3,6}[\/\-_][0-9a-z]{1,4}|(?=[0-9a-z]*\d)(?:[0-9][a-z]{2}[0-9]|[a-z][0-9]{3}|wma\d+|wme\d+|wst\d+|wfm\d+|1ma1|8300|9ma0|8ma0|j560|h240|h230|7357|7356|8700|1en0|j351))(?![a-z0-9])/i;
+
+/**
+ * Extracts a full component paper code (e.g. "8462/2H", "C112U10-1") or a bare syllabus code
+ * (e.g. "8462", "0620", "J560") from a raw hint string while rejecting bare years and artwork IDs.
+ */
+export function extractPaperCodeFromHint(rawHint?: string | null): string | undefined {
+  if (!rawHint || typeof rawHint !== 'string') return undefined;
+  const trimmed = rawHint.trim();
+  if (!trimmed) return undefined;
+
+  // 1. Prefer full component paper codes (matches legacy precedence in ClassificationAndOcrRunner)
+  const fullMatch = trimmed.match(
+    /\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d|[0-9A-Z]{4,6}[\/-][0-9A-Z]{1,3}|8700[\/-][12]|8300[\/-][123][FH]|1MA1[\/-][123][FH]|J560[\/-]0[1-6])\b/i
+  )?.[1];
+  if (fullMatch) {
+    return /^[A-Z0-9]\d{3}[A-Z]\d{2}-\d$/i.test(fullMatch)
+      ? fullMatch.toUpperCase()
+      : fullMatch.replace(/-/g, '/').toUpperCase();
+  }
+
+  // 2. Scan whitespace/punctuation-delimited tokens for a recognized bare syllabus code
+  const tokens = trimmed.split(/[\s,;|()\[\]]+/).filter(Boolean);
+  for (const token of tokens) {
+    if (/^(?:19|20)\d{2}$/.test(token)) continue;
+    if (/^P\d{5}A\d*$/i.test(token)) continue;
+    if (inferExamBoardFromCode(token)) {
+      return token.toUpperCase();
+    }
+  }
+
+  // 3. Single bare code token matching typical 4-6 char alphanumeric syllabus code
+  if (
+    /^(?=[A-Z0-9]*\d)[A-Z0-9]{4,6}$/i.test(trimmed) &&
+    !/^(?:19|20)\d{2}$/.test(trimmed) &&
+    !/^P\d{5}A\d*$/i.test(trimmed)
+  ) {
+    return trimmed.toUpperCase();
+  }
+
+  return undefined;
+}
 
 export function isValidExamPaperHint(text?: string | null): boolean {
   if (!text) return false;
