@@ -19,18 +19,20 @@ import {
 import { getShortSubjectName, getShortExamBoard } from './MarkingHelpers.js';
 import * as stringSimilarity from 'string-similarity';
 import { isPaperAllowedBySubjectGate, type GateableSubjectKey } from '../../config/subjectProfiles.js';
+import { areExamSeriesEquivalent, canonicalizeExamSeries, hasExplicitSittingPeriod } from '../../domain/curriculum/index.js';
 
 import { SimilarityService } from './SimilarityService.js';
 import { StemInvertedIndex } from './catalog/StemInvertedIndex.js';
 
 /**
- * Extract normalized exam year + season from a series/hint string
- * (e.g. "October 2024", "January 2024", "May/June 2023", "Oct/Nov 2022", "Feb/March 2024").
+ * Extract normalized exam year + sitting/period from a series/hint string.
+ * Supports all 12 calendar months, standard exam seasons, specimen papers,
+ * and numbered sittings (e.g. "Series 1 2024", "Term 2 2025", "April 2024", "May/June 2023", "Oct/Nov 2022").
  */
 export function extractExamSeriesHint(text: string): { year: string | null; season: string | null } {
   const lower = (text || '').toLowerCase();
   let year: string | null = null;
-  const fullYearMatch = lower.match(/\b(20\d{2})\b/);
+  const fullYearMatch = lower.match(/\b((?:19|20)\d{2})\b/);
   if (fullYearMatch) {
     year = fullYearMatch[1];
   } else {
@@ -43,13 +45,27 @@ export function extractExamSeriesHint(text: string): { year: string | null; seas
   }
 
   let season: string | null = null;
-  if (/\boct(?:ober)?\s*[/&-]\s*nov(?:ember)?\b/.test(lower)) season = 'oct_nov';
+  if (/\bspecimen|sample\b/.test(lower)) season = 'specimen';
+  else if (/\boct(?:ober)?\s*[/&-]\s*nov(?:ember)?\b/.test(lower)) season = 'oct_nov';
   else if (/\b(?:june?|may|summer)\b/.test(lower)) season = 'summer';
   else if (/\boct(?:ober)?\b/.test(lower)) season = 'october';
   else if (/\bnov(?:ember)?\b/.test(lower)) season = 'november';
   else if (/\bjan(?:uary)?\b/.test(lower)) season = 'january';
   else if (/\b(?:feb(?:ruary)?|mar(?:ch)?)\b/.test(lower)) season = 'march';
+  else if (/\bapr(?:il)?\b/.test(lower)) season = 'april';
+  else if (/\bjul(?:y)?\b/.test(lower)) season = 'july';
+  else if (/\baug(?:ust)?\b/.test(lower)) season = 'august';
+  else if (/\bsep(?:t|tember)?\b/.test(lower)) season = 'september';
+  else if (/\bdec(?:ember)?\b/.test(lower)) season = 'december';
   else if (/\bautumn\b/.test(lower)) season = 'oct_nov';
+  else if (/\bwinter\b/.test(lower)) season = 'january';
+  else if (/\bspring\b/.test(lower)) season = 'spring';
+  else {
+    const numberedSitting = lower.match(/\b(series|term|session|semester)\s*([0-9a-z]+)\b/);
+    if (numberedSitting) {
+      season = `${numberedSitting[1]}_${numberedSitting[2]}`;
+    }
+  }
 
   return { year, season };
 }
@@ -797,18 +813,36 @@ export class QuestionDetectionService {
       return (t || '').toLowerCase()
         .replace(/\bmathematics\b/g, 'maths')
         .replace(/\b(june|may|summer|jun)\b/g, 'summer')
-        .replace(/\boct\b/g, 'october')
-        .replace(/\bnov\b/g, 'november')
         .replace(/\bjan\b/g, 'january')
         .replace(/\b(feb|mar|february)\b/g, 'march')
+        .replace(/\bapr\b/g, 'april')
+        .replace(/\bjul\b/g, 'july')
+        .replace(/\baug\b/g, 'august')
+        .replace(/\bsept?\b/g, 'september')
+        .replace(/\boct\b/g, 'october')
+        .replace(/\bnov\b/g, 'november')
+        .replace(/\bdec\b/g, 'december')
         .replace(/([a-z]+)(20\d{2})\b/g, '$1 $2') // e.g. "jun2025" -> "jun 2025"
         .replace(/[-,/]/g, ' ')
         .trim();
     };
 
-    // Extract explicit 4+ char paper code root if present in the hint (e.g. "8462" from "8462/1H", "1MA1" from "1MA1/2H")
-    const codePrefixMatch = normalizedHint.match(/\b([0-9]{4}|[0-9][a-z]{2}[0-9]|[a-z][0-9]{3})(?:\/[0-9a-z]+)?\b/i);
-    const requiredCodePrefix = codePrefixMatch ? codePrefixMatch[1].toLowerCase() : null;
+    // Generic paper code root extraction across all exam boards/levels (4-7 char alphanumeric roots,
+    // e.g. "8462" from "8462/1H", "1MA1" from "1MA1/2H", "WEC11" from "WEC11/01", "C700U10" from "C700U10-1", "9709" from "9709/12").
+    // Excludes bare 4-digit calendar years (19xx / 20xx) and ordinal date tokens (e.g. "24th").
+    const extractPaperCodeRoot = (raw: string): string | null => {
+      const slashOrHyphen = raw.match(/\b((?=[a-z0-9]*\d)[a-z0-9]{4,7})(?:\/|-[0-9a-z]{1,4}\b)/i);
+      if (slashOrHyphen && !/^(?:19|20)\d{2}$/.test(slashOrHyphen[1])) {
+        return slashOrHyphen[1].toLowerCase();
+      }
+      const mixedRoot = raw.match(/\b((?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)(?!\d+(?:st|nd|rd|th)$)[a-z0-9]{4,7})\b/i);
+      if (mixedRoot && !/^(?:19|20)\d{2}$/.test(mixedRoot[1]) && !/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\d{2,4}$/i.test(mixedRoot[1])) {
+        return mixedRoot[1].toLowerCase();
+      }
+      const fourDigitCode = raw.match(/\b((?!19\d{2}|20\d{2})\d{4})\b/);
+      return fourDigitCode ? fourDigitCode[1].toLowerCase() : null;
+    };
+    const requiredCodePrefix = extractPaperCodeRoot(normalizedHint);
     const { year: requiredYear, season: requiredSeason } = this.extractSeriesHint(normalizedHint);
 
     const processedHint = normalizeForSearch(normalizedHint);
@@ -1035,27 +1069,34 @@ export class QuestionDetectionService {
       if (examPaperMatch.paperCode !== examDetails.paperCode) return null;
       const boardMatch = this.calculateSimilarity(examPaperMatch.board, examDetails.board || '');
 
-      // [FIX] Series Equivalence: June/May/Summer
+      // [FIX] Strict Series Matching: never attach a marking scheme from a conflicting year or exam sitting
       const series1 = (examPaperMatch.examSeries || '').toLowerCase();
       const series2 = (examDetails.exam_series || '').toLowerCase();
 
-      let seriesMatch = this.calculateSimilarity(series1, series2);
+      if (hasSeriesConflict(series1, series2)) return null;
 
-      const isSummer1 = /\b(june|may|summer)\b/.test(series1);
-      const isSummer2 = /\b(june|may|summer)\b/.test(series2);
+      let seriesMatch = this.calculateSimilarity(series1, series2);
 
       const year1 = series1.match(/\d{4}/)?.[0];
       const year2 = series2.match(/\d{4}/)?.[0];
 
-      if (isSummer1 && isSummer2) {
-        if (year1 === year2 || !year1 || !year2) {
-          // Exact summer match (same year or missing year)
-          seriesMatch = Math.max(seriesMatch, 0.9);
-        } else {
-          // Year mismatch but both are summer - allow as weak match (0.5) 
-          // to find papers across years if no better match exists.
-          seriesMatch = Math.max(seriesMatch, 0.5);
-        }
+      if (year1 && year2 && year1 !== year2) {
+        return null;
+      }
+
+      const c1 = canonicalizeExamSeries(series1);
+      const c2 = canonicalizeExamSeries(series2);
+      const hasSeason1 = hasExplicitSittingPeriod(c1.canonicalSittingKey);
+
+      if (c1.year) {
+        if (!c2.year || c2.year !== c1.year) return null;
+        if (hasSeason1 && !areExamSeriesEquivalent(series1, series2)) return null;
+      } else if (hasSeason1 && !areExamSeriesEquivalent(series1, series2)) {
+        return null;
+      }
+
+      if (series1 && series2 && areExamSeriesEquivalent(series1, series2)) {
+        seriesMatch = Math.max(seriesMatch, 0.95);
       }
 
       const overallScore = (boardMatch + 1.0 + seriesMatch) / 3;
@@ -1070,14 +1111,7 @@ export class QuestionDetectionService {
         const questions = markingScheme.questions;
         const mainQ = questions[qNum] || questions[baseNum];
 
-        // Find matching external Examiner Report document if available
-        const getSeriesSeason = (s: string): string | null => {
-          if (/\b(june|jun|may|summer)\b/i.test(s)) return 'summer';
-          if (/\b(november|nov|autumn|winter)\b/i.test(s)) return 'november';
-          if (/\b(january|jan|march|mar|spring)\b/i.test(s)) return 'january';
-          return null;
-        };
-        const season2 = getSeriesSeason(series2);
+        // Find matching external Examiner Report document if available (generic across all months/sittings)
         const matchingExternalReport = examinerReports.find((rep: any) => {
           const repDetails = rep.examDetails || rep.metadata || {};
           const repCode = String(repDetails.paperCode || repDetails.exam_code || '').trim();
@@ -1085,8 +1119,7 @@ export class QuestionDetectionService {
           const repSeries = String(repDetails.exam_series || repDetails.date || '').toLowerCase();
           const repYear = repSeries.match(/\d{4}/)?.[0];
           if (year2 && repYear && year2 !== repYear) return false;
-          const repSeason = getSeriesSeason(repSeries);
-          if (season2 && repSeason && season2 !== repSeason) return false;
+          if (series2 && repSeries && hasSeriesConflict(series2, repSeries)) return false;
           return true;
         });
         const externalQReport = matchingExternalReport?.questions?.[qNum] || matchingExternalReport?.questions?.[baseNum];

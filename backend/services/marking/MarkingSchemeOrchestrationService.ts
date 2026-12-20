@@ -778,7 +778,7 @@ export class MarkingSchemeOrchestrationService {
     // --- STEP 3 RECOVERY FALLBACK (Only if examPaperHint was a weak footer guess, NOT an explicit paper code or generic rubric mode) ---
     const hasExplicitPaperCodeInHint = Boolean(
       examPaperHint &&
-      (/\b([0-9A-Z]{4,6}\/[0-9A-Z]{1,3}|[A-Z]\d{3}[A-Z]\d{2}-\d|8700|8300|8461|8462|8463|8464|1MA1|J560|J351|1EN0|9MA0|7357)\b/i.test(examPaperHint) ||
+      (/\b(?:(?=[0-9A-Z]*\d)[0-9A-Z]{3,7}\/[0-9A-Z]{1,4}|[A-Z]\d{3}[A-Z]\d{2}-\d|(?!19\d{2}|20\d{2})\d{4}|(?=[0-9A-Z]*[A-Z])(?=[0-9A-Z]*\d)(?!\d+(?:st|nd|rd|th)$)(?!(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\d{2,4}$)[0-9A-Z]{4,7})\b/i.test(examPaperHint) ||
        /general\s+rubric|no\s+official\s+marking\s+scheme|generic\s+mode/i.test(examPaperHint))
     );
     const isExplicitFullPaperSelection = hasExplicitPaperCodeInHint;

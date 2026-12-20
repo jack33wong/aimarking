@@ -383,8 +383,8 @@ export function canonicalizeExamSeries(rawSeries?: string | null): {
     return { displaySeries: `February/March ${year}`, canonicalSittingKey: `march-${year}`, year };
   }
 
-  if (/\b(?:may\s*\/\s*june|may|june|summer)\b/i.test(raw) && year) {
-    const display = /may\s*\/\s*june/i.test(raw)
+  if (/\b(?:may\s*\/\s*jun(?:e)?|may|jun(?:e)?|summer)\b/i.test(raw) && year) {
+    const display = /may\s*\/\s*jun(?:e)?/i.test(raw)
       ? `May/June ${year}`
       : /\bmay\b/i.test(raw)
         ? `May ${year}`
@@ -401,6 +401,36 @@ export function canonicalizeExamSeries(rawSeries?: string | null): {
     return { displaySeries: `January ${year}`, canonicalSittingKey: `winter-${year}`, year };
   }
 
+  // Generic support for all remaining calendar months & academic sittings (international / university / AP / IB / regional boards)
+  if (/\bapr(?:il)?\b/i.test(raw) && year) {
+    return { displaySeries: `April ${year}`, canonicalSittingKey: `april-${year}`, year };
+  }
+  if (/\bjul(?:y)?\b/i.test(raw) && year) {
+    return { displaySeries: `July ${year}`, canonicalSittingKey: `july-${year}`, year };
+  }
+  if (/\baug(?:ust)?\b/i.test(raw) && year) {
+    return { displaySeries: `August ${year}`, canonicalSittingKey: `august-${year}`, year };
+  }
+  if (/\bsep(?:t|tember)?\b/i.test(raw) && year) {
+    return { displaySeries: `September ${year}`, canonicalSittingKey: `september-${year}`, year };
+  }
+  if (/\bdec(?:ember)?\b/i.test(raw) && year) {
+    return { displaySeries: `December ${year}`, canonicalSittingKey: `december-${year}`, year };
+  }
+  if (/\bspring\b/i.test(raw) && year) {
+    return { displaySeries: `Spring ${year}`, canonicalSittingKey: `spring-${year}`, year };
+  }
+  const genericPeriodMatch = raw.match(/\b(series|term|session|semester)\s*([0-9a-z]+)\b/i);
+  if (genericPeriodMatch && year) {
+    const label = genericPeriodMatch[1].charAt(0).toUpperCase() + genericPeriodMatch[1].slice(1).toLowerCase();
+    const num = genericPeriodMatch[2].toUpperCase();
+    return {
+      displaySeries: `${label} ${num} ${year}`,
+      canonicalSittingKey: `${genericPeriodMatch[1].toLowerCase()}-${num.toLowerCase()}-${year}`,
+      year,
+    };
+  }
+
   // CIE shorthand series codes like "s23", "w23", "m24" or Edexcel "2606" (YYMM)
   const cieShort = raw.match(/\b([swm])(\d{2})\b/i);
   if (cieShort) {
@@ -411,14 +441,25 @@ export function canonicalizeExamSeries(rawSeries?: string | null): {
     if (season === 'm') return { displaySeries: `February/March ${fullYear}`, canonicalSittingKey: `march-${fullYear}`, year: fullYear };
   }
 
-  const yymm = raw.match(/^(\d{2})(01|03|05|06|10|11)$/);
+  const yymm = raw.match(/^(\d{2})(0[1-9]|1[0-2])$/);
   if (yymm) {
     const fullYear = `20${yymm[1]}`;
     const mm = yymm[2];
     if (mm === '05' || mm === '06') return { displaySeries: `June ${fullYear}`, canonicalSittingKey: `summer-${fullYear}`, year: fullYear };
     if (mm === '10' || mm === '11') return { displaySeries: `November ${fullYear}`, canonicalSittingKey: `autumn-${fullYear}`, year: fullYear };
     if (mm === '01') return { displaySeries: `January ${fullYear}`, canonicalSittingKey: `winter-${fullYear}`, year: fullYear };
-    if (mm === '03') return { displaySeries: `March ${fullYear}`, canonicalSittingKey: `march-${fullYear}`, year: fullYear };
+    if (mm === '02' || mm === '03') return { displaySeries: `March ${fullYear}`, canonicalSittingKey: `march-${fullYear}`, year: fullYear };
+    const monthNames: Record<string, [string, string]> = {
+      '04': ['April', 'april'],
+      '07': ['July', 'july'],
+      '08': ['August', 'august'],
+      '09': ['September', 'september'],
+      '12': ['December', 'december'],
+    };
+    const mapped = monthNames[mm];
+    if (mapped) {
+      return { displaySeries: `${mapped[0]} ${fullYear}`, canonicalSittingKey: `${mapped[1]}-${fullYear}`, year: fullYear };
+    }
   }
 
   return {
@@ -426,6 +467,16 @@ export function canonicalizeExamSeries(rawSeries?: string | null): {
     canonicalSittingKey: raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
     year,
   };
+}
+
+/**
+ * Returns true when a `canonicalSittingKey` contains an explicit sitting/month/period
+ * (not empty and not just a bare 4-digit year like `"2024"`).
+ */
+export function hasExplicitSittingPeriod(canonicalSittingKey?: string | null): boolean {
+  const key = String(canonicalSittingKey || '').trim();
+  if (!key) return false;
+  return !/^(?:19|20)\d{2}$/.test(key);
 }
 
 /**

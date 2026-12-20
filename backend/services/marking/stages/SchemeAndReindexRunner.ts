@@ -6,6 +6,9 @@ import type { StandardizedPage } from '../../../types/markingRouter.js';
 import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
 import { hasValidMappedQuestions } from '../MarkingScopeUtils.js';
 import { resolveSubjectProfile } from '../../../config/subjectProfiles.js';
+import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
+import { hasSeriesConflict } from '../questionDetectionService.js';
+import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers } from './IntakePreFlightStage.js';
 import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
@@ -58,11 +61,8 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         }
     }
 
-    // Decoupled auto-catalog:
-    // - Complete official mark schemes are persisted to `markingSchemes` even on lined-paper/notebook uploads
-    //   (where individualQuestions may be < 3 or lack printed question text).
-    // - Later Question Paper uploads (matching a cataloged official scheme in `inputMarkingScheme`) still
-    //   run through `persistOfficialPastPaperIfComplete` to enrich `fullExamPapers`.
+    // Snapshot BEFORE orchestration: orchestrateMarkingSchemeLookup mutates q.text in place ("smart swap"),
+    // and auto-catalog save runs asynchronously AFTER alignment verification below.
     const schemeForPersistence = parsedCustomScheme || (
         inputMarkingScheme &&
         typeof inputMarkingScheme === 'object' &&
@@ -71,196 +71,13 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             ? inputMarkingScheme
             : null
     );
-
-    if (schemeForPersistence) {
-        // Snapshot BEFORE orchestration: orchestrateMarkingSchemeLookup mutates q.text in place ("smart swap"),
-        // and this save runs asynchronously, so passing the live objects races with that mutation.
-        const questionsSnapshot = individualQuestions.map(q => ({
-            questionNumber: q.questionNumber,
-            text: q.text,
-            parentText: q.parentText
-        }));
-
-        // Paper total printed on the QUESTION PAPER cover (e.g. "The maximum mark for this paper is 100"),
-        // detected by the pre-flight geometry pass. Most frequent value across non-scheme pages wins.
-        const totalVotes = new Map<number, number>();
-        geometryResults
-            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
-            .forEach(g => totalVotes.set(g!.paper_total_marks_hint!, (totalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
-        const paperStatedTotal = Array.from(totalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-
-        // 🛡️ COMPLETENESS GATE: Official mark schemes are cataloged whenever complete; `fullExamPapers` is enriched
-        // independently whenever the uploaded question paper is also complete. Unofficial practice papers are ignored.
-        // Exclude raw student handwriting (`extractedOcrText`) from `uploadEvidenceText` so student essays/notes
-        // mentioning words like "mock exam" never poison official past-paper provenance!
-        const uploadEvidenceText = [
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
-            options.customText || ''
-        ].filter(Boolean).join(' ');
-
-        const blankMappedPages = (allClassificationResults || [])
-            .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage || (r.result as any)?._excludedByScope)
-            .map(r => {
-                const qNums = [
-                    ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
-                    ...(Array.isArray(r.result?.questions)
-                        ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
-                        : [])
-                ].filter(Boolean);
-                const img = standardizedPages[r.pageIndex]?.imageData || '';
-                return {
-                    pageIndex: r.pageIndex,
-                    questionNumbers: Array.from(new Set(qNums)),
-                    imageData: img
-                };
-            })
-            .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
-
-        const attemptedQuestionPages = (allClassificationResults || [])
-            .filter(r => !(r.result as any)?._isBlankMappedPage && !(r.result as any)?._isBlankQuestionPage)
-            .map(r => {
-                const qNums = [
-                    ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
-                    ...(Array.isArray(r.result?.questions)
-                        ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
-                        : [])
-                ].filter(Boolean);
-                const img = standardizedPages[r.pageIndex]?.imageData || '';
-                return {
-                    pageIndex: r.pageIndex,
-                    questionNumbers: Array.from(new Set(qNums)),
-                    imageData: img
-                };
-            })
-            .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
-
-        // Always delegate to `persistOfficialPastPaperIfComplete`: it validates `markingSchemes` against
-        // the mark scheme's OWN provenance (so an official Edexcel/CIE MS PDF is cataloged even when the student
-        // wrote on lined paper) while gating `fullExamPapers` strictly on question-paper provenance!
-        import('../MarkingSchemeParserService.js')
-            .then(({ MarkingSchemeParserService }) => {
-                void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
-                    parsedScheme: schemeForPersistence,
-                    extractedQuestions: questionsSnapshot,
-                    paperStatedTotal,
-                    isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
-                    documentEvidenceText: uploadEvidenceText,
-                    blankMappedPages,
-                    attemptedQuestionPages,
-                    hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
-                    auditContext: {
-                        userId: userId || 'anonymous',
-                        sessionId: options.sessionId || submissionId,
-                        sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
-                    }
-                });
-            })
-            .catch((err) => {
-                console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
-            });
-    } else if (!hasGeometryUnofficialFlag && individualQuestions.length >= 3) {
-        // 📄 [AUTO-CATALOG V2 QP-ONLY]: No marking scheme in DB or upload yet.
-        // Persist the official Question Paper to `fullExamPapers` (hasMarkingScheme=false)
-        // ONLY if cover metadata is verified, paper is not already in DB, and extracted marks
-        // (including unattempted blank pages) match the front-page total / question count.
-        const qpCoverMeta = extractCoverPaperMetadata({
-            geometryResults,
-            classificationReasoning: classificationResult?.reasoning || '',
-            uploadedFileNames: files?.map((f: any) => f.originalname).filter(Boolean) || [],
-        });
-
-        const qpTotalVotes = new Map<number, number>();
-        geometryResults
-            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
-            .forEach(g => qpTotalVotes.set(g!.paper_total_marks_hint!, (qpTotalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
-        const qpPaperStatedTotal = Array.from(qpTotalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-
-        const qpUploadEvidenceText = [
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.visual_observations || ''),
-            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
-        ].filter(Boolean).join(' ');
-
-        const qCountMatch = qpUploadEvidenceText.match(
-            /\b(?:there\s+are|answer\s+all|total\s+of)\s+(\d{1,2})\s+questions?\b/i
-        );
-        const qpStatedQuestionCount = qCountMatch ? parseInt(qCountMatch[1], 10) : null;
-
-        if (qpCoverMeta.hasCoverVerifiedMetadata && (qpPaperStatedTotal || qpStatedQuestionCount)) {
-            const qpQuestionsSnapshot = individualQuestions.map(q => ({
-                questionNumber: q.questionNumber,
-                text: q.text,
-                parentText: q.parentText,
-                marks: (q as any).marks ?? (q as any).maxMarks ?? null
-            }));
-
-            const qpBlankMappedPages = (allClassificationResults || [])
-                .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage || (r.result as any)?._excludedByScope)
-                .map(r => {
-                    const qNums = [
-                        ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
-                        ...(Array.isArray(r.result?.questions)
-                            ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
-                            : [])
-                    ].filter(Boolean);
-                    const img = standardizedPages[r.pageIndex]?.imageData || '';
-                    return {
-                        pageIndex: r.pageIndex,
-                        questionNumbers: Array.from(new Set(qNums)),
-                        imageData: img
-                    };
-                })
-                .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
-
-            const qpAttemptedQuestionPages = (allClassificationResults || [])
-                .filter(r => !(r.result as any)?._isBlankMappedPage && !(r.result as any)?._isBlankQuestionPage)
-                .map(r => {
-                    const qNums = [
-                        ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
-                        ...(Array.isArray(r.result?.questions)
-                            ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
-                            : [])
-                    ].filter(Boolean);
-                    const img = standardizedPages[r.pageIndex]?.imageData || '';
-                    return {
-                        pageIndex: r.pageIndex,
-                        questionNumbers: Array.from(new Set(qNums)),
-                        imageData: img
-                    };
-                })
-                .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
-
-            const detectedSubj = (geometryResults || []).find(g => g && !g.is_marking_scheme && g.detected_subject)?.detected_subject;
-            import('../MarkingSchemeParserService.js')
-                .then(({ MarkingSchemeParserService }) => {
-                    void MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
-                        board: qpCoverMeta.detectedBoard,
-                        paperCode: qpCoverMeta.detectedPaperCode,
-                        examSeries: qpCoverMeta.detectedExamSeries,
-                        subject: detectedSubj,
-                        hasCoverVerifiedMetadata: qpCoverMeta.hasCoverVerifiedMetadata,
-                        extractedQuestions: qpQuestionsSnapshot,
-                        paperStatedTotal: qpPaperStatedTotal,
-                        paperStatedQuestionCount: qpStatedQuestionCount,
-                        isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
-                        documentEvidenceText: qpUploadEvidenceText,
-                        blankMappedPages: qpBlankMappedPages,
-                        attemptedQuestionPages: qpAttemptedQuestionPages,
-                        auditContext: {
-                            userId: userId || 'anonymous',
-                            sessionId: options.sessionId || submissionId,
-                            sourceFileName: files?.[0]?.originalname
-                        }
-                    });
-                })
-                .catch((err) => {
-                console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
-            });
-        }
-    }
+    const questionsSnapshot = schemeForPersistence
+        ? individualQuestions.map(q => ({
+              questionNumber: q.questionNumber,
+              text: q.text,
+              parentText: q.parentText
+          }))
+        : [];
 
     // 🛡️ [PRE-INSPECT V2 — 1ms POST-OCR VERIFICATION GATE]:
     // Before skipping global DB search or locking a DB-sourced candidate scheme/hint, verify 1–3 extracted
@@ -358,7 +175,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 : {})
         }
         : undefined;
-    const orchestrationResult = preResolvedOrchestrationResult || await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+    let orchestrationResult = preResolvedOrchestrationResult || await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
         individualQuestions,
         classificationResult,
         effectiveExamPaperHint,
@@ -369,6 +186,302 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         coverMeta,
         orchestrationOpts
     );
+
+    // 🛡️ [SCHEME-VERIFY-GUARD]: Final LLM Question-to-Scheme Alignment Verifier.
+    // Audits up to 4 representative questions against the resolved official marking scheme via
+    // gemini-3.5-flash-lite (~$0.0005-$0.001). Prevents ANY wrong official mark scheme from poisoning grading
+    // or corrupting the auto-catalog.
+    let schemeRejectedByAlignmentGuard = false;
+    const hasNonGenericResolvedScheme = Array.from(orchestrationResult.markingSchemesMap?.values() || []).some(
+        (s: any) => s && !s.isGeneric
+    );
+    if (hasNonGenericResolvedScheme && !(orchestrationResult as any).alignmentVerified) {
+        const isSchemeOnlyLookup = Boolean(inputMarkingSchemeCameFromDb && !(preInspectDbCandidate?.paper as any)?.id);
+        const verifyRes = await verifySchemeAlignment({
+            individualQuestions,
+            markingSchemesMap: orchestrationResult.markingSchemesMap,
+            tracker: usageTracker,
+            failClosedOnError: isSchemeOnlyLookup,
+            requirePositiveConfirmation: isSchemeOnlyLookup
+        });
+
+        if (!verifyRes.paperAligned) {
+            console.warn(
+                `🛡️ [SCHEME-VERIFY-GUARD] Paper-level scheme mismatch detected (${verifyRes.summary}) — stripping official scheme and falling back to Generic Rubric Mode!`
+            );
+            schemeRejectedByAlignmentGuard = true;
+            inputMarkingScheme = undefined;
+            inputMarkingSchemeCameFromDb = false;
+            orchestrationResult = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+                individualQuestions,
+                classificationResult,
+                null,
+                undefined,
+                subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
+                subjectProfile,
+                subjectGate,
+                coverMeta,
+                {
+                    skipDbDetectionReason: 'Scheme alignment verifier detected mismatch — falling back to Generic Rubric Mode'
+                }
+            );
+        } else if (verifyRes.mismatchedQuestionNumbers.length > 0) {
+            const mismatchedBaseSet = new Set(
+                verifyRes.mismatchedQuestionNumbers.map(q => getBaseQuestionNumber(q) || String(q || '').trim())
+            );
+            console.warn(
+                `🛡️ [SCHEME-VERIFY-GUARD] Isolated question mismatch on [${verifyRes.mismatchedQuestionNumbers.join(', ')}] — downgrading those question(s) to Generic Rubric Mode.`
+            );
+            const mismatchedQuestions = individualQuestions.filter(q =>
+                mismatchedBaseSet.has(getBaseQuestionNumber(String(q.questionNumber || '')) || String(q.questionNumber || '').trim())
+            );
+            if (mismatchedQuestions.length > 0) {
+                const genericRes = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+                    mismatchedQuestions,
+                    classificationResult,
+                    null,
+                    undefined,
+                    subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
+                    subjectProfile,
+                    subjectGate,
+                    coverMeta,
+                    {
+                        skipDbDetectionReason: 'Scheme alignment verifier flagged isolated question mismatch'
+                    }
+                );
+                for (const key of Array.from(orchestrationResult.markingSchemesMap.keys())) {
+                    const keyStr = String(key || '');
+                    const entry = orchestrationResult.markingSchemesMap.get(key);
+                    const entryBase = getBaseQuestionNumber(String(entry?.questionNumber || keyStr.split('_')[0] || '')) || keyStr.split('_')[0];
+                    if (mismatchedBaseSet.has(entryBase)) {
+                        orchestrationResult.markingSchemesMap.delete(key);
+                    }
+                }
+                for (const [k, v] of genericRes.markingSchemesMap.entries()) {
+                    orchestrationResult.markingSchemesMap.set(k, v);
+                }
+                const genericByQ = new Map<string, any>();
+                for (const gdr of genericRes.detectionResults || []) {
+                    const qKey = String(gdr?.question?.questionNumber || '').trim();
+                    if (qKey) {
+                        genericByQ.set(qKey, {
+                            ...gdr,
+                            detectionResult: {
+                                ...gdr.detectionResult,
+                                found: false,
+                                isModifiedQuestion: true
+                            }
+                        });
+                    }
+                }
+                orchestrationResult.detectionResults = (orchestrationResult.detectionResults || []).map((dr: any) => {
+                    const qKey = String(dr?.question?.questionNumber || '').trim();
+                    const base = getBaseQuestionNumber(qKey) || qKey;
+                    if (mismatchedBaseSet.has(base) && genericByQ.has(qKey)) {
+                        return genericByQ.get(qKey);
+                    }
+                    return dr;
+                });
+                const finalDetected = orchestrationResult.detectionResults.filter((r: any) => r?.detectionResult?.found).length;
+                orchestrationResult.detectionStats.detected = finalDetected;
+                orchestrationResult.detectionStats.notDetected = orchestrationResult.detectionStats.totalQuestions - finalDetected;
+                orchestrationResult.detectionStats.withMarkingScheme = orchestrationResult.detectionResults.filter(
+                    (r: any) => r?.detectionResult?.found && Boolean(r?.detectionResult?.match?.markingScheme)
+                ).length;
+                orchestrationResult.detectionStats.withoutMarkingScheme =
+                    finalDetected - orchestrationResult.detectionStats.withMarkingScheme;
+                orchestrationResult.detectionStats.questionDetails = orchestrationResult.detectionResults.map((r: any) => ({
+                    questionNumber: r?.question?.questionNumber,
+                    detected: Boolean(r?.detectionResult?.found),
+                    similarity: r?.detectionResult?.match?.confidence || 0,
+                    matchedPaperTitle: r?.detectionResult?.match?.paperTitle,
+                    hasMarkingScheme: Boolean(r?.detectionResult?.match?.markingScheme)
+                }));
+            }
+        }
+    }
+
+    // Decoupled auto-catalog (dispatched ONLY after orchestration & alignment verification pass):
+    // - Complete official mark schemes are persisted to `markingSchemes` even on lined-paper/notebook uploads.
+    // - Never persists when the alignment guard rejected the scheme or cover series conflicts with scheme series.
+    const schemeSeriesConflictsWithCover = Boolean(
+        schemeForPersistence &&
+        coverMeta?.examSeries &&
+        (schemeForPersistence as any)?.examDetails?.exam_series &&
+        hasSeriesConflict(coverMeta.examSeries, (schemeForPersistence as any).examDetails.exam_series)
+    );
+    if (schemeForPersistence && !schemeRejectedByAlignmentGuard && !schemeSeriesConflictsWithCover) {
+        const totalVotes = new Map<number, number>();
+        geometryResults
+            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
+            .forEach(g => totalVotes.set(g!.paper_total_marks_hint!, (totalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
+        const paperStatedTotal = Array.from(totalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+
+        const uploadEvidenceText = [
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
+            options.customText || ''
+        ].filter(Boolean).join(' ');
+
+        const blankMappedPages = (allClassificationResults || [])
+            .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage || (r.result as any)?._excludedByScope)
+            .map(r => {
+                const qNums = [
+                    ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                    ...(Array.isArray(r.result?.questions)
+                        ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                        : [])
+                ].filter(Boolean);
+                const img = standardizedPages[r.pageIndex]?.imageData || '';
+                return {
+                    pageIndex: r.pageIndex,
+                    questionNumbers: Array.from(new Set(qNums)),
+                    imageData: img
+                };
+            })
+            .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+        const attemptedQuestionPages = (allClassificationResults || [])
+            .filter(r => !(r.result as any)?._isBlankMappedPage && !(r.result as any)?._isBlankQuestionPage)
+            .map(r => {
+                const qNums = [
+                    ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                    ...(Array.isArray(r.result?.questions)
+                        ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                        : [])
+                ].filter(Boolean);
+                const img = standardizedPages[r.pageIndex]?.imageData || '';
+                return {
+                    pageIndex: r.pageIndex,
+                    questionNumbers: Array.from(new Set(qNums)),
+                    imageData: img
+                };
+            })
+            .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+        import('../MarkingSchemeParserService.js')
+            .then(({ MarkingSchemeParserService }) => {
+                void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+                    parsedScheme: schemeForPersistence,
+                    extractedQuestions: questionsSnapshot,
+                    paperStatedTotal,
+                    isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
+                    documentEvidenceText: uploadEvidenceText,
+                    blankMappedPages,
+                    attemptedQuestionPages,
+                    hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                    auditContext: {
+                        userId: userId || 'anonymous',
+                        sessionId: options.sessionId || submissionId,
+                        sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
+                    }
+                });
+            })
+            .catch((err) => {
+                console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
+            });
+    } else if (schemeSeriesConflictsWithCover) {
+        console.warn(
+            `🛡️ [AUTO-CATALOG] Skipped persisting — cover series "${coverMeta?.examSeries}" conflicts with scheme series "${(schemeForPersistence as any)?.examDetails?.exam_series}".`
+        );
+    } else if (!schemeForPersistence && !hasGeometryUnofficialFlag && individualQuestions.length >= 3) {
+        const qpCoverMeta = extractCoverPaperMetadata({
+            geometryResults,
+            classificationReasoning: classificationResult?.reasoning || '',
+            uploadedFileNames: files?.map((f: any) => f.originalname).filter(Boolean) || [],
+        });
+
+        const qpTotalVotes = new Map<number, number>();
+        geometryResults
+            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
+            .forEach(g => qpTotalVotes.set(g!.paper_total_marks_hint!, (qpTotalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
+        const qpPaperStatedTotal = Array.from(qpTotalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+
+        const qpUploadEvidenceText = [
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.visual_observations || ''),
+            ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
+        ].filter(Boolean).join(' ');
+
+        const qCountMatch = qpUploadEvidenceText.match(
+            /\b(?:there\s+are|answer\s+all|total\s+of)\s+(\d{1,2})\s+questions?\b/i
+        );
+        const qpStatedQuestionCount = qCountMatch ? parseInt(qCountMatch[1], 10) : null;
+
+        if (qpCoverMeta.hasCoverVerifiedMetadata && (qpPaperStatedTotal || qpStatedQuestionCount)) {
+            const qpQuestionsSnapshot = individualQuestions.map(q => ({
+                questionNumber: q.questionNumber,
+                text: q.text,
+                parentText: q.parentText,
+                marks: (q as any).marks ?? (q as any).maxMarks ?? null
+            }));
+
+            const qpBlankMappedPages = (allClassificationResults || [])
+                .filter(r => (r.result as any)?._isBlankMappedPage || (r.result as any)?._isBlankQuestionPage || (r.result as any)?._excludedByScope)
+                .map(r => {
+                    const qNums = [
+                        ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                        ...(Array.isArray(r.result?.questions)
+                            ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                            : [])
+                    ].filter(Boolean);
+                    const img = standardizedPages[r.pageIndex]?.imageData || '';
+                    return {
+                        pageIndex: r.pageIndex,
+                        questionNumbers: Array.from(new Set(qNums)),
+                        imageData: img
+                    };
+                })
+                .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+            const qpAttemptedQuestionPages = (allClassificationResults || [])
+                .filter(r => !(r.result as any)?._isBlankMappedPage && !(r.result as any)?._isBlankQuestionPage)
+                .map(r => {
+                    const qNums = [
+                        ...(Array.isArray(r.result?.mapperHints) ? r.result.mapperHints : []),
+                        ...(Array.isArray(r.result?.questions)
+                            ? r.result.questions.map((q: any) => String(q.questionNumber || ''))
+                            : [])
+                    ].filter(Boolean);
+                    const img = standardizedPages[r.pageIndex]?.imageData || '';
+                    return {
+                        pageIndex: r.pageIndex,
+                        questionNumbers: Array.from(new Set(qNums)),
+                        imageData: img
+                    };
+                })
+                .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
+
+            const detectedSubj = (geometryResults || []).find(g => g && !g.is_marking_scheme && g.detected_subject)?.detected_subject;
+            import('../MarkingSchemeParserService.js')
+                .then(({ MarkingSchemeParserService }) => {
+                    void MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
+                        board: qpCoverMeta.detectedBoard,
+                        paperCode: qpCoverMeta.detectedPaperCode,
+                        examSeries: qpCoverMeta.detectedExamSeries,
+                        subject: detectedSubj,
+                        hasCoverVerifiedMetadata: qpCoverMeta.hasCoverVerifiedMetadata,
+                        extractedQuestions: qpQuestionsSnapshot,
+                        paperStatedTotal: qpPaperStatedTotal,
+                        paperStatedQuestionCount: qpStatedQuestionCount,
+                        isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
+                        documentEvidenceText: qpUploadEvidenceText,
+                        blankMappedPages: qpBlankMappedPages,
+                        attemptedQuestionPages: qpAttemptedQuestionPages,
+                        auditContext: {
+                            userId: userId || 'anonymous',
+                            sessionId: options.sessionId || submissionId,
+                            sourceFileName: files?.[0]?.originalname
+                        }
+                    });
+                })
+                .catch((err) => {
+                    console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
+                });
+        }
+    }
 
     const markingSchemesMap = orchestrationResult.markingSchemesMap;
     const detectionResults = orchestrationResult.detectionResults;

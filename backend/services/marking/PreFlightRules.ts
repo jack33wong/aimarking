@@ -618,25 +618,13 @@ export async function verifyCandidatePaperAgainstExtractedQuestions(params: {
     const targetSeries = String(candidatePaper?.examSeries || '').trim().toLowerCase();
     const targetYear = targetSeries.match(/\b(20\d{2})\b/)?.[1];
 
-    const seasonGroup = (str: string) => {
-      const lower = str.toLowerCase();
-      if (/\b(june|may|summer)\b/.test(lower)) return 'summer';
-      if (/\b(november|nov|autumn)\b/.test(lower)) return 'autumn';
-      if (/\b(january|jan|winter)\b/.test(lower)) return 'winter';
-      return '';
-    };
-    const targetSeason = seasonGroup(targetSeries);
-
     const candidateDbPaper = (allPapers || []).find((paper: any) => {
       const meta = paper?.metadata || {};
       const code = normCode(meta.exam_code || meta.code || '');
       if (code !== targetCode) return false;
       const pSeries = String(meta.exam_series || meta.series || '').trim();
+      if (targetSeries && pSeries && hasSeriesConflict(targetSeries, pSeries)) return false;
       if (targetYear && pSeries && !pSeries.includes(targetYear)) return false;
-      if (targetSeason && pSeries) {
-        const pSeason = seasonGroup(pSeries);
-        if (pSeason && pSeason !== targetSeason) return false;
-      }
       return true;
     });
 

@@ -1216,6 +1216,77 @@ export function isEligibleObjectiveMcqTask(task: MarkingTask): boolean {
   return hasSegWork || hasCleanText;
 }
 
+const MCQ_TOPIC_STOPWORDS = new Set<string>([
+  'correct', 'incorrect', 'answer', 'option', 'choice', 'because', 'therefore',
+  'however', 'although', 'whereas', 'following', 'statement', 'value', 'values',
+  'graph', 'diagram', 'table', 'figure', 'shows', 'shown', 'true', 'false',
+  'mark', 'marks', 'examiner', 'notes', 'only', 'this', 'that', 'these', 'those',
+  'with', 'from', 'when', 'where', 'which', 'there', 'their', 'would', 'could',
+  'should', 'about', 'more', 'less', 'than', 'into', 'have', 'been', 'will',
+  'does', 'done', 'also', 'each', 'both', 'other', 'some', 'such', 'very',
+  'much', 'most', 'many', 'result', 'results', 'increase', 'increases',
+  'increased', 'increasing', 'decrease', 'decreases', 'decreased', 'decreasing',
+  'change', 'changes', 'changed', 'higher', 'lower', 'greater', 'smaller',
+  'example', 'term', 'terms', 'given', 'using', 'used', 'make', 'makes', 'made',
+  'cannot', 'between', 'total', 'number', 'amount'
+]);
+
+/**
+ * Deterministic topic-contradiction guard for the $0 rule-based MCQ short-circuit.
+ * Compares substantive domain keywords from the mark scheme's examiner notes / distractor explanations
+ * against the printed MCQ stem and OCR blocks. Returns `contradicted: true` only when the scheme
+ * contains >= 5 substantive domain keywords, the question contains >= 5 words, and there is ZERO overlap
+ * (so bare answer keys like "The only correct answer is B" and diagram-only MCQs are never blocked).
+ */
+export function hasMcqSchemeTopicContradiction(
+  questionText: string,
+  ocrBlocksText: string,
+  schemeNotes: string
+): { contradicted: boolean; schemeKeywordsCount: number; overlapCount: number } {
+  const stripBoilerplate = (raw: string): string =>
+    String(raw || '')
+      .replace(/\b(?:the\s+)?only\s+correct\s+answer\s+is\s+\*?[A-H]\b/gi, ' ')
+      .replace(/\bcorrect\s+(?:answer|option|choice)\s+is\s+\*?[A-H]\b/gi, ' ')
+      .replace(/\b[A-H]\s+is\s+(?:not\s+)?correct(?:\s+because)?\b/gi, ' ')
+      .replace(/\bexaminer\s+notes?\s*:?/gi, ' ');
+
+  const tokenize = (raw: string, minLen: number, filterStopwords: boolean): string[] =>
+    String(raw || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= minLen && (!filterStopwords || !MCQ_TOPIC_STOPWORDS.has(w)));
+
+  const schemeKeywords = new Set(tokenize(stripBoilerplate(schemeNotes), 4, true));
+  const combinedQuestionRaw = `${questionText || ''} ${ocrBlocksText || ''}`;
+  const allQuestionWords = tokenize(combinedQuestionRaw, 2, false);
+  const questionKeywords = new Set(tokenize(combinedQuestionRaw, 4, true));
+
+  if (schemeKeywords.size < 5 || allQuestionWords.length < 5) {
+    return {
+      contradicted: false,
+      schemeKeywordsCount: schemeKeywords.size,
+      overlapCount: 0,
+    };
+  }
+
+  const questionWordsArr = Array.from(questionKeywords);
+  let overlapCount = 0;
+  for (const sw of schemeKeywords) {
+    const matched = questionKeywords.has(sw) || (
+      sw.length >= 5 &&
+      questionWordsArr.some((qw) => qw.length >= 5 && qw.slice(0, 5) === sw.slice(0, 5))
+    );
+    if (matched) overlapCount++;
+  }
+
+  return {
+    contradicted: overlapCount === 0,
+    schemeKeywordsCount: schemeKeywords.size,
+    overlapCount,
+  };
+}
+
 /**
  * Batches groups of 2–6 single-page 1-mark objective MCQs into a single `gemini-4-hydrogen` (`thinking='LOW'`)
  * vision call, deduplicating shared page images (e.g. Q1, Q2, Q3 on Page 0 sent once instead of 3x) and sharing
@@ -1296,6 +1367,25 @@ export async function precomputeObjectiveMcqBatches(
     const uniqueTicked = Array.from(new Set(tickedMatches));
 
     if (keyMatch && !hasAmbiguity && uniqueTicked.length === 1) {
+      const ocrBlocksText = (t.mathBlocks || [])
+        .map((block: any) => block?.text || block?.mathpixLatex || block?.latex || block?.content || '')
+        .filter(Boolean)
+        .join(' ');
+      const schemeNotes = [
+        normScheme?.questionLevelAnswer || '',
+        ...markPool.map((m: any) => `${m?.answer || ''} ${m?.comments || ''} ${m?.guidance || ''} ${m?.notes || ''}`),
+      ]
+        .join(' ')
+        .trim();
+      const topicCheck = hasMcqSchemeTopicContradiction(t.questionText || '', ocrBlocksText, schemeNotes);
+      if (topicCheck.contradicted) {
+        console.warn(
+          `🛡️ [MCQ-RULE GUARD] Q${t.questionNumber}: 0/${topicCheck.schemeKeywordsCount} domain keyword overlap between MCQ stem and scheme notes — refusing $0 shortcut and routing to Vision LLM!`
+        );
+        remainingForLlmBatch.push(t);
+        continue;
+      }
+
       const expectedLetter = keyMatch[1].toUpperCase();
       const tickedLetter = uniqueTicked[0];
       const isCorrect = tickedLetter === expectedLetter;

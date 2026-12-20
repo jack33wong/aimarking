@@ -1,6 +1,6 @@
 import { getFirestore } from '../../../config/firebase.js';
 import { isEvalColdCache, isEvalReadOnlyCatalog } from '../../../utils/EvalEnvironment.js';
-import { QuestionDetectionService } from '../questionDetectionService.js';
+import { QuestionDetectionService, hasSeriesConflict } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import {
   cleanSubjectAndQualification,
@@ -14,6 +14,7 @@ import {
   isBuiltInOfficialSupportedPaper,
   areExamSeriesEquivalent,
   canonicalizeExamSeries,
+  hasExplicitSittingPeriod,
 } from '../../../domain/curriculum/index.js';
 import {
   CatalogCompletenessValidator,
@@ -25,7 +26,53 @@ export interface AutoPersistenceAuditContext {
   userId?: string;
   sessionId?: string;
   sourceFileName?: string;
+  sourcePdfSha256?: string;
   completeness?: CompletenessReport;
+}
+
+/**
+ * Strict exam series matcher for official catalog lookups (zero false positives).
+ * - Rejects any explicit year or season/period conflict via `hasSeriesConflict`.
+ * - When `requestedSeries` specifies a 4-digit year, `dbSeries` must share that exact year.
+ * - When `requestedSeries` specifies any sitting/month/period (e.g. "May 2024", "April 2024", "Term 2 2024"),
+ *   `dbSeries` must map to the exact same canonical sitting key via `areExamSeriesEquivalent`
+ *   (never falls back to year-only substring matching and never matches a period-less "2024" doc).
+ */
+export function isStrictSeriesMatch(
+  requestedSeries?: string | null,
+  dbSeries?: string | null
+): boolean {
+  const reqRaw = String(requestedSeries || '').trim();
+  if (!reqRaw) return true;
+  const dbRaw = String(dbSeries || '').trim();
+  if (hasSeriesConflict(reqRaw, dbRaw)) return false;
+
+  const reqCanon = canonicalizeExamSeries(reqRaw);
+  const dbCanon = canonicalizeExamSeries(dbRaw);
+  const hasExplicitSeason = hasExplicitSittingPeriod(reqCanon.canonicalSittingKey);
+
+  if (reqCanon.year) {
+    if (!dbCanon.year || dbCanon.year !== reqCanon.year) return false;
+    if (hasExplicitSeason) {
+      return areExamSeriesEquivalent(reqRaw, dbRaw);
+    }
+    return true;
+  }
+
+  if (hasExplicitSeason) {
+    return areExamSeriesEquivalent(reqRaw, dbRaw);
+  }
+  return true;
+}
+
+function hasAmbiguousSitting(items: any[], getSeries: (item: any) => string): boolean {
+  if (items.length <= 1) return false;
+  const sittingKeys = new Set(
+    items
+      .map((item) => canonicalizeExamSeries(getSeries(item)).canonicalSittingKey)
+      .filter(Boolean)
+  );
+  return sittingKeys.size > 1;
 }
 
 export const AUTO_PERSIST_SCHEMA_VERSION = 6;
@@ -78,6 +125,10 @@ export class ExamCatalogRepository {
           const msDoc = await db.collection('markingSchemes').doc(msDocId).get();
           if (msDoc.exists) {
             const data = msDoc.data();
+            const docSeries = String(data?.examDetails?.exam_series || data?.examDetails?.date || '').trim();
+            if (examSeries && !isStrictSeriesMatch(examSeries, docSeries)) {
+              continue;
+            }
             if (data?.questions && Object.keys(data.questions).length > 0) {
               return data;
             }
@@ -86,17 +137,24 @@ export class ExamCatalogRepository {
       }
 
       const schemes = await QuestionDetectionService.getInstance().getMarkingSchemesList();
-      const matched = (schemes || []).find((s: any) => {
+      const reqHasSeason = hasExplicitSittingPeriod(canonicalSeries.canonicalSittingKey);
+      const candidates = (schemes || []).filter((s: any) => {
         const sCode = norm(s?.examDetails?.paperCode || s?.examDetails?.paper || s?.metadata?.exam_code || '');
-        if (!sCode || (sCode !== targetNormCode && !sCode.includes(targetNormCode) && !targetNormCode.includes(sCode))) {
+        if (!sCode || sCode !== targetNormCode) {
           return false;
         }
-        if (!targetSeriesYear) return true;
-        const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || s?.metadata?.exam_series || '');
-        if (examSeries && sSeries && areExamSeriesEquivalent(examSeries, sSeries)) return true;
-        return sSeries.includes(targetSeriesYear);
+        if (examSeries) {
+          const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || s?.metadata?.exam_series || '');
+          if (!isStrictSeriesMatch(examSeries, sSeries)) return false;
+        }
+        return s?.questions && Object.keys(s.questions).length > 0;
       });
-      return matched && matched.questions && Object.keys(matched.questions).length > 0 ? matched : null;
+
+      if (candidates.length === 0) return null;
+      if (!reqHasSeason && hasAmbiguousSitting(candidates, (s) => String(s?.examDetails?.exam_series || s?.examDetails?.date || s?.metadata?.exam_series || ''))) {
+        return null;
+      }
+      return candidates[0];
     } catch {
       return null;
     }
@@ -134,25 +192,39 @@ export class ExamCatalogRepository {
         for (const seriesSlug of candidateSeriesSlugs) {
           const autoQpDocId = `official_paper_${slug(board)}_${slug(rawCode)}_${seriesSlug}`;
           const autoQpDoc = await db.collection('fullExamPapers').doc(autoQpDocId).get();
-          if (autoQpDoc.exists) return true;
+          if (autoQpDoc.exists) {
+            const autoData = autoQpDoc.data();
+            const docSeries = String(autoData?.metadata?.exam_series || autoData?.examDetails?.exam_series || autoData?.metadata?.date || '').trim();
+            if (!examSeries || isStrictSeriesMatch(examSeries, docSeries)) {
+              return true;
+            }
+          }
 
           const legacyQpDocId = `${slug(board)}_${slug(rawCode)}_${seriesSlug}`;
           const legacyQpDoc = await db.collection('fullExamPapers').doc(legacyQpDocId).get();
-          if (legacyQpDoc.exists) return true;
+          if (legacyQpDoc.exists) {
+            const legacyData = legacyQpDoc.data();
+            const docSeries = String(legacyData?.metadata?.exam_series || legacyData?.examDetails?.exam_series || legacyData?.metadata?.date || '').trim();
+            if (!examSeries || isStrictSeriesMatch(examSeries, docSeries)) {
+              return true;
+            }
+          }
         }
       }
 
       const papers = await QuestionDetectionService.getInstance().getExamPapersList();
-      return (papers || []).some((p: any) => {
+      const matchingPapers = (papers || []).filter((p: any) => {
         const pCode = norm(p?.metadata?.exam_code || p?.examDetails?.paperCode || p?.metadata?.paperCode || '');
-        if (!pCode || (pCode !== targetNormCode && !pCode.includes(targetNormCode) && !targetNormCode.includes(pCode))) {
+        if (!pCode || pCode !== targetNormCode) {
           return false;
         }
-        if (!targetSeriesYear) return true;
-        const pSeries = String(p?.metadata?.exam_series || p?.examDetails?.exam_series || p?.metadata?.date || '');
-        if (examSeries && pSeries && areExamSeriesEquivalent(examSeries, pSeries)) return true;
-        return pSeries.includes(targetSeriesYear);
+        if (examSeries) {
+          const pSeries = String(p?.metadata?.exam_series || p?.examDetails?.exam_series || p?.metadata?.date || '');
+          return isStrictSeriesMatch(examSeries, pSeries);
+        }
+        return true;
       });
+      return matchingPapers.length > 0;
     } catch {
       return false;
     }
@@ -292,7 +364,7 @@ export class ExamCatalogRepository {
       const totalMarks = isMultiOption && statedPaperTotal && summedMarks > statedPaperTotal ? statedPaperTotal : summedMarks;
       const uniqueBaseQuestions = new Set(Object.keys(questionsToSave).map((k) => getBaseQuestionNumber(k) || k));
 
-      const normalizedExamDetails = {
+      const normalizedExamDetails: Record<string, any> = {
         board,
         subject,
         qualification,
@@ -301,6 +373,10 @@ export class ExamCatalogRepository {
         exam_series: examSeries,
         canonicalSittingKey: canonicalSitting.canonicalSittingKey || undefined,
       };
+      if (details.publicationsCode) {
+        normalizedExamDetails.publicationsCode = String(details.publicationsCode).trim();
+      }
+      const sourcePdfSha256 = auditContext?.sourcePdfSha256 || parsedObj?.sourcePdfSha256 || null;
 
       const nowIso = new Date().toISOString();
       const existingCreatedAt = existingDoc.exists ? existingDoc.data()?.createdAt : null;
@@ -323,6 +399,7 @@ export class ExamCatalogRepository {
           triggeredByUserId: auditContext?.userId || null,
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
+          ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
           extractionModel: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
           completenessVerified: auditContext?.completeness?.isComplete === true,
           completeness: auditContext?.completeness
@@ -801,37 +878,11 @@ export class ExamCatalogRepository {
       let filtered = matchingCodeSchemes;
       if (examSeriesHint && String(examSeriesHint).trim()) {
         const hintStr = String(examSeriesHint).trim();
-        const yearMatch = hintStr.match(/\b(20\d{2})\b/)?.[1];
-        if (yearMatch) {
-          filtered = filtered.filter((s: any) => {
-            const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '').trim();
-            return sSeries.includes(yearMatch) || areExamSeriesEquivalent(hintStr, sSeries);
-          });
-          if (filtered.length === 0) return null;
-        }
-
-        const seasonGroup = (str: string) => {
-          const lower = str.toLowerCase();
-          if (/\b(june|may|summer)\b/.test(lower)) return 'summer';
-          if (/\b(november|nov|october|oct|autumn)\b/.test(lower)) return 'autumn';
-          if (/\b(january|jan|winter)\b/.test(lower)) return 'winter';
-          if (/\b(february|feb|march|mar)\b/.test(lower)) return 'march';
-          return '';
-        };
-        const hintSeason = seasonGroup(hintStr);
-        if (hintSeason) {
-          const seasonCompatible = filtered.filter((s: any) => {
-            const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '');
-            const sSeason = seasonGroup(sSeries);
-            return !sSeason || sSeason === hintSeason;
-          });
-          if (seasonCompatible.length === 0) return null;
-          const exactSeason = seasonCompatible.filter((s: any) => {
-            const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '');
-            return seasonGroup(sSeries) === hintSeason;
-          });
-          filtered = exactSeason.length > 0 ? exactSeason : seasonCompatible;
-        }
+        filtered = filtered.filter((s: any) => {
+          const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '').trim();
+          return isStrictSeriesMatch(hintStr, sSeries);
+        });
+        if (filtered.length === 0) return null;
       }
 
       if (subjectHint && String(subjectHint).trim()) {

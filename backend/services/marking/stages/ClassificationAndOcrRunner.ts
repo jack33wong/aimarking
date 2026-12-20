@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { ModelType } from '../../../types/index.js';
 import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
@@ -32,7 +33,8 @@ import {
     type CoverExamMetadata
 } from '../../../domain/curriculum/index.js';
 import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers } from './ClassificationMappingStage.js';
-import { runFastDbPreCheck } from './SchemeCatalogStage.js';
+import { runFastDbPreCheck, extractAttachedMarkSchemeCoverMetadata } from './SchemeCatalogStage.js';
+import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -1548,6 +1550,20 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     } else if (pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0) && !inputMarkingScheme && individualQuestions.length > 0) {
         try {
             const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
+            let attachedSchemeMeta = extractAttachedMarkSchemeCoverMetadata({ geometryResults });
+            if (deferredSchemePdfFiles.length > 0) {
+                const hash = crypto.createHash('sha256');
+                for (const msFile of deferredSchemePdfFiles) {
+                    if (msFile?.buffer) hash.update(msFile.buffer);
+                }
+                const pdfSha256 = hash.digest('hex');
+                const headerText = await PdfProcessingService.peekPdfHeaderText(deferredSchemePdfFiles[0].buffer, 2).catch(() => '');
+                attachedSchemeMeta = extractAttachedMarkSchemeCoverMetadata({
+                    headerText,
+                    geometryResults,
+                    pdfSha256
+                });
+            }
             preResolvedOrchestrationResult = await runFastDbPreCheck({
                 individualQuestions,
                 classificationResult,
@@ -1558,8 +1574,10 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 cleanGeoPaperHint,
                 isVisionVerbatim: subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
                 subjectProfile,
+                attachedSchemeMeta,
                 paperExistsInDatabaseFn: MarkingSchemeParserService.paperExistsInDatabase.bind(MarkingSchemeParserService),
                 getCatalogedSchemeFn: MarkingSchemeParserService.getCatalogedSchemeFromDatabase.bind(MarkingSchemeParserService),
+                verifySchemeAlignmentFn: (p) => verifySchemeAlignment({ ...p, tracker: usageTracker }),
                 orchestrateLookupFn: MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup.bind(MarkingSchemeOrchestrationService)
             }) as any;
         } catch (preCheckErr) {
