@@ -202,8 +202,17 @@ export class PdfProcessingService {
   }
 
   /**
-   * Fast, zero-API-cost text extraction of the first 1-2 pages of a PDF using Ghostscript (`txtwrite`).
-   * Decompresses FlateDecode/compressed PDF streams in ~15-40ms. Returns '' on scanned PDFs or errors.
+   * Normalizes Unicode minus sign (`U+2212`, `−`) to ASCII hyphen-minus (`-`)
+   * so downstream parsers never receive ambiguous minus glyphs.
+   */
+  static normalizeExtractedMathText(text: string): string {
+    return String(text || '').replace(/\u2212/g, '-');
+  }
+
+  /**
+   * Fast, zero-API-cost text extraction of the first 1-2 pages of a PDF.
+   * Prefers `pdftotext` (Poppler) to avoid Ghostscript 10.0.0 `txtwrite` `beginbfrange` CMap bugs,
+   * falling back seamlessly to Ghostscript (`txtwrite`) if `pdftotext` is unavailable or returns empty.
    */
   static async peekPdfHeaderText(pdfBuffer: Buffer, maxPages: number = 2): Promise<string> {
     if (!pdfBuffer || pdfBuffer.length < 8) return '';
@@ -214,6 +223,26 @@ export class PdfProcessingService {
     const tempPdfPath = path.join(os.tmpdir(), `pdf-peek-${uuidv4()}.pdf`);
     try {
       await fs.writeFile(tempPdfPath, cleanPdfBytes);
+      const lastPage = Math.max(1, maxPages);
+
+      try {
+        const { stdout } = await execFileAsync(
+          'pdftotext',
+          ['-f', '1', '-l', String(lastPage), '-enc', 'UTF-8', tempPdfPath, '-'],
+          { timeout: 3000, maxBuffer: 512 * 1024 }
+        );
+        const normalizedPoppler = this.normalizeExtractedMathText(stdout || '')
+          .replace(/\0/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 8000);
+        if (normalizedPoppler.length > 0) {
+          return normalizedPoppler;
+        }
+      } catch {
+        // Fallback to Ghostscript txtwrite below
+      }
+
       const { stdout } = await execFileAsync(
         'gs',
         [
@@ -223,13 +252,17 @@ export class PdfProcessingService {
           '-dSAFER',
           '-sDEVICE=txtwrite',
           '-dFirstPage=1',
-          `-dLastPage=${Math.max(1, maxPages)}`,
+          `-dLastPage=${lastPage}`,
           '-sOutputFile=-',
           tempPdfPath
         ],
         { timeout: 3000, maxBuffer: 512 * 1024 }
       );
-      return (stdout || '').replace(/\0/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 8000);
+      return this.normalizeExtractedMathText(stdout || '')
+        .replace(/\0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 8000);
     } catch {
       return '';
     } finally {
@@ -246,8 +279,10 @@ export class PdfProcessingService {
   }
 
   /**
-   * Extracts per-page digital UTF-8 text from all pages of a born-digital PDF in a single
-   * Ghostscript (`txtwrite`) invocation (~40-100ms for a 25-page mark scheme).
+   * Extracts per-page digital UTF-8 text from all pages of a born-digital PDF.
+   * Prefers Poppler `pdftotext -layout` (avoids Debian Bookworm Ghostscript 10.0.0 `txtwrite`
+   * `beginbfrange` U+2212 -> '2' glyph corruption), falling back to Ghostscript (`txtwrite`)
+   * if `pdftotext` is unavailable or yields a mismatched page count.
    * Returns `null` on scanned/image-only PDFs, encrypted/unreadable streams, or CID/font garbling.
    */
   static async extractPdfPagesText(pdfBuffer: Buffer): Promise<{
@@ -267,42 +302,68 @@ export class PdfProcessingService {
     try {
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdf-txtwrite-'));
       const tempPdfPath = path.join(tempDir, 'input.pdf');
-      const outPattern = path.join(tempDir, 'page-%d.txt');
       await fs.writeFile(tempPdfPath, cleanPdfBytes);
 
-      await execFileAsync(
-        'gs',
-        [
-          '-q',
-          '-dNOPAUSE',
-          '-dBATCH',
-          '-dSAFER',
-          '-sDEVICE=txtwrite',
-          `-sOutputFile=${outPattern}`,
-          tempPdfPath
-        ],
-        { timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
-      );
+      let rawPageStrings: string[] | null = null;
+
+      try {
+        const { stdout } = await execFileAsync(
+          'pdftotext',
+          ['-layout', '-enc', 'UTF-8', tempPdfPath, '-'],
+          { timeout: 6000, maxBuffer: 8 * 1024 * 1024 }
+        );
+        const splitPages = String(stdout || '').split('\f');
+        if (splitPages.length > pageCount && splitPages[splitPages.length - 1].trim() === '') {
+          splitPages.pop();
+        }
+        if (splitPages.length === pageCount) {
+          rawPageStrings = splitPages;
+        }
+      } catch {
+        // Fallback to Ghostscript txtwrite below
+      }
+
+      if (!rawPageStrings) {
+        const outPattern = path.join(tempDir, 'page-%d.txt');
+        await execFileAsync(
+          'gs',
+          [
+            '-q',
+            '-dNOPAUSE',
+            '-dBATCH',
+            '-dSAFER',
+            '-sDEVICE=txtwrite',
+            `-sOutputFile=${outPattern}`,
+            tempPdfPath
+          ],
+          { timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
+        );
+
+        rawPageStrings = [];
+        for (let p = 1; p <= pageCount; p++) {
+          const pageFile = path.join(tempDir, `page-${p}.txt`);
+          let rawPage = '';
+          try {
+            rawPage = await fs.readFile(pageFile, 'utf8');
+          } catch {
+            rawPage = '';
+          }
+          rawPageStrings.push(rawPage);
+        }
+      }
 
       const pages: string[] = [];
       let totalChars = 0;
       let corruptedCharCount = 0;
 
-      for (let p = 1; p <= pageCount; p++) {
-        const pageFile = path.join(tempDir, `page-${p}.txt`);
-        let rawPage = '';
-        try {
-          rawPage = await fs.readFile(pageFile, 'utf8');
-        } catch {
-          rawPage = '';
-        }
+      for (const rawPage of rawPageStrings) {
         for (let i = 0; i < rawPage.length; i++) {
           const code = rawPage.charCodeAt(i);
           if (code === 0xFFFD || (code >= 0xE000 && code <= 0xF8FF)) {
             corruptedCharCount++;
           }
         }
-        const cleaned = rawPage
+        const cleaned = this.normalizeExtractedMathText(rawPage)
           .replace(/\0/g, ' ')
           .replace(/[ \t]+/g, ' ')
           .replace(/\r\n/g, '\n')

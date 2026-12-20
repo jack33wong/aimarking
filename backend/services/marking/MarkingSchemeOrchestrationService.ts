@@ -419,6 +419,30 @@ export class MarkingSchemeOrchestrationService {
           message: 'Explicit Generic Rubric Mode requested by user'
         };
       } else if (hasCustomSchemeQuestions) {
+        const allQKeys = Object.keys(inputMarkingScheme.questions);
+        const hasMatchingSchemeKey = allQKeys.some((key) => {
+          const keyBase = getScopedBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
+          return keyBase === baseNum;
+        });
+        const soleKey = allQKeys.length === 1 ? allQKeys[0] : '';
+        const soleObj = soleKey ? inputMarkingScheme.questions[soleKey] : null;
+        const isSoleHolistic = Boolean(
+          allQKeys.length === 1 &&
+          (
+            inputMarkingScheme.isHolisticRubric ||
+            (soleObj && typeof soleObj === 'object' && (
+              String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+              (Array.isArray(soleObj.levels) && soleObj.levels.length > 0)
+            ))
+          )
+        );
+
+        if (!hasMatchingSchemeKey && !isSoleHolistic) {
+          groupDetectionResult = {
+            found: false,
+            message: `Question ${baseNum} not found in uploaded marking scheme`
+          };
+        } else {
         // Build deterministic subQuestionTexts map for this baseNum group
         const extractedSubQuestionTexts: Record<string, string> = {};
         group.forEach(qItem => {
@@ -447,22 +471,8 @@ export class MarkingSchemeOrchestrationService {
         }
         // Standalone holistic rubric fallback: if the uploaded scheme has a single Level-of-Response rubric
         // (e.g. IB Paper 1C / essay rubric table) and baseNum didn't match its key directly, reuse its max score.
-        if (parentTotalMarks === 0) {
-          const allQKeys = Object.keys(inputMarkingScheme.questions);
-          if (allQKeys.length === 1) {
-            const soleKey = allQKeys[0];
-            const soleObj = inputMarkingScheme.questions[soleKey];
-            const isSoleHolistic = Boolean(
-              inputMarkingScheme.isHolisticRubric ||
-              (soleObj && typeof soleObj === 'object' && (
-                String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
-                (Array.isArray(soleObj.levels) && soleObj.levels.length > 0)
-              ))
-            );
-            if (isSoleHolistic) {
-              parentTotalMarks = Number(subScores[soleKey] || soleObj?.totalMarks || soleObj?.maxMarks || 0);
-            }
-          }
+        if (parentTotalMarks === 0 && isSoleHolistic) {
+          parentTotalMarks = Number(subScores[soleKey] || soleObj?.totalMarks || soleObj?.maxMarks || 0);
         }
 
         const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
@@ -491,6 +501,7 @@ export class MarkingSchemeOrchestrationService {
             }
           }
         };
+        }
       } else {
         // Normal Database Path
         if (skipDbDetectionReason) {
@@ -821,7 +832,7 @@ export class MarkingSchemeOrchestrationService {
       console.log(`   Will trigger rescue: ${!!(dominantPaper && (paperCounts.size > 1 || detectionStats.notDetected > 0))}`);
     }
 
-    if (dominantPaper && (paperCounts.size > 1 || detectionStats.notDetected > 0)) {
+    if (!hasCustomSchemeQuestions && dominantPaper && (paperCounts.size > 1 || detectionStats.notDetected > 0)) {
       const dominantMatchBase = paperToMatch.get(dominantPaper);
       const processedGroups = new Set<string>();
 

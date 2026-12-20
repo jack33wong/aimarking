@@ -1354,7 +1354,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
      */
     static computePdfBufferCacheKey(pdfBuffers: Buffer[]): string {
         const hash = crypto.createHash('sha256');
-        hash.update(`pdf_v2:${pdfBuffers.length}:`);
+        hash.update(`pdf_v3:${pdfBuffers.length}:`);
         for (const buf of pdfBuffers) {
             hash.update(`${buf.length}:`);
             hash.update(buf);
@@ -2591,8 +2591,9 @@ Strict Rules:
 
             // 3. Persist Question Paper to `fullExamPapers` independently ONLY when question paper itself is official & complete
             let paperPersisted = false;
+            const schemeActionLabel = schemePersisted ? 'Cataloged official mark scheme for' : 'Preserved existing official mark scheme for';
             if (isQuestionPaperUnofficial) {
-                console.log(`📚 [AUTO-CATALOG] Cataloged official mark scheme for ${label}; skipped fullExamPapers (student script / question paper flagged as unofficial or lined-paper).`);
+                console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label}; skipped fullExamPapers (student script / question paper flagged as unofficial or lined-paper).`);
             } else if (paperReport.isComplete) {
                 const paperBlockedByCurated = isMathOrEnglish
                     ? await this.examPaperExistsInDatabase(board, paperCode, examSeries)
@@ -2614,7 +2615,7 @@ Strict Rules:
                 }
             } else {
                 const reasonSummary = paperReport.reasons.length > 0 ? paperReport.reasons.join('; ') : 'question paper incomplete';
-                console.log(`📚 [AUTO-CATALOG] Cataloged official mark scheme for ${label} (${schemeReport.baseQuestionCount} questions / ${schemeReport.schemeTotalMarks} marks); skipped fullExamPapers (${reasonSummary}).`);
+                console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label} (${schemeReport.baseQuestionCount} questions / ${schemeReport.schemeTotalMarks} marks); skipped fullExamPapers (${reasonSummary}).`);
             }
 
             if (schemePersisted && paperPersisted) {

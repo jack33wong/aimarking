@@ -357,20 +357,57 @@ export function isUnnumberedQuestionLabel(qNum: unknown): boolean {
 }
 
 /**
+ * Extracts an explicit printed question number from common exam footer/header
+ * patterns inside question text (e.g. "(Total for Question 5 is 1 mark)").
+ */
+function extractExplicitQuestionNumberFromText(q: any): number | null {
+  if (!q || typeof q !== 'object') return null;
+  const candidateTexts: string[] = [];
+  if (typeof q.text === 'string' && q.text.trim()) {
+    candidateTexts.push(q.text);
+  }
+  if (Array.isArray(q.subQuestions)) {
+    for (const sq of q.subQuestions) {
+      if (sq && typeof sq.text === 'string' && sq.text.trim()) {
+        candidateTexts.push(sq.text);
+      }
+    }
+  }
+  const patterns = [
+    /\(\s*Total\s+for\s+Question\s+(\d{1,2})\s+is\s+\d+\s+marks?\s*\)/i,
+    /\bTotal\s+for\s+Question\s+(\d{1,2})\b/i,
+    /\bQuestion\s+(\d{1,2})\s+continued\b/i,
+  ];
+  for (const text of candidateTexts) {
+    for (const pattern of patterns) {
+      const m = text.match(pattern);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 60) {
+          return parsed;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Deterministically assigns collision-free numeric fallback questionNumbers to any
  * unnumbered questions (e.g. cut-off/missing printed question numbers that Heavy
  * Classification labeled as "none" or left blank) so MarkingTaskFactory never
  * silently drops them.
  *
  * Rules:
- * - If an unnumbered page sits between two numbered pages with an exact 1-question
- *   sequential gap (prev + 2 === next) and (prev + 1) is unused, assign prev + 1.
+ * - First check explicit printed footer/continuation text (e.g. "(Total for Question 5 is 1 mark)").
+ * - If an unnumbered item sits in an exact 1-question sequential gap (same-page or neighboring pages)
+ *   where the middle integer is unused, assign that gap number.
  * - Otherwise assign maxExistingNum + 1 (starting at 1 if no numbered questions exist),
  *   preventing false collisions with existing numbered questions in any mark scheme.
  */
 export function assignFallbackQuestionNumbers(
   questions: any[]
-): Array<{ pageIndex: number; assignedQuestionNumber: string; reason: 'single_or_all_unnumbered' | 'neighbor_gap' | 'append_after_max' }> {
+): Array<{ pageIndex: number; assignedQuestionNumber: string; reason: 'single_or_all_unnumbered' | 'footer_or_text_label' | 'neighbor_gap' | 'append_after_max' }> {
   if (!Array.isArray(questions) || questions.length === 0) return [];
 
   const usedInts = new Set<number>();
@@ -414,18 +451,22 @@ export function assignFallbackQuestionNumbers(
   const assignments: Array<{
     pageIndex: number;
     assignedQuestionNumber: string;
-    reason: 'single_or_all_unnumbered' | 'neighbor_gap' | 'append_after_max';
+    reason: 'single_or_all_unnumbered' | 'footer_or_text_label' | 'neighbor_gap' | 'append_after_max';
   }> = [];
 
   for (const { q, pageIndex } of unnumberedItems) {
     let assignedInt: number;
-    let reason: 'single_or_all_unnumbered' | 'neighbor_gap' | 'append_after_max';
+    let reason: 'single_or_all_unnumbered' | 'footer_or_text_label' | 'neighbor_gap' | 'append_after_max';
 
-    if (usedInts.size === 0) {
+    const explicitNum = extractExplicitQuestionNumberFromText(q);
+    if (explicitNum !== null && !usedInts.has(explicitNum)) {
+      assignedInt = explicitNum;
+      reason = 'footer_or_text_label';
+    } else if (usedInts.size === 0) {
       assignedInt = maxInt + 1;
       reason = 'single_or_all_unnumbered';
     } else {
-      // Find nearest earlier and later numbered pages
+      // Find nearest earlier and later numbered pages (with sorted entries per page)
       let prevNum: number | null = null;
       let prevPage = -Infinity;
       let nextNum: number | null = null;
@@ -433,17 +474,41 @@ export function assignFallbackQuestionNumbers(
 
       for (const [pIdx, nums] of pageNumberedEntries.entries()) {
         if (nums.length === 0) continue;
+        const sortedNums = [...nums].sort((a, b) => a - b);
         if (pIdx < pageIndex && pIdx > prevPage) {
           prevPage = pIdx;
-          prevNum = nums[nums.length - 1];
+          prevNum = sortedNums[sortedNums.length - 1];
         } else if (pIdx > pageIndex && pIdx < nextPage) {
           nextPage = pIdx;
-          nextNum = nums[0];
+          nextNum = sortedNums[0];
         }
       }
 
-      if (prevNum !== null && nextNum !== null && nextNum - prevNum === 2 && !usedInts.has(prevNum + 1)) {
-        assignedInt = prevNum + 1;
+      const samePageNums = [...(pageNumberedEntries.get(pageIndex) || [])].sort((a, b) => a - b);
+      let gapNum: number | null = null;
+
+      // 1. Internal gap on the same page
+      for (let i = 0; i < samePageNums.length - 1; i++) {
+        if (samePageNums[i + 1] - samePageNums[i] === 2 && !usedInts.has(samePageNums[i] + 1)) {
+          gapNum = samePageNums[i] + 1;
+          break;
+        }
+      }
+      // 2. Gap between previous page's last Q and this page's first Q (e.g. Page 0 Q4, Page 1 [none, Q6])
+      if (gapNum === null && prevNum !== null && samePageNums.length > 0 && samePageNums[0] - prevNum === 2 && !usedInts.has(prevNum + 1)) {
+        gapNum = prevNum + 1;
+      }
+      // 3. Gap between this page's last Q and next page's first Q
+      if (gapNum === null && samePageNums.length > 0 && nextNum !== null && nextNum - samePageNums[samePageNums.length - 1] === 2 && !usedInts.has(samePageNums[samePageNums.length - 1] + 1)) {
+        gapNum = samePageNums[samePageNums.length - 1] + 1;
+      }
+      // 4. Gap between strictly earlier and later pages
+      if (gapNum === null && prevNum !== null && nextNum !== null && nextNum - prevNum === 2 && !usedInts.has(prevNum + 1)) {
+        gapNum = prevNum + 1;
+      }
+
+      if (gapNum !== null) {
+        assignedInt = gapNum;
         reason = 'neighbor_gap';
       } else {
         assignedInt = maxInt + 1;
@@ -457,7 +522,9 @@ export function assignFallbackQuestionNumbers(
 
     const assignedStr = String(assignedInt);
     q.questionNumber = assignedStr;
-    q.isSyntheticQuestionNumber = true;
+    if (reason !== 'footer_or_text_label') {
+      q.isSyntheticQuestionNumber = true;
+    }
     if (!Array.isArray(q.sourceImageIndices) || q.sourceImageIndices.length === 0) {
       q.sourceImageIndices = [pageIndex];
     }

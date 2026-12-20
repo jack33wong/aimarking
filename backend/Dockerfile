@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y \
     graphicsmagick \
     imagemagick \
     ghostscript \
+    poppler-utils \
     fonts-comic-neue \
     fonts-liberation \
     fonts-dejavu \

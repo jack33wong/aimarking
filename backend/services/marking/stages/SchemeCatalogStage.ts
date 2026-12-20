@@ -4,17 +4,19 @@
  */
 
 import { extractCoverPaperMetadata } from './IntakePreFlightStage.js';
-import { areExamSeriesEquivalent, canonicalizeExamSeries, hasExplicitSittingPeriod } from '../../../domain/curriculum/index.js';
+import { areExamSeriesEquivalent, canonicalizeExamSeries, hasExplicitSittingPeriod, hasUnofficialPaperIndicators } from '../../../domain/curriculum/index.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
 import type { SchemeAlignmentVerificationResult, VerifySchemeAlignmentOptions } from '../SchemeAlignmentVerifier.js';
 
 export interface AttachedMarkSchemeCoverMetadata {
+  board?: string;
   publicationsCode?: string;
   paperCode?: string;
   examSeries?: string;
   logNumber?: string;
   pdfSha256?: string;
   hasHeaderText: boolean;
+  hasUnofficialIndicator?: boolean;
 }
 
 function normalizeCodeCompact(code?: string | null): string {
@@ -86,13 +88,43 @@ export function extractAttachedMarkSchemeCoverMetadata(params: {
   const logMatch = combined.match(/\b(?:log\s+number[:\s]+)(P\d{4,6}[A-Z]?)\b/i);
   const logNumber = logMatch ? logMatch[1].toUpperCase() : undefined;
 
+  // 5. Official exam board detected on MS cover / geometry
+  let board: string | undefined;
+  if (/\bpearson\s+edexcel\b|\bedexcel\b|\bpearson\b/i.test(combined)) {
+    board = 'Pearson Edexcel';
+  } else if (/\boxford\s*aqa\b/i.test(combined)) {
+    board = 'OxfordAQA';
+  } else if (/\baqa\b/i.test(combined)) {
+    board = 'AQA';
+  } else if (/\bocr\b/i.test(combined)) {
+    board = 'OCR';
+  } else if (/\beduqas\b/i.test(combined)) {
+    board = 'Eduqas';
+  } else if (/\bwjec\b/i.test(combined)) {
+    board = 'WJEC';
+  } else if (/\bcambridge\s+international\b|\bcambridge\s+assessment\b|\bcaie\b|\bcie\b/i.test(combined)) {
+    board = 'CIE';
+  } else if (/\binternational\s+baccalaureate\b|\bibo\b/i.test(combined)) {
+    board = 'IB';
+  } else if (/\bccea\b/i.test(combined)) {
+    board = 'CCEA';
+  } else if (/\bsqa\b|\bscottish\s+qualifications\s+authority\b/i.test(combined)) {
+    board = 'SQA';
+  } else if (/\bcollege\s+board\b/i.test(combined)) {
+    board = 'College Board';
+  }
+
+  const hasUnofficialIndicator = hasHeaderText ? hasUnofficialPaperIndicators(cleanHeader) : false;
+
   return {
+    ...(board ? { board } : {}),
     ...(publicationsCode ? { publicationsCode } : {}),
     ...(paperCode ? { paperCode } : {}),
     ...(examSeries ? { examSeries } : {}),
     ...(logNumber ? { logNumber } : {}),
     ...(pdfSha256 ? { pdfSha256 } : {}),
     hasHeaderText,
+    hasUnofficialIndicator,
   };
 }
 
@@ -370,6 +402,7 @@ export async function runFastDbPreCheck(params: {
   isVisionVerbatim?: boolean;
   subjectProfile?: any;
   attachedSchemeMeta?: AttachedMarkSchemeCoverMetadata;
+  skipStudentPaperDbLookup?: boolean;
   paperExistsInDatabaseFn: (board?: string, paperCode?: string, examSeries?: string) => Promise<boolean>;
   getCatalogedSchemeFn?: (board?: string, paperCode?: string, examSeries?: string) => Promise<any | null>;
   verifySchemeAlignmentFn?: (params: {
@@ -399,6 +432,7 @@ export async function runFastDbPreCheck(params: {
     isVisionVerbatim,
     subjectProfile,
     attachedSchemeMeta,
+    skipStudentPaperDbLookup = false,
     paperExistsInDatabaseFn,
     getCatalogedSchemeFn,
     verifySchemeAlignmentFn,
@@ -417,6 +451,7 @@ export async function runFastDbPreCheck(params: {
       effectiveExamPaperHint,
     });
 
+  if (!skipStudentPaperDbLookup) {
   if (hasCoverVerifiedMetadata && detectedBoard && detectedPaperCode && detectedExamSeries && hasFourDigitYear) {
     const existsInDb = await paperExistsInDatabaseFn(detectedBoard, detectedPaperCode, detectedExamSeries);
     if (!existsInDb) {
@@ -540,20 +575,48 @@ export async function runFastDbPreCheck(params: {
       };
     }
   }
+  }
 
   // Half-cataloged official scheme rescue: if `markingSchemes/` already holds this official scheme
   // (e.g. from an earlier separate lined-paper upload) while `fullExamPapers/` does not yet have the QP,
+  // or when student pages carry unofficial/desk-clutter indicators while the attached MS PDF is official,
   // hydrate directly from `markingSchemes/` ($0 MS rasterization & $0 MS LLM parse) ONLY after strict
   // metadata + attached-MS cover + alignment verification.
+  const hasVerifiedAttachedMsMetadata = Boolean(
+    attachedSchemeMeta?.hasHeaderText &&
+    !attachedSchemeMeta.hasUnofficialIndicator &&
+    attachedSchemeMeta.board &&
+    attachedSchemeMeta.paperCode &&
+    attachedSchemeMeta.examSeries &&
+    /\b20\d{2}\b/.test(attachedSchemeMeta.examSeries)
+  );
+  const rescueBoard =
+    hasCoverVerifiedMetadata && detectedBoard
+      ? detectedBoard
+      : hasVerifiedAttachedMsMetadata
+      ? attachedSchemeMeta!.board!
+      : '';
+  const rescuePaperCode =
+    hasCoverVerifiedMetadata && detectedPaperCode
+      ? detectedPaperCode
+      : hasVerifiedAttachedMsMetadata
+      ? attachedSchemeMeta!.paperCode!
+      : '';
+  const rescueExamSeries =
+    hasCoverVerifiedMetadata && detectedExamSeries && hasFourDigitYear
+      ? detectedExamSeries
+      : hasVerifiedAttachedMsMetadata
+      ? attachedSchemeMeta!.examSeries!
+      : '';
+
   if (
     getCatalogedSchemeFn &&
-    hasCoverVerifiedMetadata &&
-    detectedBoard &&
-    detectedPaperCode &&
-    detectedExamSeries &&
-    hasFourDigitYear
+    rescueBoard &&
+    rescuePaperCode &&
+    rescueExamSeries &&
+    /\b20\d{2}\b/.test(rescueExamSeries)
   ) {
-    const catalogedScheme = await getCatalogedSchemeFn(detectedBoard, detectedPaperCode, detectedExamSeries);
+    const catalogedScheme = await getCatalogedSchemeFn(rescueBoard, rescuePaperCode, rescueExamSeries);
     if (catalogedScheme?.questions && Object.keys(catalogedScheme.questions).length >= 3) {
       const dbActualSeries = String(
         catalogedScheme?.examDetails?.exam_series || catalogedScheme?.examDetails?.date || ''
@@ -564,13 +627,13 @@ export async function runFastDbPreCheck(params: {
         dbPaperCode: dbActualCode,
         dbPublicationsCode: catalogedScheme?.examDetails?.publicationsCode || '',
         dbPdfSha256: catalogedScheme?.persistenceAudit?.sourcePdfSha256 || '',
-        detectedExamSeries,
+        detectedExamSeries: hasCoverVerifiedMetadata ? detectedExamSeries : undefined,
         attachedSchemeMeta,
         requireAttachedConfirmation: true,
       });
       if (!metaCheck.ok) {
         console.log(
-          `🛡️ [FAST-DB-SCHEME] Rejected cataloged markingSchemes/ hit "${dbActualCode || detectedPaperCode} (${dbActualSeries || 'unknown'})" (${metaCheck.reason}) — parsing uploaded mark scheme instead!`
+          `🛡️ [FAST-DB-SCHEME] Rejected cataloged markingSchemes/ hit "${dbActualCode || rescuePaperCode} (${dbActualSeries || 'unknown'})" (${metaCheck.reason}) — parsing uploaded mark scheme instead!`
         );
         return null;
       }
@@ -594,13 +657,13 @@ export async function runFastDbPreCheck(params: {
           });
           if (!alignRes.paperAligned) {
             console.log(
-              `🛡️ [FAST-DB-SCHEME] Rejected cataloged markingSchemes/ hit "${dbActualCode || detectedPaperCode} (${dbActualSeries || 'unknown'})" — alignment verifier flagged mismatch (${alignRes.summary}). Parsing uploaded mark scheme instead!`
+              `🛡️ [FAST-DB-SCHEME] Rejected cataloged markingSchemes/ hit "${dbActualCode || rescuePaperCode} (${dbActualSeries || 'unknown'})" — alignment verifier flagged mismatch (${alignRes.summary}). Parsing uploaded mark scheme instead!`
             );
             return null;
           }
         }
         console.log(
-          `⚡ [FAST-DB-SCHEME] Official marking scheme "${detectedBoard} ${dbActualCode || detectedPaperCode} (${dbActualSeries || detectedExamSeries})" already cataloged in markingSchemes/ (${nonGenericCount}/${directResult.markingSchemesMap.size} question groups). Skipping MS parse & enabling QP backfill!`
+          `⚡ [FAST-DB-SCHEME] Official marking scheme "${rescueBoard} ${dbActualCode || rescuePaperCode} (${dbActualSeries || rescueExamSeries})" already cataloged in markingSchemes/ (${nonGenericCount}/${directResult.markingSchemesMap.size} question groups). Skipping MS parse & enabling QP backfill!`
         );
         return {
           ...directResult,

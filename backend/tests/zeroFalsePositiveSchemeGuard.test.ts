@@ -270,6 +270,131 @@ describe('Zero-false-positive official marking scheme guards', () => {
       expect(orchestrateMock).toHaveBeenCalledTimes(1); // Never hydrated janScheme on 2nd call
     });
 
+    it('extracts Pearson Edexcel 1MA1/1F, Summer 2023, 1MA1_1F_2306_MS, and P75147A with board and official flag', () => {
+      const headerText = `
+        Mark Scheme (Results)
+        Summer 2023
+        Pearson Edexcel GCSE
+        In Mathematics (1MA1)
+        Foundation (Non-Calculator) Paper 1F
+        Question Paper Log Number P75147A
+        Publications Code 1MA1_1F_2306_MS
+      `;
+      const meta = extractAttachedMarkSchemeCoverMetadata({
+        headerText,
+        pdfSha256: 'edexcel-sha',
+      });
+
+      expect(meta.board).toBe('Pearson Edexcel');
+      expect(meta.paperCode).toBe('1MA1/1F');
+      expect(meta.examSeries).toBe('Summer 2023');
+      expect(meta.publicationsCode).toBe('1MA1_1F_2306_MS');
+      expect(meta.logNumber).toBe('P75147A');
+      expect(meta.hasUnofficialIndicator).toBe(false);
+    });
+
+    it('rescues official scheme from markingSchemes/ when skipStudentPaperDbLookup is true and alignment is confirmed', async () => {
+      const edexcelScheme = {
+        examDetails: {
+          board: 'Pearson Edexcel',
+          paperCode: '1MA1/1F',
+          exam_series: 'Summer 2023',
+          publicationsCode: '1MA1_1F_2306_MS',
+        },
+        questions: { '1': {}, '2': {}, '3': {} },
+      };
+
+      const orchestrateMock = jest.fn<any>().mockResolvedValue({
+        markingSchemesMap: new Map([
+          ['1', { isGeneric: false, questionNumber: '1', totalMarks: 1 }],
+        ]),
+      });
+      const verifyMock = jest.fn<any>().mockResolvedValue({
+        skipped: false,
+        paperAligned: true,
+        checks: [{ q: '1', status: 'aligned', reason: 'Exact match' }],
+        alignedCount: 1,
+        mismatchCount: 0,
+        uncertainCount: 0,
+        mismatchedQuestionNumbers: [],
+        summary: 'Aligned',
+      });
+      const paperExistsMock = jest.fn<any>().mockResolvedValue(false);
+
+      const res = await runFastDbPreCheck({
+        individualQuestions: [{ questionNumber: '1', text: 'Write 38% as a decimal.' }],
+        classificationResult: { questions: [] },
+        skipStudentPaperDbLookup: true,
+        attachedSchemeMeta: {
+          board: 'Pearson Edexcel',
+          paperCode: '1MA1/1F',
+          examSeries: 'Summer 2023',
+          publicationsCode: '1MA1_1F_2306_MS',
+          hasHeaderText: true,
+          hasUnofficialIndicator: false,
+        },
+        paperExistsInDatabaseFn: paperExistsMock,
+        getCatalogedSchemeFn: async () => edexcelScheme,
+        verifySchemeAlignmentFn: verifyMock,
+        orchestrateLookupFn: orchestrateMock,
+      });
+
+      expect(res).not.toBeNull();
+      expect(res?.alignmentVerified).toBe(true);
+      expect(paperExistsMock).not.toHaveBeenCalled();
+      expect(orchestrateMock).toHaveBeenCalledTimes(1); // Only direct hydration with catalogedScheme
+      expect(verifyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed when skipStudentPaperDbLookup is true and alignment verifier rejects mismatch', async () => {
+      const edexcelScheme = {
+        examDetails: {
+          board: 'Pearson Edexcel',
+          paperCode: '1MA1/1F',
+          exam_series: 'Summer 2023',
+          publicationsCode: '1MA1_1F_2306_MS',
+        },
+        questions: { '1': {}, '2': {}, '3': {} },
+      };
+
+      const orchestrateMock = jest.fn<any>().mockResolvedValue({
+        markingSchemesMap: new Map([
+          ['1', { isGeneric: false, questionNumber: '1', totalMarks: 1 }],
+        ]),
+      });
+      const verifyMock = jest.fn<any>().mockResolvedValue({
+        skipped: false,
+        paperAligned: false,
+        checks: [{ q: '1', status: 'mismatch', reason: 'Wrong paper' }],
+        alignedCount: 0,
+        mismatchCount: 1,
+        uncertainCount: 0,
+        mismatchedQuestionNumbers: ['1'],
+        summary: 'Mismatch',
+      });
+
+      const res = await runFastDbPreCheck({
+        individualQuestions: [{ questionNumber: '1', text: 'Unrelated question text' }],
+        classificationResult: { questions: [] },
+        skipStudentPaperDbLookup: true,
+        attachedSchemeMeta: {
+          board: 'Pearson Edexcel',
+          paperCode: '1MA1/1F',
+          examSeries: 'Summer 2023',
+          publicationsCode: '1MA1_1F_2306_MS',
+          hasHeaderText: true,
+          hasUnofficialIndicator: false,
+        },
+        paperExistsInDatabaseFn: async () => false,
+        getCatalogedSchemeFn: async () => edexcelScheme,
+        verifySchemeAlignmentFn: verifyMock,
+        orchestrateLookupFn: orchestrateMock,
+      });
+
+      expect(res).toBeNull();
+      expect(verifyMock).toHaveBeenCalledTimes(1);
+    });
+
     it('rejects a DB hit when verifySchemeAlignmentFn flags mismatch even if DB metadata claims May 2024', async () => {
       const poisonedMayScheme = {
         examDetails: {

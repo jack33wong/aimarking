@@ -1551,9 +1551,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         hasGeometryUnofficialFlag || hasUnofficialPaperIndicators(preCheckGeoEvidence);
 
     let preResolvedOrchestrationResult: Awaited<ReturnType<typeof MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup>> | null = null;
-    if (skipFastDbPreCheckForUnofficial && pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0)) {
-        console.log(`🛡️ [FAST-DB-PRECHECK] Skipped official DB pre-check — uploaded document contains unofficial/practice paper indicators. Parsing uploaded mark scheme instead.`);
-    } else if (pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0) && !inputMarkingScheme && individualQuestions.length > 0) {
+    if (pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0) && !inputMarkingScheme && individualQuestions.length > 0) {
         try {
             const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
             let attachedSchemeMeta = extractAttachedMarkSchemeCoverMetadata({ geometryResults });
@@ -1570,22 +1568,40 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                     pdfSha256
                 });
             }
-            preResolvedOrchestrationResult = await runFastDbPreCheck({
-                individualQuestions,
-                classificationResult,
-                effectiveExamPaperHint,
-                geometryResults,
-                uploadedFileNames,
-                extractedGeoPaperCode,
-                cleanGeoPaperHint,
-                isVisionVerbatim: subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
-                subjectProfile,
-                attachedSchemeMeta,
-                paperExistsInDatabaseFn: MarkingSchemeParserService.paperExistsInDatabase.bind(MarkingSchemeParserService),
-                getCatalogedSchemeFn: MarkingSchemeParserService.getCatalogedSchemeFromDatabase.bind(MarkingSchemeParserService),
-                verifySchemeAlignmentFn: (p) => verifySchemeAlignment({ ...p, tracker: usageTracker }),
-                orchestrateLookupFn: MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup.bind(MarkingSchemeOrchestrationService)
-            }) as any;
+
+            const hasOfficialAttachedMsMeta = Boolean(
+                attachedSchemeMeta.hasHeaderText &&
+                !attachedSchemeMeta.hasUnofficialIndicator &&
+                attachedSchemeMeta.board &&
+                attachedSchemeMeta.paperCode &&
+                attachedSchemeMeta.examSeries &&
+                /\b20\d{2}\b/.test(attachedSchemeMeta.examSeries)
+            );
+
+            if (skipFastDbPreCheckForUnofficial && !hasOfficialAttachedMsMeta) {
+                console.log(`🛡️ [FAST-DB-PRECHECK] Skipped official DB pre-check — uploaded document contains unofficial/practice paper indicators. Parsing uploaded mark scheme instead.`);
+            } else {
+                if (skipFastDbPreCheckForUnofficial && hasOfficialAttachedMsMeta) {
+                    console.log(`🛡️ [FAST-DB-PRECHECK] Student pages carry unofficial/desk-clutter indicators — running official MS-only DB pre-check against markingSchemes/ for ${attachedSchemeMeta.board} ${attachedSchemeMeta.paperCode} (${attachedSchemeMeta.examSeries}).`);
+                }
+                preResolvedOrchestrationResult = await runFastDbPreCheck({
+                    individualQuestions,
+                    classificationResult,
+                    effectiveExamPaperHint,
+                    geometryResults,
+                    uploadedFileNames,
+                    extractedGeoPaperCode,
+                    cleanGeoPaperHint,
+                    isVisionVerbatim: subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
+                    subjectProfile,
+                    attachedSchemeMeta,
+                    skipStudentPaperDbLookup: skipFastDbPreCheckForUnofficial,
+                    paperExistsInDatabaseFn: MarkingSchemeParserService.paperExistsInDatabase.bind(MarkingSchemeParserService),
+                    getCatalogedSchemeFn: MarkingSchemeParserService.getCatalogedSchemeFromDatabase.bind(MarkingSchemeParserService),
+                    verifySchemeAlignmentFn: (p) => verifySchemeAlignment({ ...p, tracker: usageTracker }),
+                    orchestrateLookupFn: MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup.bind(MarkingSchemeOrchestrationService)
+                }) as any;
+            }
         } catch (preCheckErr) {
             // Non-fatal: fall through to custom scheme parser
         }

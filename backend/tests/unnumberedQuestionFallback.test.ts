@@ -4,6 +4,8 @@ import {
 } from '../services/marking/stages/ClassificationMappingStage';
 import { MarkingTaskFactory } from '../services/marking/core/MarkingTaskFactory';
 import { ClassificationMapper, type PageMap } from '../services/marking/ClassificationMapper';
+import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService';
+import { PdfProcessingService } from '../services/pdf/PdfProcessingService';
 
 describe('Unnumbered question handling & fallback numbering', () => {
   describe('isUnnumberedQuestionLabel', () => {
@@ -87,6 +89,79 @@ describe('Unnumbered question handling & fallback numbering', () => {
       expect(assignments.map(a => a.assignedQuestionNumber)).toEqual(['3', '4']);
       expect(questions[1].questionNumber).toBe('3');
       expect(questions[2].questionNumber).toBe('4');
+    });
+
+    it('extracts explicit question number from printed footer (e.g. Total for Question 5 is 1 mark)', () => {
+      const questions = [
+        { questionNumber: '4', text: 'Work out -9 + 5', sourceImageIndex: 0 },
+        { questionNumber: '6', text: 'Freddie adds labels to this diagram.', sourceImageIndex: 1 },
+        { questionNumber: '31', text: 'Probability tree diagram', sourceImageIndex: 19 },
+        { questionNumber: 'none', text: 'Solve p - 2 = 3 (Total for Question 5 is 1 mark)', sourceImageIndex: 1 }
+      ];
+
+      const assignments = assignFallbackQuestionNumbers(questions);
+      expect(assignments).toEqual([
+        { pageIndex: 1, assignedQuestionNumber: '5', reason: 'footer_or_text_label' }
+      ]);
+      expect(questions[3].questionNumber).toBe('5');
+      expect((questions[3] as any).isSyntheticQuestionNumber).toBeUndefined();
+    });
+
+    it('infers gap using same-page numbered neighbor (Page 0 ends at Q4, Page 1 has [none, Q6])', () => {
+      const questions = [
+        { questionNumber: '4', text: 'Work out -9 + 5', sourceImageIndex: 0 },
+        { questionNumber: '6', text: 'Freddie adds labels', sourceImageIndex: 1 },
+        { questionNumber: '7', text: 'Factors of 20', sourceImageIndex: 2 },
+        { questionNumber: '31', text: 'Probability tree', sourceImageIndex: 19 },
+        { questionNumber: 'none', text: 'Solve p - 2 = 3', sourceImageIndex: 1 }
+      ];
+
+      const assignments = assignFallbackQuestionNumbers(questions);
+      expect(assignments).toEqual([
+        { pageIndex: 1, assignedQuestionNumber: '5', reason: 'neighbor_gap' }
+      ]);
+      expect(questions[4].questionNumber).toBe('5');
+      expect((questions[4] as any).isSyntheticQuestionNumber).toBe(true);
+    });
+  });
+
+  describe('Custom mark scheme missing-key handling', () => {
+    it('returns found: false for question numbers missing from uploaded custom scheme while matching present keys', async () => {
+      const customScheme = {
+        examDetails: { board: 'Pearson Edexcel', paperCode: '1MA1/1F', subject: 'Mathematics' },
+        questions: {
+          '1': { marks: [{ code: 'B1', description: '0.38' }] },
+          '5': { marks: [{ code: 'B1', description: '5' }] },
+          '13a': { marks: [{ code: 'B1', description: '5a' }] },
+        },
+        subQuestionMaxScores: { '1': 1, '5': 1, '13a': 1 }
+      };
+
+      const questions = [
+        { questionNumber: '1', text: 'Write 38% as a decimal.' },
+        { questionNumber: '5', text: 'Solve p - 2 = 3' },
+        { questionNumber: '13a', text: 'Simplify 15a/3' },
+        { questionNumber: '32', text: 'Unknown synthetic question' },
+      ];
+
+      const res = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+        questions,
+        { questions },
+        undefined,
+        customScheme
+      );
+
+      const byQ = new Map(res.detectionResults.map(r => [r.question.questionNumber, r.detectionResult.found]));
+      expect(byQ.get('1')).toBe(true);
+      expect(byQ.get('5')).toBe(true);
+      expect(byQ.get('13a')).toBe(true);
+      expect(byQ.get('32')).toBe(false);
+    });
+  });
+
+  describe('PdfProcessingService.normalizeExtractedMathText', () => {
+    it('normalizes Unicode minus U+2212 to ASCII hyphen-minus', () => {
+      expect(PdfProcessingService.normalizeExtractedMathText('−4 and (4, −2) and y = −4')).toBe('-4 and (4, -2) and y = -4');
     });
   });
 
