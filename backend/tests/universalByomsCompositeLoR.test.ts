@@ -8,6 +8,7 @@ import { MarkingResultParser } from '../services/marking/MarkingResultParser.js'
 import { latexToPlainText } from '../utils/TextNormalizationUtils.js';
 import { generateSessionTitleFromDetectionResults } from '../services/marking/questionDetectionService.js';
 import { normalizeUnattemptedSubQuestionAnnotations } from '../services/marking/MarkingExecutor.js';
+import { MarkingInstructionService } from '../services/marking/MarkingInstructionService.js';
 
 describe('Universal BYOMS Composite LoR, SPaG, Subject Family & Summary Safeguards', () => {
   describe('resolveSubjectFamily & hasLevelOfResponseSubQuestion', () => {
@@ -404,6 +405,90 @@ describe('Universal BYOMS Composite LoR, SPaG, Subject Family & Summary Safeguar
 
       // 3. Holistic partial stamp reasoning in open bottom space is still rendered
       expect(svg).toContain('L2 generic conclusion');
+    });
+  });
+
+  describe('Universal/Science prompt assembly with [QT ...] OCR compaction', () => {
+    it('always includes subQuestionTexts in ## QUESTION TEXT even when parent stem and [PRINTED_INSTRUCTION] blocks exist', async () => {
+      const parentStem = 'The sinoatrial node (SAN) and the atrioventricular node (AVN) control the cardiac cycle.';
+      const sub1a = 'Complete boxes 3, 5 and 7 in Fig. 1.1 using only the terms systole and diastole. [2]';
+      const sub1b = 'Explain why there is a short delay at the AVN. [2]';
+
+      await MarkingInstructionService.generateFromOCR(
+        'gemini-helium' as any,
+        '',
+        {
+          questionNumber: '1',
+          totalMarks: 4,
+          isGeneric: true,
+          marks: [],
+          subQuestionMarks: {
+            '1a': [{ mark: 'B1', answer: 'Generic rubric placeholder' }],
+            '1b': [{ mark: 'B1', answer: 'Generic rubric placeholder' }]
+          },
+          subQuestionMaxScores: { '1a': 2, '1b': 2 },
+          subQuestionTexts: {
+            '1': parentStem,
+            '1a': sub1a,
+            '1b': sub1b
+          }
+        } as any,
+        {
+          examBoard: 'CIE',
+          qualification: 'IAL',
+          subject: 'Biology',
+          paperCode: '9700/22'
+        },
+        parentStem,
+        [
+          { id: 'p0_ocr_1', text: `${parentStem} [PRINTED_INSTRUCTION [Q1]]`, pageIndex: 0 },
+          { id: 'p0_ocr_2', text: `1(a) ${sub1a} [PRINTED_INSTRUCTION [Q1a]]`, pageIndex: 0 },
+          { id: 'p0_ocr_3', text: 'ventricular diastole', pageIndex: 0 },
+          { id: 'p0_ocr_4', text: `1(b) ${sub1b} [PRINTED_INSTRUCTION [Q1b]]`, pageIndex: 0 },
+          { id: 'p0_ocr_5', text: 'allows atria to empty blood into ventricles', pageIndex: 0 }
+        ],
+        '[SUB-QUESTION 1a]\n[ID: p0_q1_line_1] ventricular diastole\n\n[SUB-QUESTION 1b]\n[ID: p0_q1_line_2] allows atria to empty blood into ventricles',
+        '1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [0],
+        { '1a': [0], '1b': [0] },
+        [0],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        JSON.stringify({
+          qn: '1',
+          s: [2, 4],
+          an: [
+            { a: 'tick', t: '+1', l: 'p0_q1_line_1', o: 'p0_ocr_3', q: '1a', r: 'Correct phase' },
+            { a: 'tick', t: '+1', l: 'p0_q1_line_2', o: 'p0_ocr_5', q: '1b', r: 'Allows filling' }
+          ],
+          fb: 'Good start.'
+        })
+      );
+
+      const userPrompt = MarkingInstructionService.lastFullPrompt?.userPrompt || '';
+      const qTextSection = userPrompt.split('## MARKING SCHEME')[0] || '';
+      const rawOcrSection = userPrompt.split('## RAW OCR BLOCKS')[1]?.split('Please evaluate')[0] || '';
+
+      // 1. Parent stem and both sub-question prompts are present under ## QUESTION TEXT
+      expect(qTextSection).toContain(`**[1]**: ${parentStem}`);
+      expect(qTextSection).toContain(`**[1a]**: ${sub1a}`);
+      expect(qTextSection).toContain(`**[1b]**: ${sub1b}`);
+      // Parent stem is not duplicated if subQuestionTexts includes key '1' matching questionText
+      expect(qTextSection.split(`**[1]**: ${parentStem}`).length - 1).toBe(1);
+
+      // 2. Printed instruction blocks in RAW OCR BLOCKS remain compacted to [QT ...] dividers
+      expect(rawOcrSection).toContain('[QT Q1]');
+      expect(rawOcrSection).toContain('[QT Q1a]');
+      expect(rawOcrSection).toContain('[QT Q1b]');
+      expect(rawOcrSection).not.toContain('Complete boxes 3, 5 and 7');
+      expect(rawOcrSection).not.toContain('short delay at the AVN');
     });
   });
 });

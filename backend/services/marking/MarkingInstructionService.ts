@@ -1042,16 +1042,14 @@ export class MarkingInstructionService {
         structuredQuestionText += `**[${baseQNum}]**: ${questionText}\n\n`;
       }
 
-      // Append subQuestionTexts when parent intro stem is empty (e.g. CIE 2210/12 Q8 starts directly at 8(a))
-      // or when printed instruction tags are absent from sanitizedBlocks, so `## QUESTION TEXT` NEVER falls back to student work!
-      const hasPrintedInstructionBlocks = Array.isArray(sanitizedBlocks) && sanitizedBlocks.some(
-        (b: any) => typeof b?.text === 'string' && b.text.includes('[PRINTED_INSTRUCTION')
-      );
-      if (normalizedScheme?.subQuestionTexts && (!questionText || !hasPrintedInstructionBlocks)) {
+      // Always append subQuestionTexts (matching English & Maths branches) because
+      // MarkingPromptAdapter compacts printed question lines in RAW OCR BLOCKS to `[QT ...]` dividers.
+      if (normalizedScheme?.subQuestionTexts) {
         Object.keys(normalizedScheme.subQuestionTexts).sort().forEach(key => {
           const text = normalizedScheme.subQuestionTexts![key];
           if (text) {
             const displayKey = combineQuestionAndPart(baseQNum, key);
+            if (displayKey === baseQNum && questionText && text.trim() === questionText.trim()) return;
             structuredQuestionText += `**[${displayKey}]**: ${text}\n\n`;
           }
         });
