@@ -400,7 +400,7 @@ export class ExamCatalogRepository {
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
           ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
-          extractionModel: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
+          extractionModel: process.env.AI_MODEL_FAST || 'gemini-helium',
           completenessVerified: auditContext?.completeness?.isComplete === true,
           completeness: auditContext?.completeness
             ? {
@@ -625,7 +625,7 @@ export class ExamCatalogRepository {
           triggeredByUserId: auditContext?.userId || null,
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
-          extractionModel: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
+          extractionModel: process.env.AI_MODEL_FAST || 'gemini-helium',
           completenessVerified: auditContext?.completeness?.isComplete === true,
           completeness: auditContext?.completeness
             ? {

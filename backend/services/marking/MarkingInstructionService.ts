@@ -61,7 +61,8 @@ export function normalizeMarkingScheme(input: any): NormalizedMarkingScheme | nu
       totalMarks: totalMarks,
       questionNumber: input.question_number || input.questionNumber || '1',
       questionLevelAnswer: input.answer || input.question_answer || undefined,
-      parentQuestionMarks: totalMarks
+      parentQuestionMarks: totalMarks,
+      isGeneric: input.isGeneric === true
     };
     return expandMarkingScheme(normalized);
   }
@@ -441,7 +442,7 @@ export class MarkingInstructionService {
     }
 
     // 3. Filtering & Tagging Pass (with unfenced fail-safe)
-    const structuralNoiseRegex = /DO NOT WRITE|Turn over|BLANK PAGE|Total for Question|Barcode|Isbn|\\\(\s*_+\s*\\\)|_{3,}|^_+$|^[SP]\d{5}A\d{2,4}$/i;
+    const structuralNoiseRegex = /DO NOT WRITE|Turn over|BLANK PAGE|Total for Question|Barcode|Isbn|Scanned with|CamScanner|^\s*CS\s*$|\\\(\s*_+\s*\\\)|_{3,}|^_+$|^[SP]\s*\d{5}\s*A\s*\d{2,4}$/i;
 
     const filterPass = (useFences: boolean) => sortedBlocks.map(b => {
       if (useFences && normalizedTargetBase) {
@@ -556,6 +557,7 @@ export class MarkingInstructionService {
       qualification?: string;
       paradigm?: string;
       isMcq?: boolean;
+      omitGenericInstructions?: boolean;
     }
   ): string {
     const anyScheme = scheme as any;

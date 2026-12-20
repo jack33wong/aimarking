@@ -9,7 +9,7 @@ import { ModelType, AIModelConfig } from '../types/index.js';
 export const VERTEX_PROJECT_ID = process.env.GCP_PROJECT_ID || 'intellimark-6649e';
 export const VERTEX_LOCATION = process.env.GCP_REGION || 'europe-west2';
 
-export type CanonicalModelId = 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen' | 'gemini-4-carbon' | 'gemini-4-neon' | 'gemini-3.8-flash' | 'gemini-4-argon' | 'gemini-3.7-flash' | 'gemini-3.5-flash' | 'gemini-3.1-flash-lite' | 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'openai-gpt-4o' | 'openai-gpt-4o-mini';
+export type CanonicalModelId = 'gemini-3.5-flash-lite' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gemini-4-carbon' | 'gemini-4-neon' | 'gemini-3.8-flash' | 'gemini-4-argon' | 'gemini-3.7-flash' | 'gemini-3.5-flash' | 'gemini-3.1-flash-lite' | 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash' | 'gemini-2.5-pro' | 'openai-gpt-4o' | 'openai-gpt-4o-mini';
 
 /**
  * Configuration for all supported AI models with pricing in USD per 1M tokens
@@ -24,6 +24,16 @@ export const AI_MODELS: Record<CanonicalModelId, AIModelConfig> = {
     inputPricePer1M: 0.30,
     outputPricePer1M: 2.50,
     cachedInputPricePer1M: 0.03
+  },
+  'gemini-helium': {
+    name: 'Gemini Helium',
+    apiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent',
+    maxTokens: 8192,
+    label: 'Fast',
+    description: 'Fast & accurate Gemini Helium with MINIMAL classification thinking',
+    inputPricePer1M: 1.50,
+    outputPricePer1M: 7.50,
+    cachedInputPricePer1M: 0.075
   },
   'gemini-4-hydrogen': {
     name: 'Gemini 4 Hydrogen',
@@ -184,21 +194,21 @@ export const MODEL_TIER_DEFINITIONS: Record<LogicalTierId, TierDefinition> = {
   },
   fast: {
     id: 'fast',
-    modelId: process.env.AI_MODEL_FAST || 'gemini-4-hydrogen',
+    modelId: process.env.AI_MODEL_FAST || 'gemini-helium',
     thinkingLevel: 'LOW',
     maxOutputTokens: 8192,
     exposeInUi: true,
     uiLabel: 'Fast',
-    uiDescription: 'Quick & accurate standard marking (~1 credit/page)'
+    uiDescription: 'Quick & accurate Gemini Helium standard marking (~1 credit/page)'
   },
   thinking: {
     id: 'thinking',
-    modelId: process.env.AI_MODEL_THINKING || 'gemini-4-hydrogen',
+    modelId: process.env.AI_MODEL_THINKING || 'gemini-helium',
     thinkingLevel: 'HIGH',
     maxOutputTokens: 8192,
     exposeInUi: true,
     uiLabel: 'Thinking',
-    uiDescription: 'Deep step-by-step & mark scheme reasoning (~1.5–2x credits)'
+    uiDescription: 'Deep Gemini Helium step-by-step & mark scheme reasoning (~1.5–2x credits)'
   },
   pro: {
     id: 'pro',
@@ -299,12 +309,15 @@ export function resolveExecutionPlan(
 
   // Question Mode generates authoritative model answers / mark schemes from scratch;
   // ensure at least MEDIUM thinking so fast-tier runs don't emit minimal thought tokens on multi-step maths.
+  // Classification on gemini-helium uses MINIMAL thinking to eliminate hidden LOW thought-token burn.
   const effectiveThinkingLevel: ExecutionPlan['thinkingLevel'] =
     phase === 'preInspect' || phase === 'preFlight' || (tierId === 'lite' && phase === 'markingScheme')
       ? 'NONE'
-      : phase === 'questionMode' && (tierDef.thinkingLevel === 'LOW' || tierDef.thinkingLevel === 'MINIMAL')
-        ? 'MEDIUM'
-        : tierDef.thinkingLevel;
+      : phase === 'classification' && modelId === 'gemini-helium'
+        ? 'MINIMAL'
+        : phase === 'questionMode' && (tierDef.thinkingLevel === 'LOW' || tierDef.thinkingLevel === 'MINIMAL')
+          ? 'MEDIUM'
+          : tierDef.thinkingLevel;
 
   const effectiveMaxOutputTokens =
     phase === 'preInspect'
@@ -480,6 +493,7 @@ export function getModelPromptTemplate(modelOrTier: string): string {
   const basePrompt = `You are an expert mathematics tutor. Please analyze the provided homework or question and provide detailed feedback, step-by-step solutions, and constructive comments.`;
 
   switch (modelType) {
+    case 'gemini-helium':
     case 'gemini-4-hydrogen':
     case 'gemini-3.8-flash':
     case 'gemini-3.7-flash':

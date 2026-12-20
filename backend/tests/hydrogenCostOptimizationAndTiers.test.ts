@@ -17,19 +17,21 @@ import { MarkingPromptAdapter } from '../services/marking/core/MarkingPromptAdap
 import { ClassificationService } from '../services/marking/ClassificationService.js';
 import { runFastDbPreCheck } from '../services/marking/stages/SchemeCatalogStage.js';
 
-describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression Guards', () => {
+import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
+
+describe('Gemini Helium/Carbon Migration, Cost Reduction & Zero-Regression Guards', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     ModelProvider.clearPromptCacheForTesting();
   });
 
   describe('1. Model Tiers, Pricing & UI Dropdown Config Consistency', () => {
-    it('maps Fast & Thinking to gemini-4-hydrogen, Pro to gemini-4-carbon, and Lite to gemini-3.5-flash-lite', () => {
-      expect(MODEL_TIER_DEFINITIONS.fast.modelId).toBe('gemini-4-hydrogen');
+    it('maps Fast & Thinking to gemini-helium, Pro to gemini-4-carbon, and Lite to gemini-3.5-flash-lite', () => {
+      expect(MODEL_TIER_DEFINITIONS.fast.modelId).toBe('gemini-helium');
       expect(MODEL_TIER_DEFINITIONS.fast.thinkingLevel).toBe('LOW');
       expect(MODEL_TIER_DEFINITIONS.fast.exposeInUi).toBe(true);
 
-      expect(MODEL_TIER_DEFINITIONS.thinking.modelId).toBe('gemini-4-hydrogen');
+      expect(MODEL_TIER_DEFINITIONS.thinking.modelId).toBe('gemini-helium');
       expect(MODEL_TIER_DEFINITIONS.thinking.thinkingLevel).toBe('HIGH');
       expect(MODEL_TIER_DEFINITIONS.thinking.exposeInUi).toBe(true);
 
@@ -43,13 +45,13 @@ describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression G
       const uiTiers = Object.values(MODEL_TIER_DEFINITIONS).filter(t => t.exposeInUi);
       expect(uiTiers.map(t => t.id)).toEqual(['fast', 'thinking', 'pro']);
       expect(uiTiers.map(t => AI_MODELS[t.modelId as keyof typeof AI_MODELS]?.name)).toEqual([
-        'Gemini 4 Hydrogen',
-        'Gemini 4 Hydrogen',
+        'Gemini Helium',
+        'Gemini Helium',
         'Gemini 4 Carbon',
       ]);
     });
 
-    it('locks utility phases (preInspect, preFlight, mapper, blankPageCatalog) to lite regardless of Pro selection', () => {
+    it('locks utility phases to lite, routes Helium classification to MINIMAL, and never leaves Helium thinkingConfig undefined', () => {
       const preInspectPlan = resolveExecutionPlan('pro', 'preInspect');
       expect(preInspectPlan.modelId).toBe('gemini-3.5-flash-lite');
       expect(preInspectPlan.thinkingLevel).toBe('NONE');
@@ -65,12 +67,37 @@ describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression G
       const blankCatalogPlan = resolveExecutionPlan('fast', 'blankPageCatalog');
       expect(blankCatalogPlan.modelId).toBe('gemini-3.5-flash-lite');
 
+      const classifyFast = resolveExecutionPlan('fast', 'classification');
+      expect(classifyFast.modelId).toBe('gemini-helium');
+      expect(classifyFast.thinkingLevel).toBe('MINIMAL');
+
+      const markingFast = resolveExecutionPlan('fast', 'marking');
+      expect(markingFast.modelId).toBe('gemini-helium');
+      expect(markingFast.thinkingLevel).toBe('LOW');
+
+      const markingThinking = resolveExecutionPlan('thinking', 'marking');
+      expect(markingThinking.modelId).toBe('gemini-helium');
+      expect(markingThinking.thinkingLevel).toBe('HIGH');
+
       const questionModeFast = resolveExecutionPlan('fast', 'questionMode');
-      expect(questionModeFast.modelId).toBe('gemini-4-hydrogen');
+      expect(questionModeFast.modelId).toBe('gemini-helium');
       expect(questionModeFast.thinkingLevel).toBe('MEDIUM');
+
+      // Direct unit check on private resolveThinkingConfig guard
+      const fakeEnum = { MINIMAL: 'MINIMAL', LOW: 'LOW', MEDIUM: 'MEDIUM', HIGH: 'HIGH' };
+      const resolveCfg = (ModelProvider as any).resolveThinkingConfig.bind(ModelProvider);
+      expect(resolveCfg('MINIMAL', 'gemini-helium', fakeEnum)).toEqual({ thinkingLevel: 'MINIMAL' });
+      expect(resolveCfg('NONE', 'gemini-helium', fakeEnum)).toEqual({ thinkingLevel: 'MINIMAL' });
+      expect(resolveCfg('LOW', 'gemini-helium', fakeEnum)).toEqual({ thinkingLevel: 'LOW' });
+      expect(resolveCfg('MINIMAL', 'gemini-4-hydrogen', fakeEnum)).toEqual({ thinkingLevel: 'LOW' });
+      expect(resolveCfg('NONE', 'gemini-4-hydrogen', fakeEnum)).toEqual({ thinkingLevel: 'LOW' });
+      expect(resolveCfg('NONE', 'gemini-3.5-flash-lite', fakeEnum)).toBeUndefined();
     });
 
     it('keeps pricing consistent across AI_MODELS, LLM_PRICING, CostCalculator, and UsageTracker cached tokens', () => {
+      const heliumPricing = getLLMPricing('gemini-helium');
+      expect(heliumPricing).toEqual({ input: 1.50, output: 7.50, cachedInput: 0.075 });
+
       const hydrogenPricing = getLLMPricing('gemini-4-hydrogen');
       expect(hydrogenPricing).toEqual({ input: 1.50, output: 7.50, cachedInput: 0.075 });
 
@@ -444,6 +471,9 @@ describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression G
         expect(chatSpy).toHaveBeenCalledTimes(1);
         // Q5 and Q6 share physical page 6, so 3 questions send only 2 deduplicated page images!
         expect((chatSpy.mock.calls[0][2] as string[]).length).toBe(2);
+        // Shared generic instructions hoisted ONCE into batchSystemPrompt, omitted from per-question userPrompt sections!
+        expect(String(chatSpy.mock.calls[0][0])).toContain('SHARED GENERIC RUBRIC RULES');
+        expect(String(chatSpy.mock.calls[0][1])).not.toContain('> [INSTRUCTION]: CHIEF EXAMINER');
         // Batched userPrompt includes `[QT Q5]` compressed header block
         expect(String(chatSpy.mock.calls[0][1])).toContain('[QT Q5]');
         expect(precomp.size).toBe(3);
@@ -452,6 +482,38 @@ describe('Gemini 4 Hydrogen/Carbon Migration, Cost Reduction & Zero-Regression G
       } finally {
         process.env.FORCE_POINT_BASED_BATCH_MARKING = prevForce;
       }
+    });
+
+    it('omits repeated generic instruction boilerplate when omitGenericInstructions=true while keeping budgets', () => {
+      const scheme: any = {
+        questionNumber: '1',
+        totalMarks: 4,
+        isGeneric: true,
+        subQuestionNumbers: ['1a', '1b'],
+        subQuestionMaxScores: { '1a': 2, '1b': 2 },
+        marks: [{ mark: 'B1', answer: 'Generic' }],
+      };
+      const fullStr = MarkingPromptService.formatMarkingSchemeForPrompt(scheme);
+      const compactStr = MarkingPromptService.formatMarkingSchemeForPrompt(scheme, { omitGenericInstructions: true });
+
+      expect(fullStr).toContain('> [INSTRUCTION]: CHIEF EXAMINER');
+      expect(compactStr).not.toContain('> [INSTRUCTION]:');
+      expect(compactStr).toContain('[GENERIC_GCSE_LOGIC] [MAX SCORE: 4]');
+      expect(compactStr).toContain('[1a] [MAX SCORE: 2]');
+      expect(compactStr).toContain('[1b] [MAX SCORE: 2]');
+    });
+
+    it('strips CamScanner watermarks and spaced Edexcel barcodes without stripping valid math tokens', () => {
+      const blocks = [
+        { id: 'b0', pageIndex: 0, text: 'Scanned with CamScanner', coordinates: { x: 10, y: 10 } },
+        { id: 'b1', pageIndex: 0, text: 'CS', coordinates: { x: 10, y: 20 } },
+        { id: 'b2', pageIndex: 0, text: 'P 86176 A 0244', coordinates: { x: 10, y: 30 } },
+        { id: 'b3', pageIndex: 0, text: 'C', coordinates: { x: 10, y: 40 } },
+        { id: 'b4', pageIndex: 0, text: 'P: (-7, 3)', coordinates: { x: 10, y: 50 } },
+        { id: 'b5', pageIndex: 0, text: '\\( x = 2 \\)', coordinates: { x: 10, y: 60 } },
+      ];
+      const cleanedIds = MarkingInstructionService.sanitizeOcrBlocks(blocks, null).map(b => b.id);
+      expect(cleanedIds).toEqual(['b3', 'b4', 'b5']);
     });
   });
 });

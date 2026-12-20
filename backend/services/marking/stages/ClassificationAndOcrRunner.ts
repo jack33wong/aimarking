@@ -117,7 +117,13 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         undefined,
         markingScope,
         allowDuplicateQuestionScoping,
-        options.customText
+        options.customText,
+        {
+            preInspectDbCandidate,
+            geometryResults,
+            geoPaperCodeHint,
+            customText: options.customText
+        }
     );
 
     logClassificationComplete();

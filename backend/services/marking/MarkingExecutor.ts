@@ -1891,12 +1891,31 @@ export async function precomputePointBasedBatches(
         : AI_PROMPTS.markingInstructions.withMarkingScheme.system(isGenericBatch);
 
       baseSystemPrompt += HANDWRITING_RISK_SYSTEM_INSTRUCTION;
+      let sharedGenericRubricBlock = '';
+      if (isGenericBatch) {
+        const sampleGenericScheme = MarkingInstructionService.formatMarkingSchemeForPrompt(
+          {
+            questionNumber: firstScheme.questionNumber,
+            marks: [{ mark: 'M1', answer: 'generic' }],
+            isGeneric: true,
+          } as any,
+          {
+            subjectFamily,
+            subjectName: effectiveSubjectName,
+            paradigm: 'POINT_BASED',
+          }
+        );
+        const instrMatch = sampleGenericScheme.match(/(> \[INSTRUCTION\]:[\s\S]*)$/);
+        if (instrMatch) {
+          sharedGenericRubricBlock = `\n\nSHARED GENERIC RUBRIC RULES (apply to every question below):\n${instrMatch[1].trim()}`;
+        }
+      }
       const batchSystemPrompt = `${baseSystemPrompt}\n\n====================================================
 MULTI-QUESTION POINT-BASED BATCH MODE (${batchTasks.length} QUESTIONS)
 ====================================================
 You are grading ${batchTasks.length} independent exam questions in one pass (${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}).
 - Grade EVERY question and EVERY sub-question independently and thoroughly against its own MARKING SCHEME and its specified Attached Image (ignoring any red/green teacher marks or teacher-written corrections on the image).
-- CRITICAL ID ISOLATION: Each question section lists its own \`p0_...\` IDs for \`STUDENT WORK\` (\`l\`) and \`RAW OCR BLOCKS\` (\`o\`). Always copy the exact \`p0_...\` IDs from THAT question's own section (never mix IDs across questions, and keep \`pageIndex: 0\` if emitted).
+- CRITICAL ID ISOLATION: Each question section lists its own \`p0_...\` IDs for \`STUDENT WORK\` (\`l\`) and \`RAW OCR BLOCKS\` (\`o\`). Always copy the exact \`p0_...\` IDs from THAT question's own section (never mix IDs across questions, and keep \`pageIndex: 0\` if emitted).${sharedGenericRubricBlock}
 - Return ONLY minified compact JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} compact question grading objects (each MUST include \`"qn"\` matching the question number, \`"s":[awarded,max]\`, and \`"an":[...]\`):
 {"results":[{"qn":"${batchTasks[0].questionNumber}","s":[2,2],"qMax":2,"an":[{"a":"tick","t":"M1","l":"p0_q${batchTasks[0].questionNumber}_line_1","o":"p0_ocr_4","q":"${batchTasks[0].questionNumber}","r":"Correct method"}],"handwritingRisks":[]}, ...]}`;
 
@@ -1910,7 +1929,8 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
         const schemeStr = MarkingInstructionService.formatMarkingSchemeForPrompt(normScheme, {
           subjectFamily,
           subjectName: effectiveSubjectName,
-          paradigm: 'POINT_BASED'
+          paradigm: 'POINT_BASED',
+          omitGenericInstructions: isGenericBatch && Boolean(sharedGenericRubricBlock)
         });
 
         let structuredQText = '';

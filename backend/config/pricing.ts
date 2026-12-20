@@ -26,8 +26,9 @@ import { resolveModelTier } from './aiModels.js';
  * NOTE: Gemini pricing reflects AI STUDIO rates (as of Dec 2025)
  */
 export const LLM_PRICING: Record<string, { input: number; output: number; cachedInput?: number }> = {
-  // CANONICAL GEMINI 4 & LITE MODELS
+  // CANONICAL GEMINI HELIUM, GEMINI 4 & LITE MODELS
   'gemini-3.5-flash-lite': { input: 0.30, output: 2.50, cachedInput: 0.03 },
+  'gemini-helium': { input: 1.50, output: 7.50, cachedInput: 0.075 },
   'gemini-4-hydrogen': { input: 1.50, output: 7.50, cachedInput: 0.075 },
   'gemini-4-carbon': { input: 4.00, output: 20.00, cachedInput: 0.20 },
   'gemini-4-neon': { input: 3.00, output: 15.00, cachedInput: 0.15 },

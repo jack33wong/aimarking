@@ -1,0 +1,53 @@
+{
+  "createdAt": "2026-12-20T11:28:09.626Z",
+  "modelId": "gemini-helium",
+  "mediaResolution": "MEDIUM",
+  "thinkingLevel": "MINIMAL",
+  "integerCoordsRequested": true,
+  "baselineDefault": {
+    "inputTokens": 7767,
+    "outputTokens": 1470,
+    "costUsd": 0.0226755,
+    "lineCounts": [
+      6,
+      11,
+      10
+    ]
+  },
+  "measured": {
+    "inputTokens": 5150,
+    "cachedTokens": 0,
+    "outputTokens": 1174,
+    "thoughtTokens": 0,
+    "costUsd": 0.01653,
+    "latencyMs": 5793,
+    "finishReason": "STOP"
+  },
+  "audits": [
+    {
+      "page": 1,
+      "lineCount": 6,
+      "leakedTeacherCodes": false,
+      "nonIntegerCoordCount": 0,
+      "swappedLikely": false
+    },
+    {
+      "page": 2,
+      "lineCount": 11,
+      "leakedTeacherCodes": false,
+      "nonIntegerCoordCount": 0,
+      "swappedLikely": false
+    },
+    {
+      "page": 3,
+      "lineCount": 10,
+      "leakedTeacherCodes": false,
+      "nonIntegerCoordCount": 0,
+      "swappedLikely": false
+    }
+  ],
+  "passed": true,
+  "savingsVsDefaultUsd": 0.006146,
+  "savingsVsDefaultPct": 27.1,
+  "totalLiveSpendUsd": 0.01653
+}

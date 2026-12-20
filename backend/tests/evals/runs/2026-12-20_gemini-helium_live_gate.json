@@ -1,0 +1,278 @@
+{
+  "createdAt": "2026-12-20T10:03:06.144Z",
+  "modelId": "gemini-helium",
+  "pricingAssumed": {
+    "inputPer1M": 1.5,
+    "outputPer1M": 7.5,
+    "cachedInputPer1M": 0.075
+  },
+  "cacheNamespace": "eval_helium",
+  "budgetCapUsd": 0.2,
+  "smoke": {
+    "minimalAccepted": true,
+    "lowAccepted": true,
+    "supportsExplicitCache": false,
+    "explicitCacheError": "{\"error\":{\"code\":400,\"message\":\"Explicit caching is not supported for models/gemini-helium.\",\"status\":\"INVALID_ARGUMENT\"}}"
+  },
+  "gcseTeacherInk": {
+    "hydrogenBaselineUsd": 0.0485,
+    "heliumDefaultClsCostUsd": 0.015711,
+    "heliumMediumClsCostUsd": 0.01104255,
+    "heliumMarkCostUsd": 0.022260000000000002,
+    "heliumTotalDefaultUsd": 0.037971,
+    "heliumTotalMediumUsd": 0.033303,
+    "clsDefaultAudit": {
+      "passed": true,
+      "q1Leaks": {
+        "notY91x": false,
+        "teacherCodes": false
+      },
+      "q11Leaks": {
+        "ratio410217": false,
+        "frac21Over2": false,
+        "teacherCodes": false
+      },
+      "hasCrossedOutQ11": false,
+      "coords0": {
+        "count": 9,
+        "minX": 19,
+        "maxX": 70,
+        "minY": 16,
+        "maxY": 57,
+        "swappedLikely": false
+      },
+      "coords1": {
+        "count": 14,
+        "minX": 28,
+        "maxX": 81,
+        "minY": 11,
+        "maxY": 57,
+        "swappedLikely": false
+      }
+    },
+    "clsMediumAudit": {
+      "passed": true,
+      "q1Leaks": {
+        "notY91x": false,
+        "teacherCodes": false
+      },
+      "q11Leaks": {
+        "ratio410217": false,
+        "frac21Over2": false,
+        "teacherCodes": false
+      },
+      "hasCrossedOutQ11": false,
+      "coords0": {
+        "count": 9,
+        "minX": 13,
+        "maxX": 71,
+        "minY": 15,
+        "maxY": 55,
+        "swappedLikely": false
+      },
+      "coords1": {
+        "count": 14,
+        "minX": 26,
+        "maxX": 81,
+        "minY": 12,
+        "maxY": 58,
+        "swappedLikely": false
+      }
+    },
+    "markingScores": [
+      {
+        "qn": "1",
+        "awarded": 5,
+        "total": 6,
+        "ocrAnchors": [
+          "p0_ocr_4",
+          "p0_ocr_4",
+          "p0_ocr_9",
+          "p0_ocr_14"
+        ]
+      },
+      {
+        "qn": "11",
+        "awarded": 1,
+        "total": 3,
+        "ocrAnchors": []
+      }
+    ]
+  },
+  "teacherMaths9MA01": {
+    "expectedScores": {
+      "1": "4/4",
+      "2": "5/5",
+      "3": "5/5"
+    },
+    "clsCostUsd": 0.0226755,
+    "markCostUsd": 0.0289035,
+    "totalCostUsd": 0.051579,
+    "clsLeakAudit": [
+      {
+        "page": 1,
+        "leakedTeacherCodes": false,
+        "coords": {
+          "count": 6,
+          "minX": 13,
+          "maxX": 24.5,
+          "minY": 24,
+          "maxY": 61,
+          "swappedLikely": false
+        }
+      },
+      {
+        "page": 2,
+        "leakedTeacherCodes": false,
+        "coords": {
+          "count": 11,
+          "minX": 6,
+          "maxX": 24,
+          "minY": 34.5,
+          "maxY": 80.5,
+          "swappedLikely": false
+        }
+      },
+      {
+        "page": 3,
+        "leakedTeacherCodes": false,
+        "coords": {
+          "count": 10,
+          "minX": 10,
+          "maxX": 35.5,
+          "minY": 26,
+          "maxY": 70,
+          "swappedLikely": false
+        }
+      }
+    ],
+    "markingScores": [
+      {
+        "qn": "1",
+        "awarded": 4,
+        "total": 4,
+        "ocrAnchors": [
+          "p0_ocr_13",
+          "p0_ocr_13"
+        ]
+      },
+      {
+        "qn": "2",
+        "awarded": 5,
+        "total": 5,
+        "ocrAnchors": [
+          "p0_ocr_13",
+          "p0_ocr_18",
+          "p0_ocr_19",
+          "p0_ocr_20"
+        ]
+      },
+      {
+        "qn": "3",
+        "awarded": 5,
+        "total": 5,
+        "ocrAnchors": [
+          "p0_ocr_10",
+          "p0_ocr_10",
+          "p0_ocr_12",
+          "p0_ocr_14",
+          "p0_ocr_17"
+        ]
+      }
+    ]
+  },
+  "totalLiveSpendUsd": 0.101034,
+  "calls": [
+    {
+      "label": "smoke_minimal",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "MINIMAL",
+      "mediaResolution": "DEFAULT",
+      "inputTokens": 117,
+      "cachedTokens": 0,
+      "outputTokens": 6,
+      "thoughtTokens": 0,
+      "costUsd": 0.0002205,
+      "latencyMs": 1072,
+      "finishReason": "STOP"
+    },
+    {
+      "label": "smoke_low",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "LOW",
+      "mediaResolution": "DEFAULT",
+      "inputTokens": 117,
+      "cachedTokens": 0,
+      "outputTokens": 6,
+      "thoughtTokens": 0,
+      "costUsd": 0.0002205,
+      "latencyMs": 1038,
+      "finishReason": "STOP"
+    },
+    {
+      "label": "gcse_cls_default",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "MINIMAL",
+      "mediaResolution": "DEFAULT",
+      "inputTokens": 6534,
+      "cachedTokens": 0,
+      "outputTokens": 788,
+      "thoughtTokens": 0,
+      "costUsd": 0.015711,
+      "latencyMs": 3561,
+      "finishReason": "STOP"
+    },
+    {
+      "label": "gcse_cls_medium",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "MINIMAL",
+      "mediaResolution": "MEDIUM,MEDIUM",
+      "inputTokens": 5486,
+      "cachedTokens": 2294,
+      "outputTokens": 811,
+      "thoughtTokens": 0,
+      "costUsd": 0.01104255,
+      "latencyMs": 3778,
+      "finishReason": "STOP"
+    },
+    {
+      "label": "gcse_mark_low",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "LOW",
+      "mediaResolution": "LOW,LOW",
+      "inputTokens": 6765,
+      "cachedTokens": 0,
+      "outputTokens": 1615,
+      "thoughtTokens": 1161,
+      "costUsd": 0.022260000000000002,
+      "latencyMs": 6057,
+      "finishReason": "STOP"
+    },
+    {
+      "label": "9ma01_cls_minimal",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "MINIMAL",
+      "mediaResolution": "DEFAULT",
+      "inputTokens": 7767,
+      "cachedTokens": 0,
+      "outputTokens": 1470,
+      "thoughtTokens": 0,
+      "costUsd": 0.0226755,
+      "latencyMs": 5651,
+      "finishReason": "STOP"
+    },
+    {
+      "label": "9ma01_mark_low",
+      "modelId": "gemini-helium",
+      "thinkingLevel": "LOW",
+      "mediaResolution": "HIGH,LOW,LOW",
+      "inputTokens": 9814,
+      "cachedTokens": 0,
+      "outputTokens": 1891,
+      "thoughtTokens": 1178,
+      "costUsd": 0.0289035,
+      "latencyMs": 6720,
+      "finishReason": "STOP"
+    }
+  ]
+}

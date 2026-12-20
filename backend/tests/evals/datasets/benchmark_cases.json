@@ -708,5 +708,113 @@
       "thoughtTokens": 4555,
       "costUsd": 0.037565
     }
+  },
+  {
+    "caseId": "9ma01_teacher_q1_diag",
+    "paperId": "9ma01_teacher_2026",
+    "paperTitle": "Pearson Edexcel A-Level Pure Mathematics 9MA0/01 (Teacher-Marked Generic Rubric)",
+    "subject": "Mathematics",
+    "questionNumber": "1",
+    "category": "diagram",
+    "systemPromptKey": "maths_scheme",
+    "userPrompt": "# MARKING TASK: Question 1\n        \n## QUESTION TEXT\n**[1]**: The point P(-4, 5) lies on the continuous curve with equation y = f(x), x \\in \\mathbb{R}\nFind the coordinates of the point to which P is mapped when the curve with equation y = f(x) is transformed to the curve with equation\n\n**[1a]**: y = 4f(2x)\n\n**[1b]**: y = f(x + 3) - 2\n\n## MARKING SCHEME\n\n\n[GENERIC_GCSE_LOGIC]\n> [INSTRUCTION]: CHIEF EXAMINER — Generic Rubric Mode (no official scheme attached).\n> 1. **MARK EVERY SUB-QUESTION**: Output `B1`/`M1`/`A1` or `B0`/`M0`/`A0` for EVERY attempted sub-question below. Never skip a part.\n> 2. **RESPECT BUDGETS & MATCH TICK COUNT**: Do not exceed `[MAX SCORE]` (or printed `[ X marks ]`). If a part is worth N marks and earns full marks, emit N one-mark ticks (e.g. M1, M1, A1) across working lines.\n> 3. **FINAL-LINE CROSS & CONCISE REASONING**: Anchor a single `B0`/`A0` cross on the final line of that part. Keep `reasoning` ≤ 8 words (≤ 55 chars), without duplicating `; ans: <value>` if already stated.\n\n[SUB-QUESTION BUDGETS]\n[1a] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n[1b] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n\n\n## STUDENT WORK\n[ID: p0_visual_drawing_1_3] [DRAWING]\n[ID: p0_q1_line_1] (x+4)^2+5\n\n[SUB-QUESTION 1a]\n[ID: p0_q1_line_2] a)\n[ID: p0_q1_line_3] y = 4((2x+4)^2+5)\n[ID: p0_q1_line_4] P: (-2, 20)\n\n[SUB-QUESTION 1b]\n[ID: p0_q1_line_5] b) y = (x+3+4)^2 + 5-2\n[ID: p0_q1_line_6] = (x+7)^2 + 3\n[ID: p0_q1_line_7] P: (-7, 3)\n\n\n## RAW OCR BLOCKS\nUse these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.\n\n[p0_ocr_0]: \"1. The point \\( P(-4,5) \\) lies on the continuous curve with equation \\( y=\\mathrm{f}(x), x \\in \\mathbb{R} \\) [PRINTED_INSTRUCTION [Q1]]\"\n[p0_ocr_1]: \"Find the coordinates of the point to which \\( P \\) is mapped when the curve with\"\n[p0_ocr_2]: \"equation \\( y=\\mathrm{f}(x) \\) is transformed to the curve with equation\"\n[p0_ocr_3]: \"(a) \\( y=4 \\mathrm{f}(2 x) \\) [PRINTED_INSTRUCTION [Q1a]]\"\n[p0_ocr_4]: \"(2)\"\n[p0_ocr_5]: \"(b) \\( y=\\mathrm{f}(x+3)-2 \\) [PRINTED_INSTRUCTION [Q1b]]\"\n[p0_ocr_6]: \"(2)\"\n[p0_ocr_7]: \"(x+4)^{2}+5\"\n[p0_ocr_8]: \"a)\"\n[p0_ocr_9]: \"y=4\\left((2 x+4)^{2}+5\\right)\"\n[p0_ocr_11]: \"y=(x+3+4)^{2}+5-2\"\n[p0_ocr_10]: \"b)\"\n[p0_ocr_12]: \"=(x+7)^{2}+3\"\n[p0_ocr_13]: \"P=(-7,+3) \\quad \\text { Bibl }\"\n[p0_ocr_14]: \"2\"\n[p0_ocr_15]: \"P 86176 A 0244\"\n\n## SUB-QUESTION PAGE MAP (AUTHORITATIVE)\nThe student's work for each question/part appears on the following attached image pages:\n- Question 1: Page 1 (image index 0)\n- Sub-question 1a: Page 1 (image index 0)\n- Sub-question 1b: Page 1 (image index 0)",
+    "maxMarks": 4,
+    "baselineAwardedMarks": 4,
+    "thinkingLevel": "MEDIUM",
+    "imageSource": {
+      "imageRelPaths": [
+        "teacher-maths-9MA01/IMG_7648_page_2.jpeg"
+      ],
+      "hasStudentDrawing": true
+    },
+    "baselineTelemetry": {
+      "modelId": "gemini-3.8-flash",
+      "thinkingLevel": "LOW",
+      "inputTokens": 6222,
+      "outputTokens": 830,
+      "thoughtTokens": 0,
+      "costUsd": 0.007779
+    }
+  },
+  {
+    "caseId": "9ma01_teacher_q2",
+    "paperId": "9ma01_teacher_2026",
+    "paperTitle": "Pearson Edexcel A-Level Pure Mathematics 9MA0/01 (Teacher-Marked Generic Rubric)",
+    "subject": "Mathematics",
+    "questionNumber": "2",
+    "category": "maths_point",
+    "systemPromptKey": "maths_scheme",
+    "userPrompt": "# MARKING TASK: Question 2\n        \n## QUESTION TEXT\n**[2]**: \\(\\mathrm{f}(x) = \\mathrm{e}^{2x-1} + 3x - 7\\)\nThe equation \\(\\mathrm{f}(x) = 0\\) has a single root \\(\\alpha\\)\n\n**[2a]**: Show that \\(\\alpha\\) lies in the interval \\([1.1, 1.2]\\)\n\n**[2bi]**: The iterative formula\n\\[x_{n+1} = \\frac{1 + \\ln(7 - 3x_n)}{2}\\]\nis used to find an approximate value for \\(\\alpha\\)\nStarting with \\(x_1 = 1.1\\)\ncalculate, giving each answer to 4 decimal places,\nthe value of \\(x_2\\)\n\n**[2bii]**: the value of \\(\\alpha\\)\n\n## MARKING SCHEME\n\n\n[GENERIC_GCSE_LOGIC]\n> [INSTRUCTION]: CHIEF EXAMINER — Generic Rubric Mode (no official scheme attached).\n> 1. **MARK EVERY SUB-QUESTION**: Output `B1`/`M1`/`A1` or `B0`/`M0`/`A0` for EVERY attempted sub-question below. Never skip a part.\n> 2. **RESPECT BUDGETS & MATCH TICK COUNT**: Do not exceed `[MAX SCORE]` (or printed `[ X marks ]`). If a part is worth N marks and earns full marks, emit N one-mark ticks (e.g. M1, M1, A1) across working lines.\n> 3. **FINAL-LINE CROSS & CONCISE REASONING**: Anchor a single `B0`/`A0` cross on the final line of that part. Keep `reasoning` ≤ 8 words (≤ 55 chars), without duplicating `; ans: <value>` if already stated.\n\n[SUB-QUESTION BUDGETS]\n[2a] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n[2bi] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n[2bii] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n\n\n## STUDENT WORK\n\n[SUB-QUESTION 2a]\n[ID: p0_q2_line_1] f(1.1) = e^{2(1.1)-1} + 3(1.1) - 7\n[ID: p0_q2_line_2] = -0.37988 < 0\n[ID: p0_q2_line_3] f(1.2) = e^{2(1.2)-1} + 3(1.2) - 7\n[ID: p0_q2_line_4] = 0.6552 > 0\n[ID: p0_q2_line_5] \\text{there is a change in sign for } f(x) \\text{ when}\n[ID: p0_q2_line_6] x \\in [1.1, 1.2]\n[ID: p0_q2_line_7] f(x) \\text{ is continuous at } x \\in [1.1, 1.2]\n[ID: p0_q2_line_8] f(x) \\text{ must have a root at } x \\in [1.1, 1.2]\n[ID: p0_q2_line_9] \\therefore \\alpha \\text{ lies in } [1.1, 1.2]\n\n[SUB-QUESTION 2bi]\n[ID: p0_q2_line_10] b i) x_2 = \\frac{1 + \\ln(7 - 3(1.1))}{2}\n[ID: p0_q2_line_11] = 1.1542\n\n[SUB-QUESTION 2bii]\n[ID: p0_q2_line_12] i i) \\alpha = 1.1384\n\n\n## RAW OCR BLOCKS\nUse these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.\n\n[p0_ocr_1]: \"f(x)=e^{2 x-1}+3 x-7\"\n[p0_ocr_0]: \"2. [PRINTED_INSTRUCTION [Q2]]\"\n[p0_ocr_2]: \"The equation \\( \\mathrm{f}(x)=0 \\) has a single root \\( \\alpha \\)\"\n[p0_ocr_3]: \"(a) Show that \\( \\alpha \\) lies in the interval [1.1,1.2 [PRINTED_INSTRUCTION [Q2a]]\"\n[p0_ocr_4]: \"(2)\"\n[p0_ocr_5]: \"The iterative formula [PRINTED_INSTRUCTION [Q2bi]]\"\n[p0_ocr_6]: \"is used to find an approximate value for \\( \\alpha \\)\"\n[p0_ocr_7]: \"(b) calculate, giving each answer to 4 decimal places,\"\n[p0_ocr_8]: \"(ii) the value of \\( \\alpha \\) [PRINTED_INSTRUCTION [Q2bii]]\"\n[p0_ocr_9]: \"f(1.1)  =e^{2(1.1)-1}+3(1.1)-7\"\n[p0_ocr_10]: \"(3)\"\n[p0_ocr_11]: \"=-0.37988<0\"\n[p0_ocr_12]: \"f(1.2)  =e^{2(1.2)-1}+3(1.2)-7\"\n[p0_ocr_13]: \"=0.6552>0\"\n[p0_ocr_14]: \"- there is a k change in sign for \\( 4(x) \\) outshen\"\n[p0_ocr_15]: \"\\( x:[1.1,1.2] \\)\"\n[p0_ocr_16]: \"- \\( 2(x) \\) is continoss at \\( x:[1.1,1.2] \\)\"\n[p0_ocr_17]: \"\\( f(x) \\) mod have a loot at \\( x[1.1,1,2\"\n[p0_ocr_18]: \"\\therefore \\alpha \\) lies in \\( [1.1,1.2] \\) Al\"\n[p0_ocr_19]: \"ii) \\( =1.1542 \\quad A^{\\prime}\"\n[p0_ocr_20]: \"a^{\\prime}=1.1384 \\quad B 1 \\)\"\n[p0_ocr_21]: \"4\"\n\n## SUB-QUESTION PAGE MAP (AUTHORITATIVE)\nThe student's work for each question/part appears on the following attached image pages:\n- Question 2: Page 1 (image index 0)\n- Sub-question 2a: Page 1 (image index 0)\n- Sub-question 2bi: Page 1 (image index 0)\n- Sub-question 2bii: Page 1 (image index 0)",
+    "maxMarks": 5,
+    "baselineAwardedMarks": 5,
+    "thinkingLevel": "LOW",
+    "imageSource": {
+      "imageRelPaths": [
+        "teacher-maths-9MA01/IMG_7649_page_3.jpeg"
+      ],
+      "hasStudentDrawing": false
+    },
+    "baselineTelemetry": {
+      "modelId": "gemini-3.8-flash",
+      "thinkingLevel": "LOW",
+      "inputTokens": 6762,
+      "outputTokens": 984,
+      "thoughtTokens": 0,
+      "costUsd": 0.008762
+    }
+  },
+  {
+    "caseId": "9ma01_teacher_q3",
+    "paperId": "9ma01_teacher_2026",
+    "paperTitle": "Pearson Edexcel A-Level Pure Mathematics 9MA0/01 (Teacher-Marked Generic Rubric)",
+    "subject": "Mathematics",
+    "questionNumber": "3",
+    "category": "maths_point",
+    "systemPromptKey": "maths_scheme",
+    "userPrompt": "# MARKING TASK: Question 3\n        \n## QUESTION TEXT\n**[3]**: The curve C has equation\n\\[y = x^3 - 2x^2 + 5x - 7\\]\n\n**[3a]**: Find \\(\\frac{\\mathrm{d}y}{\\mathrm{d}x}\\) giving the answer in simplest form.\n\n**[3b]**: Hence find the equation of the tangent to C at the point where \\(x = 2\\)\nGive the answer in the form \\(y = mx + c\\), where m and c are integers.\n(Solutions relying on calculator technology are not acceptable.)\n\n## MARKING SCHEME\n\n\n[GENERIC_GCSE_LOGIC]\n> [INSTRUCTION]: CHIEF EXAMINER — Generic Rubric Mode (no official scheme attached).\n> 1. **MARK EVERY SUB-QUESTION**: Output `B1`/`M1`/`A1` or `B0`/`M0`/`A0` for EVERY attempted sub-question below. Never skip a part.\n> 2. **RESPECT BUDGETS & MATCH TICK COUNT**: Do not exceed `[MAX SCORE]` (or printed `[ X marks ]`). If a part is worth N marks and earns full marks, emit N one-mark ticks (e.g. M1, M1, A1) across working lines.\n> 3. **FINAL-LINE CROSS & CONCISE REASONING**: Anchor a single `B0`/`A0` cross on the final line of that part. Keep `reasoning` ≤ 8 words (≤ 55 chars), without duplicating `; ans: <value>` if already stated.\n\n[SUB-QUESTION BUDGETS]\n[3a] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n[3b] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n\n\n## STUDENT WORK\n\n[SUB-QUESTION 3a]\n[ID: p0_q3_line_1] 3a) y = x^3 - 2x^2 + 5x - 7\n[ID: p0_q3_line_2] \\frac{dy}{dx} = 3x^2 - 4x + 5\n\n[SUB-QUESTION 3b]\n[ID: p0_q3_line_3] b) \\frac{dy}{dx}\\Big|_{x=2} = 3(2)^2 - 4(2) + 5\n[ID: p0_q3_line_4] = 9\n[ID: p0_q3_line_5] y = 9x + c\n[ID: p0_q3_line_6] x = 2 \\Rightarrow y = 2^3 - 2(2)^2 + 5(2) - 7\n[ID: p0_q3_line_7] = 3\n[ID: p0_q3_line_8] 3 = 9(2) + c\n[ID: p0_q3_line_9] c = -15\n[ID: p0_q3_line_10] y = 9x - 15\n\n\n## RAW OCR BLOCKS\nUse these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.\n\n[p0_ocr_0]: \"3. The curve \\( C \\) has equation [PRINTED_INSTRUCTION [Q3]]\"\n[p0_ocr_1]: \"y=x^{3}-2 x^{2}+5 x-7\"\n[p0_ocr_2]: \"(a) Find \\( \\frac{\\mathrm{d} y}{\\mathrm{~d} x} \\) giving the answer in simplest form. [PRINTED_INSTRUCTION [Q3a]]\"\n[p0_ocr_3]: \"(2)\"\n[p0_ocr_4]: \"(b) Hence find the equation of the tangent to \\( C \\) at the point where \\( x=2 \\) [PRINTED_INSTRUCTION [Q3b]]\"\n[p0_ocr_5]: \"Give the answer in the form \\( y=m x+c \\), where \\( m \\) and \\( c \\) are integers.\"\n[p0_ocr_6]: \"(Solutions relying on calculator technology are not acceptable.)\"\n[p0_ocr_9]: \"(3)\"\n[p0_ocr_8]: \"y  =x^{3}-2 x^{2}+5 x-7\"\n[p0_ocr_7]: \"3a)\"\n[p0_ocr_10]: \"\\frac{d y}{d x}  =3 x^{2}-4 x+5 \\text { Al A } 1\"\n[p0_ocr_11]: \"b)\"\n[p0_ocr_12]: \"y=9 \\quad M I\"\n[p0_ocr_13]: \"x=4 x+c \\quad \\Rightarrow y=2^{3}-2(2)^{52}+5(2)-1\"\n[p0_ocr_14]: \"=3 \\quad m x B I\"\n[p0_ocr_15]: \"3=9(2)+c\"\n[p0_ocr_16]: \"c=-15\"\n[p0_ocr_17]: \"y=9 x-15 \\quad \\text { Al }\"\n[p0_ocr_18]: \"6\"\n\n## SUB-QUESTION PAGE MAP (AUTHORITATIVE)\nThe student's work for each question/part appears on the following attached image pages:\n- Question 3: Page 1 (image index 0)\n- Sub-question 3a: Page 1 (image index 0)\n- Sub-question 3b: Page 1 (image index 0)",
+    "maxMarks": 5,
+    "baselineAwardedMarks": 5,
+    "thinkingLevel": "LOW",
+    "imageSource": {
+      "imageRelPaths": [
+        "teacher-maths-9MA01/IMG_7650_page_4.jpeg"
+      ],
+      "hasStudentDrawing": false
+    },
+    "baselineTelemetry": {
+      "modelId": "gemini-3.8-flash",
+      "thinkingLevel": "LOW",
+      "inputTokens": 6419,
+      "outputTokens": 978,
+      "thoughtTokens": 0,
+      "costUsd": 0.008482
+    }
+  },
+  {
+    "caseId": "9ma01_teacher_q4",
+    "paperId": "9ma01_teacher_2026",
+    "paperTitle": "Pearson Edexcel A-Level Pure Mathematics 9MA0/01 (Teacher-Marked Generic Rubric)",
+    "subject": "Mathematics",
+    "questionNumber": "4",
+    "category": "maths_point",
+    "systemPromptKey": "maths_scheme",
+    "userPrompt": "# MARKING TASK: Question 4\n        \n## QUESTION TEXT\n**[4]**: The functions f and g are defined by\n\\[ f(x) = 3x^2 - 2 \\quad x \\in \\mathbb{R} \\]\n\\[ g(x) = \\frac{5x - 1}{x - 4} \\quad x \\in \\mathbb{R} \\quad x \\neq 4 \\]\n\n**[4a]**: State the range of f\n\n**[4b]**: Find gf(2)\n\n**[4c]**: Find \\( \\mathrm{g}^{-1}(x) \\)\n\n## MARKING SCHEME\n\n\n[GENERIC_GCSE_LOGIC]\n> [INSTRUCTION]: CHIEF EXAMINER — Generic Rubric Mode (no official scheme attached).\n> 1. **MARK EVERY SUB-QUESTION**: Output `B1`/`M1`/`A1` or `B0`/`M0`/`A0` for EVERY attempted sub-question below. Never skip a part.\n> 2. **RESPECT BUDGETS & MATCH TICK COUNT**: Do not exceed `[MAX SCORE]` (or printed `[ X marks ]`). If a part is worth N marks and earns full marks, emit N one-mark ticks (e.g. M1, M1, A1) across working lines.\n> 3. **FINAL-LINE CROSS & CONCISE REASONING**: Anchor a single `B0`/`A0` cross on the final line of that part. Keep `reasoning` ≤ 8 words (≤ 55 chars), without duplicating `; ans: <value>` if already stated.\n\n[SUB-QUESTION BUDGETS]\n[4a] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n[4b] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n[4c] — Read \"[ X marks ]\" from RAW OCR BLOCKS / image.\n\n\n## STUDENT WORK\n[ID: p0_visual_drawing_4_2] [DRAWING]\n\n[SUB-QUESTION 4a]\n[ID: p0_q4_line_1] f(x) \\ge -2\n\n[SUB-QUESTION 4b]\n[ID: p0_q4_line_2] gf(2) = g(3(2)^2 - 2)\n[ID: p0_q4_line_3] = g(10)\n[ID: p0_q4_line_4] = \\frac{5(10) - 1}{10 - 4}\n[ID: p0_q4_line_5] = \\frac{49}{6}\n\n[SUB-QUESTION 4c]\n[ID: p0_q4_line_6] g^{-1}(x): y = \\frac{5x - 1}{x - 4}\n[ID: p0_q4_line_7] yx - 4y = 5x - 1\n[ID: p0_q4_line_8] yx - 5x = 4y - 1\n[ID: p0_q4_line_9] x = \\frac{4y - 1}{y - 5}\n[ID: p1_q4_line_10] g^{-1}(x) = \\frac{4x - 1}{x - 5}, \\quad x \\neq 5\n\n\n## RAW OCR BLOCKS\nUse these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.\n\n[p0_ocr_0]: \"4. The functions \\( f \\) and g are defined by [PRINTED_INSTRUCTION [Q4]]\"\n[p0_ocr_1]: \"\\mathrm{f}(x)=3 x^{2}-2 & x \\in \\mathbb{R}\"\n[p0_ocr_2]: \"\\mathrm{~g}(x)=\\frac{5 x-1}{x-4} & x \\in \\mathbb{R} \\quad x \\neq 4\"\n[p0_ocr_3]: \"(a) State the range of f [PRINTED_INSTRUCTION [Q4a]]\"\n[p0_ocr_4]: \"(1)\"\n[p0_ocr_5]: \"(b) Find \\( \\mathrm{gf}(2) \\) [PRINTED_INSTRUCTION [Q4b]]\"\n[p0_ocr_6]: \"(2)\"\n[p0_ocr_7]: \"(c) Find \\( g^{-1}(x) \\) [PRINTED_INSTRUCTION [Q4c]]\"\n[p0_ocr_8]: \"(2)\"\n[p0_ocr_9]: \"4(1)\"\n[p0_ocr_10]: \"f(x) \\geqslant-2 \\beta 1\"\n[p0_ocr_11]: \"b)\"\n[p0_ocr_12]: \"9 f(2)  =g\\left(3(2)^{2}-2\\right)\"\n[p0_ocr_13]: \"=q(10)\"\n[p0_ocr_14]: \"=\\frac{5(10)-1}{10-4} / m 1\"\n[p0_ocr_15]: \"=\\frac{44}{6} / P^{1}\"\n[p0_ocr_17]: \"\\text { }  y^{-1}(x): & \\frac{S x-1}{x-4}\"\n[p0_ocr_16]: \"c)\"\n[p0_ocr_18]: \"y(x-4  =x-1\"\n[p0_ocr_20]: \"\\( / p^{1} \\)\"\n[p0_ocr_19]: \"y x-5 y  =4 y-1\"\n[p0_ocr_21]: \"x= & 4 y-1\"\n[p0_ocr_22]: \"8\"\n[p1_ocr_0]: \"Question 4 continued\"\n[p1_ocr_1]: \"q^{-1}(x)=\\frac{4 x-1}{x-5}-A^{\\prime}, x \\neq 5=5\"\n[p1_ocr_2]: \"9\"\n[p1_ocr_3]: \"5\"\n\n## SUB-QUESTION PAGE MAP (AUTHORITATIVE)\nThe student's work for each question/part appears on the following attached image pages:\n- Question 4: Page 1 (image index 0), Page 2 (image index 1)\n- Sub-question 4a: Page 1 (image index 0)\n- Sub-question 4b: Page 1 (image index 0)\n- Sub-question 4c: Page 1 (image index 0)",
+    "maxMarks": 5,
+    "baselineAwardedMarks": 5,
+    "thinkingLevel": "LOW",
+    "imageSource": {
+      "imageRelPaths": [
+        "teacher-maths-9MA01/IMG_7651_page_5.jpeg"
+      ],
+      "hasStudentDrawing": false
+    },
+    "baselineTelemetry": {
+      "modelId": "gemini-3.8-flash",
+      "thinkingLevel": "LOW",
+      "inputTokens": 7728,
+      "outputTokens": 1023,
+      "thoughtTokens": 0,
+      "costUsd": 0.009632
+    }
   }
 ]

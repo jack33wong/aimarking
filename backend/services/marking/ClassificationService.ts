@@ -11,6 +11,14 @@ import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { type MarkingScope, isPageInScope, isQuestionInScope } from './MarkingScopeUtils.js';
 import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
+import {
+  resolveSingleDbPaperCandidate,
+  verifyCanaryChunkAndLateAnchor,
+  backfillSkippedPrintedTextFromDb,
+  SKIP_PRINTED_TEXT_SYSTEM_RULE,
+  type DbSkipContext,
+  type LockedDbPaperCandidate
+} from './ClassificationDbSkipGuard.js';
 
 export interface OptionalQuestionGroup {
   questions: string[]; // Base question numbers in this mutually-exclusive group (e.g. ["6", "7"])
@@ -166,7 +174,8 @@ export class ClassificationService {
     isVerbatimProseArg?: boolean,
     markingScope?: MarkingScope | null,
     allowDuplicateQuestionScoping: boolean = false,
-    customText?: string
+    customText?: string,
+    dbSkipContext?: DbSkipContext
   ): Promise<Array<{ pageIndex: number; mapperCategory?: string; result: ClassificationResult }>> {
     if (images.length === 0) return [];
 
@@ -232,37 +241,8 @@ export class ClassificationService {
     const systemPrompt = getPrompt('classification.heavy.system') + inkExclusionNote;
     const userPrompt = getPrompt('classification.heavy.user');
 
-    // Enhanced prompt for multi-image context
-    const multiImageSystemPrompt = systemPrompt + `\n\nIMPORTANT FOR MULTI-PAGE DOCUMENTS (${images.length} pages):
-- You are analyzing ${images.length} pages/images together
-- Return results for EACH page in the "pages" array, maintaining the same order as input
-
-**CRITICAL RULES FOR SUB-QUESTION CONTINUATION ACROSS PAGES:**
-
-1. **Question Number Consistency (MANDATORY):**
-   - Questions that span multiple pages MUST have the SAME questionNumber on ALL pages
-   - If Page N has questionNumber "3" with sub-question part "a", and Page N+1 (next page) has sub-question part "b" text/question, Page N+1 MUST also have questionNumber "3"
-   - Even if Page N+1 doesn't show the question number "3" visibly, you MUST assign it based on the sub-question part sequence
-   - NEVER leave questionNumber as null or undefined for continuation pages that have sub-question content
-
-2. **Sub-Question Part Sequence Matching:**
-   - Sub-question parts follow alphabetical order: "a" comes before "b", "b" comes before "c", etc.
-   - If you see sub-question part "b" on a page, scan backward through previous pages to find a question with sub-question part "a"
-   - If found, assign the SAME questionNumber to the current page
-   - Continue scanning backward if needed (up to 10 pages) to find the matching question
-
-3. **Scanning Backward for Question Number (MANDATORY):**
-   - If a page has sub-question part "b" (or "c", "d", etc.) but no visible question number:
-     1. Look at the previous page(s) to find a question with the previous sub-question part (e.g., "a" for "b", "b" for "c")
-     2. If found, assign the SAME questionNumber to the current page
-     3. Scan backward up to 10 pages if needed to find the matching question
-     4. This applies even if pages are far apart (e.g., Page 20 has Q3a, Page 21 has Q3b)
-
-4. **Examples of Correct Assignment:**
-   - Example 1: Page 3 has questionNumber "3" with sub-question "a", Page 4 has sub-question "b" text → Page 4 MUST have questionNumber "3"
-   - Example 2: Page 20 has questionNumber "3" with sub-question "a", Page 21 has sub-question "b" text → Page 21 MUST have questionNumber "3"
-   - Example 3: Page 5 has questionNumber "3" with sub-question "a", Page 6 has sub-question "b" text but no visible "3" → Page 6 MUST still have questionNumber "3"
-   - Example 4: Page 4 has questionNumber "3" with sub-question "a", Page 5 says "Does this affect your answer to part (a)?" → Page 5 MUST have questionNumber "3" with sub-question "b"`;
+    // Enhanced prompt for multi-image context (100% static for Gemini implicit prefix caching)
+    const multiImageSystemPrompt = systemPrompt + `\n\nMULTI-PAGE: Return "pages" in exact input order. For continuation pages with sub-parts (e.g. "b", "c") and no visible question number, scan back up to 10 pages for the preceding part and inherit its "questionNumber" (never null/undefined).`;
 
     const multiImageUserPrompt = `Please classify all ${images.length} pages/images together and extract ALL question text from each page. Use context from previous pages to identify question numbers on continuation pages.
 
@@ -572,8 +552,8 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         !isVerbatimProse &&
         (process.env.NODE_ENV !== 'test' || process.env.FORCE_CLASSIFICATION_PACKING === 'true');
       if (enableMultiPagePacking && markingTasks.length > 1) {
-        const MAX_PACKED_PAGES = Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_PAGES || '4', 10));
-        const MAX_PACKED_QS = Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_QS || '5', 10));
+        const MAX_PACKED_PAGES = Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_PAGES || '5', 10));
+        const MAX_PACKED_QS = Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_QS || '6', 10));
         const packedTasks: typeof markingTasks = [];
         let pendingBatch: {
           questionNumbers: string[];
@@ -645,11 +625,17 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       let completedTasks = 0;
 
       // Helper to process a single question task (which may contain multiple connected questions)
-      const processQuestionTask = async (task: { questionNumber: string; pageIndices: number[]; baseQNumbers?: string[] }) => {
+      const processQuestionTask = async (
+        task: { questionNumber: string; pageIndices: number[]; baseQNumbers?: string[] },
+        skipOptions?: { skipPrintedText?: boolean; lockedPaper?: LockedDbPaperCandidate }
+      ): Promise<number[]> => {
         const { questionNumber, pageIndices, baseQNumbers } = task;
+        const skipPrintedText = Boolean(skipOptions?.skipPrintedText && skipOptions?.lockedPaper);
+        const lockedPaper = skipOptions?.lockedPaper;
+        const selfHealPageIndices: number[] = [];
 
         const BATCH_SIZE = (task as any).isMultiPageBatch
-          ? Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_PAGES || '4', 10))
+          ? Math.max(2, parseInt(process.env.CLASSIFICATION_PACK_MAX_PAGES || '5', 10))
           : 2;
         let finalParsedPages: any[] = [];
         let finalApiUsed = '';
@@ -689,45 +675,10 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
           const i = chunkIndex * BATCH_SIZE; // Preserves original log labels (Chunk ${i/BATCH_SIZE + 1})
           const chunkImages = chunkIndices.map(idx => images[idx]).filter(Boolean);
 
-          let taskSystemPrompt = baseSystemPrompt;
-          let taskUserPrompt = '';
-
-          if ((task as any).isFullPage) {
-            if (isVerbatimProse && chunkIndices.length > 1) {
-              const primaryQNum = `${chunkIndices[0] + 1}`;
-              taskSystemPrompt += `\n\nIMPORTANT: You are analyzing Pages ${chunkIndices.map(idx => idx + 1).join(', ')}. These ${chunkIndices.length} pages are ONE CONTINUOUS student response/essay with no printed question numbers. Extract ALL text and student work across all these pages as a single unified question. You MUST set questionNumber to "${primaryQNum}" on EVERY page in the "pages" array. Do NOT create separate or different questionNumbers for each page.`;
-              taskUserPrompt = `Extract all text and student work from Pages ${chunkIndices.map(idx => idx + 1).join(', ')} as a single unified question "${primaryQNum}".`;
-            } else {
-              taskSystemPrompt += `\n\nIMPORTANT: You are analyzing Page ${chunkIndices[0] + 1}. This page contains question content but no specific question number was detected. Extract ALL text and student work from this page as a single question. Set questionNumber to "${chunkIndices[0] + 1}" (representing the page number).`;
-              taskUserPrompt = `Extract all text and student work from Page ${chunkIndices[0] + 1}.`;
-            }
-          } else {
-            const qList = Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers : [questionNumber];
-            const pageHints = chunkIndices.map((idx, localPos) => {
-              const partsOnThisPage: string[] = [];
-              qList.forEach((bq: string) => {
-                const parts = Array.from(subQuestionPageMap.get(bq)?.get(idx) || []);
-                partsOnThisPage.push(...parts);
-              });
-              return `Image ${localPos + 1} (Page ${idx + 1}, pages[${localPos}]): [${partsOnThisPage.join(', ')}]`;
-            }).join('\n');
-
-            const hasScopedTargets = qList.some((bq: string) => Boolean(extractQuestionScopePrefix(bq)));
-            const scopedHint = hasScopedTargets
-              ? `\n**SCOPED QUESTION NUMBER RULE**: Some question labels above carry a section/pack prefix (such as "S2-4" or "P4-2") to distinguish duplicate printed numbers across sections/papers. Keep the exact scoped prefix in \`questionNumber\` (e.g., for printed Question 4 assigned as "S2-4", output \`"S2-4"\` / \`"S2-4a"\`). If a single page contains two separate exercises with the same printed number, output them as separate objects in top-to-bottom order.`
-              : '';
-
-            taskSystemPrompt += `\n\nIMPORTANT: You are analyzing specific pages for Question(s): ${qList.join(', ')}. 
-Focus ONLY on extracting these specific questions and their parts assigned to each page:
-${pageHints}
-
-**PAGE ASSIGNMENT RULE**: You MUST assign each sub-question part (e.g., "3b") to the EXACT page listed above. Do NOT pull a sub-question onto a preceding page just because its header is visible there.${scopedHint}`;
-
-            taskUserPrompt = `Extract Question(s) ${qList.join(', ')} and their parts from these pages following the provided mapping.`;
-          }
-
-          // Enforce strict verbatim handwriting transcription across ALL subjects
-          taskSystemPrompt += `\n\n**HANDWRITING TRANSCRIPTION FIDELITY (MANDATORY FOR ALL SUBJECTS)**:
+          // Keep taskSystemPrompt 100% STATIC across chunks & concurrent users so Gemini Helium implicit prefix caching hits!
+          let taskSystemPrompt =
+            baseSystemPrompt +
+            `\n\n**HANDWRITING TRANSCRIPTION FIDELITY (MANDATORY FOR ALL SUBJECTS)**:
 - NEVER auto-correct student spelling mistakes in \`studentWorkLines\` (e.g. if a student writes "nucleas", "defiency", or messy letters like "ch l ove plast", transcribe the letters as written without guessing a different technical term).
 - **EXCLUDE TEACHER MARKINGS**: Ignore all red/green/pink teacher ink, ticks/crosses, mark codes (e.g. M1, A1, B1, P1, P0, A0, C1), score totals, and teacher-written model corrections/comments — transcribe ONLY the student's own work.
 - Do NOT include printed bullet/list numbers (e.g. printed "1" or "2" at the start of an answer line) inside \`studentWorkLines\`.
@@ -750,6 +701,41 @@ ${pageHints}
   * CRITICAL: Do NOT try to visually trace horizontally across the wide blank space from a shaded box on the right to the text on the left (page curvature or 2-line statements like D and F will cause you to misalign row 2 B or row 5 E).
   * Instead, count the 8 boxes in the right-hand vertical column strictly from top (1) to bottom (8): inspect Box 1, Box 2, Box 3, Box 4, Box 5, Box 6, Box 7, Box 8 one by one.
   * For each box that has its inner oval shaded/filled in dark ink (and NOT crossed out with an X), map its 1-based index directly to its letter (1→A, 2→B, 3→C, 4→D, 5→E, 6→F, 7→G, 8→H) and output a separate entry in \`studentWorkLines\` with \`t: "[shaded <Letter>] - <Statement Text>"\` and \`p\` pointing directly to that shaded box on the right.`;
+          }
+
+          if (skipPrintedText) {
+            taskSystemPrompt += SKIP_PRINTED_TEXT_SYSTEM_RULE;
+          }
+
+          // Put ALL dynamic per-chunk page numbers, question hints, and scoped rules in taskUserPrompt!
+          let taskUserPrompt = '';
+          if ((task as any).isFullPage) {
+            if (isVerbatimProse && chunkIndices.length > 1) {
+              const primaryQNum = `${chunkIndices[0] + 1}`;
+              taskUserPrompt = `Analyze Pages ${chunkIndices.map(idx => idx + 1).join(', ')} as ONE CONTINUOUS student response/essay with no printed question numbers. Extract ALL text and student work across all these pages as a single unified question. You MUST set questionNumber to "${primaryQNum}" on EVERY page in the "pages" array.`;
+            } else {
+              taskUserPrompt = `Analyze Page ${chunkIndices[0] + 1} (no specific question number detected). Extract ALL text and student work from this page as a single question with questionNumber "${chunkIndices[0] + 1}".`;
+            }
+          } else {
+            const qList = Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers : [questionNumber];
+            const pageHints = chunkIndices.map((idx, localPos) => {
+              const partsOnThisPage: string[] = [];
+              qList.forEach((bq: string) => {
+                const parts = Array.from(subQuestionPageMap.get(bq)?.get(idx) || []);
+                partsOnThisPage.push(...parts);
+              });
+              return `Image ${localPos + 1} (Page ${idx + 1}, pages[${localPos}]): [${partsOnThisPage.join(', ')}]`;
+            }).join('\n');
+
+            const hasScopedTargets = qList.some((bq: string) => Boolean(extractQuestionScopePrefix(bq)));
+            const scopedHint = hasScopedTargets
+              ? `\n**SCOPED QUESTION NUMBER RULE**: Some question labels above carry a section/pack prefix (such as "S2-4" or "P4-2") to distinguish duplicate printed numbers across sections/papers. Keep the exact scoped prefix in \`questionNumber\` (e.g., for printed Question 4 assigned as "S2-4", output \`"S2-4"\` / \`"S2-4a"\`). If a single page contains two separate exercises with the same printed number, output them as separate objects in top-to-bottom order.`
+              : '';
+
+            taskUserPrompt = `Extract Question(s) ${qList.join(', ')} and their parts from these pages following the provided mapping:
+${pageHints}
+
+**PAGE ASSIGNMENT RULE**: Assign each sub-question part (e.g., "3b") to the EXACT page listed above. Do NOT pull a sub-question onto a preceding page just because its header is visible there.${scopedHint}`;
           }
 
           let parsedChunk: any;
@@ -791,6 +777,11 @@ ${pageHints}
                 hasResolvedMaps &&
                 isPureQuestionOnlyChunk;
               const effectiveClassifyModel = useLiteClassify ? ('lite' as any) : (validatedModel as any);
+              const useMediumResClassify =
+                !useLiteClassify &&
+                !isVerbatimProse &&
+                process.env.ENABLE_CLASSIFICATION_MEDIUM_RES !== 'false' &&
+                process.env.NODE_ENV !== 'test';
               aiResponse = await ModelProvider.callGeminiChat(
                 taskSystemPrompt,
                 taskUserPrompt,
@@ -798,7 +789,11 @@ ${pageHints}
                 effectiveClassifyModel,
                 true, // ⬅️ NEW: FORCE JSON RESPONSE
                 tracker,
-                'classification'
+                'classification',
+                undefined,
+                useMediumResClassify
+                  ? { imageMediaResolutions: imagePayload.map(() => 'MEDIUM' as const) }
+                  : undefined
               );
               apiUsed = `Google ${useLiteClassify ? 'gemini-3.5-flash-lite' : modelName} (Service Account)`;
             }
@@ -1005,6 +1000,12 @@ ${pageHints}
             : [];
           const rawMapperCategory = pageMap?.category || 'questionAnswer';
           const safeProcessedQuestions = Array.isArray(processedQuestions) ? processedQuestions : [];
+          if (skipPrintedText && lockedPaper && safeProcessedQuestions.length > 0) {
+            const backfillRes = backfillSkippedPrintedTextFromDb(safeProcessedQuestions, lockedPaper);
+            if (backfillRes.missingBaseQs.length > 0) {
+              selfHealPageIndices.push(globalPageIndex);
+            }
+          }
           const effectiveCategory = (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
             ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
             : rawMapperCategory;
@@ -1028,8 +1029,55 @@ ${pageHints}
           });
         });
 
-        return;
+        return selfHealPageIndices;
       };
+
+      // 🛡️ [DB-VERIFIED SKIP-"t" GUARDRAIL]:
+      // Only consider omitting printed question text ("t") on Chunks 1..N when:
+      //  1) Exactly 1 DB paper matches paperCode + examSeries (year)
+      //  2) Canary Chunk-0 (>= 2 Qs incl. numeric tokens, 0 contradictions) passes
+      //  3) Back-half Pre-Flight evidence_text_snippet (>= 1 match, < 2 contradictions) passes
+      let skipPrintedTextUnlocked = false;
+      let lockedPaperForSkip: LockedDbPaperCandidate | null = null;
+      const pagesToSelfHeal = new Set<number>();
+
+      if (
+        process.env.ENABLE_CLASSIFICATION_DB_SKIP_TEXT !== 'false' &&
+        !isVerbatimProse &&
+        markingTasks.length >= 2 &&
+        dbSkipContext
+      ) {
+        lockedPaperForSkip = await resolveSingleDbPaperCandidate({
+          ...dbSkipContext,
+          customText: dbSkipContext.customText ?? customText
+        });
+        if (lockedPaperForSkip) {
+          const canaryTask = markingTasks.shift()!;
+          try {
+            await processQuestionTask(canaryTask);
+            completedTasks++;
+          } catch (err) {
+            console.error(`❌ [CLASSIFICATION] Canary task Q${canaryTask.questionNumber} failed:`, err);
+          }
+          const canaryQuestions = results.flatMap(r => r.result?.questions || []);
+          const check = verifyCanaryChunkAndLateAnchor({
+            lockedPaper: lockedPaperForSkip,
+            canaryQuestions,
+            geometryResults: dbSkipContext.geometryResults,
+            totalPages: images.length
+          });
+          if (check.unlocked) {
+            skipPrintedTextUnlocked = true;
+            console.log(
+              `⚡ [CLASSIFICATION-DB-SKIP] Verified "${lockedPaperForSkip.displayLabel}" (canary=${check.matchedCanaryCount}/${check.probedCanaryCount}, late=${check.matchedLateCount}/${check.probedLateCount}) — skipping printed question text on remaining ${markingTasks.length} task(s)!`
+            );
+          } else {
+            console.log(
+              `🛡️ [CLASSIFICATION-DB-SKIP] Guardrail held (${check.reason}) — classifying remaining ${markingTasks.length} task(s) with full printed text.`
+            );
+          }
+        }
+      }
 
       // Worker Pool for Marking Pass
       const worker = async (workerId: number) => {
@@ -1039,7 +1087,13 @@ ${pageHints}
 
           const startTime = Date.now();
           try {
-            await processQuestionTask(task);
+            const healPages = await processQuestionTask(
+              task,
+              skipPrintedTextUnlocked && lockedPaperForSkip
+                ? { skipPrintedText: true, lockedPaper: lockedPaperForSkip }
+                : undefined
+            );
+            healPages.forEach(p => pagesToSelfHeal.add(p));
             const duration = (Date.now() - startTime) / 1000;
             completedTasks++;
 
@@ -1054,6 +1108,36 @@ ${pageHints}
         .map((_, i) => worker(i + 1));
 
       await Promise.all(workers);
+
+      // 🔄 Self-healing single-page fallback: if any skipped-text page had an uncataloged/missing Q#,
+      // re-run Classification ONLY on that single page with full printed text ("t") enabled.
+      if (pagesToSelfHeal.size > 0) {
+        console.warn(
+          `🔄 [CLASSIFICATION-DB-SKIP] Self-healing ${pagesToSelfHeal.size} page(s) [${Array.from(pagesToSelfHeal).map(p => p + 1).join(', ')}] with full printed text...`
+        );
+        for (const healIdx of pagesToSelfHeal) {
+          for (let rIdx = results.length - 1; rIdx >= 0; rIdx--) {
+            if (results[rIdx].pageIndex === healIdx) {
+              results.splice(rIdx, 1);
+            }
+          }
+          const pageMap = resolvedPageMaps?.find(m => m.pageIndex === healIdx);
+          const rawQs = Array.isArray(pageMap?.flatQuestions) && pageMap!.flatQuestions!.length > 0
+            ? pageMap!.flatQuestions!
+            : (Array.isArray(pageMap?.questions)
+                ? pageMap!.questions!.map((q: any) => typeof q === 'string' ? q : q?.questionNumber).filter(Boolean)
+                : []);
+          const baseQs = Array.from(new Set(rawQs.map((q: string) => getScopedBaseQuestionNumber(q) || getBaseQuestionNumber(q)).filter(Boolean)));
+          const healTask = baseQs.length > 0
+            ? { questionNumber: baseQs[0], pageIndices: [healIdx], baseQNumbers: baseQs }
+            : ({ questionNumber: `Page ${healIdx + 1}`, pageIndices: [healIdx], isFullPage: true } as any);
+          try {
+            await processQuestionTask(healTask, { skipPrintedText: false });
+          } catch (err) {
+            console.error(`❌ [CLASSIFICATION-DB-SKIP] Self-heal failed on Page ${healIdx + 1}:`, err);
+          }
+        }
+      }
 
       // Handle pages that were NOT mapped to any active question task (e.g., front pages, unattempted question pages)
       for (let i = 0; i < images.length; i++) {

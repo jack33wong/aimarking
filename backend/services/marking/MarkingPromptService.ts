@@ -153,6 +153,7 @@ export class MarkingPromptService {
             qualification?: string;
             paradigm?: string;
             isMcq?: boolean;
+            omitGenericInstructions?: boolean;
         }
     ): string {
         const hasGenericSignature = normalizedScheme.marks.some((m: any) =>
@@ -217,6 +218,9 @@ export class MarkingPromptService {
 
             if (isHumanitiesOrEnglish && isExplicitPointBasedOrMcq) {
                 const docContextLine = formatDocumentContextLine();
+                if (options?.omitGenericInstructions) {
+                    return `\n${genericHeader} [PARADIGM: POINT_BASED]${docContextLine}\n${subQBreakdown}`;
+                }
                 return `
 ${genericHeader} [PARADIGM: POINT_BASED]${docContextLine}
 > [INSTRUCTION]: CHIEF EXAMINER — Generic Point-Based / MCQ Rubric Mode (no official scheme attached).
@@ -229,6 +233,9 @@ ${subQBreakdown}`;
 
             if (isHumanitiesOrEnglish) {
                 const docContextLine = formatDocumentContextLine();
+                if (options?.omitGenericInstructions) {
+                    return `\n${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]${docContextLine}\n${subQBreakdown}`;
+                }
 
                 return `
 ${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]${docContextLine}
@@ -244,6 +251,9 @@ ${subQBreakdown}`;
 
             if (isScienceOrGeneral) {
                 const docContextLine = formatDocumentContextLine();
+                if (options?.omitGenericInstructions) {
+                    return `\n${genericHeader} [PARADIGM: DYNAMIC_MIXED]${docContextLine}\n${subQBreakdown}`;
+                }
                 const isScienceData = subjectFamily === 'SCIENCE_DATA';
                 const calculationRule = isScienceData
                     ? `   - **Calculations / Numerical / Unit-Conversion Parts**: Use Gate 3 \`CALCULATION_STEP\` (\`M1\`/\`A1\`/\`B1\`). Never silently auto-correct written units or final expressions; on "Show that" questions verify an unrounded intermediate value to at least 1 extra significant figure before rounding, and flag unit slips explicitly in \`reasoning\` (e.g. \`m s⁻¹\` instead of \`m s⁻²\`).`
@@ -260,6 +270,10 @@ ${genericHeader} [PARADIGM: DYNAMIC_MIXED]${docContextLine}
 > 3. **SOLVE INDEPENDENTLY FIRST (NO CONFIRMATION BIAS)**: For MCQs, inspect and compare every visual feature of ALL options (A–D) directly on the image before checking the student's choice. For matching-line or labelled diagrams, trace each handwritten line/bracket/arrow pixel-by-pixel from start to end before judging it wrong.
 > 4. **IGNORE TEACHER MARGIN COMMENTS**: If the script already has handwritten teacher feedback, do NOT treat those notes as student prose or anchor \`[Flaw]\` circles on them—anchor all annotations strictly on the student's own lines.
 ${subQBreakdown}`;
+            }
+
+            if (options?.omitGenericInstructions) {
+                return `\n${genericHeader}\n${subQBreakdown}`;
             }
 
             return `

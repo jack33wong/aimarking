@@ -405,6 +405,54 @@ function main() {
     });
   }
 
+  // 9. Pearson Edexcel A-Level Pure Mathematics 9MA0/01 (Teacher-Marked Generic Rubric, 100/100 ground truth)
+  const teacher9ma01DigestPath = path.join(
+    GOLDEN_DIR,
+    'teacher-maths-9MA01/session-digest-sub-1795261832196-b3imh8.txt'
+  );
+  if (fs.existsSync(teacher9ma01DigestPath)) {
+    const t9Raw = fs.readFileSync(teacher9ma01DigestPath, 'utf8');
+    const t9Prompts = extractUserPromptsFromLog(t9Raw);
+    const t9Scores = extractSummaryQuestionScores(t9Raw);
+    const t9Execs = parseMarkingExecLines(t9Raw);
+    const t9Specs: Array<{
+      q: string;
+      caseId: string;
+      cat: 'maths_point' | 'diagram';
+      imgFile: string;
+      hasDrawing: boolean;
+      execIdx: number;
+    }> = [
+      { q: '1', caseId: '9ma01_teacher_q1_diag', cat: 'diagram', imgFile: 'teacher-maths-9MA01/IMG_7648_page_2.jpeg', hasDrawing: true, execIdx: 0 }, // 4/4
+      { q: '2', caseId: '9ma01_teacher_q2', cat: 'maths_point', imgFile: 'teacher-maths-9MA01/IMG_7649_page_3.jpeg', hasDrawing: false, execIdx: 2 }, // 5/5
+      { q: '3', caseId: '9ma01_teacher_q3', cat: 'maths_point', imgFile: 'teacher-maths-9MA01/IMG_7650_page_4.jpeg', hasDrawing: false, execIdx: 1 }, // 5/5
+      { q: '4', caseId: '9ma01_teacher_q4', cat: 'maths_point', imgFile: 'teacher-maths-9MA01/IMG_7651_page_5.jpeg', hasDrawing: false, execIdx: 3 }, // 5/5
+    ];
+    for (const ts of t9Specs) {
+      const sc = t9Scores[ts.q];
+      const prompt = t9Prompts.get(ts.q);
+      if (!sc || !prompt) continue;
+      cases.push({
+        caseId: ts.caseId,
+        paperId: '9ma01_teacher_2026',
+        paperTitle: 'Pearson Edexcel A-Level Pure Mathematics 9MA0/01 (Teacher-Marked Generic Rubric)',
+        subject: 'Mathematics',
+        questionNumber: ts.q,
+        category: ts.cat,
+        systemPromptKey: 'maths_scheme',
+        userPrompt: prompt,
+        maxMarks: sc.total,
+        baselineAwardedMarks: sc.awarded,
+        thinkingLevel: ts.hasDrawing ? 'MEDIUM' : 'LOW',
+        imageSource: {
+          imageRelPaths: [ts.imgFile],
+          hasStudentDrawing: ts.hasDrawing,
+        },
+        baselineTelemetry: t9Execs[ts.execIdx],
+      });
+    }
+  }
+
   // Persist benchmark_cases.json
   const datasetsDir = path.resolve(__dirname, 'datasets');
   const runsDir = path.resolve(__dirname, 'runs');

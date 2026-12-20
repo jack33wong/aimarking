@@ -12,23 +12,26 @@ describe('formatModelDisplayName', () => {
   });
 
   test('falls back to tierHint when rawModel is missing/placeholder', () => {
-    expect(formatModelDisplayName(null, { tierHint: 'fast' })).toBe('Fast (Gemini 4 Hydrogen)');
-    expect(formatModelDisplayName('N/A', { tierHint: 'thinking' })).toBe('Thinking (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName(null, { tierHint: 'fast' })).toBe('Fast (Gemini Helium)');
+    expect(formatModelDisplayName('N/A', { tierHint: 'thinking' })).toBe('Thinking (Gemini Helium)');
     expect(formatModelDisplayName('auto', { tierHint: 'pro' })).toBe('Pro (Gemini 4 Carbon)');
     expect(formatModelDisplayName(undefined, { tierHint: 'lite' })).toBe('Lite (Gemini 3.5 Flash-Lite)');
   });
 
   test('formats logical tier strings', () => {
-    expect(formatModelDisplayName('fast')).toBe('Fast (Gemini 4 Hydrogen)');
-    expect(formatModelDisplayName('Fast')).toBe('Fast (Gemini 4 Hydrogen)');
-    expect(formatModelDisplayName('thinking')).toBe('Thinking (Gemini 4 Hydrogen)');
-    expect(formatModelDisplayName('Thinking')).toBe('Thinking (Gemini 4 Hydrogen)');
+    expect(formatModelDisplayName('fast')).toBe('Fast (Gemini Helium)');
+    expect(formatModelDisplayName('Fast')).toBe('Fast (Gemini Helium)');
+    expect(formatModelDisplayName('thinking')).toBe('Thinking (Gemini Helium)');
+    expect(formatModelDisplayName('Thinking')).toBe('Thinking (Gemini Helium)');
     expect(formatModelDisplayName('pro')).toBe('Pro (Gemini 4 Carbon)');
     expect(formatModelDisplayName('Pro')).toBe('Pro (Gemini 4 Carbon)');
     expect(formatModelDisplayName('lite')).toBe('Lite (Gemini 3.5 Flash-Lite)');
   });
 
-  test('formats canonical Google model IDs (Gemini 4 + legacy compatibility)', () => {
+  test('formats canonical Google model IDs (Gemini Helium, Gemini 4 + legacy compatibility)', () => {
+    expect(formatModelDisplayName('gemini-helium')).toBe('Fast (Gemini Helium)');
+    expect(formatModelDisplayName('gemini-helium', { tierHint: 'thinking' })).toBe('Thinking (Gemini Helium)');
+    expect(formatModelDisplayName('gemini-helium', { tierHint: 'fast' })).toBe('Fast (Gemini Helium)');
     expect(formatModelDisplayName('gemini-4-hydrogen')).toBe('Fast (Gemini 4 Hydrogen)');
     expect(formatModelDisplayName('gemini-4-hydrogen', { tierHint: 'thinking' })).toBe('Thinking (Gemini 4 Hydrogen)');
     expect(formatModelDisplayName('gemini-4-hydrogen', { tierHint: 'fast' })).toBe('Fast (Gemini 4 Hydrogen)');
@@ -92,7 +95,15 @@ describe('getSessionModel', () => {
     expect(getSessionModel({ sessionStats: { lastModelUsed: 'gemini-4-argon' }, messages: [] })).toBe('pro');
   });
 
-  test('resolves Fast/Thinking from gemini-4-hydrogen based on thoughts tokens when user message model missing', () => {
+  test('resolves Fast/Thinking from gemini-helium and gemini-4-hydrogen based on thoughts tokens when user message model missing', () => {
+    expect(getSessionModel({
+      sessionStats: { lastModelUsed: 'gemini-helium' },
+      messages: [{ role: 'assistant', processingStats: { thoughtTokens: 1200 } }]
+    })).toBe('thinking');
+    expect(getSessionModel({
+      sessionStats: { lastModelUsed: 'gemini-helium' },
+      messages: [{ role: 'assistant', processingStats: { thoughtTokens: 0 } }]
+    })).toBe('fast');
     expect(getSessionModel({
       sessionStats: { lastModelUsed: 'gemini-4-hydrogen' },
       messages: [{ role: 'assistant', processingStats: { thoughtTokens: 1200 } }]

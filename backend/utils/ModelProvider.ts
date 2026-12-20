@@ -53,8 +53,9 @@ export class ModelProvider {
   ): Promise<string | null> {
     if (!this.isExplicitContextCacheEnabled()) return null;
     if (!systemPrompt || systemPrompt.length < this.MIN_EXPLICIT_CACHE_CHARS) return null;
-    // gemini-4-hydrogen uses automatic Implicit Prefix Caching and rejects explicit `caches.create` with HTTP 400
-    if (modelName.toLowerCase().includes('gemini-4-hydrogen')) return null;
+    // gemini-4-hydrogen & gemini-helium use automatic Implicit Prefix Caching and reject explicit `caches.create` with HTTP 400
+    const lowerForCache = modelName.toLowerCase();
+    if (lowerForCache.includes('gemini-4-hydrogen') || lowerForCache.includes('gemini-helium')) return null;
     if (!ai?.caches || typeof ai.caches.create !== 'function') return null;
 
     const key = this.computePromptCacheKey(modelName, systemPrompt);
@@ -112,18 +113,26 @@ export class ModelProvider {
     modelName: string,
     ThinkingLevelEnum: any
   ): any {
+    const lower = modelName.toLowerCase();
+    const isHelium = lower.includes('helium');
     if (effectiveThinkingLevel === 'HIGH') {
       return { thinkingLevel: ThinkingLevelEnum.HIGH };
     }
     if (effectiveThinkingLevel === 'MEDIUM') {
       return { thinkingLevel: ThinkingLevelEnum.MEDIUM };
     }
-    if (effectiveThinkingLevel === 'LOW' || effectiveThinkingLevel === 'MINIMAL') {
+    if (effectiveThinkingLevel === 'LOW') {
       return { thinkingLevel: ThinkingLevelEnum.LOW };
     }
-    // CRITICAL GEMINI 4 GUARD: Omitting thinkingConfig on Gemini 4 defaults to HIGH thinking!
-    // Always clamp 'NONE' to LOW on Gemini 4 models (which do not support MINIMAL), while keeping undefined on 3.5-flash-lite (0 thoughts).
-    if (modelName.toLowerCase().includes('gemini-4')) {
+    if (effectiveThinkingLevel === 'MINIMAL') {
+      return { thinkingLevel: isHelium ? ThinkingLevelEnum.MINIMAL : ThinkingLevelEnum.LOW };
+    }
+    // CRITICAL GEMINI 4 / HELIUM GUARD: Omitting thinkingConfig on Gemini 4 or Helium defaults to HIGH thinking!
+    // Always clamp 'NONE' to MINIMAL on Helium and LOW on Gemini 4 models (which do not support MINIMAL), while keeping undefined on 3.5-flash-lite (0 thoughts).
+    if (isHelium) {
+      return { thinkingLevel: ThinkingLevelEnum.MINIMAL };
+    }
+    if (lower.includes('gemini-4')) {
       return { thinkingLevel: ThinkingLevelEnum.LOW };
     }
     return undefined;
@@ -525,7 +534,7 @@ export class ModelProvider {
     systemPrompt: string,
     userPrompt: string,
     imageData?: string | string[],
-    modelName: string = 'gemini-4-hydrogen',
+    modelName: string = 'gemini-helium',
     imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH'>
   ): Promise<{ totalTokens: number }> {
     const { GoogleGenAI, PartMediaResolutionLevel } = await import('@google/genai');

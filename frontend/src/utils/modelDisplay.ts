@@ -48,12 +48,19 @@ export function formatModelDisplayName(
   const lower = trimmed.toLowerCase();
 
   // 1. Direct logical tiers
-  if (lower === 'fast') return 'Fast (Gemini 4 Hydrogen)';
-  if (lower === 'thinking') return 'Thinking (Gemini 4 Hydrogen)';
+  if (lower === 'fast') return 'Fast (Gemini Helium)';
+  if (lower === 'thinking') return 'Thinking (Gemini Helium)';
   if (lower === 'pro') return 'Pro (Gemini 4 Carbon)';
   if (lower === 'lite') return 'Lite (Gemini 3.5 Flash-Lite)';
 
   // 2. Exact or known Google model IDs
+  if (lower.includes('helium') || lower === 'gemini-helium') {
+    if (options?.tierHint?.toLowerCase() === 'thinking') {
+      return 'Thinking (Gemini Helium)';
+    }
+    return 'Fast (Gemini Helium)';
+  }
+
   if (lower.includes('4-hydrogen') || lower === 'gemini-4-hydrogen') {
     if (options?.tierHint?.toLowerCase() === 'thinking') {
       return 'Thinking (Gemini 4 Hydrogen)';
@@ -144,8 +151,8 @@ export function formatModelDisplayName(
 
 function formatTier(tier: string): string {
   const t = tier.trim().toLowerCase();
-  if (t === 'fast') return 'Fast (Gemini 4 Hydrogen)';
-  if (t === 'thinking') return 'Thinking (Gemini 4 Hydrogen)';
+  if (t === 'fast') return 'Fast (Gemini Helium)';
+  if (t === 'thinking') return 'Thinking (Gemini Helium)';
   if (t === 'pro') return 'Pro (Gemini 4 Carbon)';
   if (t === 'lite') return 'Lite (Gemini 3.5 Flash-Lite)';
   return tier;
@@ -204,8 +211,10 @@ export function getSessionModel(session: any): string {
     if (lower === 'lite' || lower.includes('3.5-flash-lite')) return 'lite';
     if (lower === 'fast') return 'fast';
 
-    // If gemini-4-hydrogen or gemini-3.8-flash, check if thoughts were generated
+    // If gemini-helium, gemini-4-hydrogen or gemini-3.8-flash, check if thoughts were generated
     if (
+      lower === 'gemini-helium' ||
+      lower.includes('helium') ||
       lower === 'gemini-4-hydrogen' ||
       lower.includes('4-hydrogen') ||
       lower === 'gemini-3.8-flash' ||
