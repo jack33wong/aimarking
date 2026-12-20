@@ -194,6 +194,16 @@ router.post('/remark-session',
 );
 
 /**
+ * POST /api/marking/upgrade-rewrite
+ * On-demand Grade 9 Analytical Upgrade Rewrite via gemini-3.5-flash-lite ($0 until clicked)
+ */
+router.post('/upgrade-rewrite',
+  optionalAuth,
+  express.json({ limit: '1mb' }),
+  MarkingController.generateUpgradeRewrite
+);
+
+/**
  * GET /api/marking/download-image
  * Proxies image downloads to force attachment and bypass CORS
  */

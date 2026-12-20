@@ -1,8 +1,15 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import PerformanceSummaryPanel, { parseCoachingBullets } from './PerformanceSummaryPanel';
+import SimpleImageGallery from '../common/SimpleImageGallery';
+import apiClient from '../../services/apiClient';
 import { engagementTracker } from '../../utils/engagementTracker';
+
+jest.mock('../../services/apiClient', () => ({
+  __esModule: true,
+  default: { post: jest.fn(), get: jest.fn() },
+}));
 
 jest.mock('../../contexts/MarkingPageContext', () => ({
   useMarkingPage: () => ({ activeQuestionId: null }),
@@ -117,9 +124,9 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(screen.getByText('Marks to Grade 9')).toBeInTheDocument();
     expect(screen.queryByText('Grade Achieved')).not.toBeInTheDocument();
 
-    // Marks to Recover with marks lost badge
-    expect(screen.getByText('Marks to Recover')).toBeInTheDocument();
-    expect(screen.getByText('-8')).toBeInTheDocument();
+    // Marks to Recover & Strengths moved to Nano Banana Marked Pages filmstrip filter pills
+    expect(screen.queryByText('Marks to Recover')).not.toBeInTheDocument();
+    expect(screen.queryByText('Strengths')).not.toBeInTheDocument();
 
     // Radar shown because >= 3 assessed axes
     expect(screen.getByText('MASTERY BY TOPIC')).toBeInTheDocument();
@@ -547,5 +554,137 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
       'Explain how each image shapes reader tension by at least 2.5 paragraphs.',
       'Conclude with a comparative judgement.',
     ]);
+  });
+
+  it('renders Nano Banana compactHeroMode lead-in without bulky dashboard box', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Full marks — Bar 2 identified as iron; repulsion proves permanent magnets.',
+      markingSource: { type: 'general', label: 'General Mark Scheme' },
+      score: {
+        awardedMarks: 2,
+        totalMarks: 2,
+        percentage: 100,
+        questionsTotal: 1,
+        questionsFullMarks: 1,
+        questionsAttempted: 1,
+      },
+      radar: [],
+      mastered: [],
+      focusNext: [],
+    };
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+        compactHeroMode={true}
+      />
+    );
+    expect(screen.getByText('2/2')).toBeInTheDocument();
+    expect(screen.getByText('Full marks — Bar 2 identified as iron; repulsion proves permanent magnets.')).toBeInTheDocument();
+    expect(screen.queryByText('AI PERFORMANCE SUMMARY')).not.toBeInTheDocument();
+  });
+
+  it('requests on-demand Grade 9 Upgrade Rewrite via /api/marking/upgrade-rewrite when clicked', async () => {
+    (apiClient.post as jest.Mock).mockResolvedValueOnce({
+      data: {
+        success: true,
+        upgradeRewrite: {
+          originalQuote: 'Inequality exists between Newham and Richmond.',
+          upgradedVersion: 'Entrenched **wage disparity** drives inequality between Newham and Richmond.',
+          explanation: 'Evaluates root economic causes.',
+        },
+      },
+    });
+
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Solid Level 2 answer.',
+      markingSource: { type: 'general', label: 'General Mark Scheme' },
+      score: {
+        awardedMarks: 5,
+        totalMarks: 8,
+        percentage: 63,
+        questionsTotal: 1,
+        questionsFullMarks: 0,
+        questionsAttempted: 1,
+      },
+      radar: [],
+      mastered: [],
+      focusNext: [],
+      questionCoaching: [
+        {
+          q: '1',
+          rubricStamp: '5/8 · Level 2',
+          awardedLevel: 2,
+          levelLabel: 'Level 2',
+          awardedMarks: 5,
+          maxMarks: 8,
+          coaching: {
+            rationale: '**Evidence**: Used stimulus data.',
+            nextLevelGap: '**Assess causes**: Evaluate root economic drivers.',
+            upgradeRewrite: null,
+          },
+          coachingContext: {
+            questionText: 'Assess the causes of inequality (8)',
+            studentWork: 'Inequality exists between Newham and Richmond.',
+            subject: 'Geography',
+          },
+        },
+      ],
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+        sessionId="sess-1"
+        messageId="msg-1"
+      />
+    );
+
+    const btn = screen.getByRole('button', { name: /Generate Grade 9 Upgrade Rewrite/i });
+    fireEvent.click(btn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Grade 9 Analytical Upgrade Rewrite')).toBeInTheDocument();
+    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/api/marking/upgrade-rewrite',
+      expect.objectContaining({
+        sessionId: 'sess-1',
+        messageId: 'msg-1',
+        questionNumber: '1',
+      })
+    );
+  });
+
+  it('filters Nano Banana filmstrip marked pages by Missed Marks and Full Marks', () => {
+    render(
+      <SimpleImageGallery
+        images={['data:image/jpeg;base64,A', 'data:image/jpeg;base64,B', 'data:image/jpeg;base64,C']}
+        variant="banana-filmstrip"
+        pageScores={[
+          { pageIndex: 0, awarded: 2, max: 5, lost: 3, questions: ['22'] },
+          { pageIndex: 1, awarded: 4, max: 4, lost: 0, questions: ['13'] },
+          { pageIndex: 2, awarded: 1, max: 3, lost: 2, questions: ['16'] },
+        ]}
+      />
+    );
+
+    expect(screen.getByText('All (3)')).toBeInTheDocument();
+    expect(screen.getByText('Missed Marks (2)')).toBeInTheDocument();
+    expect(screen.getByText('Full Marks (1)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Full Marks (1)'));
+    expect(screen.getByText('Page 2')).toBeInTheDocument();
+    expect(screen.queryByText('Page 1')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Missed Marks (2)'));
+    expect(screen.getByText('Page 1')).toBeInTheDocument();
+    expect(screen.getByText('Page 3')).toBeInTheDocument();
+    expect(screen.queryByText('Page 2')).not.toBeInTheDocument();
   });
 });

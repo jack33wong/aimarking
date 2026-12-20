@@ -19,6 +19,7 @@ interface FollowUpRectificationPanelProps {
   onAttachFilesForRemark: (files: FileList) => void;
   onGradeWithGeneralRubric?: () => void;
   onRemarkOfficialPaper: (payload: { paperTitle: string; questionNumber?: string | null }) => Promise<void>;
+  compactBananaBar?: boolean;
 }
 
 export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProps> = ({
@@ -28,8 +29,10 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
   isProcessing,
   onAttachFilesForRemark,
   onGradeWithGeneralRubric,
-  onRemarkOfficialPaper
+  onRemarkOfficialPaper,
+  compactBananaBar = false
 }) => {
+  const [isCompactDismissed, setIsCompactDismissed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isPaperDrawerOpen, setIsPaperDrawerOpen] = useState(false);
   const [selectedPaper, setSelectedPaper] = useState<string | null>(null);
@@ -271,8 +274,96 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
         </div>
       )}
 
-      {/* CASE 2: Generic Rubric Used (Unrecognized Past Paper or Answer-Only Upload) */}
-      {isGenericMarking && !isPaperDrawerOpen && (
+      {/* CASE 2: Generic Rubric Used (Slim Nano Banana bottom bar for compact hero mode; standard banner otherwise) */}
+      {isGenericMarking && !isPaperDrawerOpen && compactBananaBar && !isCompactDismissed && (
+        <div
+          style={{
+            marginTop: '10px',
+            padding: '8px 12px',
+            borderRadius: '14px',
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid var(--border-color, rgba(255, 255, 255, 0.1))',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px 12px'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', color: 'var(--text-secondary, #9ca3af)' }}>
+            <Sparkles color="#fbbf24" size={14} style={{ flexShrink: 0 }} />
+            <span>
+              <strong style={{ color: 'var(--text-primary, #f3f4f6)' }}>General Mark Scheme</strong>
+              {' · Re-mark with official paper (Free)'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => setIsPaperDrawerOpen(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '5px 11px',
+                borderRadius: '999px',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                background: 'rgba(255, 255, 255, 0.08)',
+                color: 'var(--text-primary, #f3f4f6)',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              <Link2 size={12} />
+              <span>Select Paper</span>
+            </button>
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() => fileInputRef.current?.click()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '5px 11px',
+                borderRadius: '999px',
+                border: '1px solid var(--border-color, rgba(255, 255, 255, 0.12))',
+                background: 'transparent',
+                color: 'var(--text-secondary, #d1d5db)',
+                fontSize: '12px',
+                fontWeight: 500,
+                cursor: 'pointer'
+              }}
+            >
+              <Paperclip size={12} />
+              <span>Upload MS</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss mark scheme bar"
+              onClick={() => setIsCompactDismissed(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '24px',
+                height: '24px',
+                borderRadius: '999px',
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--text-secondary, #9ca3af)',
+                cursor: 'pointer'
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isGenericMarking && !isPaperDrawerOpen && !compactBananaBar && (
         <div className="rectification-banner">
           <div style={{ fontSize: '13.5px', color: 'var(--text-primary, #f3f4f6)', display: 'flex', alignItems: 'center', gap: '6px' }}>
             <Sparkles color="#f59e0b" size={15} />

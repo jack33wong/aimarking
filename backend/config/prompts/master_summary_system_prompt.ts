@@ -32,12 +32,6 @@ OUTPUT FORMAT (STRICT JSON ONLY — NO MARKDOWN FENCES, NO EXTRA TEXT):
   "questionTopics": [
     { "q": "10", "axis": "Exact Axis Name from radarAxes above", "topic": "2-4 word subtopic" }
   ],
-  "mastered": [
-    { "q": "10", "text": "Short 3-6 word skill mastered (e.g. Venn diagrams & conditional probability)" }
-  ],
-  "focusNext": [
-    { "q": "10", "text": "Short 4-8 word actionable fix or next step" }
-  ],
   "estimatedGrading": {
     "boundaries": { "9": 67, "8": 59, "7": 52, "6": 43, "5": 35, "4": 27, "3": 19 }
   },
@@ -49,11 +43,10 @@ OUTPUT FORMAT (STRICT JSON ONLY — NO MARKDOWN FENCES, NO EXTRA TEXT):
 
 RULES:
 1. Every "axis" in "questionTopics" MUST exactly match one of the strings in "radarAxes".
-2. Keep "mastered" to max 3 items (only include questions where the student scored >= 70% of marks).
-3. Keep "focusNext" to max 3 items. ALWAYS prioritize [ATTEMPTED] questions where the student lost marks (mistakes or partial credit) ahead of [UNATTEMPTED] blank questions — only include [UNATTEMPTED] questions if fewer than 3 [ATTEMPTED] questions lost marks.
-4. Every string in "mastered" and "focusNext" MUST be ultra-concise (max 8 words).
-5. Use clear, student-friendly GCSE/A-Level classroom language (e.g. "Comparing both sources", "Ending with a strong call to action", "Analysing tone and contrast"). NEVER use obscure academic or rhetorical jargon like "peroration" or "bathos".
-6. HANDWRITING FEEDBACK: Only populate "handwritingTip" and "handwritingIssues" when "HANDWRITING OCR SIGNALS" appears in the prompt.
+2. Keep "headline" crisp, encouraging, and complete (8-14 words, no trailing ellipsis).
+3. Use clear, student-friendly GCSE/A-Level classroom language (e.g. "Comparing both sources", "Analysing tone and contrast"). NEVER use obscure academic or rhetorical jargon like "peroration" or "bathos".
+4. Do NOT output "mastered" or "focusNext" arrays (the UI displays per-page filter pills directly on the marked pages filmstrip).
+5. HANDWRITING FEEDBACK: Only populate "handwritingTip" and "handwritingIssues" when "HANDWRITING OCR SIGNALS" appears in the prompt.
    - Ignore mismatches caused by crossed-out working or minor LaTeX formatting differences.
    - If the deterministic rating is "Clear", keep "handwritingIssues" as [] and give a brief positive tip.
    - If "Fair" or "Needs Care", return max 3 genuine "handwritingIssues" and 1 constructive "handwritingTip". Frame ambiguous keywords as letter-clarity reminders (e.g. "Form letters clearly in key terms so examiners don't misread them"), not harsh spelling accusations.

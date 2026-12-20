@@ -1007,6 +1007,32 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
               element.onclick = handleContainerClick;
             };
 
+            let parsedSummaryObj: any = null;
+            const rawPerfSummary = (message as any).performanceSummary;
+            if (typeof rawPerfSummary === 'string' && rawPerfSummary.trim().startsWith('{')) {
+              try {
+                const candidate = JSON.parse(rawPerfSummary);
+                if (candidate && candidate._type === 'AI_SUMMARY_V2') {
+                  parsedSummaryObj = candidate;
+                }
+              } catch {}
+            }
+            const imgCountForBanana = Array.isArray((message as any)?.imageDataArray)
+              ? (message as any).imageDataArray.length
+              : 0;
+            const hasCoachingForBanana = Boolean(
+              Array.isArray(parsedSummaryObj?.questionCoaching) && parsedSummaryObj.questionCoaching.length > 0
+            );
+            const totalQsForBanana = Number(parsedSummaryObj?.score?.questionsTotal || 0);
+            const isCompactHeroBanana =
+              !isUser &&
+              message.type !== 'question_response' &&
+              imgCountForBanana >= 1 &&
+              imgCountForBanana <= 3 &&
+              !hasCoachingForBanana &&
+              totalQsForBanana > 0 &&
+              totalQsForBanana <= 2;
+
             return (
               <div ref={handleContentRef}>
                 {(message as any).performanceSummary && (
@@ -1015,6 +1041,9 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                     MarkdownMathRenderer={MarkdownMathRenderer}
                     detectedQuestion={message.detectedQuestion}
                     markingContext={(message as any).markingContext}
+                    compactHeroMode={isCompactHeroBanana}
+                    sessionId={session?.id}
+                    messageId={message.id}
                     onQuestionClick={(qNum, pageIndex) => {
                       engagementTracker.recordSummaryChipClick();
                       engagementTracker.recordQuestionNavigation(
@@ -1255,15 +1284,59 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
             })()}
 
           {/* Assistant Galleries and Images (HIDDEN IN QUESTION MODE) */}
-          {!isUser && message.type !== 'question_response' && isMultiImageMessage() && (message as any)?.imageDataArray?.length > 1 && (!message.isProcessing || message.progressData?.isComplete) && (
-            <div className="gallery-side"><SimpleImageGallery key={`${session?.id}-${message.id}-multi`} images={(message as any).imageDataArray} onImageClick={handleMultiImageClick} onImageLoad={onImageLoad} /></div>
-          )}
+          {!isUser && message.type !== 'question_response' && (message as any)?.imageDataArray?.length > 0 && (!message.isProcessing || message.progressData?.isComplete) && (() => {
+            const imgs = (message as any).imageDataArray as any[];
+            let psObj: any = null;
+            const rawSum = (message as any).performanceSummary;
+            if (typeof rawSum === 'string' && rawSum.trim().startsWith('{')) {
+              try {
+                const c = JSON.parse(rawSum);
+                if (c && c._type === 'AI_SUMMARY_V2') psObj = c;
+              } catch {}
+            }
+            const hasCoaching = Boolean(Array.isArray(psObj?.questionCoaching) && psObj.questionCoaching.length > 0);
+            const qTotal = Number(psObj?.score?.questionsTotal || 0);
+            const isHero = imgs.length === 1 && !hasCoaching && qTotal > 0 && qTotal <= 2;
+            const isRow = imgs.length >= 2 && imgs.length <= 3 && !hasCoaching && qTotal > 0 && qTotal <= 2;
+            const galleryVariant: 'banana-hero' | 'banana-row' | 'banana-filmstrip' | 'default' = isHero
+              ? 'banana-hero'
+              : isRow
+                ? 'banana-row'
+                : imgs.length > 1
+                  ? 'banana-filmstrip'
+                  : 'default';
 
-          {!isUser && message.type !== 'question_response' && (message as any)?.imageDataArray?.length === 1 && (!message.isProcessing || message.progressData?.isComplete) && (
-            <div className="homework-annotated-image" onClick={handleImageClick}>
-              <img src={getImageSourceFromArray((message as any).imageDataArray, 0) || ''} alt="Marked homework" className="annotated-image" onLoad={onImageLoad} onError={handleImageError} key={`${session?.id}-${message.id}-single`} />
-            </div>
-          )}
+            if (galleryVariant !== 'default') {
+              return (
+                <div className="gallery-side">
+                  <SimpleImageGallery
+                    key={`${session?.id}-${message.id}-${galleryVariant}`}
+                    images={imgs}
+                    variant={galleryVariant}
+                    pageScores={Array.isArray(psObj?.pageScores) ? psObj.pageScores : []}
+                    markChips={isHero || isRow ? (Array.isArray(psObj?.markChips) ? psObj.markChips : []) : []}
+                    totalScoreBadge={
+                      psObj?.score?.totalMarks > 0
+                        ? {
+                            awarded: Number(psObj.score.awardedMarks || 0),
+                            max: Number(psObj.score.totalMarks || 0),
+                            percentage: Number(psObj.score.percentage || 0)
+                          }
+                        : undefined
+                    }
+                    onImageClick={(idx) => (imgs.length === 1 ? handleImageClick() : handleMultiImageClick(idx))}
+                    onImageLoad={onImageLoad}
+                  />
+                </div>
+              );
+            }
+
+            return (
+              <div className="homework-annotated-image" onClick={handleImageClick}>
+                <img src={getImageSourceFromArray(imgs, 0) || ''} alt="Marked homework" className="annotated-image" onLoad={onImageLoad} onError={handleImageError} key={`${session?.id}-${message.id}-single`} />
+              </div>
+            );
+          })()}
 
           {/* Legacy fallback - Only if imageDataArray is empty */}
           {!isUser && message.type !== 'question_response' && isAnnotatedImageMessage(message) && imageSrc && !imageError && (!(message as any)?.imageDataArray || (message as any)?.imageDataArray.length === 0) && (
@@ -1352,25 +1425,38 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
           )}
 
           {/* Universal Conversational Follow-Up Bar (Attach Marking Scheme / Amend Paper & Question) */}
-          {!isUser && !message.isProcessing && !(message as any).processingError && (
-            <FollowUpRectificationPanel
-              message={message}
-              session={session}
-              content={ensureStringContent(content)}
-              isProcessing={isAnyMessageProcessing}
-              onAttachFilesForRemark={(files) => attachMarkingSchemeAndRetry?.(files)}
-              onGradeWithGeneralRubric={() => gradeWithGeneralRubric?.()}
-              onRemarkOfficialPaper={async ({ paperTitle, questionNumber }) => {
-                if (remarkWithOfficialPaper) {
-                  await remarkWithOfficialPaper({
-                    sessionId: session?.id,
-                    paperTitle,
-                    questionNumber
-                  });
-                }
-              }}
-            />
-          )}
+          {!isUser && !message.isProcessing && !(message as any).processingError && (() => {
+            let compactBar = false;
+            const rawSum = (message as any).performanceSummary;
+            const imgLen = Array.isArray((message as any)?.imageDataArray) ? (message as any).imageDataArray.length : 0;
+            if (imgLen >= 1 && imgLen <= 3 && typeof rawSum === 'string' && rawSum.trim().startsWith('{')) {
+              try {
+                const c = JSON.parse(rawSum);
+                const hasCoach = Boolean(Array.isArray(c?.questionCoaching) && c.questionCoaching.length > 0);
+                compactBar = c?._type === 'AI_SUMMARY_V2' && !hasCoach && Number(c?.score?.questionsTotal || 0) <= 2;
+              } catch {}
+            }
+            return (
+              <FollowUpRectificationPanel
+                message={message}
+                session={session}
+                content={ensureStringContent(content)}
+                isProcessing={isAnyMessageProcessing}
+                compactBananaBar={compactBar}
+                onAttachFilesForRemark={(files) => attachMarkingSchemeAndRetry?.(files)}
+                onGradeWithGeneralRubric={() => gradeWithGeneralRubric?.()}
+                onRemarkOfficialPaper={async ({ paperTitle, questionNumber }) => {
+                  if (remarkWithOfficialPaper) {
+                    await remarkWithOfficialPaper({
+                      sessionId: session?.id,
+                      paperTitle,
+                      questionNumber
+                    });
+                  }
+                }}
+              />
+            );
+          })()}
 
           {isUser && content && <div className="message-text">{ensureStringContent(content)}</div>}
         </div>

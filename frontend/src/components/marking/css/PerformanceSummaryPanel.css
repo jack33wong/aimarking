@@ -2224,3 +2224,121 @@ html.dark .tmua-source-label.source-general {
   opacity: 0.88;
   padding: 0 2px;
 }
+
+
+/* ===== NANO BANANA COMPACT HERO LEAD-IN ===== */
+.banana-lead-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-primary, #f3f4f6);
+}
+
+.banana-lead-score {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.banana-lead-score.tone-full {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.banana-lead-score.tone-partial {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.banana-lead-score.tone-low {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.banana-lead-pct {
+  opacity: 0.85;
+  font-weight: 600;
+}
+
+.banana-lead-text {
+  flex: 1;
+  min-width: 180px;
+}
+
+.banana-lead-source {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+  color: var(--text-secondary, #9ca3af);
+}
+
+/* ===== ON-DEMAND GRADE 9 UPGRADE REWRITE CTA ===== */
+.coaching-rewrite-cta-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.coaching-rewrite-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.1);
+  color: #60a5fa;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.coaching-rewrite-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.6);
+  transform: translateY(-1px);
+}
+
+.coaching-rewrite-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.coaching-rewrite-spinner {
+  animation: bananaSpin 0.9s linear infinite;
+}
+
+.coaching-rewrite-error {
+  font-size: 12px;
+  color: #f87171;
+}
+
+@keyframes bananaSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Full Past Paper headline wrapping (prevent mid-sentence ellipsis) */
+.tmua-headline-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+}

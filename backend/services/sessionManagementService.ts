@@ -1501,12 +1501,83 @@ export class SessionManagementService {
       };
     });
 
+    // Build deterministic per-page score badges ($0 LLM cost) for Nano Banana filmstrip & filter pills
+    const buildPageScores = () => {
+      const pageMap = new Map<number, { pageIndex: number; awarded: number; max: number; lost: number; questions: string[] }>();
+      for (const qr of allQuestionResults as any[]) {
+        const qNum = String(qr.questionNumber || '').replace(/^Q/i, '').trim();
+        const awarded = Number(qr.score?.awardedMarks ?? qr.marks ?? 0);
+        const max = Number(qr.score?.totalMarks ?? qr.totalMarks ?? 0);
+        const lost = Math.max(0, max - awarded);
+        const anns = Array.isArray(qr.annotations) ? qr.annotations : [];
+        const annPages = anns
+          .map((a: any) => (typeof a?.pageIndex === 'number' && a.pageIndex >= 0 ? a.pageIndex : null))
+          .filter((p: number | null): p is number => p !== null);
+        const candidatePages: number[] =
+          Array.isArray(qr.sourcePages) && qr.sourcePages.length > 0
+            ? qr.sourcePages.filter((p: any) => typeof p === 'number' && p >= 0)
+            : annPages.length > 0
+              ? [annPages[0]]
+              : typeof qr.pageIndex === 'number' && qr.pageIndex >= 0
+                ? [qr.pageIndex]
+                : [0];
+        const primaryPage = candidatePages[0] ?? 0;
+        const entry = pageMap.get(primaryPage) || { pageIndex: primaryPage, awarded: 0, max: 0, lost: 0, questions: [] };
+        entry.awarded += awarded;
+        entry.max += max;
+        entry.lost += lost;
+        if (qNum && !entry.questions.includes(qNum)) entry.questions.push(qNum);
+        pageMap.set(primaryPage, entry);
+      }
+      return Array.from(pageMap.values()).sort((a, b) => a.pageIndex - b.pageIndex);
+    };
+
+    // Build deterministic mark chips ($0 LLM cost) for compact 1-3 question Science/Maths Nano Banana cards
+    const buildMarkChips = () => {
+      const chips: Array<{ mark: string; status: 'tick' | 'cross' | 'partial'; label: string; q: string; pageIndex?: number }> = [];
+      for (const qr of allQuestionResults as any[]) {
+        const qNum = String(qr.questionNumber || '').replace(/^Q/i, '').trim();
+        const anns = Array.isArray(qr.annotations) ? qr.annotations : [];
+        for (const a of anns) {
+          if (chips.length >= 6) break;
+          if (!a || a.action === 'not_attempted' || a.isUnattempted) continue;
+          const reasoning = String(a.reasoning || '').trim();
+          const mark = String(a.text || '').trim();
+          if (!reasoning && !mark) continue;
+          const action = String(a.action || '').toLowerCase();
+          const status: 'tick' | 'cross' | 'partial' =
+            action === 'tick' || /^\+\d|^[BMAP][1-9]/.test(mark)
+              ? 'tick'
+              : action === 'partial'
+                ? 'partial'
+                : 'cross';
+          chips.push({
+            mark: mark || (status === 'tick' ? '+1' : status === 'partial' ? '½' : '0'),
+            status,
+            label: reasoning.length > 58 ? reasoning.slice(0, 55).trimEnd() + '…' : reasoning,
+            q: qNum,
+            ...(typeof a.pageIndex === 'number' && a.pageIndex >= 0 ? { pageIndex: a.pageIndex } : {})
+          });
+        }
+        if (chips.length >= 6) break;
+      }
+      return chips;
+    };
+
+    const pageScores = buildPageScores();
+
     // Build 3-part coaching block if any standalone OR composite (subQuestionRubrics) rubric questions exist
     const buildQuestionCoaching = () => {
       const items: any[] = [];
       for (const qr of allQuestionResults as any[]) {
+        const qContext = {
+          questionText: String(qr.databaseQuestionText || qr.questionText || '').trim().slice(0, 1500),
+          studentWork: String(qr.studentWork || '').trim().slice(0, 1500),
+          subject: String(examInfo?.subject || '').trim()
+        };
         if (qr.rubricEvaluation && qr.rubricEvaluation.coaching) {
           const r = qr.rubricEvaluation;
+          const hasRewrite = Boolean(r.coaching?.upgradeRewrite?.originalQuote && r.coaching?.upgradeRewrite?.upgradedVersion);
           items.push({
             q: String(qr.questionNumber || '').replace(/^Q/i, '').trim(),
             rubricStamp: r.rubricStamp || `Level ${r.awardedLevel || 0} (${r.awardedMarks}/${r.maxMarks})`,
@@ -1519,7 +1590,8 @@ export class SessionManagementService {
               rationale: r.coaching?.rationale || '',
               nextLevelGap: r.coaching?.nextLevelGap || '',
               upgradeRewrite: r.coaching?.upgradeRewrite || null
-            }
+            },
+            ...(!hasRewrite ? { coachingContext: qContext } : {})
           });
         }
         if (qr.subQuestionRubrics && typeof qr.subQuestionRubrics === 'object') {
@@ -1566,7 +1638,10 @@ export class SessionManagementService {
                 rationale: sr.coaching?.rationale || '',
                 nextLevelGap: sr.coaching?.nextLevelGap || '',
                 upgradeRewrite: sr.coaching?.upgradeRewrite || null
-              }
+              },
+              ...(!(sr.coaching?.upgradeRewrite?.originalQuote && sr.coaching?.upgradeRewrite?.upgradedVersion)
+                ? { coachingContext: qContext }
+                : {})
             });
           }
         }
@@ -1574,16 +1649,31 @@ export class SessionManagementService {
       return items;
     };
 
-    // ⚡ FAST DETERMINISTIC PATH FOR 1–2 QUESTIONS:
-    // Skips the 3–5s LLM summary call completely for small uploads (unless it's a large-mark full paper missing DB boundaries).
+    // ⚡ FAST DETERMINISTIC PATH FOR 1–3 SHORT QUESTIONS ($0.00 summary LLM cost):
+    // Skips the 3–5s LLM summary call for small uploads (unless it's a large-mark full paper missing DB boundaries).
     const needsLlmBoundaryEstimate = !hasDbBoundaries && Boolean(examInfo) && !examInfo?.isModified && preTotalMarks >= 40;
-    if (allQuestionResults.length <= 2 && !needsLlmBoundaryEstimate) {
+    const isSmallDeterministicUpload =
+      (allQuestionResults.length <= 2 || (allQuestionResults.length <= 3 && preTotalMarks < 25)) &&
+      !needsLlmBoundaryEstimate;
+    if (isSmallDeterministicUpload) {
       const isFullScore = preTotalMarks > 0 && preAwardedMarks >= preTotalMarks;
+      const markChips = buildMarkChips();
+      const topReasoningSnippets = markChips
+        .map(c => c.label.replace(/…$/, '').replace(/\.$/, '').trim())
+        .filter(Boolean)
+        .slice(0, 2);
+
       let headline = '';
       if (isFullScore) {
-        headline = allQuestionResults.length === 1
-          ? 'Full marks achieved — all required working shown.'
-          : 'Full marks achieved across all questions.';
+        if (allQuestionResults.length === 1 && questionBreakdown[0]?.feedback && !/^full marks/i.test(questionBreakdown[0].feedback)) {
+          headline = `Full marks — ${questionBreakdown[0].feedback}`;
+        } else if (topReasoningSnippets.length > 0) {
+          headline = `Full marks — ${topReasoningSnippets.join('; ')}.`;
+        } else {
+          headline = allQuestionResults.length === 1
+            ? 'Full marks achieved — all required working shown.'
+            : 'Full marks achieved across all questions.';
+        }
       } else if (allQuestionResults.length === 1) {
         headline = questionBreakdown[0]?.feedback || `Review the marked steps below to recover ${Math.max(0, preTotalMarks - preAwardedMarks)} ${preTotalMarks - preAwardedMarks === 1 ? 'mark' : 'marks'}.`;
       } else {
@@ -1591,17 +1681,6 @@ export class SessionManagementService {
           ? `${quickFullMarksCount} of ${allQuestionResults.length} at full marks — review the missed step below.`
           : 'Review the missed steps below to recover lost marks.';
       }
-
-      const deterministicFocusNext = isFullScore
-        ? []
-        : questionBreakdown
-            .filter(qb => qb.lost > 0)
-            .sort((a, b) => b.lost - a.lost)
-            .map(qb => ({
-              q: `Q${qb.q}`,
-              marksLost: qb.lost,
-              text: qb.feedback || `Review Q${qb.q} to recover ${qb.lost} ${qb.lost === 1 ? 'mark' : 'marks'}`
-            }));
 
       const coaching = buildQuestionCoaching();
       const summaryPayload = {
@@ -1612,6 +1691,8 @@ export class SessionManagementService {
         examInfo: examInfo || null,
         markingSource: resolvedMarkingSource,
         questionBreakdown,
+        pageScores,
+        markChips: markChips.length > 0 ? markChips : undefined,
         score: {
           awardedMarks: preAwardedMarks,
           totalMarks: preTotalMarks,
@@ -1628,7 +1709,7 @@ export class SessionManagementService {
         } : null,
         radar: [],
         mastered: [],
-        focusNext: deterministicFocusNext,
+        focusNext: [],
         questionCoaching: coaching.length > 0 ? coaching : undefined,
         ...(handwritingAnalysis?.summary ? { handwriting: handwritingAnalysis.summary } : {})
       };
@@ -1645,8 +1726,9 @@ export class SessionManagementService {
       const awarded = qr.score?.awardedMarks ?? qr.marks ?? 0;
       const total = qr.score?.totalMarks ?? qr.totalMarks ?? 0;
       const rubric = (qr as any).rubricEvaluation;
+      // Keep only compact level stamp in masterSummary input (skip duplicate coaching prose to trim input tokens)
       const rubricInfo = rubric
-        ? ` [Rubric: ${rubric.rubricStamp || `L${rubric.awardedLevel || 0}`}; Rationale: ${rubric.coaching?.rationale || ''}; Gap: ${rubric.coaching?.nextLevelGap || ''}]`
+        ? ` [Rubric: ${rubric.rubricStamp || `L${rubric.awardedLevel || 0}`}]`
         : '';
       const feedback = qr.annotations
         ?.filter((a: any) => a.reasoning && a.reasoning.trim() !== '')
@@ -1728,7 +1810,7 @@ export class SessionManagementService {
       }
 
       // If AI didn't return structured JSON, return raw text for legacy fallback
-      if (!aiParsed || (!aiParsed.questionTopics && !aiParsed.mastered)) {
+      if (!aiParsed || (!aiParsed.questionTopics && !aiParsed.headline)) {
         return rawContent;
       }
 
@@ -1979,26 +2061,8 @@ export class SessionManagementService {
 
       const hasBoundaries = Boolean(resolvedBoundaries && Object.keys(resolvedBoundaries).length > 0);
 
-      // Refinement 4: Surface the 3-Part Coaching Block (Why Awarded, Next-Level Gap, and Concrete Upgrade Rewrite)
-      const questionCoaching = allQuestionResults
-        .filter((qr: any) => qr.rubricEvaluation && qr.rubricEvaluation.coaching)
-        .map((qr: any) => {
-          const r = qr.rubricEvaluation;
-          return {
-            q: String(qr.questionNumber || '').replace(/^Q/i, '').trim(),
-            rubricStamp: r.rubricStamp || `Level ${r.awardedLevel || 0} (${r.awardedMarks}/${r.maxMarks})`,
-            awardedLevel: r.awardedLevel || 0,
-            levelLabel: r.levelLabel || '',
-            awardedMarks: Number(qr.score?.awardedMarks ?? r.awardedMarks ?? 0),
-            maxMarks: Number(qr.score?.totalMarks ?? r.maxMarks ?? 0),
-            aoBreakdown: Array.isArray(r.aoBreakdown) ? r.aoBreakdown : [],
-            coaching: {
-              rationale: r.coaching?.rationale || '',
-              nextLevelGap: r.coaching?.nextLevelGap || '',
-              upgradeRewrite: r.coaching?.upgradeRewrite || null
-            }
-          };
-        });
+      // Refinement 4: Surface Coaching Block (with compact context for on-demand lite upgrade rewrite)
+      const questionCoaching = buildQuestionCoaching();
 
       const parsedScope = parseMarkingScope(customText);
       let finalPredictedGrade = resolvedPredictedGrade && String(resolvedPredictedGrade).trim() !== '' ? String(resolvedPredictedGrade) : 'N/A';
@@ -2085,6 +2149,7 @@ export class SessionManagementService {
         examInfo: examInfo || null,
         markingSource: resolvedMarkingSource,
         questionBreakdown,
+        pageScores,
         score: {
           awardedMarks,
           totalMarks,

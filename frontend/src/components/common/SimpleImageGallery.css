@@ -406,3 +406,363 @@
   /* 4:3 ratio (100 * 4/3) */
   aspect-ratio: 3 / 4;
 }
+
+
+/* ===== NANO BANANA MARKED PAGES DESIGN (HERO / ROW / FILMSTRIP) ===== */
+.banana-gallery-wrapper {
+  width: 100%;
+  margin: 6px 0 8px 0;
+}
+
+.banana-hero-card {
+  position: relative;
+  width: 100%;
+  max-height: 460px;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-surface-2, #141418);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.banana-hero-card:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.banana-hero-image {
+  width: 100%;
+  max-height: 460px;
+  object-fit: contain;
+  display: block;
+}
+
+.banana-hero-score-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 3;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #fff;
+  background: rgba(17, 24, 39, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.banana-hero-score-badge.tone-full {
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.banana-hero-score-badge.tone-partial {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fcd34d;
+}
+
+.banana-hero-score-badge.tone-low {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+}
+
+.banana-floating-pill-bar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.65);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.banana-pill-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #f3f4f6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.banana-pill-action.primary {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.banana-pill-action:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* 2–3 Image Portrait Row */
+.banana-row-grid {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+
+.banana-row-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.banana-row-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* 4+ Image Filmstrip Header & Filter Pills */
+.banana-filmstrip-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.banana-filmstrip-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary, #9ca3af);
+}
+
+.banana-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.banana-filter-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.12));
+  background: var(--bg-surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--text-secondary, #9ca3af);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.banana-filter-pill:hover {
+  color: var(--text-primary, #f3f4f6);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.banana-filter-pill.active {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary, #ffffff);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.banana-filter-pill.missed.active {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.banana-filter-pill.full.active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.banana-filmstrip-track {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 4px 2px 10px 2px;
+  scrollbar-width: thin;
+}
+
+.banana-portrait-card {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-surface-2, #141418);
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.banana-portrait-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
+}
+
+.banana-row-card {
+  aspect-ratio: 3 / 4;
+  max-height: 300px;
+  width: 100%;
+}
+
+.banana-filmstrip-card {
+  flex: 0 0 156px;
+  width: 156px;
+  height: 210px;
+}
+
+.banana-portrait-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.banana-page-pill {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  background: rgba(17, 24, 39, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f3f4f6;
+}
+
+.banana-page-pill.full {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.banana-page-pill.missed {
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.banana-page-pill.missed.zero {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.banana-card-hover-icon {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(17, 24, 39, 0.65);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  backdrop-filter: blur(8px);
+}
+
+.banana-portrait-card:hover .banana-card-hover-icon {
+  opacity: 1;
+}
+
+.banana-portrait-footer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 16px 10px 8px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.76));
+  display: flex;
+  align-items: flex-end;
+}
+
+/* $0 Mark Breakdown Chips Strip */
+.banana-mark-chips-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.banana-mark-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary, #f3f4f6);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.banana-mark-chip.status-tick {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.banana-mark-chip.status-tick .banana-chip-icon,
+.banana-mark-chip.status-tick .banana-chip-mark {
+  color: #34d399;
+}
+
+.banana-mark-chip.status-partial {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.banana-mark-chip.status-partial .banana-chip-icon,
+.banana-mark-chip.status-partial .banana-chip-mark {
+  color: #fbbf24;
+}
+
+.banana-mark-chip.status-cross {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.banana-mark-chip.status-cross .banana-chip-icon,
+.banana-mark-chip.status-cross .banana-chip-mark {
+  color: #f87171;
+}
+
+.banana-chip-mark {
+  font-weight: 700;
+}
+
+.banana-chip-label {
+  color: var(--text-secondary, #d1d5db);
+}
+
+@media (max-width: 560px) {
+  .banana-row-grid.cols-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .banana-filmstrip-card {
+    flex: 0 0 138px;
+    width: 138px;
+    height: 186px;
+  }
+}

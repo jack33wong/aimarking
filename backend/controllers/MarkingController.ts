@@ -1310,4 +1310,133 @@ export class MarkingController {
             res.status(500).json({ error: 'Pre-inspection failed' });
         }
     }
+
+    /**
+     * POST /api/marking/upgrade-rewrite
+     * On-demand Grade 9 Analytical Upgrade Rewrite routed strictly to `gemini-3.5-flash-lite`
+     * (~$0.0005 per click, $0 when unclicked). Best-effort caches the result in Firestore.
+     */
+    public static async generateUpgradeRewrite(req: Request, res: Response): Promise<void> {
+        try {
+            const {
+                questionText = '',
+                studentWork = '',
+                nextLevelGap = '',
+                rationale = '',
+                subject = '',
+                maxMarks,
+                awardedMarks,
+                sessionId,
+                messageId,
+                questionNumber
+            } = req.body || {};
+
+            const safeWork = String(studentWork || '').trim().slice(0, 2500);
+            const safeGap = String(nextLevelGap || '').trim().slice(0, 600);
+            const safeRationale = String(rationale || '').trim().slice(0, 400);
+            const safeQuestion = String(questionText || '').trim().slice(0, 1200);
+            const safeSubject = String(subject || 'Exam Essay').trim().slice(0, 80);
+
+            if (!safeWork && !safeGap) {
+                res.status(400).json({ error: 'Missing studentWork or nextLevelGap to generate upgrade rewrite.' });
+                return;
+            }
+
+            const systemPrompt =
+                `You are a supportive UK GCSE/A-Level examiner. Produce ONE concise Grade 9 / Top-Band analytical rewrite based ONLY on the student's actual work and feedback.\n` +
+                `Return STRICT minified JSON only (no markdown fences):\n` +
+                `{"originalQuote":"<1-2 verbatim sentences from student work, max 28 words>","upgradedVersion":"<improved 1-2 natural sentences wrapping the key upgraded phrase in **bold**, max 34 words>","explanation":"<1 punchy sentence explaining why this scores higher, max 18 words>"}\n` +
+                `RULES:\n` +
+                `- Speak clearly like a classroom teacher (no obscure jargon like "peroration" or "bathos").\n` +
+                `- Keep the student's core idea and topic; never invent unrelated facts.`;
+
+            const userPrompt = [
+                `SUBJECT: ${safeSubject}${awardedMarks !== undefined && maxMarks !== undefined ? ` | Score: ${awardedMarks}/${maxMarks}` : ''}`,
+                safeQuestion ? `QUESTION: ${safeQuestion}` : '',
+                safeRationale ? `WHAT WORKED: ${safeRationale}` : '',
+                safeGap ? `GAP TO FIX: ${safeGap}` : '',
+                safeWork ? `STUDENT WORK:\n${safeWork}` : ''
+            ].filter(Boolean).join('\n\n');
+
+            const { ModelProvider } = await import('../utils/ModelProvider.js');
+            const aiResp = await ModelProvider.callGeminiText(
+                systemPrompt,
+                userPrompt,
+                'lite',
+                true,
+                undefined,
+                'performanceSummary'
+            );
+
+            const raw = String(aiResp?.content || '').trim();
+            const jsonMatch = raw.match(/\{[\s\S]*\}/);
+            if (!jsonMatch) {
+                res.status(502).json({ error: 'Failed to parse upgrade rewrite response.' });
+                return;
+            }
+            const parsed = JSON.parse(jsonMatch[0]);
+            const upgradeRewrite = {
+                originalQuote: String(parsed?.originalQuote || '').trim(),
+                upgradedVersion: String(parsed?.upgradedVersion || '').trim(),
+                explanation: String(parsed?.explanation || '').trim()
+            };
+
+            if (!upgradeRewrite.originalQuote || !upgradeRewrite.upgradedVersion) {
+                res.status(502).json({ error: 'Incomplete upgrade rewrite returned.' });
+                return;
+            }
+
+            // Best-effort Firestore cache so reopening the session shows this rewrite at $0
+            const userId = (req as any).user?.uid;
+            if (userId && sessionId && messageId && questionNumber !== undefined && process.env.NODE_ENV !== 'test') {
+                try {
+                    const { getFirestore } = await import('../config/firebase.js');
+                    const db = getFirestore();
+                    if (db) {
+                        const docRef = db.collection('unifiedSessions').doc(String(sessionId));
+                        const snap = await docRef.get();
+                        if (snap.exists) {
+                            const data = snap.data() || {};
+                            if (data.userId === userId && Array.isArray(data.messages)) {
+                                const targetQ = String(questionNumber).replace(/^Q/i, '').trim();
+                                let updated = false;
+                                const updatedMessages = data.messages.map((m: any) => {
+                                    if (String(m?.id || '') !== String(messageId)) return m;
+                                    if (typeof m?.performanceSummary !== 'string' || !m.performanceSummary.trim().startsWith('{')) return m;
+                                    try {
+                                        const summaryObj = JSON.parse(m.performanceSummary);
+                                        if (Array.isArray(summaryObj?.questionCoaching)) {
+                                            summaryObj.questionCoaching = summaryObj.questionCoaching.map((qc: any) => {
+                                                if (String(qc?.q || '').replace(/^Q/i, '').trim() !== targetQ) return qc;
+                                                updated = true;
+                                                return {
+                                                    ...qc,
+                                                    coaching: {
+                                                        ...(qc.coaching || {}),
+                                                        upgradeRewrite
+                                                    }
+                                                };
+                                            });
+                                            if (updated) {
+                                                return { ...m, performanceSummary: JSON.stringify(summaryObj) };
+                                            }
+                                        }
+                                    } catch {}
+                                    return m;
+                                });
+                                if (updated) {
+                                    void docRef.update({ messages: updatedMessages }).catch(() => {});
+                                }
+                            }
+                        }
+                    }
+                } catch {}
+            }
+
+            res.status(200).json({ success: true, upgradeRewrite });
+        } catch (error: any) {
+            console.error('❌ [UPGRADE-REWRITE] Failed:', error?.message || error);
+            res.status(500).json({ error: 'Failed to generate Grade 9 upgrade rewrite.' });
+        }
+    }
 }

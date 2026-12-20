@@ -12,10 +12,12 @@ import {
   ChevronRight,
   BookOpen,
   Pencil,
+  Loader2,
   X
 } from 'lucide-react';
 import { useMarkingPage } from '../../contexts/MarkingPageContext';
 import { engagementTracker } from '../../utils/engagementTracker';
+import apiClient from '../../services/apiClient';
 import './css/PerformanceSummaryPanel.css';
 
 const LATEX_SNIPPET_REGEX = /\\(?:frac|sqrt|sin|cos|tan|theta|alpha|beta|gamma|pi|quad|qquad|times|cdot|pm|mp|leq|geq|neq|approx|therefore|text|mathrm|mathbf|mathbb|left|right|vec|hat|bar|sum|int|lim|infty|circ|degree|div|to|rightarrow|Rightarrow)\b|\$[^$]+\$|\\\(.+?\\\)/;
@@ -66,6 +68,11 @@ interface QuestionCoachingItem {
       upgradedVersion: string;
       explanation?: string;
     } | null;
+  };
+  coachingContext?: {
+    questionText?: string;
+    studentWork?: string;
+    subject?: string;
   };
 }
 
@@ -127,6 +134,20 @@ interface SummaryV2Payload {
     lost: number;
     feedback?: string;
   }>;
+  pageScores?: Array<{
+    pageIndex: number;
+    awarded: number;
+    max: number;
+    lost: number;
+    questions: string[];
+  }>;
+  markChips?: Array<{
+    mark: string;
+    status: 'tick' | 'cross' | 'partial';
+    label: string;
+    q: string;
+    pageIndex?: number;
+  }>;
   score: {
     awardedMarks: number;
     totalMarks: number;
@@ -160,6 +181,9 @@ interface PerformanceSummaryPanelProps {
   markingContext?: any;
   onQuestionClick?: (qNum: string, pageIndex?: number) => void;
   activeQuestionId?: string | null;
+  compactHeroMode?: boolean;
+  sessionId?: string;
+  messageId?: string;
 }
 
 const sanitizePaperCodeForDisplay = (code?: string | null): string => {
@@ -625,10 +649,42 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
   detectedQuestion,
   markingContext,
   onQuestionClick,
-  activeQuestionId: propActiveQuestionId
+  activeQuestionId: propActiveQuestionId,
+  compactHeroMode = false,
+  sessionId,
+  messageId
 }) => {
   const [showSchemeModal, setShowSchemeModal] = useState(false);
   const [isHandwritingExpanded, setIsHandwritingExpanded] = useState(false);
+  const [rewriteStates, setRewriteStates] = useState<
+    Record<string, { loading?: boolean; error?: string; data?: { originalQuote: string; upgradedVersion: string; explanation?: string } }>
+  >({});
+
+  const handleGenerateRewrite = async (qc: QuestionCoachingItem, cardKey: string) => {
+    setRewriteStates(prev => ({ ...prev, [cardKey]: { loading: true } }));
+    try {
+      const resp = await apiClient.post('/api/marking/upgrade-rewrite', {
+        questionText: qc.coachingContext?.questionText || '',
+        studentWork: qc.coachingContext?.studentWork || '',
+        nextLevelGap: qc.coaching?.nextLevelGap || '',
+        rationale: qc.coaching?.rationale || '',
+        subject: qc.coachingContext?.subject || activeV2?.examInfo?.subject || '',
+        maxMarks: qc.maxMarks,
+        awardedMarks: qc.awardedMarks,
+        sessionId,
+        messageId,
+        questionNumber: qc.q
+      });
+      const data = resp?.data?.upgradeRewrite;
+      if (data?.originalQuote && data?.upgradedVersion) {
+        setRewriteStates(prev => ({ ...prev, [cardKey]: { loading: false, data } }));
+      } else {
+        setRewriteStates(prev => ({ ...prev, [cardKey]: { loading: false, error: 'Could not generate rewrite right now.' } }));
+      }
+    } catch {
+      setRewriteStates(prev => ({ ...prev, [cardKey]: { loading: false, error: 'Could not generate rewrite right now.' } }));
+    }
+  };
   let contextActiveQuestionId: string | null = null;
   try {
     const markingPage = useMarkingPage();
@@ -1049,6 +1105,28 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
         : resolvedSource.type === 'modified'
           ? `Marked against official scheme adapted for modified questions (${resolvedSource.label})`
           : 'Marked with AI General Mark Scheme';
+
+  // Nano Banana Compact Hero Lead-In for 1–3 image non-essay Science / Maths quick checks
+  if (compactHeroMode && (!questionCoaching || questionCoaching.length === 0)) {
+    const pct = score.percentage ?? (score.totalMarks > 0 ? Math.round((score.awardedMarks / score.totalMarks) * 100) : 0);
+    const pillTone = pct >= 99 ? 'full' : pct >= 60 ? 'partial' : 'low';
+    return (
+      <div className="banana-lead-in">
+        <span className={`banana-lead-score tone-${pillTone}`}>
+          {score.awardedMarks}/{score.totalMarks}
+          <span className="banana-lead-pct"> · {pct}%</span>
+        </span>
+        <span className="banana-lead-text">
+          {headline || (pct >= 99 ? 'Full marks achieved.' : 'Review the marked steps below.')}
+        </span>
+        {resolvedSource.type !== 'general' && schemeChipCode && (
+          <span className="banana-lead-source" title={headerBadgeTooltip}>
+            {schemeChipCode}
+          </span>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className={`tmua-summary-card tier-${summaryTier}`}>
@@ -1531,73 +1609,7 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
             </div>
           )}
 
-          {/* Actionable "Marks to Recover" (hidden on Compact 1-Q tier & 100% scores) + lightweight Strengths on Full tier */}
-          {summaryTier !== 'compact' && (visibleFocusNext.length > 0 || (summaryTier === 'full' && mastered.length > 0)) && (
-            <div className="tmua-insights-box">
-              {visibleFocusNext.length > 0 && (
-                <div className="tmua-insight-row">
-                  <div className="tmua-insight-heading focus">
-                    <Target size={14} />
-                    <span>Marks to Recover</span>
-                  </div>
-                  <div className="tmua-insight-chips">
-                    {visibleFocusNext.map((f, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        className="tmua-insight-chip focus"
-                        onClick={() => {
-                          if (f.q) {
-                            const cleanQ = String(f.q).replace(/^Q/i, '');
-                            setExpandedQuestionKey(String(f.q));
-                            onQuestionClick?.(cleanQ);
-                            scrollToCoachingCard(cleanQ);
-                          }
-                        }}
-                        title={f.q ? `Jump to ${formatSummaryQuestionChip(String(f.q))}` : undefined}
-                      >
-                        {f.q && <span className="chip-q">{formatSummaryQuestionChip(String(f.q))}</span>}
-                        {typeof f.marksLost === 'number' && f.marksLost > 0 && (
-                          <span className="chip-lost">-{f.marksLost}</span>
-                        )}
-                        <span>{f.text}</span>
-                        {f.q && <ArrowRight size={12} className="chip-arrow" />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {summaryTier === 'full' && mastered.length > 0 && (
-                <div className="tmua-insight-row compact-strengths">
-                  <div className="tmua-insight-heading mastered">
-                    <CheckCircle2 size={14} />
-                    <span>Strengths</span>
-                  </div>
-                  <div className="tmua-insight-chips">
-                    {mastered.map((m, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        className="tmua-insight-chip mastered"
-                        onClick={() => {
-                          if (m.q) {
-                            const cleanQ = String(m.q).replace(/^Q/i, '');
-                            setExpandedQuestionKey(String(m.q));
-                            onQuestionClick?.(cleanQ);
-                            scrollToCoachingCard(cleanQ);
-                          }
-                        }}
-                      >
-                        {m.q && <span className="chip-q">{formatSummaryQuestionChip(String(m.q))}</span>}
-                        <span>{m.text}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          {/* Marks to Recover & Strengths removed in favor of Nano Banana Marked Pages filmstrip filter pills ($0 LLM cost) */}
         </div>
 
         {/* RIGHT COLUMN (~35%): Radar Chart (only rendered when >=3 axes are truly assessed) */}
@@ -1942,36 +1954,72 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                       </div>
                     </div>
 
-                    {/* Compact Grade 9 Upgrade Rewrite Box */}
-                    {qc.coaching?.upgradeRewrite?.originalQuote &&
-                      qc.coaching?.upgradeRewrite?.upgradedVersion &&
-                      (qc.maxMarks ? qc.maxMarks > 4 : true) && (
-                        <div className="coaching-rewrite-box">
-                          <div className="coaching-rewrite-title">
-                            Grade 9 Analytical Upgrade Rewrite
-                          </div>
-                          <div>
-                            <span className="coaching-rewrite-label user-line">Your Line: </span>
-                            <em className="coaching-rewrite-quote">&ldquo;{qc.coaching.upgradeRewrite.originalQuote}&rdquo;</em>
-                          </div>
-                          <div>
-                            <span className="coaching-rewrite-label upgrade">Grade 9 Upgrade: </span>
-                            <span>
-                              &ldquo;{renderBoldText(qc.coaching.upgradeRewrite.upgradedVersion, true)}&rdquo;
-                            </span>
-                          </div>
-                          {qc.coaching.upgradeRewrite.explanation && (
-                            <div className="coaching-rewrite-explanation">
-                              💡 <strong>Why this scores higher: </strong>
-                              <MarkdownMathRenderer
-                                content={qc.coaching.upgradeRewrite.explanation}
-                                className="coaching-inline-math"
-                                options={{ throwOnError: false, errorColor: '#cc0000' }}
-                              />
+                    {/* Grade 9 Upgrade Rewrite Box (cached from old sessions OR generated on-demand via lite endpoint) */}
+                    {(() => {
+                      const localRewrite = rewriteStates[cardKey];
+                      const activeRewrite =
+                        (qc.coaching?.upgradeRewrite?.originalQuote && qc.coaching?.upgradeRewrite?.upgradedVersion
+                          ? qc.coaching.upgradeRewrite
+                          : localRewrite?.data) || null;
+                      const canRequestRewrite = (qc.maxMarks ? qc.maxMarks > 4 : true) && qc.awardedMarks < qc.maxMarks;
+
+                      if (activeRewrite) {
+                        return (
+                          <div className="coaching-rewrite-box">
+                            <div className="coaching-rewrite-title">
+                              Grade 9 Analytical Upgrade Rewrite
                             </div>
+                            <div>
+                              <span className="coaching-rewrite-label user-line">Your Line: </span>
+                              <em className="coaching-rewrite-quote">&ldquo;{activeRewrite.originalQuote}&rdquo;</em>
+                            </div>
+                            <div>
+                              <span className="coaching-rewrite-label upgrade">Grade 9 Upgrade: </span>
+                              <span>
+                                &ldquo;{renderBoldText(activeRewrite.upgradedVersion, true)}&rdquo;
+                              </span>
+                            </div>
+                            {activeRewrite.explanation && (
+                              <div className="coaching-rewrite-explanation">
+                                💡 <strong>Why this scores higher: </strong>
+                                <MarkdownMathRenderer
+                                  content={activeRewrite.explanation}
+                                  className="coaching-inline-math"
+                                  options={{ throwOnError: false, errorColor: '#cc0000' }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      if (!canRequestRewrite) return null;
+
+                      return (
+                        <div className="coaching-rewrite-cta-wrap">
+                          <button
+                            type="button"
+                            className="coaching-rewrite-btn"
+                            disabled={Boolean(localRewrite?.loading)}
+                            onClick={() => handleGenerateRewrite(qc, cardKey)}
+                          >
+                            {localRewrite?.loading ? (
+                              <Loader2 size={14} className="coaching-rewrite-spinner" />
+                            ) : (
+                              <Sparkles size={14} />
+                            )}
+                            <span>
+                              {localRewrite?.loading
+                                ? 'Generating Grade 9 Rewrite…'
+                                : 'Generate Grade 9 Upgrade Rewrite'}
+                            </span>
+                          </button>
+                          {localRewrite?.error && (
+                            <span className="coaching-rewrite-error">{localRewrite.error}</span>
                           )}
                         </div>
-                      )}
+                      );
+                    })()}
                   </div>
                 )}
               </div>
