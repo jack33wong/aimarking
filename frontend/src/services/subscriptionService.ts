@@ -8,27 +8,42 @@ export interface SubscriptionResponse {
 
 class SubscriptionService {
   private static readonly API_BASE = `${API_CONFIG.BASE_URL}/api/payment`;
+  private static inFlightRequests = new Map<string, Promise<SubscriptionResponse>>();
 
   /**
    * Get user subscription details
    */
   static async getUserSubscription(userId: string): Promise<SubscriptionResponse> {
-    try {
-      const response = await fetch(`${this.API_BASE}/user-subscription/${userId}`);
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const data = await response.json();
-      return data;
-    } catch (error) {
-      console.error('Error fetching user subscription:', error);
-      return {
-        hasSubscription: false,
-        subscription: null,
-      };
+    const existing = this.inFlightRequests.get(userId);
+    if (existing) {
+      return existing;
     }
+
+    const request = (async () => {
+      try {
+        const response = await fetch(`${this.API_BASE}/user-subscription/${userId}`);
+
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+
+        const data = await response.json();
+        return data;
+      } catch (error) {
+        console.error('Error fetching user subscription:', error);
+        return {
+          hasSubscription: false,
+          subscription: null,
+        };
+      } finally {
+        if (this.inFlightRequests.get(userId) === request) {
+          this.inFlightRequests.delete(userId);
+        }
+      }
+    })();
+
+    this.inFlightRequests.set(userId, request);
+    return request;
   }
 
   /**

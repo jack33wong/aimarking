@@ -162,10 +162,9 @@ export class SubscriptionService {
       }
 
       if (!activeSubscription) {
-        // Fallback: Check if user has admin_test plan in userCredits
+        // Fallback: Check if user has admin_test plan in userCredits (read-only lookup)
         try {
-          const { getUserCredits } = await import('./creditService.js');
-          const credits = await getUserCredits(userId);
+          const credits = await FirestoreService.getDocument('userCredits', userId);
           if (credits && credits.planId === 'admin_test') {
             return {
               id: `admin_sub_${userId}`,

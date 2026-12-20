@@ -20,17 +20,39 @@ const globalCreditCache: {
     loaded: boolean;
     timestamp: number;
     inProgressPromise: Promise<UserCredits | null> | null;
+    inProgressUserId: string | null;
+    inProgressIsForced: boolean;
+    inProgressStartedAt: number;
     userId: string | null;
 } = {
     credits: null,
     loaded: false,
     timestamp: 0,
     inProgressPromise: null,
+    inProgressUserId: null,
+    inProgressIsForced: false,
+    inProgressStartedAt: 0,
     userId: null
+};
+
+const clearCreditCache = (nextUserId: string | null = null) => {
+    globalCreditCache.credits = null;
+    globalCreditCache.loaded = false;
+    globalCreditCache.timestamp = 0;
+    globalCreditCache.inProgressPromise = null;
+    globalCreditCache.inProgressUserId = null;
+    globalCreditCache.inProgressIsForced = false;
+    globalCreditCache.inProgressStartedAt = 0;
+    globalCreditCache.userId = nextUserId;
 };
 
 // Shared subscribers so Header, UnifiedChatInput, SubscriptionPage, etc. stay 100% in sync
 const creditSubscribers = new Set<(credits: UserCredits | null) => void>();
+
+export const _resetCreditCacheForTests = () => {
+    clearCreditCache(null);
+    creditSubscribers.clear();
+};
 
 const broadcastCredits = (nextCredits: UserCredits | null) => {
     creditSubscribers.forEach((listener) => {
@@ -58,15 +80,15 @@ export const useCredits = () => {
             return null;
         }
 
-        const requestId = Date.now();
-        lastRequestIdRef.current = requestId;
+        const uid = user.uid;
+        const requestId = ++lastRequestIdRef.current;
 
         // 1. Check cache (only if for current user, not forcing, and within 60s)
         if (
             !force &&
             !globalCreditCache.inProgressPromise &&
             globalCreditCache.loaded &&
-            globalCreditCache.userId === user.uid &&
+            globalCreditCache.userId === uid &&
             (Date.now() - globalCreditCache.timestamp < 60000)
         ) {
             if (lastRequestIdRef.current === requestId) {
@@ -76,8 +98,18 @@ export const useCredits = () => {
             return globalCreditCache.credits;
         }
 
-        // 2. Dedup parallel requests for the same user (skip dedup when force=true so post-marking refresh never returns a stale in-flight response)
-        if (!force && globalCreditCache.inProgressPromise && globalCreditCache.userId === user.uid) {
+        // 2. Dedup parallel requests for the same user.
+        // Force calls bypass older non-forced mount fetches (e.g. post-marking refresh),
+        // while coalescing simultaneous forced refresh events across mounted hook instances.
+        const canJoinInFlight =
+            globalCreditCache.inProgressPromise &&
+            globalCreditCache.inProgressUserId === uid &&
+            (
+                !force ||
+                (globalCreditCache.inProgressIsForced && (Date.now() - globalCreditCache.inProgressStartedAt < 100))
+            );
+
+        if (canJoinInFlight && globalCreditCache.inProgressPromise) {
             setLoading(true);
             try {
                 const data = await globalCreditCache.inProgressPromise;
@@ -98,9 +130,10 @@ export const useCredits = () => {
             }
         }
 
+        let fetchPromise: Promise<UserCredits | null> | null = null;
         const performFetch = async () => {
             const timestamp = Date.now();
-            const response = await fetch(`${API_CONFIG.BASE_URL}/api/credits/${user.uid}?t=${timestamp}`, {
+            const response = await fetch(`${API_CONFIG.BASE_URL}/api/credits/${uid}?t=${timestamp}`, {
                 cache: 'no-store'
             });
 
@@ -116,18 +149,23 @@ export const useCredits = () => {
             }
 
             const data = await response.json();
-            globalCreditCache.credits = data;
-            globalCreditCache.loaded = true;
-            globalCreditCache.timestamp = Date.now();
-            globalCreditCache.userId = user.uid;
-            broadcastCredits(data);
+            if (globalCreditCache.inProgressPromise === fetchPromise) {
+                globalCreditCache.credits = data;
+                globalCreditCache.loaded = true;
+                globalCreditCache.timestamp = Date.now();
+                globalCreditCache.userId = uid;
+                broadcastCredits(data);
+            }
             return data;
         };
 
         try {
             setLoading(true);
-            const fetchPromise = performFetch();
+            fetchPromise = performFetch();
             globalCreditCache.inProgressPromise = fetchPromise;
+            globalCreditCache.inProgressUserId = uid;
+            globalCreditCache.inProgressIsForced = force;
+            globalCreditCache.inProgressStartedAt = Date.now();
 
             const data = await fetchPromise;
 
@@ -143,7 +181,12 @@ export const useCredits = () => {
             }
             return null;
         } finally {
-            globalCreditCache.inProgressPromise = null;
+            if (globalCreditCache.inProgressPromise === fetchPromise) {
+                globalCreditCache.inProgressPromise = null;
+                globalCreditCache.inProgressUserId = null;
+                globalCreditCache.inProgressIsForced = false;
+                globalCreditCache.inProgressStartedAt = 0;
+            }
             if (lastRequestIdRef.current === requestId) {
                 setLoading(false);
             }
@@ -155,11 +198,7 @@ export const useCredits = () => {
     // Watch for user changes and logout
     useEffect(() => {
         if (!user?.uid) {
-            globalCreditCache.credits = null;
-            globalCreditCache.loaded = false;
-            globalCreditCache.timestamp = 0;
-            globalCreditCache.userId = null;
-            globalCreditCache.inProgressPromise = null;
+            clearCreditCache(null);
             setCredits(null);
             setLoading(false);
             lastFetchedUidRef.current = null;
@@ -168,11 +207,7 @@ export const useCredits = () => {
 
         // If user switched accounts, immediately clear old user's cached credits and force fetch
         if (globalCreditCache.userId && globalCreditCache.userId !== user.uid) {
-            globalCreditCache.credits = null;
-            globalCreditCache.loaded = false;
-            globalCreditCache.timestamp = 0;
-            globalCreditCache.userId = user.uid;
-            globalCreditCache.inProgressPromise = null;
+            clearCreditCache(user.uid);
             setCredits(null);
             setLoading(true);
             fetchCredits(true);
@@ -210,11 +245,7 @@ export const useCredits = () => {
         });
 
         const logoutUnsubscribe = EventManager.listen(EVENT_TYPES.USER_LOGGED_OUT, () => {
-            globalCreditCache.credits = null;
-            globalCreditCache.loaded = false;
-            globalCreditCache.timestamp = 0;
-            globalCreditCache.userId = null;
-            globalCreditCache.inProgressPromise = null;
+            clearCreditCache(null);
             broadcastCredits(null);
             setCredits(null);
             setLoading(false);

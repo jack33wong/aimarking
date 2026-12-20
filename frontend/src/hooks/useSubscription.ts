@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import SubscriptionService from '../services/subscriptionService';
 import EventManager, { EVENT_TYPES } from '../utils/eventManager';
@@ -10,7 +10,7 @@ export interface UseSubscriptionResult {
     planId: 'free' | 'pro' | 'ultra' | 'admin_test';
     loading: boolean;
     error: string | null;
-    refreshSubscription: () => Promise<void>;
+    refreshSubscription: (force?: boolean) => Promise<void>;
     checkPermission: (feature: 'analysis' | 'model_selection') => boolean;
 }
 
@@ -20,120 +20,221 @@ const globalCache = {
     loaded: false,
     timestamp: 0,
     inProgressPromise: null as Promise<UserSubscription | null> | null,
+    inProgressUserId: null as string | null,
+    inProgressIsForced: false,
+    inProgressStartedAt: 0,
     userId: null as string | null
+};
+
+const clearSubscriptionCache = (nextUserId: string | null = null) => {
+    globalCache.subscription = null;
+    globalCache.loaded = false;
+    globalCache.timestamp = 0;
+    globalCache.inProgressPromise = null;
+    globalCache.inProgressUserId = null;
+    globalCache.inProgressIsForced = false;
+    globalCache.inProgressStartedAt = 0;
+    globalCache.userId = nextUserId;
+};
+
+const subscriptionSubscribers = new Set<(subscription: UserSubscription | null) => void>();
+
+const broadcastSubscription = (nextSubscription: UserSubscription | null) => {
+    subscriptionSubscribers.forEach((listener) => {
+        try {
+            listener(nextSubscription);
+        } catch {
+            // ignore listener errors
+        }
+    });
+};
+
+export const _resetSubscriptionCacheForTests = () => {
+    clearSubscriptionCache(null);
+    subscriptionSubscribers.clear();
 };
 
 export const useSubscription = (): UseSubscriptionResult => {
     const { user } = useAuth();
     // Initialize with cached data if available AND belongs to current user
     const isCacheValidForUser = globalCache.loaded && globalCache.userId === user?.uid;
-    const [subscription, setSubscription] = useState<UserSubscription | null>(isCacheValidForUser ? globalCache.subscription : null);
+    const [subscription, setLocalSubscription] = useState<UserSubscription | null>(isCacheValidForUser ? globalCache.subscription : null);
     const [loading, setLoading] = useState(!isCacheValidForUser);
     const [error, setError] = useState<string | null>(null);
+    const lastRequestIdRef = useRef(0);
+    const lastFetchedUidRef = useRef<string | null>(null);
 
-    const fetchSubscription = async () => {
+    const setSubscription: React.Dispatch<React.SetStateAction<UserSubscription | null>> = useCallback((action) => {
+        const next = typeof action === 'function'
+            ? (action as (prevState: UserSubscription | null) => UserSubscription | null)(globalCache.subscription)
+            : action;
+        globalCache.subscription = next;
+        globalCache.loaded = true;
+        globalCache.timestamp = Date.now();
+        if (user?.uid) {
+            globalCache.userId = user.uid;
+        }
+        setLocalSubscription(next);
+        broadcastSubscription(next);
+    }, [user?.uid]);
+
+    const fetchSubscription = useCallback(async (force = false) => {
         if (!user?.uid) {
-            setSubscription(null);
+            setLocalSubscription(null);
             setLoading(false);
             return;
         }
 
-        // 1. Use cache if valid (1 minute) AND belongs to the current user
-        if (!globalCache.inProgressPromise && globalCache.loaded && globalCache.userId === user.uid && (Date.now() - globalCache.timestamp < 60000)) {
-            setSubscription(globalCache.subscription);
-            setLoading(false);
-            return;
-        }
+        const uid = user.uid;
+        const requestId = ++lastRequestIdRef.current;
 
-        // 2. Dedup parallel requests
-        if (globalCache.inProgressPromise && globalCache.userId === user.uid) {
-            setLoading(true);
-            try {
-                const sub = await globalCache.inProgressPromise;
-                setSubscription(sub);
-                setError(null);
-            } catch (err: any) {
-                setError(err.message || 'Failed to fetch subscription');
-            } finally {
+        // 1. Use cache if valid (1 minute), not forcing, AND belongs to the current user
+        if (
+            !force &&
+            !globalCache.inProgressPromise &&
+            globalCache.loaded &&
+            globalCache.userId === uid &&
+            (Date.now() - globalCache.timestamp < 60000)
+        ) {
+            if (lastRequestIdRef.current === requestId) {
+                setLocalSubscription(globalCache.subscription);
                 setLoading(false);
             }
             return;
         }
 
-        const performFetch = async () => {
-            const response = await SubscriptionService.getUserSubscription(user.uid);
-            if (response.hasSubscription && response.subscription) {
-                globalCache.subscription = response.subscription;
-                globalCache.loaded = true;
-                globalCache.timestamp = Date.now();
-                globalCache.userId = user.uid;
-                return response.subscription;
-            } else {
-                globalCache.subscription = null;
-                globalCache.loaded = true;
-                globalCache.timestamp = Date.now();
-                globalCache.userId = user.uid;
-                return null;
+        // 2. Dedup parallel requests for the same user.
+        // Force calls bypass older non-forced mount fetches while coalescing simultaneous refresh events.
+        const canJoinInFlight =
+            globalCache.inProgressPromise &&
+            globalCache.inProgressUserId === uid &&
+            (
+                !force ||
+                (globalCache.inProgressIsForced && (Date.now() - globalCache.inProgressStartedAt < 100))
+            );
+
+        if (canJoinInFlight && globalCache.inProgressPromise) {
+            setLoading(true);
+            try {
+                const sub = await globalCache.inProgressPromise;
+                if (lastRequestIdRef.current === requestId) {
+                    setLocalSubscription(sub);
+                    setError(null);
+                }
+            } catch (err: any) {
+                if (lastRequestIdRef.current === requestId) {
+                    setError(err.message || 'Failed to fetch subscription');
+                }
+            } finally {
+                if (lastRequestIdRef.current === requestId) {
+                    setLoading(false);
+                }
             }
+            return;
+        }
+
+        let fetchPromise: Promise<UserSubscription | null> | null = null;
+        const performFetch = async () => {
+            const response = await SubscriptionService.getUserSubscription(uid);
+            const nextSub = response.hasSubscription && response.subscription ? response.subscription : null;
+            if (globalCache.inProgressPromise === fetchPromise) {
+                globalCache.subscription = nextSub;
+                globalCache.loaded = true;
+                globalCache.timestamp = Date.now();
+                globalCache.userId = uid;
+                broadcastSubscription(nextSub);
+            }
+            return nextSub;
         };
 
         try {
             setLoading(true);
-            const fetchPromise = performFetch();
+            fetchPromise = performFetch();
             globalCache.inProgressPromise = fetchPromise;
+            globalCache.inProgressUserId = uid;
+            globalCache.inProgressIsForced = force;
+            globalCache.inProgressStartedAt = Date.now();
 
             const sub = await fetchPromise;
-            setSubscription(sub);
-            setError(null);
+            if (lastRequestIdRef.current === requestId) {
+                setLocalSubscription(sub);
+                setError(null);
+            }
         } catch (err: any) {
-            console.error('Error fetching subscription:', err);
-            setError(err.message || 'Failed to fetch subscription');
+            if (lastRequestIdRef.current === requestId) {
+                console.error('Error fetching subscription:', err);
+                setError(err.message || 'Failed to fetch subscription');
+            }
         } finally {
-            globalCache.inProgressPromise = null;
-            setLoading(false);
+            if (globalCache.inProgressPromise === fetchPromise) {
+                globalCache.inProgressPromise = null;
+                globalCache.inProgressUserId = null;
+                globalCache.inProgressIsForced = false;
+                globalCache.inProgressStartedAt = 0;
+            }
+            if (lastRequestIdRef.current === requestId) {
+                setLoading(false);
+            }
         }
-    };
+    }, [user?.uid]);
 
+    // Watch for user changes and account switches in a single effect
     useEffect(() => {
-        fetchSubscription();
+        if (!user?.uid) {
+            clearSubscriptionCache(null);
+            setLocalSubscription(null);
+            setLoading(false);
+            lastFetchedUidRef.current = null;
+            return;
+        }
 
-        // Listen for subscription updates (e.g., after upgrade/downgrade)
-        const cleanup = EventManager.listen(EVENT_TYPES.SUBSCRIPTION_UPDATED, () => {
+        // If user switched accounts, clear old user's cached subscription and force fetch
+        if (globalCache.userId && globalCache.userId !== user.uid) {
+            clearSubscriptionCache(user.uid);
+            setLocalSubscription(null);
+            setLoading(true);
+            fetchSubscription(true);
+            lastFetchedUidRef.current = user.uid;
+            return;
+        }
+
+        if (user.uid !== lastFetchedUidRef.current) {
             fetchSubscription();
+            lastFetchedUidRef.current = user.uid;
+        }
+    }, [fetchSubscription, user?.uid]);
+
+    // Subscribe this hook instance to shared subscription updates across all components
+    useEffect(() => {
+        const listener = (nextSubscription: UserSubscription | null) => {
+            setLocalSubscription(nextSubscription);
+            setLoading(false);
+        };
+        subscriptionSubscribers.add(listener);
+        return () => {
+            subscriptionSubscribers.delete(listener);
+        };
+    }, []);
+
+    // Listen for subscription updates (e.g., after upgrade/downgrade) and logout
+    useEffect(() => {
+        const cleanup = EventManager.listen(EVENT_TYPES.SUBSCRIPTION_UPDATED, () => {
+            fetchSubscription(true);
         });
 
         const logoutCleanup = EventManager.listen(EVENT_TYPES.USER_LOGGED_OUT, () => {
-            globalCache.subscription = null;
-            globalCache.loaded = false;
-            globalCache.userId = null;
-            globalCache.inProgressPromise = null;
-            setSubscription(null);
+            clearSubscriptionCache(null);
+            broadcastSubscription(null);
+            setLocalSubscription(null);
+            setLoading(false);
+            lastFetchedUidRef.current = null;
         });
 
         return () => {
             cleanup();
             logoutCleanup();
         };
-
-    }, [user?.uid]);
-
-    // Invalidate cache on logout or user switch
-    useEffect(() => {
-        if (!user?.uid) {
-            globalCache.subscription = null;
-            globalCache.loaded = false;
-            globalCache.userId = null;
-            globalCache.inProgressPromise = null;
-            setSubscription(null);
-        } else if (globalCache.userId && globalCache.userId !== user.uid) {
-            globalCache.subscription = null;
-            globalCache.loaded = false;
-            globalCache.userId = user.uid;
-            globalCache.inProgressPromise = null;
-            setSubscription(null);
-            fetchSubscription();
-        }
-    }, [user?.uid]);
+    }, [fetchSubscription]);
 
     const planId = (subscription?.status === 'active' ? subscription.planId.toLowerCase() : 'free') as 'free' | 'pro' | 'ultra' | 'admin_test';
 

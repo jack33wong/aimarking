@@ -138,23 +138,48 @@ export async function initializeUserCredits(
  * Get user credits
  */
 export async function getUserCredits(userId: string): Promise<UserCredits> {
-    const doc = await db.collection('userCredits').doc(userId).get();
-    
+    const docRef = db.collection('userCredits').doc(userId);
+    const doc = await docRef.get();
+
     if (doc.exists) {
         return doc.data() as UserCredits;
     }
 
     // SELF-HEALING: New user signed up but has no Firestore credit record yet.
-    // Initialize them immediately on the 'free' plan.
-    console.log(`[CREDITS] Initializing missing credit record for new user: ${userId}`);
-    AdminAlertService.startNewUserWatchTimer(userId);
-    
-    // Set a standard 30-day reset period for the free tier
-    const thirtyDaysInMs = 30 * 24 * 60 * 60 * 1000;
-    const resetDate = Date.now() + thirtyDaysInMs;
-    
-    // This utilizes your existing initializeUserCredits function and the FREE_PLAN_CREDITS env variable
-    return await initializeUserCredits(userId, 'free', resetDate);
+    // Atomically initialize them on the 'free' plan so concurrent requests cannot race.
+    const result = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        if (snap.exists) {
+            return { credits: snap.data() as UserCredits, created: false };
+        }
+
+        const now = Date.now();
+        const totalCredits = CREDIT_CONFIG.planCredits['free'];
+        const thirtyDaysInMs = 30 * 24 * 60 * 60 * 1000;
+        const resetDate = now + thirtyDaysInMs;
+
+        const newUserCredits: UserCredits = {
+            userId,
+            planId: 'free',
+            totalCredits,
+            usedCredits: 0,
+            remainingCredits: totalCredits,
+            resetDate,
+            createdAt: now,
+            updatedAt: now
+        };
+
+        tx.create(docRef, newUserCredits);
+        return { credits: newUserCredits, created: true };
+    });
+
+    if (result.created) {
+        console.log(`[CREDITS] Initializing missing credit record for new user: ${userId}`);
+        console.log(`✅ Initialized ${result.credits.totalCredits} credits for user ${userId} (free), reset: ${new Date(result.credits.resetDate).toISOString()}`);
+        AdminAlertService.startNewUserWatchTimer(userId);
+    }
+
+    return result.credits;
 }
 
 /**
