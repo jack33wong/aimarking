@@ -952,6 +952,11 @@ export class MarkingController {
                     ? error.detectedPaperGroups
                     : undefined;
 
+            const cachedPreInspectSummary =
+                typeof req.body?.preInspectToken === 'string' && req.body.preInspectToken.trim()
+                    ? PreInspectService.peekCachedInspectionSummary(req.body.preInspectToken.trim(), finalUserId)
+                    : undefined;
+
             const userTimestamp = new Date().toISOString();
             const aiTimestamp = new Date(Date.now() + 50).toISOString();
             const aiErrorMessage: any = {
@@ -966,6 +971,9 @@ export class MarkingController {
                 ...(isUnexpectedSystemError ? { canRetryUpload: true } : {}),
                 ...(requiresUpgrade ? { requiresUpgrade: true } : {}),
                 ...(detectedPaperGroups ? { detectedPaperGroups } : {}),
+                ...(cachedPreInspectSummary ? { uploadedFileInspection: cachedPreInspectSummary } : {}),
+                ...(cachedPreInspectSummary?.subject ? { detectedSubjectName: cachedPreInspectSummary.subject } : {}),
+                ...(cachedPreInspectSummary?.paperCode ? { paperCodeHint: cachedPreInspectSummary.paperCode } : {}),
                 processingStats: {
                     apiUsed: 'System Validation',
                     modelUsed: 'Pre-flight Check'

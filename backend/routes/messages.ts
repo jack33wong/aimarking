@@ -399,6 +399,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
         let chatHistory: any[] = [];
         contextSummary = undefined; // Reset for this block
         let resolvedSubjectProfile: any = undefined;
+        let attachedSessionImages: string[] = [];
 
         if (currentSessionId && isAuthenticated) {
           try {
@@ -551,14 +552,33 @@ router.post('/chat', optionalAuth, async (req, res) => {
                   .slice(-6)
                   .map(item => `${item.role}: ${item.content}`)
                   .join('\n');
+                const loadedRef = await ChatContextBuilder.loadUnmarkedSessionReferenceImages(existingSession.messages, 4);
+                let attachedImagesSection = '';
+                if (loadedRef.images.length > 0) {
+                  attachedSessionImages = loadedRef.images;
+                  const namesList = loadedRef.fileNames.map(n => `"${n}"`).join(', ');
+                  attachedImagesSection =
+                    `\n## Attached Session Images (Visual Context)\n` +
+                    `The student's uploaded image(s) (${namesList}) ARE attached directly to this message as visual input.\n` +
+                    `- Inspect them directly for exact exam board, subject, mark scheme/rubric bands, Assessment Objectives (AOs), mark allocations, or question prompts.\n` +
+                    `- NEVER claim you cannot see the uploaded images or ask the student to re-type/re-paste text visible in them.\n` +
+                    `- If the student pasted an essay, paragraph, or answer in chat (now or earlier in this session) and asked for a mark/grade/feedback, evaluate it immediately against the criteria visible in the attached image(s) and give an estimated Level/Band and mark (clearly noting if it is only a single paragraph rather than a full essay).\n`;
+                }
                 contextSummary = recentChatLines
-                  ? `${inventoryPrompt}## Recent Conversation History\n${recentChatLines}`
-                  : inventoryPrompt;
+                  ? `${inventoryPrompt}${attachedImagesSection}\n## Recent Conversation History\n${recentChatLines}`
+                  : `${inventoryPrompt}${attachedImagesSection}`;
+                const fallbackSubjectText = [inventoryPrompt, recentChatLines, message].filter(Boolean).join('\n');
                 if (detectedSubjectHint || paperCodeHint) {
                   resolvedSubjectProfile = resolveSubjectProfile({
                     subject: detectedSubjectHint,
-                    paperCode: paperCodeHint
+                    paperCode: paperCodeHint,
+                    rawTextHint: fallbackSubjectText
                   });
+                } else {
+                  const inferredProfile = resolveSubjectProfile({ rawTextHint: fallbackSubjectText });
+                  if (inferredProfile.key !== 'MATHS') {
+                    resolvedSubjectProfile = inferredProfile;
+                  }
                 }
               }
             }
@@ -630,7 +650,8 @@ router.post('/chat', optionalAuth, async (req, res) => {
             contextSummary, // Pass the rich context summary
             usageTracker,    // Pass usage tracker
             mode || 'chat', // Pass mode for persona weighting
-            resolvedSubjectProfile // Pass resolved SubjectProfile for subject-aware follow-up prompt
+            resolvedSubjectProfile, // Pass resolved SubjectProfile for subject-aware follow-up prompt
+            attachedSessionImages.length > 0 ? attachedSessionImages : undefined
           );
           aiResponse = contextualResult.response;
           apiUsed = contextualResult.apiUsed;

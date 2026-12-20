@@ -1,14 +1,19 @@
+import axios from 'axios';
 import {
     MarkingContext,
     MarkingContextQuestionResult,
     QuestionPart,
-    Mark
+    Mark,
+    UploadedFileInspectionItem,
+    UploadedFileInspectionRole,
+    UploadedFileInspectionSummary
 } from '../../types/index.js';
 import {
     resolveSubjectProfile,
     SUBJECT_PROFILES,
     type SubjectProfile
 } from '../../config/subjectProfiles.js';
+import { ImageUtils } from '../../utils/ImageUtils.js';
 
 /**
  * Service to build and format marking context for follow-up chat.
@@ -798,9 +803,22 @@ export class ChatContextBuilder {
 
             const filesLabel = fileNames.map(n => `"${n}"`).join(', ');
             let statusDesc = 'Uploaded and received by the system.';
+            let inspectionBullets = '';
 
             if (pairedAi) {
                 const aiContent = String(pairedAi.content || '').trim();
+                const inspection = pairedAi.uploadedFileInspection as UploadedFileInspectionSummary | undefined;
+                if (pairedAi.detectedSubjectName && !detectedSubjectHint) {
+                    detectedSubjectHint = pairedAi.detectedSubjectName;
+                } else if (inspection?.subject && !detectedSubjectHint) {
+                    detectedSubjectHint = inspection.subject;
+                }
+                if (pairedAi.paperCodeHint && !paperCodeHint) {
+                    paperCodeHint = pairedAi.paperCodeHint;
+                } else if (inspection?.paperCode && !paperCodeHint) {
+                    paperCodeHint = inspection.paperCode;
+                }
+
                 if (pairedAi.markingContext) {
                     hasCompletedMarking = true;
                     latestPendingState = undefined;
@@ -852,14 +870,38 @@ export class ChatContextBuilder {
                     pairedAi.canMarkAnyway ||
                     pairedAi.canRetryUpload ||
                     pairedAi.canUploadCorrectedFile ||
-                    /duplicate question numbers|temporary technical issue|temporary error|couldn't complete marking|exceeds the maximum limit|limited to grading/i.test(aiContent)
+                    pairedAi.requiresStudentPaper ||
+                    /duplicate question numbers|temporary technical issue|temporary error|couldn't complete marking|exceeds the maximum limit|limited to grading|no academic questions or student work were detected|no student work was detected|uploaded a marking scheme without|uploaded an exam cover page|could not be processed because it is blurry/i.test(aiContent)
                 ) {
                     const cleanErr = aiContent.replace(/\s+/g, ' ').slice(0, 320);
                     statusDesc = `UPLOAD RECEIVED, BUT MARKING STOPPED WITH SYSTEM/VALIDATION MESSAGE: "${cleanErr}"`;
                 }
+
+                if (inspection && !pairedAi.markingContext) {
+                    const headerParts: string[] = [];
+                    if (inspection.examBoard) headerParts.push(`Exam Board: ${inspection.examBoard}`);
+                    if (inspection.subject) headerParts.push(`Subject: ${inspection.subject}`);
+                    if (inspection.paperCode) headerParts.push(`Paper: ${inspection.paperCode}`);
+                    if (inspection.examSeries) headerParts.push(`Series: ${inspection.examSeries}`);
+                    headerParts.push(`Contains Mark Scheme/Rubric: ${inspection.hasMarkScheme ? 'Yes' : 'No'}`);
+                    const metaLines: string[] = [`  * Extracted File Metadata: ${headerParts.join(' | ')}`];
+
+                    if (Array.isArray(inspection.items)) {
+                        for (const item of inspection.items.slice(0, 6)) {
+                            const detailParts: string[] = [];
+                            if (item.evidenceText) detailParts.push(`Evidence: "${item.evidenceText}"`);
+                            if (item.visualObservations) detailParts.push(`Visual: "${item.visualObservations}"`);
+                            if (detailParts.length === 0) continue;
+                            const pageLabel = item.pageNumber ? `Page ${item.pageNumber}` : 'Page';
+                            const fileLabel = item.fileName ? ` "${item.fileName}",` : '';
+                            metaLines.push(`  * ${pageLabel} (${fileLabel.trim()} ${item.role}): ${detailParts.join(' | ')}`);
+                        }
+                    }
+                    inspectionBullets = `\n${metaLines.join('\n')}`;
+                }
             }
 
-            uploadTurns.push(`- Uploaded File(s): ${filesLabel} -> Status: ${statusDesc}`);
+            uploadTurns.push(`- Uploaded File(s): ${filesLabel} -> Status: ${statusDesc}${inspectionBullets}`);
         }
 
         if (uploadTurns.length === 0) {
@@ -1003,5 +1045,292 @@ export class ChatContextBuilder {
 
         if (!summary) return undefined;
         return summary.trim();
+    }
+
+    /**
+     * Builds a compact, Firestore-safe summary of Pre-Inspect / Geometry metadata
+     * for early-exit or aborted marking runs so follow-up chat retains context about
+     * uploaded rubric screenshots, exam boards, subjects, and extracted evidence text.
+     */
+    static buildUploadedFileInspectionSummary(params: {
+        geometryResults?: any[];
+        standardizedPages?: Array<{ originalFileName?: string; pageIndex?: number }>;
+        interceptedSchemeMeta?: Array<{
+            originalFileName?: string;
+            rawPageIndex?: number;
+            paperCodeHint?: string;
+            evidenceText?: string;
+            detectedSubject?: string;
+        }>;
+        files?: Array<{ originalname?: string }>;
+    }): UploadedFileInspectionSummary | undefined {
+        const normalizeSubject = (rawSubject?: string, unsupportedName?: string): string | undefined => {
+            const upper = String(rawSubject || '').trim().toUpperCase();
+            if (upper === 'ENGLISH_LITERATURE') return 'English Literature';
+            if (upper === 'ENGLISH_LANGUAGE') return 'English Language';
+            if (upper === 'MATHS' || upper === 'MATHEMATICS') return 'Mathematics';
+            if (upper === 'UNSUPPORTED_SUBJECT') {
+                const cleaned = String(unsupportedName || '').trim();
+                return cleaned || undefined;
+            }
+            if (upper === 'NON_ACADEMIC') return undefined;
+            const trimmed = String(rawSubject || '').trim();
+            return trimmed || undefined;
+        };
+
+        const resolveRole = (geo: any): UploadedFileInspectionRole => {
+            if (geo?.is_marking_scheme) return 'mark_scheme';
+            if (geo?.is_acceptable_quality === false) return 'unreadable';
+            if (geo?.detected_subject === 'NON_ACADEMIC') return 'non_academic';
+            if (geo?.is_cover_page) return 'cover_page';
+            if (geo?.is_reference_insert) return 'reference_insert';
+            if (geo?.has_handwriting === true) return 'student_work';
+            return 'question_paper';
+        };
+
+        const cleanStr = (val: any, maxLen: number): string | undefined => {
+            if (typeof val !== 'string') return undefined;
+            const cleaned = val.replace(/\s+/g, ' ').trim();
+            if (!cleaned) return undefined;
+            return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen).trimEnd()}...` : cleaned;
+        };
+
+        const items: UploadedFileInspectionItem[] = [];
+        const seenKeys = new Set<string>();
+        const geos = Array.isArray(params.geometryResults) ? params.geometryResults : [];
+        const stdPages = Array.isArray(params.standardizedPages) ? params.standardizedPages : [];
+        const files = Array.isArray(params.files) ? params.files : [];
+
+        for (let i = 0; i < geos.length && items.length < 8; i++) {
+            const geo = geos[i];
+            if (!geo || typeof geo !== 'object') continue;
+            const stdPage = stdPages[i];
+            const fileName = cleanStr(
+                stdPage?.originalFileName ||
+                (geos.length === files.length ? files[i]?.originalname : undefined) ||
+                files[i]?.originalname,
+                160
+            );
+            const rawPageIdx = typeof stdPage?.pageIndex === 'number' ? stdPage.pageIndex : i;
+            const pageNumber = rawPageIdx + 1;
+            const role = resolveRole(geo);
+            const examBoard = cleanStr(geo.exam_board, 80);
+            const subject = normalizeSubject(geo.detected_subject, geo.unsupported_subject_name);
+            const paperCode = cleanStr(geo.paper_code_hint, 60);
+            const examSeries = cleanStr(geo.exam_series, 60);
+            const evidenceText = cleanStr(geo.evidence_text_snippet, 300);
+            const visualObservations = cleanStr(geo.visual_observations, 240);
+
+            const item: UploadedFileInspectionItem = {
+                role,
+                pageNumber,
+                ...(fileName ? { fileName } : {}),
+                ...(examBoard ? { examBoard } : {}),
+                ...(subject ? { subject } : {}),
+                ...(paperCode ? { paperCode } : {}),
+                ...(examSeries ? { examSeries } : {}),
+                ...(typeof geo.has_handwriting === 'boolean' ? { hasHandwriting: geo.has_handwriting } : {}),
+                ...(typeof geo.has_printed_questions === 'boolean' ? { hasPrintedQuestions: geo.has_printed_questions } : {}),
+                ...(evidenceText ? { evidenceText } : {}),
+                ...(visualObservations ? { visualObservations } : {})
+            };
+
+            items.push(item);
+            seenKeys.add(`${fileName || ''}|${pageNumber}|mark_scheme`);
+            seenKeys.add(`${fileName || ''}|${pageNumber}|${role}`);
+            if (evidenceText) seenKeys.add(`ev|${evidenceText.toLowerCase()}`);
+        }
+
+        const schemeMeta = Array.isArray(params.interceptedSchemeMeta) ? params.interceptedSchemeMeta : [];
+        for (let i = 0; i < schemeMeta.length && items.length < 8; i++) {
+            const meta = schemeMeta[i];
+            if (!meta || typeof meta !== 'object') continue;
+            const fileName = cleanStr(meta.originalFileName, 160);
+            const pageNumber = typeof meta.rawPageIndex === 'number' ? meta.rawPageIndex + 1 : i + 1;
+            const evidenceText = cleanStr(meta.evidenceText, 300);
+            const subject = normalizeSubject(meta.detectedSubject);
+            const paperCode = cleanStr(meta.paperCodeHint, 60);
+
+            const isDuplicate =
+                seenKeys.has(`${fileName || ''}|${pageNumber}|mark_scheme`) ||
+                Boolean(evidenceText && seenKeys.has(`ev|${evidenceText.toLowerCase()}`));
+            if (isDuplicate) continue;
+
+            items.push({
+                role: 'mark_scheme',
+                pageNumber,
+                ...(fileName ? { fileName } : {}),
+                ...(subject ? { subject } : {}),
+                ...(paperCode ? { paperCode } : {}),
+                ...(evidenceText ? { evidenceText } : {})
+            });
+            seenKeys.add(`${fileName || ''}|${pageNumber}|mark_scheme`);
+            if (evidenceText) seenKeys.add(`ev|${evidenceText.toLowerCase()}`);
+        }
+
+        if (items.length === 0) return undefined;
+
+        const firstExamBoard = items.find(it => it.examBoard)?.examBoard;
+        const firstSubject = items.find(it => it.subject)?.subject;
+        const firstPaperCode = items.find(it => it.paperCode)?.paperCode;
+        const firstExamSeries = items.find(it => it.examSeries)?.examSeries;
+        const hasMarkScheme = items.some(it => it.role === 'mark_scheme');
+
+        return {
+            hasMarkScheme,
+            ...(firstExamBoard ? { examBoard: firstExamBoard } : {}),
+            ...(firstSubject ? { subject: firstSubject } : {}),
+            ...(firstPaperCode ? { paperCode: firstPaperCode } : {}),
+            ...(firstExamSeries ? { examSeries: firstExamSeries } : {}),
+            items
+        };
+    }
+
+    /**
+     * Collects uploaded image sources from session messages (most recent upload turn backwards)
+     * for unmarked/aborted sessions so follow-up chat can visually inspect uploaded screenshots.
+     */
+    static collectUnmarkedSessionImageSources(
+        messages: any[],
+        maxImages: number = 4
+    ): Array<{ src: string; fileName?: string }> {
+        if (!Array.isArray(messages) || messages.length === 0 || maxImages <= 0) return [];
+        const collected: Array<{ src: string; fileName?: string }> = [];
+        const seen = new Set<string>();
+        const isValidImageSrc = (src?: string): src is string =>
+            typeof src === 'string' &&
+            (src.startsWith('https://') || src.startsWith('http://') || src.startsWith('data:image/'));
+        const isPdfFileName = (name?: string): boolean =>
+            typeof name === 'string' && /\.pdf$/i.test(name.trim());
+
+        const pushCandidate = (src?: string, fileName?: string) => {
+            if (collected.length >= maxImages) return;
+            if (!isValidImageSrc(src) || isPdfFileName(fileName) || seen.has(src)) return;
+            seen.add(src);
+            collected.push({ src, ...(fileName ? { fileName } : {}) });
+        };
+
+        for (let i = messages.length - 1; i >= 0 && collected.length < maxImages; i--) {
+            const msg = messages[i];
+            if (!msg || msg.role !== 'user') continue;
+
+            if (Array.isArray(msg.imageDataArray) && msg.imageDataArray.length > 0) {
+                for (const item of msg.imageDataArray) {
+                    if (collected.length >= maxImages) break;
+                    const src = typeof item === 'string' ? item : item?.url;
+                    const fileName = typeof item === 'object' ? item?.originalFileName : undefined;
+                    pushCandidate(src, fileName);
+                }
+            } else if (msg.imageLink && msg.originalFileType !== 'pdf') {
+                const fileName = msg.originalFileName || msg.fileName;
+                pushCandidate(msg.imageLink, fileName);
+            } else if (typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')) {
+                const fileName = msg.originalFileName || msg.fileName;
+                pushCandidate(msg.imageData, fileName);
+            }
+        }
+
+        return collected;
+    }
+
+    /**
+     * Loads uploaded session images as base64 data URLs for follow-up chat on unmarked/aborted sessions.
+     * Enforces a trusted Firebase/GCS hostname allowlist (SSRF protection) and fails open per image.
+     */
+    static async loadUnmarkedSessionReferenceImages(
+        messages: any[],
+        maxImages: number = 4
+    ): Promise<{ images: string[]; fileNames: string[] }> {
+        const sources = this.collectUnmarkedSessionImageSources(messages, maxImages);
+        if (sources.length === 0) {
+            return { images: [], fileNames: [] };
+        }
+
+        const isTrustedStorageHost = (rawUrl: string): boolean => {
+            try {
+                const parsed = new URL(rawUrl);
+                if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+                const host = parsed.hostname.toLowerCase();
+                return (
+                    host === 'storage.googleapis.com' ||
+                    host === 'firebasestorage.googleapis.com' ||
+                    host === 'storage.cloud.google.com' ||
+                    host.endsWith('.firebasestorage.app') ||
+                    host.endsWith('.appspot.com')
+                );
+            } catch {
+                return false;
+            }
+        };
+
+        const inferImageMimeFromName = (fileName?: string): string => {
+            const lower = String(fileName || '').toLowerCase();
+            if (lower.endsWith('.png')) return 'image/png';
+            if (lower.endsWith('.webp')) return 'image/webp';
+            if (lower.endsWith('.gif')) return 'image/gif';
+            return 'image/jpeg';
+        };
+
+        const loaded = await Promise.all(
+            sources.map(async (source, idx) => {
+                if (source.src.startsWith('data:image/')) {
+                    return {
+                        image: source.src,
+                        fileName: source.fileName || `image-${idx + 1}`
+                    };
+                }
+                if (!isTrustedStorageHost(source.src)) {
+                    console.warn(`⚠️ [CHAT-IMAGE-LOAD] Skipping untrusted image URL host for "${source.fileName || `image-${idx + 1}`}"`);
+                    return null;
+                }
+                try {
+                    const resp = await axios.get<ArrayBuffer>(source.src, {
+                        responseType: 'arraybuffer',
+                        timeout: 6000,
+                        maxContentLength: 10 * 1024 * 1024
+                    });
+                    const rawContentType = String(resp.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase();
+                    let mimeType = '';
+                    if (rawContentType.startsWith('image/')) {
+                        mimeType = rawContentType;
+                    } else if (rawContentType === 'application/octet-stream' || !rawContentType) {
+                        mimeType = inferImageMimeFromName(source.fileName);
+                    } else {
+                        console.warn(`⚠️ [CHAT-IMAGE-LOAD] Skipping non-image content-type "${rawContentType}" for "${source.fileName || `image-${idx + 1}`}"`);
+                        return null;
+                    }
+
+                    const buf = Buffer.from(resp.data);
+                    if (!buf || buf.length === 0) return null;
+                    let dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+
+                    try {
+                        const resized = await ImageUtils.createLightweightCopy(dataUrl, 1400);
+                        if (typeof resized === 'string' && resized.startsWith('data:image/')) {
+                            dataUrl = resized;
+                        }
+                    } catch {
+                        // Keep original data URL if sharp cannot process tiny/test buffers
+                    }
+
+                    return {
+                        image: dataUrl,
+                        fileName: source.fileName || `image-${idx + 1}`
+                    };
+                } catch (err) {
+                    console.warn(
+                        `⚠️ [CHAT-IMAGE-LOAD] Failed to fetch session image "${source.fileName || `image-${idx + 1}`}":`,
+                        err instanceof Error ? err.message : String(err)
+                    );
+                    return null;
+                }
+            })
+        );
+
+        const valid = loaded.filter((entry): entry is { image: string; fileName: string } => entry !== null);
+        return {
+            images: valid.map(v => v.image),
+            fileNames: valid.map(v => v.fileName)
+        };
     }
 }

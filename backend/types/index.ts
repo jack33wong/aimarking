@@ -340,6 +340,12 @@ export interface UnifiedMessage {
   // Question context for message grouping and focused AI responses
   contextQuestionId?: string;
 
+  // Extracted Pre-Inspect / Geometry metadata persisted on aborted or early-exit uploads
+  uploadedFileInspection?: UploadedFileInspectionSummary;
+  detectedSubjectName?: string;
+  paperCodeHint?: string;
+  requiresStudentPaper?: boolean;
+
   // AI-generated performance summary (for marking messages)
   performanceSummary?: string;
 
@@ -349,6 +355,38 @@ export interface UnifiedMessage {
   // Firestore metadata
   createdAt?: string;
   updatedAt?: string;
+}
+
+export type UploadedFileInspectionRole =
+  | 'mark_scheme'
+  | 'question_paper'
+  | 'student_work'
+  | 'cover_page'
+  | 'reference_insert'
+  | 'non_academic'
+  | 'unreadable';
+
+export interface UploadedFileInspectionItem {
+  fileName?: string;
+  pageNumber?: number;
+  role: UploadedFileInspectionRole;
+  examBoard?: string;
+  subject?: string;
+  paperCode?: string;
+  examSeries?: string;
+  hasHandwriting?: boolean;
+  hasPrintedQuestions?: boolean;
+  evidenceText?: string;
+  visualObservations?: string;
+}
+
+export interface UploadedFileInspectionSummary {
+  examBoard?: string;
+  subject?: string;
+  paperCode?: string;
+  examSeries?: string;
+  hasMarkScheme: boolean;
+  items: UploadedFileInspectionItem[];
 }
 
 // Context Types for Chat

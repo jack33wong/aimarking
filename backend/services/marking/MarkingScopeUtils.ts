@@ -454,6 +454,13 @@ export function hasTypedStudentAnswerInText(customText?: string): boolean {
     /\b(?:my\s+an(?:swer|wser|ser)|here(?:'s|\s+is)\s+my\s+an(?:swer|wser|ser)|student\s+answer|my\s+response|my\s+attempt|answer\s*:)\s*[:\-]?\s*\S.{14,}/is.test(text);
   if (hasExplicitAnswerMarker) return true;
 
+  // Explicit essay/paragraph response section label (e.g. "Paragraph Response", "Essay Response")
+  const hasLabeledWrittenResponse =
+    text.length >= 120 &&
+    /\b(?:paragraph\s+response|essay\s+response|student(?:'s)?\s+(?:response|paragraph|essay|answer))\b/i.test(text) &&
+    !extractPastedQuestionPromptFromCustomText(text);
+  if (hasLabeledWrittenResponse) return true;
+
   // Substantive typed response (>= 60 chars / >= 12 words) asking to mark/check if points are right,
   // without asking about handwriting/scan readability.
   const wordCount = text.split(/\s+/).filter(Boolean).length;

@@ -325,12 +325,27 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
                     structuredPdfContexts,
                     uploadResult.originalImageLinks
                 );
-                const aiMessage = createAIMessage({
+                const aiMessage: any = createAIMessage({
                     content: hasDetectedQuestions
                         ? 'No student work was detected on the uploaded pages.'
                         : `No academic questions or student work were detected in the uploaded ${isPdf ? 'PDF' : 'image'}. Please upload an exam question paper or student homework.`,
                     messageId: req.body?.aiMessageId
                 });
+                const earlyExitInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                    geometryResults,
+                    standardizedPages,
+                    interceptedSchemeMeta: ctx.interceptedSchemeMeta,
+                    files
+                });
+                if (earlyExitInspection) {
+                    aiMessage.uploadedFileInspection = earlyExitInspection;
+                    if (earlyExitInspection.subject) {
+                        aiMessage.detectedSubjectName = earlyExitInspection.subject;
+                    }
+                    if (earlyExitInspection.paperCode) {
+                        aiMessage.paperCodeHint = earlyExitInspection.paperCode;
+                    }
+                }
                 fallbackAiMessage = aiMessage;
 
                 const markingContext: MarkingSessionContext = {

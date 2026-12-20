@@ -19,6 +19,7 @@ import { ModeSplitService } from '../ModeSplitService.js';
 import { parseMarkingScope, extractPastedQuestionPromptFromCustomText, applyScopeAndBlankPageHandling } from '../MarkingScopeUtils.js';
 import { hasExplicitWrittenQuestionNumber, matchUnnumberedSeparateAnswerToReferencePdf, type ReferenceQuestionCandidate } from '../SeparateAnswerMatcher.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
+import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { resolveSubjectProfile, computeSubjectGate, type SubjectProfile, type SubjectGate } from '../../../config/subjectProfiles.js';
 import { isValidExamPaperHint, computeGeoSubjectVote, extractPaperCodeFromHint } from './IntakePreFlightStage.js';
@@ -465,6 +466,18 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                             aiMessage.detectedSubjectName = subjectProfile.displayName;
                             if (geoPaperCodeHint) {
                                 aiMessage.paperCodeHint = geoPaperCodeHint;
+                            }
+                            const pauseInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                                geometryResults,
+                                standardizedPages,
+                                interceptedSchemeMeta,
+                                files
+                            });
+                            if (pauseInspection) {
+                                aiMessage.uploadedFileInspection = pauseInspection;
+                                if (!aiMessage.paperCodeHint && pauseInspection.paperCode) {
+                                    aiMessage.paperCodeHint = pauseInspection.paperCode;
+                                }
                             }
 
                             const markingContext: MarkingSessionContext = {
@@ -1372,10 +1385,25 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 ? "I see you've uploaded an exam cover page. To generate a grade, please upload the pages containing the student's handwritten answers. If you want to see how to solve a problem, just upload the question page!"
                 : `No academic questions or student work were detected in the uploaded ${uploadNoun}. Please upload an exam question paper or student homework.`;
 
-            const aiMessage = createAIMessage({
+            const aiMessage: any = createAIMessage({
                 content: earlyExitText,
                 messageId: req.body?.aiMessageId
             });
+            const earlyExitInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                geometryResults,
+                standardizedPages,
+                interceptedSchemeMeta,
+                files
+            });
+            if (earlyExitInspection) {
+                aiMessage.uploadedFileInspection = earlyExitInspection;
+                if (earlyExitInspection.subject) {
+                    aiMessage.detectedSubjectName = earlyExitInspection.subject;
+                }
+                if (earlyExitInspection.paperCode) {
+                    aiMessage.paperCodeHint = earlyExitInspection.paperCode;
+                }
+            }
 
             // 2. Persist the session to Firestore so the chat panel actually loads it
             const sessionResult = await SessionManagementService.persistMarkingSession({

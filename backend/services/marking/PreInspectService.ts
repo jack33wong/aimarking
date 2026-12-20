@@ -7,6 +7,8 @@ import { UsageTracker } from '../../utils/UsageTracker.js';
 import { AdminAlertService } from '../AdminAlertService.js';
 import { UserFacingError } from '../../utils/UserFacingError.js';
 import { hasVerifiedUnofficialGeometryFlag } from './MarkingHelpers.js';
+import { ChatContextBuilder } from './ChatContextBuilder.js';
+import type { UploadedFileInspectionSummary } from '../../types/index.js';
 import {
   normalizeExamBoardName,
   inferExamBoardFromCode,
@@ -684,6 +686,42 @@ export class PreInspectService {
       },
       durationMs,
     };
+  }
+
+  /**
+   * Non-destructively reads the cached Pre-Inspect geometry summary for a token
+   * (used when MarkingController catches an unexpected error before a stage persists it).
+   */
+  public static peekCachedInspectionSummary(
+    preInspectToken?: string,
+    userId?: string
+  ): UploadedFileInspectionSummary | undefined {
+    if (!preInspectToken || typeof preInspectToken !== 'string') return undefined;
+    this.sweepExpiredCache();
+    const entry = this.cache.get(preInspectToken);
+    if (!entry || entry.expiresAt <= Date.now()) return undefined;
+    const entryIsGuest =
+      !entry.userId || entry.userId === 'anonymous' || entry.userId.startsWith('guest:');
+    if (entry.userId && userId && entry.userId !== userId && !entryIsGuest) return undefined;
+
+    const geometryResults: GeometryAnalysisResult[] = [];
+    const standardizedPages: Array<{ originalFileName?: string; pageIndex?: number }> = [];
+    for (const fileEntry of entry.files) {
+      const sortedPages = Array.from(fileEntry.geometryByPageIndex.entries()).sort((a, b) => a[0] - b[0]);
+      for (const [pageIdx, geo] of sortedPages) {
+        if (!geo || geo._analysisFailed) continue;
+        geometryResults.push(geo);
+        standardizedPages.push({
+          originalFileName: fileEntry.originalName,
+          pageIndex: pageIdx
+        });
+      }
+    }
+    if (geometryResults.length === 0) return undefined;
+    return ChatContextBuilder.buildUploadedFileInspectionSummary({
+      geometryResults,
+      standardizedPages
+    });
   }
 
   /**

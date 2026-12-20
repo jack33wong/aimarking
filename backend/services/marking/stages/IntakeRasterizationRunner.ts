@@ -16,6 +16,7 @@ import type { StandardizedPage, PageOcrResult } from '../../../types/markingRout
 import { PaperSplitterService, type InterceptedSchemeImageMeta } from '../PaperSplitterService.js';
 import { parseMarkingScope } from '../MarkingScopeUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
+import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { MULTI_IMAGE_STEPS, formatMarkSchemeRequiredMessage, type FreeTierPartialMarkingInfo, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { formatRejectionTitle } from '../../../utils/TextNormalizationUtils.js';
@@ -542,6 +543,14 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                                 aiMessage.uploadedPageCount = effectivePreRasterRawPages;
                                 if (paperCodeHint) {
                                     aiMessage.paperCodeHint = paperCodeHint;
+                                }
+                                const fastGateInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                                    geometryResults: validGeos,
+                                    standardizedPages: samplePages,
+                                    files
+                                });
+                                if (fastGateInspection) {
+                                    aiMessage.uploadedFileInspection = fastGateInspection;
                                 }
 
                                 const markingContext: MarkingSessionContext = {
@@ -1482,6 +1491,21 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             });
             aiMessage.canUploadCorrectedFile = true;
             aiMessage.isUnsupportedLayout = true;
+            const layoutInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                geometryResults,
+                standardizedPages,
+                interceptedSchemeMeta,
+                files
+            });
+            if (layoutInspection) {
+                aiMessage.uploadedFileInspection = layoutInspection;
+                if (layoutInspection.subject) {
+                    aiMessage.detectedSubjectName = layoutInspection.subject;
+                }
+                if (layoutInspection.paperCode) {
+                    aiMessage.paperCodeHint = layoutInspection.paperCode;
+                }
+            }
 
             const markingContext: MarkingSessionContext = {
                 req,

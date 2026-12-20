@@ -12,6 +12,7 @@ import type { StandardizedPage } from '../../../types/markingRouter.js';
 import { PaperSplitterService } from '../PaperSplitterService.js';
 import { resolveUploadInstructionIntent, type UploadIntentGeometrySummary } from '../MarkingScopeUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
+import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { computeGeoSubjectVote } from './IntakePreFlightStage.js';
 import { MULTI_IMAGE_STEPS, getRealModelName, getRealApiName, formatMarkSchemeRequiredMessage, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
@@ -235,16 +236,22 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         const nonSchemeGeoEntries = geometryResults
             .map((g, idx) => ({ g, oneBasedPage: idx + 1 }))
             .filter(({ g }) => Boolean(g && !g.is_marking_scheme && g.is_acceptable_quality !== false));
+        const schemeGeoEntries = geometryResults
+            .map((g, idx) => ({ g, oneBasedPage: idx + 1 }))
+            .filter(({ g }) => Boolean(g && g.is_marking_scheme && g.is_acceptable_quality !== false));
         const handwrittenPages = nonSchemeGeoEntries
             .filter(({ g }) => g?.has_handwriting === true)
             .map(({ oneBasedPage }) => oneBasedPage);
+        const geoSourceForHints = nonSchemeGeoEntries.length > 0 ? nonSchemeGeoEntries : schemeGeoEntries;
         const detectedSubjLabel = distinctUnsupportedSubjects.length > 0
             ? distinctUnsupportedSubjects.join(' & ')
-            : (nonSchemeGeoEntries.some(({ g }) => g?.detected_subject === 'ENGLISH_LANGUAGE')
-                ? 'GCSE English Language'
-                : 'Mathematics');
-        const detectedCodeHint = nonSchemeGeoEntries.map(({ g }) => g?.paper_code_hint).find(Boolean);
-        const detectedBoardHint = nonSchemeGeoEntries.map(({ g }) => g?.exam_board).find(Boolean);
+            : (geoSourceForHints.some(({ g }) => g?.detected_subject === 'ENGLISH_LITERATURE')
+                ? 'English Literature'
+                : (geoSourceForHints.some(({ g }) => g?.detected_subject === 'ENGLISH_LANGUAGE')
+                    ? 'GCSE English Language'
+                    : 'Mathematics'));
+        const detectedCodeHint = geoSourceForHints.map(({ g }) => g?.paper_code_hint).find(Boolean);
+        const detectedBoardHint = geoSourceForHints.map(({ g }) => g?.exam_board).find(Boolean);
         const requiresExternalMs = unsupportedPageResults.length > 0 && !hasUploadedMarkingScheme && !allowGenericSubject;
 
         const geoIntentSummary: UploadIntentGeometrySummary = {
@@ -321,6 +328,15 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             } else {
                 aiMessage.canStartMarkingFromPreCheck = true;
             }
+            const preCheckInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                geometryResults,
+                standardizedPages,
+                interceptedSchemeMeta,
+                files
+            });
+            if (preCheckInspection) {
+                aiMessage.uploadedFileInspection = preCheckInspection;
+            }
 
             const markingContext: MarkingSessionContext = {
                 req,
@@ -375,23 +391,24 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             return { earlyReturn: finalOutput };
         }
 
-        // 📝 [TYPED ANSWER + PRINTED QUESTION IMAGE]:
-        // When the uploaded image(s) are printed question sheet(s) with 0 handwritten pages AND the student
-        // typed their own answer directly in `customText` (e.g. "my answer: ... mark /6"), grade their typed
-        // answer directly using the uploaded image(s) as visual question context instead of running OCR on a
-        // blank worksheet or rejecting for a missing mark scheme.
+        // 📝 [TYPED ANSWER + PRINTED QUESTION OR MARK SCHEME IMAGE]:
+        // When the uploaded image(s) are printed question sheet(s) or mark scheme/rubric screenshot(s)
+        // with 0 handwritten pages AND the student typed/pasted their own answer directly in `customText`,
+        // grade their typed answer directly using the uploaded image(s) as visual context.
         const hasPrintedQuestionImage = nonSchemeGeoEntries.some(({ g }) => g?.has_printed_questions === true);
+        const isTypedAnswerWithQuestionImage =
+            hasPrintedQuestionImage &&
+            nonSchemeGeoEntries.some(({ g }) => g?.detected_subject !== 'NON_ACADEMIC');
+        const isTypedAnswerWithSchemeOnly =
+            schemeGeoEntries.length > 0 &&
+            nonSchemeGeoEntries.length === 0;
         if (
             intentResult.containsTypedAnswer &&
             handwrittenPages.length === 0 &&
-            hasPrintedQuestionImage &&
-            nonSchemeGeoEntries.some(({ g }) => g?.detected_subject !== 'NON_ACADEMIC')
+            (isTypedAnswerWithQuestionImage || isTypedAnswerWithSchemeOnly)
         ) {
-            const schemeGeoEntries = geometryResults
-                .map((g, idx) => ({ g, oneBasedPage: idx + 1 }))
-                .filter(({ g }) => Boolean(g && g.is_marking_scheme && g.is_acceptable_quality !== false));
             console.log(
-                `📝 [TYPED ANSWER + QUESTION IMAGE] Detected typed student answer in customText alongside ${nonSchemeGeoEntries.length} printed question page(s) and ${schemeGeoEntries.length} mark scheme page(s) (0 handwritten pages). Grading typed answer directly with visual context.`
+                `📝 [TYPED ANSWER + ${isTypedAnswerWithSchemeOnly ? 'MARK SCHEME' : 'QUESTION'} IMAGE] Detected typed student answer in customText alongside ${nonSchemeGeoEntries.length} printed question page(s) and ${schemeGeoEntries.length} mark scheme page(s) (0 handwritten pages). Grading typed answer directly with visual context.`
             );
             progressCallback(createProgressData(6, 'Grading your typed answer...', MULTI_IMAGE_STEPS));
 
@@ -415,15 +432,27 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             const schemeInstruction = schemeRefImages.length > 0
                 ? `2. The student also attached an official mark scheme (${schemeRefImages.length} image(s) after the question image(s)). Grade the student's **typed answer** strictly against the exact Assessment Objectives (AOs), mark allocations, and level descriptors shown in the attached mark scheme.\n`
                 : `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board rubric (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n`;
-            const typedMarkingSystemPrompt =
-                `You are an expert exam marker and tutor. The student has uploaded a printed question sheet/source image (with no handwritten work on the image) and typed their own answer in the message.\n\n` +
-                `YOUR TASK:\n` +
-                `1. Identify the exact question the student is answering from their message and the attached question image(s).\n` +
-                schemeInstruction +
-                `3. Clearly evaluate **each point/reason** the student wrote (indicating clearly which points earn a mark ✅ and which are too vague, repetitive, or incorrect ❌).\n` +
-                `4. State the **final score** prominently (e.g. **Score: 3 / 6**), acknowledging if the student intentionally only wrote partial points.\n` +
-                `5. Give concise, actionable advice and concrete examples of additional valid points needed to reach full marks.\n` +
-                `6. Format your response in clean, scannable Markdown. Do NOT ask the student about handwriting readability or complain that the uploaded image has no handwriting.`;
+            const typedMarkingSystemPrompt = isTypedAnswerWithSchemeOnly
+                ? (
+                    `You are an expert exam marker and tutor. The student has uploaded mark scheme / rubric image(s) (with no handwritten script on the image) and typed or pasted their written response in the message.\n\n` +
+                    `YOUR TASK:\n` +
+                    `1. Read the attached mark scheme / rubric image(s) carefully (exam board, subject, Assessment Objectives, Level/Band descriptors, and mark allocations).\n` +
+                    `2. Evaluate the student's **typed/pasted response** strictly against those exact criteria and Assessment Objectives.\n` +
+                    `3. State an **estimated Level / Band and mark** prominently (if the student only submitted a single paragraph rather than a full essay, state clearly that it is an estimate based on the submitted paragraph if representative of a full response).\n` +
+                    `4. Highlight strengths and specific technical, analytical, or structural errors with exact quotes from the student's response.\n` +
+                    `5. Give concise, actionable advice to reach the next Level / Band.\n` +
+                    `6. Format your response in clean, scannable Markdown. Do NOT claim you cannot see the mark scheme images and do NOT complain that the uploaded image has no handwriting.`
+                )
+                : (
+                    `You are an expert exam marker and tutor. The student has uploaded a printed question sheet/source image (with no handwritten work on the image) and typed their own answer in the message.\n\n` +
+                    `YOUR TASK:\n` +
+                    `1. Identify the exact question the student is answering from their message and the attached question image(s).\n` +
+                    schemeInstruction +
+                    `3. Clearly evaluate **each point/reason** the student wrote (indicating clearly which points earn a mark ✅ and which are too vague, repetitive, or incorrect ❌).\n` +
+                    `4. State the **final score** prominently (e.g. **Score: 3 / 6**), acknowledging if the student intentionally only wrote partial points.\n` +
+                    `5. Give concise, actionable advice and concrete examples of additional valid points needed to reach full marks.\n` +
+                    `6. Format your response in clean, scannable Markdown. Do NOT ask the student about handwriting readability or complain that the uploaded image has no handwriting.`
+                );
 
             const subjectContextLine = [
                 detectedBoardHint ? `Exam Board: ${detectedBoardHint}` : '',
@@ -489,6 +518,18 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                     messageId: req.body?.aiMessageId
                 });
                 aiMessage.detectedSubjectName = detectedSubjLabel;
+                if (detectedCodeHint) {
+                    aiMessage.paperCodeHint = detectedCodeHint;
+                }
+                const typedInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                    geometryResults,
+                    standardizedPages,
+                    interceptedSchemeMeta,
+                    files
+                });
+                if (typedInspection) {
+                    aiMessage.uploadedFileInspection = typedInspection;
+                }
 
                 const markingContext: MarkingSessionContext = {
                     req,
@@ -935,6 +976,18 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 content: guidedRejectionReason || 'The uploaded image could not be processed because it is blurry, unreadable, or does not contain educational content.',
                 messageId: req.body?.aiMessageId
             });
+            const rejectedInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
+                geometryResults,
+                standardizedPages: ctx.standardizedPages,
+                interceptedSchemeMeta,
+                files
+            });
+            if (rejectedInspection) {
+                aiMessage.uploadedFileInspection = rejectedInspection;
+                if (!aiMessage.paperCodeHint && rejectedInspection.paperCode) {
+                    aiMessage.paperCodeHint = rejectedInspection.paperCode;
+                }
+            }
             const isMarkSchemeOnlyUpload = newStandardizedPages.length === 0 && interceptedSchemeImages.length > 0;
             if (isUnsupportedWithoutScheme) {
                 aiMessage.requiresMarkingScheme = true;
@@ -946,6 +999,9 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 }
             } else if (isMarkSchemeOnlyUpload) {
                 aiMessage.requiresStudentPaper = true;
+                if (rejectedInspection?.subject) {
+                    aiMessage.detectedSubjectName = rejectedInspection.subject;
+                }
                 if (detectedPaperCodeHints.length > 0) {
                     aiMessage.paperCodeHint = detectedPaperCodeHints[0];
                 }

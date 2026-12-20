@@ -63,7 +63,8 @@ export class MarkingServiceLocator {
     contextSummary?: string,
     tracker?: UsageTracker, // UsageTracker
     mode?: string, // NEW: Current chat mode (model-answer, marking-scheme, etc)
-    subjectProfile?: SubjectProfile
+    subjectProfile?: SubjectProfile,
+    referenceImages?: string[]
   ): Promise<{ response: string; apiUsed: string; confidence: number; usageTokens: number; inputTokens: number; outputTokens: number }> {
 
     let systemPrompt = getPrompt('marking.contextual.system', subjectProfile);
@@ -84,6 +85,9 @@ export class MarkingServiceLocator {
     }
 
     const userPrompt = getPrompt('marking.contextual.user', message, contextPrompt);
+    const validRefImages = Array.isArray(referenceImages)
+      ? referenceImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
+      : [];
 
     const logUserPrompt = process.env.LOG_AI_MARKING_USER_PROMPT === 'true';
     const logSystemPrompt = process.env.LOG_AI_MARKING_SYSTEM_PROMPT === 'true';
@@ -102,13 +106,19 @@ export class MarkingServiceLocator {
       if (logUserPrompt) {
         console.log('USER PROMPT:\n', userPrompt);
       }
+      if (validRefImages.length > 0) {
+        console.log(`ATTACHED REFERENCE IMAGES: ${validRefImages.length}`);
+      }
       console.log('==================================================================\n');
     }
 
     try {
       const { ModelProvider } = await import('../../utils/ModelProvider.js');
-      // Pass tracker and phase to get real token counts
-      const response = await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, 'contextChat');
+      // Pass tracker and phase to get real token counts.
+      // CRITICAL: Pass forceJsonResponse=false when attaching reference images so chat returns Markdown.
+      const response = validRefImages.length > 0
+        ? await ModelProvider.callGeminiChat(systemPrompt, userPrompt, validRefImages, model, false, tracker, 'contextChat')
+        : await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, 'contextChat');
 
       if (logResponse) {
         console.log('\n========================================');
