@@ -134,6 +134,176 @@ export function buildLoRCustomPromptSummary(
   return sections.join('\n\n');
 }
 
+const RADAR_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'your', 'about',
+  'what', 'work', 'out', 'find', 'show', 'give', 'write', 'down', 'total', 'mark', 'marks',
+  'question', 'using', 'must', 'state', 'explain', 'describe', 'calculate', 'value', 'number',
+  'of', 'in', 'on', 'to', 'by', 'as', 'at', 'is', 'are', 'or', 'an', 'a', 'ao1', 'ao2', 'ao3', 'ao4', 'ao5', 'ao6'
+]);
+
+const RADAR_DOMAIN_KEYWORDS: Array<{ axisPattern: RegExp; textPattern: RegExp }> = [
+  {
+    axisPattern: /\b(ratio|proportion|rate|scaling|recipe|exchange|compound)\b/i,
+    textPattern: /\b(ratio|proportion|ingredient|biscuit|recipe|scale\s+factor|speed|distance|density|pressure|force|area|newtons|exchange\s+rate|best\s+buy|share\s+in|direct(?:ly)?\s+proportional|inverse(?:ly)?\s+proportional|unit\s+price)\b/i
+  },
+  {
+    axisPattern: /\b(probability|chance|tree|venn|set)\b/i,
+    textPattern: /\b(probability|probabilit|tree\s+diagram|venn|random|bag|counter|dice|coin|spinner|likely|certain|impossible|mutually\s+exclusive|independent|universal\s+set|complement|intersection|union|outcomes?)\b/i
+  },
+  {
+    axisPattern: /\b(statistics?|data|chart|graph|average|correlation|distribution|hypothesis|regression)\b/i,
+    textPattern: /\b(mean|median|mode|range|frequency\s+polygon|scatter\s+graph|histogram|bar\s+chart|pie\s+chart|stem\s+and\s+leaf|box\s+plot|cumulative|interquartile|outlier|correlation|line\s+of\s+best\s+fit|table|rainfall|survey|sample|distribution|binomial|normal|hypothesis|regression|standard\s+deviation)\b/i
+  },
+  {
+    axisPattern: /\b(geometry|shape|measure|angle|trigonomet|vector|circle|coordinate|bearing|transformation)\b/i,
+    textPattern: /\b(angle|acute|obtuse|reflex|triangle|circle|radius|diameter|circumference|chord|tangent|cube|cuboid|cylinder|prism|cone|sphere|surface\s+area|volume|perimeter|area|cm\^2|cm\^3|midpoint|coordinates?|plot\s+the\s+point|reflection|rotation|translation|enlargement|bearing|parallel|perpendicular|polygon|pythagoras|sin|cos|tan|trigonomet|vector|congruent|similar|locus|constructions?)\b/i
+  },
+  {
+    axisPattern: /\b(algebra|equation|expression|formula|sequence|function|graph|inequalit|quadrat|simultaneous|indices)\b/i,
+    textPattern: /\b(simplify|factorise|factorize|expand|solve|formula|expression|equation|simultaneous|quadratic|linear|nth\s+term|arithmetic\s+sequence|geometric\s+sequence|inequalit|subject\s+of|substitute|substitution|gradient|intercept|y\s*=|graphs?\s+to\s+solve|rearrange|function|inverse\s+function|composite)\b/i
+  },
+  {
+    axisPattern: /\b(number|arithmetic|fraction|decimal|percent|indices|standard\s+form|estimation|factor|multiple|prime|surd|bound)\b/i,
+    textPattern: /\b(decimal|percent|percentage|fraction|mixed\s+number|factors?\s+of|multiple|prime|hcf|lcm|estimate|round(?:ed|ing)?|significant\s+figure|sig\s+fig|smallest|largest|order|negative|add|subtract|multiply|divide|sum|product|quotient|indices|power|4\^|square\s+root|cube\s+root|standard\s+form|surd|bounds?|special\s+offer|price|money|£|pence|tickets?\s+sold)\b/i
+  },
+  {
+    axisPattern: /\b(calculus|differentiat|integrat)\b/i,
+    textPattern: /\b(differentiat|dy\/dx|derivative|stationary\s+point|turning\s+point|tangent|normal\s+to|integrat|∫|area\s+under|trapezium\s+rule)\b/i
+  },
+  {
+    axisPattern: /\b(kinematics|mechanics|force|motion|moment|newton)\b/i,
+    textPattern: /\b(velocity|acceleration|displacement|suvat|projectile|particle|friction|tension|pulley|newton|equilibrium|moment|pivot|impulse|momentum|mass|weight)\b/i
+  },
+  {
+    axisPattern: /\b(cell|organ|biology|bioenerget|enzyme|transport|infection|ecology|genetics|homeostasis)\b/i,
+    textPattern: /\b(cell|membrane|nucleus|mitochondria|ribosome|enzyme|substrate|osmosis|diffusion|active\s+transport|mitosis|photosynthesis|respiration|xylem|phloem|artery|vein|pathogen|antibody|vaccine|ecosystem|food\s+web|allele|dna|hormone|insulin|neuron)\b/i
+  },
+  {
+    axisPattern: /\b(atom|bond|mole|quant|rate|equilib|organic|acid|alkali|electro|periodic|energ)\b/i,
+    textPattern: /\b(atom|proton|neutron|electron|isotope|ionic|covalent|metallic|mole|molar|titration|ph|acid|alkali|neutralis|electrolysis|exothermic|endothermic|catalyst|equilibrium|alkane|alkene|polymer|fractional\s+distillation|halogens?|noble\s+gas)\b/i
+  },
+  {
+    axisPattern: /\b(energy|circuit|electric|wave|magnet|radioact|nuclear|matter|thermal)\b/i,
+    textPattern: /\b(kinetic|potential|joule|watt|voltage|current|resistance|ohm|series|parallel|wavelength|frequency|amplitude|refraction|reflection|magnetic|motor|transformer|alpha|beta|gamma|half-life|density|specific\s+heat)\b/i
+  }
+];
+
+function normalizeAxisKey(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function tokenizeRadarText(raw: string): string[] {
+  return normalizeAxisKey(raw)
+    .split(/\s+/)
+    .filter(tok => tok.length >= 2 && !RADAR_STOPWORDS.has(tok));
+}
+
+function resolveMatchingAxis(rawAxis: string, axesList: string[]): string | undefined {
+  const trimmed = String(rawAxis || '').trim();
+  if (!trimmed || axesList.length === 0) return undefined;
+
+  // 1. Exact case-insensitive match
+  const exact = axesList.find(a => a.toLowerCase() === trimmed.toLowerCase());
+  if (exact) return exact;
+
+  // 2. Normalized punctuation/& match (e.g. "Ratio and Proportion" -> "Ratio & Proportion")
+  const normRaw = normalizeAxisKey(trimmed);
+  if (normRaw) {
+    const normalized = axesList.find(a => normalizeAxisKey(a) === normRaw);
+    if (normalized) return normalized;
+
+    // 3. Substring / prefix match (e.g. "Geometry & Measures" <-> "Geometry")
+    const substr = axesList.find(a => {
+      const normA = normalizeAxisKey(a);
+      return normA.length >= 3 && (normA.includes(normRaw) || normRaw.includes(normA));
+    });
+    if (substr) return substr;
+  }
+
+  // 4. Highest meaningful token overlap (>= 1 token)
+  const rawTokens = new Set(tokenizeRadarText(trimmed));
+  if (rawTokens.size === 0) return undefined;
+  let bestAxis: string | undefined;
+  let bestOverlap = 0;
+  for (const axis of axesList) {
+    const axisTokens = tokenizeRadarText(axis);
+    const overlap = axisTokens.filter(t => rawTokens.has(t)).length;
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      bestAxis = axis;
+    }
+  }
+  return bestOverlap >= 1 ? bestAxis : undefined;
+}
+
+function classifyQuestionToAxisFallback(
+  qr: any,
+  axesList: string[],
+  axisTotals: Map<string, { awarded: number; total: number; count: number }>
+): string {
+  const textParts: string[] = [];
+  if (qr?.databaseQuestionText) textParts.push(String(qr.databaseQuestionText));
+  if (qr?.questionText) textParts.push(String(qr.questionText));
+  if (Array.isArray(qr?.annotations)) {
+    for (const ann of qr.annotations) {
+      if (ann?.reasoning) textParts.push(String(ann.reasoning));
+    }
+  }
+  const combinedText = textParts.join(' ');
+  const combinedLower = combinedText.toLowerCase();
+  const textTokens = new Set(tokenizeRadarText(combinedText));
+
+  let bestAxis: string | undefined;
+  let bestScore = 0;
+
+  for (const axis of axesList) {
+    let score = 0;
+    // Direct meaningful token matches against the dynamic axis name itself
+    const axisTokens = tokenizeRadarText(axis);
+    for (const tok of axisTokens) {
+      if (textTokens.has(tok)) {
+        score += 3;
+      } else if (tok.length >= 4 && combinedLower.includes(tok.slice(0, Math.min(tok.length, 5)))) {
+        score += 1;
+      }
+    }
+
+    // Domain keyword matching (Maths, Stats, Mechanics, Sciences)
+    for (const rule of RADAR_DOMAIN_KEYWORDS) {
+      if (rule.axisPattern.test(axis)) {
+        const globalRe = new RegExp(rule.textPattern.source, 'gi');
+        const matches = combinedText.match(globalRe);
+        if (matches) {
+          score += Math.min(matches.length, 4) * 2;
+        }
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestAxis = axis;
+    }
+  }
+
+  if (bestAxis && bestScore > 0) return bestAxis;
+
+  // Deterministic tie-break: pick the axis with the fewest mapped questions so far
+  let leastAxis = axesList[0];
+  let leastCount = Infinity;
+  for (const axis of axesList) {
+    const c = axisTotals.get(axis)?.count ?? 0;
+    if (c < leastCount) {
+      leastCount = c;
+      leastAxis = axis;
+    }
+  }
+  return leastAxis;
+}
+
 export class SessionManagementService {
   /**
    * Persist marking session to database
@@ -1746,7 +1916,12 @@ export class SessionManagementService {
       return `Q${qNum} ${attemptTag} (${topic}): Score ${awarded}/${total}.${rubricInfo} Key Points: ${feedback}`;
     }).join('\n');
 
+    const requiredQuestionIds = allQuestionResults
+      .map(qr => String(qr.questionNumber || '').replace(/^Q/i, '').trim())
+      .filter(Boolean);
+
     let promptData = `DISTILLED QUESTION RESULTS:\n${distilledData}\n\n`;
+    promptData += `REQUIRED QUESTION IDS TO MAP (${requiredQuestionIds.length} total — include EVERY ONE in "questionTopics", including full-mark and unattempted questions): ${requiredQuestionIds.join(', ')}\n\n`;
     promptData += `STUDENT SCORE: ${preAwardedMarks}/${preTotalMarks} (${preOverallPct}%)\n`;
     if (examInfo) {
       promptData += `EXAM INFO: ${examInfo.examBoard || ''} | ${examInfo.subject || ''} | ${examInfo.examCode || ''} | ${examInfo.examSeries || ''} | ${examInfo.tier || ''}\n`;
@@ -1847,22 +2022,33 @@ export class SessionManagementService {
                 ? ['Algebra & Functions', 'Coordinate Geometry', 'Sequences & Series', 'Trigonometry', 'Exponentials & Logs', 'Differentiation', 'Integration', 'Proof & Vectors']
                 : ['Number', 'Algebra', 'Ratio & Proportion', 'Geometry', 'Probability', 'Statistics']));
 
+      const rawAiAxes = Array.isArray(aiParsed.radarAxes)
+        ? aiParsed.radarAxes
+            .map((a: any) => String(a || '').trim())
+            .filter(Boolean)
+            .filter((axis: string, idx: number, arr: string[]) => arr.findIndex(x => x.toLowerCase() === axis.toLowerCase()) === idx)
+        : [];
+
       const axesList: string[] = isStrictEnglishLoR
         ? (isEnglishLanguage ? englishRadarAxes : subjectProfile.radarAxes)
-        : (Array.isArray(aiParsed.radarAxes) && aiParsed.radarAxes.length >= 4
-            ? aiParsed.radarAxes.slice(0, 8).map((a: any) => String(a).trim())
+        : (rawAiAxes.length >= 3
+            ? rawAiAxes.slice(0, 7)
             : defaultAxes);
 
-      // Map question numbers to scores
+      // Map question numbers to scores and retain references for deterministic reconciliation
       const qScoreMap = new Map<string, { awarded: number; total: number }>();
+      const qKeyLowerMap = new Map<string, string>();
+      const qrByNum = new Map<string, any>();
       let fullMarksCount = 0;
       let attemptedCount = 0;
 
       allQuestionResults.forEach(qr => {
         const qNum = String(qr.questionNumber || '').replace(/^Q/i, '').trim();
-        const awarded = Number(qr.score?.awardedMarks ?? qr.marks ?? 0);
-        const total = Number(qr.score?.totalMarks ?? qr.totalMarks ?? 0);
+        const awarded = Number(qr.score?.awardedMarks ?? (qr as any).studentScore?.awardedMarks ?? qr.marks ?? 0);
+        const total = Number(qr.score?.totalMarks ?? (qr as any).studentScore?.totalMarks ?? qr.totalMarks ?? 0);
         qScoreMap.set(qNum, { awarded, total });
+        qKeyLowerMap.set(qNum.toLowerCase(), qNum);
+        qrByNum.set(qNum, qr);
         if (total > 0 && awarded >= total) fullMarksCount++;
         if (awarded > 0 || (qr.studentWork && String(qr.studentWork).trim().length > 0) || (qr.annotations && qr.annotations.length > 0)) {
           attemptedCount++;
@@ -1874,39 +2060,54 @@ export class SessionManagementService {
       axesList.forEach(axis => axisTotals.set(axis, { awarded: 0, total: 0, count: 0 }));
 
       // Refinement 3: For Level-of-Response / Dual-AO questions, populate radar axes directly from aoBreakdown sub-scores
+      // ONLY for strict English LoR papers OR when the AO radar axis genuinely matches an axis in axesList.
       const questionsMappedViaAo = new Set<string>();
       if (isLoRSubject) {
         allQuestionResults.forEach((qr: any) => {
           const qNum = String(qr.questionNumber || '').replace(/^Q/i, '').trim();
           const rubric = qr.rubricEvaluation;
           if (rubric && Array.isArray(rubric.aoBreakdown) && rubric.aoBreakdown.length > 0) {
-            rubric.aoBreakdown.forEach((aoItem: any) => {
+            const resolvedEntries: Array<{ targetAxis: string; awdM: number; maxM: number }> = [];
+            let allMatched = true;
+            for (const aoItem of rubric.aoBreakdown) {
               const maxM = Number(aoItem.maxMarks || 0);
               const awdM = Number(aoItem.awardedMarks || 0);
-              if (maxM <= 0) return;
+              if (maxM <= 0) continue;
               const directAxisMatch = aoItem.radarAxis
-                ? axesList.find(a => a.toLowerCase() === String(aoItem.radarAxis).toLowerCase())
+                ? resolveMatchingAxis(String(aoItem.radarAxis), axesList)
                 : undefined;
-              const resolvedAxis =
+              const candidateFromAo =
                 (directAxisMatch && !(isEnglishP2 && qNum === '2' && directAxisMatch === 'AO1 Retrieval'))
                   ? directAxisMatch
-                  : mapAoToRadarAxis(String(aoItem.ao || ''), subjectProfile, qNum, String(aoItem.skill || ''), { radarAxes: axesList, isPaper2: isEnglishP2 });
-              const targetAxis = axesList.includes(resolvedAxis) ? resolvedAxis : axesList[0];
-              const prev = axisTotals.get(targetAxis);
-              if (prev) {
-                prev.awarded += awdM;
-                prev.total += maxM;
-                prev.count += 1;
-                questionsMappedViaAo.add(qNum);
+                  : (isStrictEnglishLoR
+                      ? mapAoToRadarAxis(String(aoItem.ao || ''), subjectProfile, qNum, String(aoItem.skill || ''), { radarAxes: axesList, isPaper2: isEnglishP2 })
+                      : resolveMatchingAxis(String(aoItem.skill || aoItem.ao || ''), axesList));
+              if (candidateFromAo && axesList.includes(candidateFromAo)) {
+                resolvedEntries.push({ targetAxis: candidateFromAo, awdM, maxM });
+              } else if (isStrictEnglishLoR) {
+                resolvedEntries.push({ targetAxis: axesList[0], awdM, maxM });
+              } else {
+                allMatched = false;
               }
-            });
-          } else if (qNum === '1' && Number(qr.score?.totalMarks ?? qr.totalMarks ?? 0) === 4) {
+            }
+            if (resolvedEntries.length > 0 && (isStrictEnglishLoR || allMatched)) {
+              resolvedEntries.forEach(({ targetAxis, awdM, maxM }) => {
+                const prev = axisTotals.get(targetAxis);
+                if (prev) {
+                  prev.awarded += awdM;
+                  prev.total += maxM;
+                  prev.count += 1;
+                }
+              });
+              questionsMappedViaAo.add(qNum);
+            }
+          } else if (isStrictEnglishLoR && qNum === '1' && Number(qr.score?.totalMarks ?? (qr as any).studentScore?.totalMarks ?? qr.totalMarks ?? 0) === 4) {
             // Point-based Q1 Retrieval (AO1) on English Language paper
             const resolvedAxis = mapAoToRadarAxis('AO1', subjectProfile, qNum, 'Retrieval', { radarAxes: axesList, isPaper2: isEnglishP2 });
             const prev = axisTotals.get(resolvedAxis);
             if (prev) {
-              prev.awarded += Number(qr.score?.awardedMarks ?? qr.marks ?? 0);
-              prev.total += Number(qr.score?.totalMarks ?? qr.totalMarks ?? 0);
+              prev.awarded += Number(qr.score?.awardedMarks ?? (qr as any).studentScore?.awardedMarks ?? qr.marks ?? 0);
+              prev.total += Number(qr.score?.totalMarks ?? (qr as any).studentScore?.totalMarks ?? qr.totalMarks ?? 0);
               prev.count += 1;
               questionsMappedViaAo.add(qNum);
             }
@@ -1914,22 +2115,47 @@ export class SessionManagementService {
         });
       }
 
+      const mappedQuestions = new Set<string>(questionsMappedViaAo);
       const topicMappings = Array.isArray(aiParsed.questionTopics) ? aiParsed.questionTopics : [];
       topicMappings.forEach((item: any) => {
-        const qKey = String(item.q || '').replace(/^Q/i, '').trim();
-        if (questionsMappedViaAo.has(qKey)) return; // Already mapped via authoritative AO breakdown
-        const matchedAxis = axesList.find(a => a.toLowerCase() === String(item.axis || '').toLowerCase()) || axesList[0];
-        const qScore = qScoreMap.get(qKey);
-        if (qScore && qScore.total > 0) {
+        const rawQKey = String(item?.q || '').replace(/^Q/i, '').trim();
+        if (!rawQKey) return;
+        const baseQKey = rawQKey.replace(/[a-z]+$/i, '');
+        const resolvedQKey = qScoreMap.has(rawQKey)
+          ? rawQKey
+          : (qKeyLowerMap.get(rawQKey.toLowerCase())
+            ?? (baseQKey && qScoreMap.has(baseQKey) ? baseQKey : qKeyLowerMap.get(baseQKey.toLowerCase())));
+        if (!resolvedQKey || mappedQuestions.has(resolvedQKey)) return;
+
+        const matchedAxis = resolveMatchingAxis(String(item?.axis || ''), axesList);
+        const qScore = qScoreMap.get(resolvedQKey);
+        if (matchedAxis && qScore && qScore.total > 0) {
           const prev = axisTotals.get(matchedAxis)!;
           prev.awarded += qScore.awarded;
           prev.total += qScore.total;
           prev.count += 1;
+          mappedQuestions.add(resolvedQKey);
         }
       });
 
-      const awardedMarks = studentScore?.awardedMarks ?? allQuestionResults.reduce((s, q) => s + Number(q.score?.awardedMarks ?? 0), 0);
-      const totalMarks = studentScore?.totalMarks ?? allQuestionResults.reduce((s, q) => s + Number(q.score?.totalMarks ?? 0), 0);
+      // Deterministic Reconciliation Pass: guarantee every question with marks > 0 is mapped to an axis
+      let rescuedCount = 0;
+      qScoreMap.forEach((qScore, qNum) => {
+        if (qScore.total > 0 && !mappedQuestions.has(qNum)) {
+          const fallbackAxis = classifyQuestionToAxisFallback(qrByNum.get(qNum), axesList, axisTotals);
+          const prev = axisTotals.get(fallbackAxis);
+          if (prev) {
+            prev.awarded += qScore.awarded;
+            prev.total += qScore.total;
+            prev.count += 1;
+            mappedQuestions.add(qNum);
+            rescuedCount += 1;
+          }
+        }
+      });
+
+      const awardedMarks = studentScore?.awardedMarks ?? allQuestionResults.reduce((s, q) => s + Number(q.score?.awardedMarks ?? (q as any).studentScore?.awardedMarks ?? 0), 0);
+      const totalMarks = studentScore?.totalMarks ?? allQuestionResults.reduce((s, q) => s + Number(q.score?.totalMarks ?? (q as any).studentScore?.totalMarks ?? 0), 0);
       const overallPct = totalMarks > 0 ? Math.round((awardedMarks / totalMarks) * 100) : 0;
       // Provisional baseline for unassessed topics (clamped 40-75% so radar polygon looks balanced on single/partial uploads)
       const provisionalPct = Math.min(75, Math.max(40, overallPct || 50));
@@ -1937,7 +2163,7 @@ export class SessionManagementService {
       const rawRadarData = axesList.map(axis => {
         const stat = axisTotals.get(axis)!;
         const assessed = stat.total > 0;
-        const scorePct = assessed ? Math.round((stat.awarded / stat.total) * 100) : provisionalPct;
+        const scorePct = assessed ? Math.min(100, Math.max(0, Math.round((stat.awarded / stat.total) * 100))) : provisionalPct;
         return {
           axis,
           score: scorePct,
@@ -1947,13 +2173,21 @@ export class SessionManagementService {
         };
       });
 
-      // Deterministic guard: On multi-topic / full-paper uploads where >= 4 axes are already assessed,
-      // drop stray unassessed (0-question) axes so a 100/100 paper never gets a false "Provisional" dent
-      // from an unused syllabus axis (e.g. "Coordinate Geometry" with 0 mapped questions).
+      // Deterministic guard: On multi-topic / full-paper uploads where >= 3 axes are already assessed,
+      // drop stray unassessed (0-question) axes so papers never show a false "Provisional" dent.
       const assessedAxesOnly = rawRadarData.filter(d => d.assessed);
-      const radarData = (!isStrictEnglishLoR && assessedAxesOnly.length >= 4)
+      const radarData = (!isStrictEnglishLoR && assessedAxesOnly.length >= 3)
         ? assessedAxesOnly
         : rawRadarData;
+
+      const mappedAwardedSum = radarData.filter(d => d.assessed).reduce((s, d) => s + d.awarded, 0);
+      const mappedTotalSum = radarData.filter(d => d.assessed).reduce((s, d) => s + d.total, 0);
+      if (rescuedCount > 0) {
+        console.warn(`⚠️ [RADAR-SUMMARY] Reconciled ${rescuedCount} unmapped question(s) into topic axes (mapped ${mappedAwardedSum}/${mappedTotalSum} vs overall ${awardedMarks}/${totalMarks}).`);
+      }
+      console.log(
+        `📊 [RADAR-SUMMARY] ${radarData.map(d => `${d.axis}: ${d.assessed ? `${d.awarded}/${d.total} (${d.score}%)` : `provisional (${d.score}%)`}`).join(' | ')} | Total mapped: ${mappedAwardedSum}/${mappedTotalSum} vs ${awardedMarks}/${totalMarks}`
+      );
 
       let resolvedBoundaries: Record<string, number> | undefined =
         gradeBoundaries && typeof gradeBoundaries === 'object' && Object.keys(gradeBoundaries).length > 0

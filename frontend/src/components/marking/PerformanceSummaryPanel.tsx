@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef, useId } from 'react';
 import {
   CheckCircle2,
   Target,
@@ -497,14 +497,353 @@ const SECTOR_COLORS = [
   '#eab308'  // Yellow
 ];
 
+const GCSE_MATHS_CANONICAL_AXES = [
+  'Number',
+  'Algebra',
+  'Ratio & Proportion',
+  'Geometry',
+  'Probability',
+  'Statistics'
+];
+
+const ALEVEL_MATHS_FALLBACK_AXES = [
+  'Algebra & Functions',
+  'Coordinate Geometry',
+  'Sequences & Series',
+  'Trigonometry',
+  'Calculus',
+  'Proof & Vectors'
+];
+
+const FRONTEND_RADAR_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'your', 'about',
+  'what', 'work', 'out', 'find', 'show', 'give', 'write', 'down', 'total', 'mark', 'marks',
+  'question', 'using', 'must', 'state', 'explain', 'describe', 'calculate', 'value', 'number',
+  'of', 'in', 'on', 'to', 'by', 'as', 'at', 'is', 'are', 'or', 'an', 'a', 'ao1', 'ao2', 'ao3', 'ao4', 'ao5', 'ao6'
+]);
+
+const FRONTEND_RADAR_DOMAIN_KEYWORDS: Array<{ axisPattern: RegExp; textPattern: RegExp }> = [
+  {
+    axisPattern: /\b(ratio|proportion|rate|scaling|recipe|exchange|compound)\b/i,
+    textPattern: /\b(ratio|proportion|ingredient|biscuit|recipe|scale\s+factor|speed|distance|density|pressure|force|area|newtons|exchange\s+rate|best\s+buy|share\s+in|direct(?:ly)?\s+proportional|inverse(?:ly)?\s+proportional|unit\s+price)\b/i
+  },
+  {
+    axisPattern: /\b(probability|chance|tree|venn|set)\b/i,
+    textPattern: /\b(probability|probabilit|tree\s+diagram|venn|random|bag|counter|dice|coin|spinner|likely|certain|impossible|mutually\s+exclusive|independent|universal\s+set|complement|intersection|union|outcomes?)\b/i
+  },
+  {
+    axisPattern: /\b(statistics?|data|chart|graph|average|correlation|distribution|hypothesis|regression)\b/i,
+    textPattern: /\b(mean|median|mode|range|frequency\s+polygon|scatter\s+graph|histogram|bar\s+chart|pie\s+chart|stem\s+and\s+leaf|box\s+plot|cumulative|interquartile|outlier|correlation|line\s+of\s+best\s+fit|table|rainfall|survey|sample|distribution|binomial|normal|hypothesis|regression|standard\s+deviation)\b/i
+  },
+  {
+    axisPattern: /\b(geometry|shape|measure|angle|trigonomet|vector|circle|coordinate|bearing|transformation)\b/i,
+    textPattern: /\b(angle|acute|obtuse|reflex|triangle|circle|radius|diameter|circumference|chord|tangent|cube|cuboid|cylinder|prism|cone|sphere|surface\s+area|volume|perimeter|area|cm\^2|cm\^3|midpoint|coordinates?|plot\s+the\s+point|reflection|rotation|translation|enlargement|bearing|parallel|perpendicular|polygon|pythagoras|sin|cos|tan|trigonomet|vector|congruent|similar|locus|constructions?)\b/i
+  },
+  {
+    axisPattern: /\b(algebra|equation|expression|formula|sequence|function|graph|inequalit|quadrat|simultaneous|indices)\b/i,
+    textPattern: /\b(simplify|factorise|factorize|expand|solve|formula|expression|equation|simultaneous|quadratic|linear|nth\s+term|arithmetic\s+sequence|geometric\s+sequence|inequalit|subject\s+of|substitute|substitution|gradient|intercept|y\s*=|graphs?\s+to\s+solve|rearrange|function|inverse\s+function|composite)\b/i
+  },
+  {
+    axisPattern: /\b(number|arithmetic|fraction|decimal|percent|indices|standard\s+form|estimation|factor|multiple|prime|surd|bound)\b/i,
+    textPattern: /\b(decimal|percent|percentage|fraction|mixed\s+number|factors?\s+of|multiple|prime|hcf|lcm|estimate|round(?:ed|ing)?|significant\s+figure|sig\s+fig|smallest|largest|order|negative|add|subtract|multiply|divide|sum|product|quotient|indices|power|4\^|square\s+root|cube\s+root|standard\s+form|surd|bounds?|special\s+offer|price|money|£|pence|tickets?\s+sold)\b/i
+  },
+  {
+    axisPattern: /\b(calculus|differentiat|integrat)\b/i,
+    textPattern: /\b(differentiat|dy\/dx|derivative|stationary\s+point|turning\s+point|tangent|normal\s+to|integrat|∫|area\s+under|trapezium\s+rule)\b/i
+  },
+  {
+    axisPattern: /\b(kinematics|mechanics|force|motion|moment|newton)\b/i,
+    textPattern: /\b(velocity|acceleration|displacement|suvat|projectile|particle|friction|tension|pulley|newton|equilibrium|moment|pivot|impulse|momentum|mass|weight)\b/i
+  },
+  {
+    axisPattern: /\b(cell|organ|biology|bioenerget|enzyme|transport|infection|ecology|genetics|homeostasis)\b/i,
+    textPattern: /\b(cell|membrane|nucleus|mitochondria|ribosome|enzyme|substrate|osmosis|diffusion|active\s+transport|mitosis|photosynthesis|respiration|xylem|phloem|artery|vein|pathogen|antibody|vaccine|ecosystem|food\s+web|allele|dna|hormone|insulin|neuron)\b/i
+  },
+  {
+    axisPattern: /\b(atom|bond|mole|quant|rate|equilib|organic|acid|alkali|electro|periodic|energ)\b/i,
+    textPattern: /\b(atom|proton|neutron|electron|isotope|ionic|covalent|metallic|mole|molar|titration|ph|acid|alkali|neutralis|electrolysis|exothermic|endothermic|catalyst|equilibrium|alkane|alkene|polymer|fractional\s+distillation|halogens?|noble\s+gas)\b/i
+  },
+  {
+    axisPattern: /\b(energy|circuit|electric|wave|magnet|radioact|nuclear|matter|thermal)\b/i,
+    textPattern: /\b(kinetic|potential|joule|watt|voltage|current|resistance|ohm|series|parallel|wavelength|frequency|amplitude|refraction|reflection|magnetic|motor|transformer|alpha|beta|gamma|half-life|density|specific\s+heat)\b/i
+  }
+];
+
+function tokenizeFrontendRadarText(raw: string): string[] {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(tok => tok.length >= 2 && !FRONTEND_RADAR_STOPWORDS.has(tok));
+}
+
+function classifyFrontendQuestionAxis(
+  text: string,
+  axesList: string[],
+  counts: Map<string, number>
+): string {
+  const combinedLower = text.toLowerCase();
+  const textTokens = new Set(tokenizeFrontendRadarText(text));
+
+  let bestAxis: string | undefined;
+  let bestScore = 0;
+
+  for (const axis of axesList) {
+    let score = 0;
+    const axisTokens = tokenizeFrontendRadarText(axis);
+    for (const tok of axisTokens) {
+      if (textTokens.has(tok)) {
+        score += 3;
+      } else if (tok.length >= 4 && combinedLower.includes(tok.slice(0, Math.min(tok.length, 5)))) {
+        score += 1;
+      }
+    }
+
+    for (const rule of FRONTEND_RADAR_DOMAIN_KEYWORDS) {
+      if (rule.axisPattern.test(axis)) {
+        const globalRe = new RegExp(rule.textPattern.source, 'gi');
+        const matches = text.match(globalRe);
+        if (matches) {
+          score += Math.min(matches.length, 4) * 2;
+        }
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestAxis = axis;
+    }
+  }
+
+  if (bestAxis && bestScore > 0) return bestAxis;
+
+  // Balanced tie-break: fewest questions assigned so far
+  let leastAxis = axesList[0];
+  let leastCount = Infinity;
+  for (const axis of axesList) {
+    const c = counts.get(axis) ?? 0;
+    if (c < leastCount) {
+      leastCount = c;
+      leastAxis = axis;
+    }
+  }
+  return leastAxis;
+}
+
+/**
+ * Repairs legacy Firestore-persisted `radar` arrays where the old backend prompt
+ * omitted full-mark questions (e.g. session `sub-1797765630779-x6s4xd` storing only
+ * 6/22 marks on a 54/80 GCSE Maths paper).
+ */
+function repairIncompleteLegacyRadar(
+  radar: RadarPoint[] | undefined,
+  score: SummaryV2Payload['score'] | undefined,
+  examInfo: SummaryV2Payload['examInfo'],
+  level: string | undefined,
+  markingContext: any,
+  questionBreakdown: SummaryV2Payload['questionBreakdown'],
+  detectedQuestion: any
+): RadarPoint[] {
+  if (!Array.isArray(radar) || radar.length < 3) return radar || [];
+  const totalMarks = Number(score?.totalMarks || 0);
+  if (totalMarks <= 0) return radar;
+
+  // Never alter strict English AO radars
+  if (radar.some(r => /^AO\d\b/i.test(String(r.axis || '').trim()))) return radar;
+
+  const assessedTotal = radar
+    .filter(r => r.assessed)
+    .reduce((sum, r) => sum + (Number(r.total) || 0), 0);
+
+  // Only repair when saved radar covers < 75% of the paper's total marks
+  if (!(assessedTotal > 0 && assessedTotal < totalMarks * 0.75)) {
+    return radar;
+  }
+
+  // Gather question records with text for deterministic classification
+  type RepairQ = { q: string; awarded: number; total: number; text: string };
+  const gathered: RepairQ[] = [];
+
+  const ctxResults = markingContext?.questionResults;
+  if (Array.isArray(ctxResults) && ctxResults.length > 0) {
+    ctxResults.forEach((qr: any, idx: number) => {
+      const q = String(qr.number ?? qr.questionNumber ?? qr.q ?? idx + 1).replace(/^Q/i, '').trim();
+      const awarded = Number(qr.earnedMarks ?? qr.score?.awardedMarks ?? qr.marks ?? 0);
+      const total = Number(qr.totalMarks ?? qr.score?.totalMarks ?? 0);
+      const text = [
+        qr.databaseQuestionText,
+        qr.text,
+        qr.questionText,
+        qr.extractedQuestionText,
+        qr.scheme
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (total > 0) {
+        gathered.push({ q, awarded, total, text });
+      }
+    });
+  } else if (Array.isArray(questionBreakdown) && questionBreakdown.length > 0) {
+    const paperTextMap = new Map<string, string>();
+    const papers = detectedQuestion?.examPapers;
+    if (Array.isArray(papers)) {
+      papers.forEach((p: any) => {
+        (p.questions || []).forEach((pq: any) => {
+          const pqNum = String(pq.questionNumber ?? pq.number ?? pq.q ?? '').replace(/^Q/i, '').trim();
+          const pqText = [pq.questionText, pq.text, pq.markingScheme].filter(Boolean).join(' ');
+          if (pqNum && pqText) {
+            paperTextMap.set(pqNum.toLowerCase(), pqText);
+          }
+        });
+      });
+    }
+    questionBreakdown.forEach((qb) => {
+      const q = String(qb.q || '').replace(/^Q/i, '').trim();
+      const total = Number(qb.total || 0);
+      if (total <= 0) return;
+      const text = [paperTextMap.get(q.toLowerCase()), qb.feedback].filter(Boolean).join(' ');
+      gathered.push({ q, awarded: Number(qb.awarded || 0), total, text });
+    });
+  }
+
+  const gatheredTotal = gathered.reduce((s, q) => s + q.total, 0);
+  if (gathered.length === 0 || gatheredTotal < totalMarks * 0.8) {
+    return radar;
+  }
+
+  // Choose canonical axes for Maths or preserve dynamic axes for other subjects
+  const subjText = `${examInfo?.subject || ''} ${examInfo?.examCode || ''}`;
+  const isALevel = String(level || '').toUpperCase() === 'ALEVEL';
+  const existingAxes = radar.map(r => String(r.axis || '').trim()).filter(Boolean);
+  const canonicalGcseLower = new Set(GCSE_MATHS_CANONICAL_AXES.map(a => a.toLowerCase()));
+  const existingAreGcseMathsSubset = existingAxes.length >= 3 && existingAxes.every(a => canonicalGcseLower.has(a.toLowerCase()));
+  const isMaths = /\bmath|1ma1|8300|j560|4ma1|0580|9ma0|8ma0|7357\b/i.test(subjText) || existingAreGcseMathsSubset;
+
+  const axesList = isMaths
+    ? (isALevel
+        ? (existingAxes.length >= 4 ? existingAxes : ALEVEL_MATHS_FALLBACK_AXES)
+        : GCSE_MATHS_CANONICAL_AXES)
+    : existingAxes;
+
+  if (axesList.length < 3) return radar;
+
+  const totals = new Map<string, { awarded: number; total: number }>();
+  const counts = new Map<string, number>();
+  axesList.forEach((axis) => {
+    totals.set(axis, { awarded: 0, total: 0 });
+    counts.set(axis, 0);
+  });
+
+  gathered.forEach((item) => {
+    const targetAxis = classifyFrontendQuestionAxis(item.text, axesList, counts);
+    const stat = totals.get(targetAxis)!;
+    stat.awarded += item.awarded;
+    stat.total += item.total;
+    counts.set(targetAxis, (counts.get(targetAxis) || 0) + 1);
+  });
+
+  const overallPct = Math.round((Number(score?.awardedMarks || 0) / totalMarks) * 100);
+  const provisionalPct = Math.min(75, Math.max(40, overallPct || 50));
+
+  const rebuilt: RadarPoint[] = axesList.map((axis) => {
+    const stat = totals.get(axis)!;
+    const assessed = stat.total > 0;
+    return {
+      axis,
+      awarded: stat.awarded,
+      total: stat.total,
+      assessed,
+      score: assessed ? Math.min(100, Math.max(0, Math.round((stat.awarded / stat.total) * 100))) : provisionalPct
+    };
+  });
+
+  const assessedOnly = rebuilt.filter(r => r.assessed);
+  return assessedOnly.length >= 3 ? assessedOnly : rebuilt;
+}
+
+function getMasteryTier(score: number, assessed: boolean): 'tier-high' | 'tier-mid' | 'tier-low' | 'tier-provisional' {
+  if (!assessed) return 'tier-provisional';
+  if (score >= 75) return 'tier-high';
+  if (score >= 50) return 'tier-mid';
+  return 'tier-low';
+}
+
+function wrapAxisLabel(label: string, maxChars = 13): [string, string] {
+  const clean = String(label || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return ['', ''];
+  if (clean.length <= maxChars) return [clean, ''];
+
+  const words = clean.split(' ');
+  if (words.length === 1) {
+    return [clean.length > maxChars + 4 ? `${clean.slice(0, maxChars + 2).trimEnd()}…` : clean, ''];
+  }
+
+  // Group trailing/leading '&' naturally with neighboring word when possible
+  let bestSplit = 1;
+  let bestScore = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    if (words[i] === '&') continue; // Prefer keeping '&' at the end of line 1 or start of line 2 cleanly
+    const l1 = words.slice(0, i).join(' ');
+    const l2 = words.slice(i).join(' ');
+    const imbalance = Math.abs(l1.length - l2.length);
+    const overflow = Math.max(0, l1.length - maxChars) + Math.max(0, l2.length - maxChars);
+    const score = overflow * 4 + imbalance;
+    if (score < bestScore) {
+      bestScore = score;
+      bestSplit = i;
+    }
+  }
+
+  const line1 = words.slice(0, bestSplit).join(' ');
+  const line2Raw = words.slice(bestSplit).join(' ');
+  const line2 = line2Raw.length > maxChars + 5
+    ? `${line2Raw.slice(0, maxChars + 3).trimEnd()}…`
+    : line2Raw;
+  return [line1, line2];
+}
+
 const TopicRadarChart: React.FC<{ data: RadarPoint[] }> = ({ data }) => {
-  const width = 360;
-  const height = 310;
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const gradientId = `tmua-radar-grad-${useId().replace(/:/g, '')}`;
+
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const updateWidth = (w: number) => {
+      if (w > 0) setContainerWidth(Math.round(w));
+    };
+    updateWidth(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const normalizedData = useMemo(() => {
+    return data.map((d) => {
+      const score = d.assessed && d.total > 0
+        ? Math.min(100, Math.max(0, Math.round((d.awarded / d.total) * 100)))
+        : Math.min(100, Math.max(0, Math.round(d.score || 0)));
+      const tier = getMasteryTier(score, d.assessed);
+      return { ...d, score, tier };
+    });
+  }, [data]);
+
+  const isCompactRadar = containerWidth > 0 && containerWidth < 440;
+  const width = isCompactRadar ? 220 : 380;
+  const height = isCompactRadar ? 220 : 304;
   const cx = width / 2;
   const cy = height / 2;
-  const radius = 94;
+  const radius = isCompactRadar ? 82 : 104;
   const levels = [0.25, 0.5, 0.75, 1.0];
-  const n = data.length || 6;
+  const n = normalizedData.length || 6;
 
   const getPoint = (index: number, ratio: number) => {
     // Start at top (-90 deg)
@@ -516,9 +855,9 @@ const TopicRadarChart: React.FC<{ data: RadarPoint[] }> = ({ data }) => {
     };
   };
 
-  // Sector background wedges (like TMUA radar chart)
+  // Sector background wedges
   const sectorPaths = useMemo(() => {
-    return data.map((_, i) => {
+    return normalizedData.map((_, i) => {
       const nextI = (i + 1) % n;
       const p1 = getPoint(i, 1);
       const p2 = getPoint(nextI, 1);
@@ -527,117 +866,313 @@ const TopicRadarChart: React.FC<{ data: RadarPoint[] }> = ({ data }) => {
         color: SECTOR_COLORS[i % SECTOR_COLORS.length]
       };
     });
-  }, [data, n]);
+  }, [normalizedData, n, cx, cy, radius]);
 
-  // Data polygon points
+  // Data polygon & label anchor points
   const dataPoints = useMemo(() => {
-    return data.map((d, i) => {
-      const ratio = Math.max(0.08, Math.min(1, (d.score || 0) / 100));
+    return normalizedData.map((d, i) => {
+      const ratio = Math.max(0.06, Math.min(1, d.score / 100));
       const pt = getPoint(i, ratio);
-      const labelPt = getPoint(i, 1.20);
-      return { ...pt, labelX: labelPt.x, labelY: labelPt.y, item: d };
+      const [line1, line2] = wrapAxisLabel(d.axis, 13);
+      const angle = pt.angle;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+
+      const labelRx = radius + 14;
+      let labelRy = radius + 16;
+      if (sin < -0.75) {
+        labelRy = line2 ? radius + 24 : radius + 18;
+      } else if (sin > 0.75) {
+        labelRy = line2 ? radius + 19 : radius + 16;
+      }
+
+      const labelX = cx + labelRx * cos;
+      const labelY = cy + labelRy * sin;
+      const badgePt = getPoint(i, 97 / radius);
+
+      return {
+        ...pt,
+        labelX,
+        labelY,
+        badgeX: badgePt.x,
+        badgeY: badgePt.y,
+        line1,
+        line2,
+        color: SECTOR_COLORS[i % SECTOR_COLORS.length],
+        item: d
+      };
     });
-  }, [data, n]);
+  }, [normalizedData, n, cx, cy, radius]);
 
   const polygonPointsStr = dataPoints.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const hasProvisional = data.some(d => !d.assessed);
+  const hasProvisional = normalizedData.some(d => !d.assessed);
+
+  const toggleActive = (idx: number) => {
+    setActiveIndex((prev) => (prev === idx ? null : idx));
+  };
 
   return (
-    <div className="tmua-radar-wrapper">
-      <div className="tmua-section-label">MASTERY BY TOPIC</div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="tmua-radar-svg">
-        {/* Subtle colored sector wedges */}
-        {sectorPaths.map((s, idx) => (
-          <path key={idx} d={s.d} fill={s.color} className="tmua-radar-sector" />
-        ))}
-
-        {/* Concentric web polygons */}
-        {levels.map((lvl, lIdx) => {
-          const pts = data.map((_, i) => {
-            const p = getPoint(i, lvl);
-            return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
-          }).join(' ');
-          return (
-            <polygon
-              key={lIdx}
-              points={pts}
-              fill="none"
-              className="tmua-radar-grid-ring"
-            />
-          );
-        })}
-
-        {/* Axis spokes */}
-        {data.map((_, i) => {
-          const end = getPoint(i, 1);
-          return (
-            <line
-              key={i}
-              x1={cx}
-              y1={cy}
-              x2={end.x.toFixed(1)}
-              y2={end.y.toFixed(1)}
-              className="tmua-radar-spoke"
-            />
-          );
-        })}
-
-        {/* Filled Mastery Polygon */}
-        <polygon
-          points={polygonPointsStr}
-          className={`tmua-radar-area ${hasProvisional ? 'has-provisional' : ''}`}
-        />
-
-        {/* Vertex Dots (Solid for assessed, Hollow for provisional) */}
-        {dataPoints.map((p, i) => (
-          <g key={i}>
-            <circle
-              cx={p.x}
-              cy={p.y}
-              r={p.item.assessed ? 4 : 3.5}
-              className={p.item.assessed ? 'tmua-dot-solid' : 'tmua-dot-hollow'}
-            >
-              <title>
-                {p.item.axis}: {p.item.assessed ? `${p.item.awarded}/${p.item.total} (${p.item.score}%)` : 'Not assessed in this upload (provisional)'}
-              </title>
-            </circle>
-          </g>
-        ))}
-
-        {/* Axis Labels */}
-        {dataPoints.map((p, i) => {
-          const cos = Math.cos(p.angle);
-          const textAnchor = cos > 0.25 ? 'start' : cos < -0.25 ? 'end' : 'middle';
-          // Split long labels onto 2 lines if needed
-          const words = p.item.axis.split(' ');
-          const line1 = words.length > 2 ? words.slice(0, 2).join(' ') : p.item.axis;
-          const line2 = words.length > 2 ? words.slice(2).join(' ') : '';
-
-          return (
-            <text
-              key={i}
-              x={p.labelX}
-              y={p.labelY}
-              textAnchor={textAnchor}
-              dominantBaseline="middle"
-              className={`tmua-radar-label ${p.item.assessed ? 'assessed' : 'provisional'}`}
-            >
-              <tspan x={p.labelX} dy={line2 ? '-0.4em' : '0'}>{line1}</tspan>
-              {line2 && <tspan x={p.labelX} dy="1.1em">{line2}</tspan>}
-            </text>
-          );
-        })}
-      </svg>
-
-      <div className="tmua-radar-legend">
-        <span className="legend-item">
-          <span className="legend-dot solid" /> Assessed
-        </span>
-        {hasProvisional && (
+    <div
+      ref={wrapperRef}
+      className={`tmua-radar-wrapper ${isCompactRadar ? 'is-compact' : ''}`}
+      onMouseLeave={() => setActiveIndex(null)}
+    >
+      <div className="tmua-radar-header">
+        <div className="tmua-section-label">MASTERY BY TOPIC</div>
+        <div className="tmua-radar-legend">
           <span className="legend-item">
-            <span className="legend-dot hollow" /> Provisional
+            <span className="legend-dot solid" /> Assessed
           </span>
-        )}
+          {hasProvisional && (
+            <span className="legend-item">
+              <span className="legend-dot hollow" /> Provisional
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className={`tmua-radar-body ${isCompactRadar ? 'is-compact' : ''}`}>
+        <div className="tmua-radar-chart-pane">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className={`tmua-radar-svg ${isCompactRadar ? 'is-compact' : ''}`}
+            role="img"
+            aria-label="Mastery by topic radar chart"
+          >
+            <defs>
+              <radialGradient id={gradientId} cx="50%" cy="50%" r="55%">
+                <stop offset="0%" className="tmua-radar-grad-inner" />
+                <stop offset="100%" className="tmua-radar-grad-outer" />
+              </radialGradient>
+            </defs>
+
+            {/* Subtle colored sector wedges */}
+            {sectorPaths.map((s, idx) => (
+              <path
+                key={idx}
+                d={s.d}
+                fill={s.color}
+                className={`tmua-radar-sector ${activeIndex === idx ? 'is-active' : ''}`}
+              />
+            ))}
+
+            {/* Concentric web polygons */}
+            {levels.map((lvl, lIdx) => {
+              const pts = normalizedData.map((_, i) => {
+                const p = getPoint(i, lvl);
+                return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+              }).join(' ');
+              return (
+                <polygon
+                  key={lIdx}
+                  points={pts}
+                  fill="none"
+                  className={`tmua-radar-grid-ring ${lvl === 1 ? 'outer' : ''}`}
+                />
+              );
+            })}
+
+            {/* Axis spokes */}
+            {normalizedData.map((_, i) => {
+              const end = getPoint(i, 1);
+              return (
+                <line
+                  key={i}
+                  x1={cx}
+                  y1={cy}
+                  x2={end.x.toFixed(1)}
+                  y2={end.y.toFixed(1)}
+                  className={`tmua-radar-spoke ${activeIndex === i ? 'is-active' : ''}`}
+                />
+              );
+            })}
+
+            {/* Subtle 50% and 100% scale ticks along the top spoke (full mode only) */}
+            {!isCompactRadar && (
+              <>
+                <text
+                  x={cx + 5}
+                  y={cy - radius * 0.5 + 3}
+                  className="tmua-radar-scale-tick"
+                >
+                  50%
+                </text>
+                <text
+                  x={cx + 5}
+                  y={cy - radius + 8}
+                  className="tmua-radar-scale-tick"
+                >
+                  100%
+                </text>
+              </>
+            )}
+
+            {/* Filled Mastery Polygon */}
+            <polygon
+              points={polygonPointsStr}
+              fill={`url(#${gradientId})`}
+              className={`tmua-radar-area ${hasProvisional ? 'has-provisional' : ''}`}
+            />
+
+            {/* Vertex Dots (Solid for assessed, Hollow for provisional) */}
+            {dataPoints.map((p, i) => {
+              const isActive = activeIndex === i;
+              return (
+                <g
+                  key={i}
+                  className="tmua-radar-vertex-group"
+                  onMouseEnter={() => setActiveIndex(i)}
+                  onClick={() => toggleActive(i)}
+                >
+                  {isActive && (
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={isCompactRadar ? 9 : 10}
+                      fill={p.color}
+                      opacity={0.25}
+                    />
+                  )}
+                  <circle
+                    cx={p.x}
+                    cy={p.y}
+                    r={isActive ? (isCompactRadar ? 4.8 : 5.5) : (p.item.assessed ? 4.2 : 3.6)}
+                    className={`${p.item.assessed ? 'tmua-dot-solid' : 'tmua-dot-hollow'} ${isActive ? 'is-active' : ''}`}
+                    style={p.item.assessed && isActive ? { fill: p.color } : undefined}
+                  >
+                    <title>
+                      {p.item.axis}: {p.item.assessed ? `${p.item.awarded}/${p.item.total} (${p.item.score}%)` : 'Not assessed in this upload (provisional)'}
+                    </title>
+                  </circle>
+                </g>
+              );
+            })}
+
+            {/* Labels (Full mode) OR Numbered Badges (Compact mobile left-right mode) */}
+            {isCompactRadar ? (
+              dataPoints.map((p, i) => {
+                const isActive = activeIndex === i;
+                return (
+                  <g
+                    key={i}
+                    className="tmua-radar-badge-group"
+                    onMouseEnter={() => setActiveIndex(i)}
+                    onClick={() => toggleActive(i)}
+                  >
+                    <circle
+                      cx={p.badgeX}
+                      cy={p.badgeY}
+                      r={isActive ? 11 : 10}
+                      fill={p.color}
+                      className={`tmua-radar-badge-circle ${isActive ? 'is-active' : ''}`}
+                    />
+                    <text
+                      x={p.badgeX}
+                      y={p.badgeY + 0.5}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      className="tmua-radar-badge-text"
+                    >
+                      {i + 1}
+                    </text>
+                  </g>
+                );
+              })
+            ) : (
+              dataPoints.map((p, i) => {
+                const cos = Math.cos(p.angle);
+                const sin = Math.sin(p.angle);
+                const textAnchor = cos > 0.25 ? 'start' : cos < -0.25 ? 'end' : 'middle';
+                const isActive = activeIndex === i;
+                const firstDy = p.line2
+                  ? (sin > 0.65 ? '-0.5em' : sin < -0.65 ? '-1.0em' : '-0.75em')
+                  : (sin < -0.65 ? '-0.4em' : '-0.15em');
+
+                return (
+                  <text
+                    key={i}
+                    x={p.labelX}
+                    y={p.labelY}
+                    textAnchor={textAnchor}
+                    dominantBaseline="middle"
+                    className={`tmua-radar-label ${p.item.assessed ? 'assessed' : 'provisional'} ${isActive ? 'is-active' : ''}`}
+                    onMouseEnter={() => setActiveIndex(i)}
+                    onClick={() => toggleActive(i)}
+                  >
+                    <tspan x={p.labelX} dy={firstDy}>{p.line1}</tspan>
+                    {p.line2 && <tspan x={p.labelX} dy="1.15em">{p.line2}</tspan>}
+                    <tspan
+                      x={p.labelX}
+                      dy="1.22em"
+                      className={`tmua-radar-pct ${p.item.tier}`}
+                    >
+                      {p.item.assessed ? `${p.item.score}%` : 'Est.'}
+                    </tspan>
+                  </text>
+                );
+              })
+            )}
+          </svg>
+        </div>
+
+        {/* Synchronized Topic Breakdown Pane */}
+        <div className="tmua-radar-breakdown" role="list" aria-label="Topic scores breakdown">
+          {dataPoints.map((p, i) => {
+            const isActive = activeIndex === i;
+            return (
+              <div
+                key={i}
+                role="listitem"
+                tabIndex={0}
+                className={`tmua-radar-row ${p.item.tier} ${isActive ? 'active' : ''}`}
+                title={
+                  p.item.assessed
+                    ? `${p.item.axis}: ${p.item.awarded}/${p.item.total} (${p.item.score}%)`
+                    : `${p.item.axis}: Provisional estimate`
+                }
+                onMouseEnter={() => setActiveIndex(i)}
+                onFocus={() => setActiveIndex(i)}
+                onBlur={() => setActiveIndex(null)}
+                onClick={() => toggleActive(i)}
+              >
+                <div className="tmua-radar-row-top">
+                  <div className="tmua-radar-row-label-group">
+                    {isCompactRadar ? (
+                      <span
+                        className="tmua-radar-index-badge"
+                        style={{ backgroundColor: p.color }}
+                      >
+                        {i + 1}
+                      </span>
+                    ) : (
+                      <span
+                        className="tmua-radar-topic-dot"
+                        style={{ backgroundColor: p.color }}
+                      />
+                    )}
+                    <span className="tmua-radar-topic-name">{p.item.axis}</span>
+                  </div>
+                  <div className="tmua-radar-row-scores">
+                    {p.item.assessed && p.item.total > 0 && (
+                      <span className="tmua-radar-topic-marks">
+                        {p.item.awarded}/{p.item.total}
+                      </span>
+                    )}
+                    <span className={`tmua-radar-topic-pct ${p.item.tier}`}>
+                      {p.item.assessed ? `${p.item.score}%` : 'Est.'}
+                    </span>
+                  </div>
+                </div>
+                <div className="tmua-radar-bar-track" aria-hidden="true">
+                  <div
+                    className={`tmua-radar-bar-fill ${p.item.tier}`}
+                    style={{ width: `${Math.max(p.item.assessed ? 3 : 0, Math.min(100, p.item.score))}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -858,6 +1393,19 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
     }
   }, [effectiveActiveQuestionId, activeV2]);
 
+  const effectiveRadar = useMemo(() => {
+    if (!activeV2) return [];
+    return repairIncompleteLegacyRadar(
+      activeV2.radar,
+      activeV2.score,
+      activeV2.examInfo,
+      activeV2.level,
+      markingContext,
+      activeV2.questionBreakdown,
+      detectedQuestion
+    );
+  }, [activeV2, markingContext, detectedQuestion]);
+
   // Fallback for legacy markdown sessions
   if (!activeV2) {
     return (
@@ -936,8 +1484,8 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
         : 'full';
 
   // Only show Radar Chart when >= 3 distinct axes are actually assessed (prevents fake 5-provisional hexagons)
-  const assessedRadarCount = Array.isArray(radar) ? radar.filter(r => r.assessed).length : 0;
-  const showRadarChart = summaryTier !== 'compact' && Array.isArray(radar) && radar.length >= 3 && assessedRadarCount >= 3;
+  const assessedRadarCount = effectiveRadar.filter(r => r.assessed).length;
+  const showRadarChart = summaryTier !== 'compact' && effectiveRadar.length >= 3 && assessedRadarCount >= 3;
 
   // Resolve marking source provenance badge:
   // - `label`: full exam meta for modal & tooltip (e.g. "CIE Biology 0610/41 (May/June 2026)")
@@ -1612,10 +2160,10 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
           {/* Marks to Recover & Strengths removed in favor of Nano Banana Marked Pages filmstrip filter pills ($0 LLM cost) */}
         </div>
 
-        {/* RIGHT COLUMN (~35%): Radar Chart (only rendered when >=3 axes are truly assessed) */}
+        {/* RIGHT COLUMN: Radar Chart (only rendered when >=3 axes are truly assessed) */}
         {showRadarChart && (
           <div className="tmua-right-col">
-            <TopicRadarChart data={radar} />
+            <TopicRadarChart data={effectiveRadar} />
           </div>
         )}
       </div>

@@ -687,4 +687,169 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(screen.getByText('Page 3')).toBeInTheDocument();
     expect(screen.queryByText('Page 2')).not.toBeInTheDocument();
   });
+
+  it('renders dynamic TopicRadarChart labels, awarded/total marks, defensive percentages, and hover/click active state', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Strong understanding across biology syllabus topics.',
+      examInfo: {
+        examBoard: 'AQA',
+        subject: 'Biology',
+        examCode: '8461/1H',
+      },
+      markingSource: { type: 'official', label: 'AQA Biology 8461/1H' },
+      score: {
+        awardedMarks: 45,
+        totalMarks: 60,
+        percentage: 75,
+        questionsTotal: 6,
+        questionsFullMarks: 3,
+        questionsAttempted: 6,
+      },
+      radar: [
+        // Deliberately pass a stale `score` to verify defensive recomputation from awarded/total
+        { axis: 'Cell Biology', score: 12, awarded: 15, total: 20, assessed: true },
+        { axis: 'Bioenergetics', score: 90, awarded: 18, total: 20, assessed: true },
+        { axis: 'Ecology', score: 60, awarded: 12, total: 20, assessed: true },
+      ],
+      mastered: [],
+      focusNext: [],
+    };
+
+    const { container } = render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    expect(screen.getByText('MASTERY BY TOPIC')).toBeInTheDocument();
+    expect(screen.getAllByText('Cell Biology').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Bioenergetics').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Ecology').length).toBeGreaterThanOrEqual(2);
+
+    expect(screen.getByText('15/20')).toBeInTheDocument();
+    expect(screen.getByText('18/20')).toBeInTheDocument();
+    expect(screen.getByText('12/20')).toBeInTheDocument();
+
+    // Defensive recomputation: 15/20 => 75% (not stale 12%)
+    expect(screen.getAllByText('75%').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('90%').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('60%').length).toBeGreaterThanOrEqual(2);
+
+    // Interactive click/hover sync highlights corresponding breakdown row and SVG label
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(3);
+    fireEvent.click(rows[0]);
+    expect(rows[0]).toHaveClass('active');
+    expect(container.querySelector('.tmua-radar-label.is-active')).toBeInTheDocument();
+
+    // Toggle off on second click
+    fireEvent.click(rows[0]);
+    expect(rows[0]).not.toHaveClass('active');
+  });
+
+  it('repairs legacy saved radar arrays (6/22 out of 54/80) using markingContext.questionResults', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Solid foundation skills shown; focus your revision on multi-step reasoning and indices.',
+      examInfo: {
+        examBoard: 'Pearson Edexcel',
+        subject: 'Mathematics',
+        examCode: '1MA1/1F',
+        examSeries: 'Summer 2023',
+        tier: 'Foundation',
+      },
+      markingSource: { type: 'user_uploaded', label: '1ma1-1f-rms-20230824.pdf', fileName: '1ma1-1f-rms-20230824.pdf' },
+      score: {
+        awardedMarks: 54,
+        totalMarks: 80,
+        percentage: 68,
+        questionsTotal: 31,
+        questionsFullMarks: 17,
+        questionsAttempted: 29,
+      },
+      grading: {
+        grade: '4',
+        predictedGrade: '4',
+        boundaries: { '5': 61, '4': 50, '3': 37, '2': 24, '1': 11 },
+        boundariesSource: 'official',
+      },
+      // Exact corrupted legacy radar persisted in Firestore for sub-1797765630779-x6s4xd (only 6/22 marks)
+      radar: [
+        { axis: 'Number', score: 0, awarded: 0, total: 1, assessed: true },
+        { axis: 'Ratio & Proportion', score: 30, awarded: 3, total: 10, assessed: true },
+        { axis: 'Geometry', score: 25, awarded: 1, total: 4, assessed: true },
+        { axis: 'Probability', score: 29, awarded: 2, total: 7, assessed: true },
+      ],
+      mastered: [],
+      focusNext: [],
+    };
+
+    const markingContext = {
+      questionResults: [
+        { number: '1', earnedMarks: 1, totalMarks: 1, text: 'Write 38% as a decimal.' },
+        { number: '2', earnedMarks: 1, totalMarks: 1, text: 'What fraction of this shape is shaded?' },
+        { number: '3', earnedMarks: 0, totalMarks: 1, text: 'From the list, write down the smallest number.' },
+        { number: '4', earnedMarks: 1, totalMarks: 1, text: 'Work out -9 + 5' },
+        { number: '6', earnedMarks: 0, totalMarks: 1, text: 'Diagram of a circle. Explain why one of the labels is wrong.' },
+        { number: '7', earnedMarks: 2, totalMarks: 2, text: 'Write down three different factors of 20' },
+        { number: '8', earnedMarks: 3, totalMarks: 3, text: 'Work out the size of the angle marked x. Acute obtuse angle.' },
+        { number: '9', earnedMarks: 3, totalMarks: 4, text: 'Write down coordinates of point B. Midpoint of AB. Line y = -4.' },
+        { number: '10', earnedMarks: 2, totalMarks: 4, text: 'Special offer price £2 and 80p. Has Max got enough money?' },
+        { number: '11', earnedMarks: 6, totalMarks: 6, text: '700 tickets sold. Estimate total money paid.' },
+        { number: '12', earnedMarks: 2, totalMarks: 2, text: 'Here are 6 numbers. Work out the mean.' },
+        { number: '13', earnedMarks: 4, totalMarks: 4, text: 'Simplify 15a/3. Factorise 8d - 6.' },
+        { number: '14', earnedMarks: 4, totalMarks: 5, text: '73% adult tickets. Ratio 2 : 5. Fraction of people.' },
+        { number: '15', earnedMarks: 2, totalMarks: 2, text: 'Work out fraction 6/7 x 5/12.' },
+        { number: '16', earnedMarks: 0, totalMarks: 2, text: 'Ingredients for 20 biscuits. Recipe for 60 biscuits.' },
+        { number: '17', earnedMarks: 1, totalMarks: 4, text: '200 counters in a bag. What percentage are yellow?' },
+        { number: '18', earnedMarks: 1, totalMarks: 3, text: 'Write a formula for T in terms of b and c.' },
+        { number: '19', earnedMarks: 2, totalMarks: 2, text: 'First five terms of arithmetic sequence. Find nth term.' },
+        { number: '20', earnedMarks: 3, totalMarks: 3, text: 'Work out 8.46 divide 0.15' },
+        { number: '21', earnedMarks: 3, totalMarks: 3, text: 'Work out mixed number 7 3/8 - 2 1/2.' },
+        { number: '22', earnedMarks: 1, totalMarks: 4, text: 'A cube has surface area 150 cm^2. Work out volume.' },
+        { number: '23', earnedMarks: 2, totalMarks: 2, text: 'Daily rainfall table. Draw a frequency polygon.' },
+        { number: '24', earnedMarks: 2, totalMarks: 5, text: 'Complete the Venn diagram. Find probability of B complement.' },
+        { number: '25', earnedMarks: 1, totalMarks: 3, text: 'Scatter graph showing ages and weights. Describe relationship.' },
+        { number: '26', earnedMarks: 2, totalMarks: 2, text: 'Price increases by 20% adding £240. Percentage before increase.' },
+        { number: '27', earnedMarks: 3, totalMarks: 3, text: 'Cylinder pressure = force / area. Volume 1200 cm^3.' },
+        { number: '28', earnedMarks: 0, totalMarks: 1, text: 'Use these graphs to solve simultaneous equations.' },
+        { number: '29', earnedMarks: 0, totalMarks: 2, text: 'Work out value of indices 4^-8 x 4^9 / 4.' },
+        { number: '30', earnedMarks: 1, totalMarks: 1, text: 'Write down exact value of cos 60 degrees.' },
+        { number: '31', earnedMarks: 0, totalMarks: 2, text: 'Probability tree diagram. Work out probability.' },
+        { number: '32', earnedMarks: 1, totalMarks: 1, text: 'Solve p - 2 = 3' },
+      ],
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+        markingContext={markingContext}
+      />
+    );
+
+    // Must no longer show the corrupted legacy 0/1 Number or 6/22 partial radar
+    expect(screen.queryByText('0/1')).not.toBeInTheDocument();
+    expect(screen.queryByText('3/10')).not.toBeInTheDocument();
+    expect(screen.queryByText('1/4')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Algebra').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Statistics').length).toBeGreaterThanOrEqual(2);
+
+    // Sum of all displayed topic marks equals full paper 54/80
+    const marksEls = Array.from(document.querySelectorAll('.tmua-radar-topic-marks'));
+    expect(marksEls).toHaveLength(6);
+    const [sumAwarded, sumTotal] = marksEls.reduce(
+      ([a, t], el) => {
+        const [x, y] = (el.textContent || '0/0').split('/').map(Number);
+        return [a + x, t + y];
+      },
+      [0, 0]
+    );
+    expect(sumAwarded).toBe(54);
+    expect(sumTotal).toBe(80);
+  });
 });
