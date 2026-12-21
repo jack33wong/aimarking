@@ -747,7 +747,8 @@ export class MarkingInstructionService {
         cleanDataForMarking.steps,
         (processedImage as any).landmarks || [], // Pass landmarks for Sanitization Layer
         inputs.customText,
-        (inputs as any).precomputedRawAiResponse
+        (inputs as any).precomputedRawAiResponse,
+        inputs.studentInstructionOpts
       );
 
       if (!annotationData.annotations || !Array.isArray(annotationData.annotations)) {
@@ -892,7 +893,8 @@ export class MarkingInstructionService {
     cleanStudentWorkSteps?: any[],
     landmarks?: Array<{ label: string; y: number }>,
     customText?: string,
-    precomputedRawAiResponse?: string
+    precomputedRawAiResponse?: string,
+    studentInstructionOpts?: { isMultiPaperDeferred?: boolean; markedFileName?: string }
   ): Promise<MarkingInstructions & { usage?: { llmTokens: number }; cleanedOcrText?: string; markingScheme?: any; schemeTextForPrompt?: string; promptQuestionText?: string; taggedOcrBlocks?: any[] }> {
     const formattedOcrText = MarkingPromptService.formatOcrTextForPrompt(ocrText);
     const formattedGeneralGuidance = this.formatGeneralMarkingGuidance(generalMarkingGuidance);
@@ -1113,7 +1115,7 @@ export class MarkingInstructionService {
     }
 
     // Append student submission instruction (e.g. "mark strictly", "focus on weaknesses") if present
-    const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText);
+    const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText, studentInstructionOpts);
     if (studentInstructionBlock) {
       userPrompt += studentInstructionBlock;
     }

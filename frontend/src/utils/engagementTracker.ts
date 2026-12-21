@@ -19,6 +19,7 @@ interface SessionEngagementState {
   markSchemeModalClicks: number;
   lastFlushedActiveMs: number;
   lastFlushedPagesCount: number;
+  lastFlushedPageIndex: number;
   lastInteractionAt: number;
 }
 
@@ -220,6 +221,7 @@ class EngagementTracker {
       markSchemeModalClicks: 0,
       lastFlushedActiveMs: 0,
       lastFlushedPagesCount: 0,
+      lastFlushedPageIndex: -1,
       lastInteractionAt: now
     };
 
@@ -337,23 +339,26 @@ class EngagementTracker {
 
     const isFirstFlush = this.state.lastFlushedActiveMs === 0;
     const hasNewPages = this.state.pageDwellMs.size > this.state.lastFlushedPagesCount;
+    const hasPageChanged = this.state.currentPageIndex !== this.state.lastFlushedPageIndex;
+    const activeDelta = this.state.activeAccumulatedMs - this.state.lastFlushedActiveMs;
 
     // For the very first flush of a session, flush after >= 1s so short visits on Safari are captured.
-    // For subsequent tab_hidden events, require 10s delta to debounce rapid Alt+Tab switching.
+    // On page unload/unmount/switch flush quickly (500ms); on tab_hidden/new pages 2s; periodic checkpoint 10s.
     const minDeltaMs = isFirstFlush
       ? 1000
-      : hasNewPages
+      : reason === 'page_unload' || reason === 'unmount' || reason === 'session_switch'
+      ? 500
+      : hasNewPages || reason === 'tab_hidden'
       ? 2000
-      : reason === 'tab_hidden' || reason === 'checkpoint'
-      ? 10000
-      : 2000;
+      : 10000;
 
-    if (this.state.activeAccumulatedMs - this.state.lastFlushedActiveMs < minDeltaMs && !hasNewPages) {
+    if (activeDelta < minDeltaMs && !hasNewPages && !hasPageChanged) {
       return;
     }
 
     this.state.lastFlushedActiveMs = this.state.activeAccumulatedMs;
     this.state.lastFlushedPagesCount = this.state.pageDwellMs.size;
+    this.state.lastFlushedPageIndex = this.state.currentPageIndex;
     const totalActiveSec = Math.round((this.state.activeAccumulatedMs / 1000) * 10) / 10;
     if (totalActiveSec <= 0) return;
 
@@ -372,6 +377,8 @@ class EngagementTracker {
 
     const uniquePagesViewed = Math.max(1, pagesWithMeaningfulView);
     const totalPages = Math.max(1, this.state.totalPages);
+    const pagesOpened = Math.min(totalPages, Math.max(1, this.state.pageDwellMs.size));
+    const lastPageViewed = Math.min(totalPages, Math.max(1, this.state.currentPageIndex + 1));
     const coveragePct = Math.min(100, Math.round((uniquePagesViewed / totalPages) * 100));
 
     let anonymousId = 'unknown';
@@ -390,6 +397,8 @@ class EngagementTracker {
       totalActiveSec,
       totalPages,
       uniquePagesViewed,
+      pagesOpened,
+      lastPageViewed,
       coveragePct,
       viewedAllPages: uniquePagesViewed >= totalPages,
       openedSplitMode: this.state.openedSplitMode,

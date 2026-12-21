@@ -21,6 +21,103 @@ import { resolveAnnotationSubQuestionLabel } from '../../domain/curriculum/index
 import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
 import { extractPrintedTotalMarksFromQuestionText } from './stages/PipelineQuotaHelpers.js';
 
+export interface StudentInstructionOpts {
+  isMultiPaperDeferred?: boolean;
+  markedFileName?: string;
+}
+
+/**
+ * Detects blatant prompt-anchoring anomalies in a single question's marking output:
+ * 1) False "not solved" / "unattempted" verdict (0 marks) on a visibly attempted answer or drawing.
+ * 2) MCQ self-contradiction where a 0-mark cross cites the exact same option letter + keyword
+ *    written by the student without naming a different correct option.
+ */
+export function detectPromptAnchoringAnomaly(
+  markingResult: any,
+  task: any,
+  stepsDataForMapping: any[] = []
+): string | null {
+  if (!markingResult) return null;
+
+  const annotations: any[] = Array.isArray(markingResult.annotations) ? markingResult.annotations : [];
+  const awardedMarks = Number(markingResult?.studentScore?.awardedMarks ?? -1);
+  const notSolvedRe = /\b(?:not\s+solved|unattempted|no\s+attempt|left\s+blank|not\s+attempted)\b/i;
+
+  // Check 1: False "not solved" verdict on visibly attempted work or [DRAWING]
+  if (awardedMarks === 0) {
+    const claimsNotSolved =
+      notSolvedRe.test(String(markingResult.overallFeedback || '')) ||
+      annotations.some((a: any) => notSolvedRe.test(String(a?.reasoning || '')));
+    if (claimsNotSolved) {
+      const hasDrawingStep = (stepsDataForMapping || []).some((s: any) => {
+        const text = String(s?.text || s?.content || '');
+        const lineId = String(s?.line_id || s?.lineId || s?.id || '');
+        return text.includes('[DRAWING]') || /visual_drawing_/i.test(lineId);
+      });
+      const cleanedWork = String(task?.classificationStudentWork || '')
+        .replace(/^Student's Work:\s*/i, '')
+        .replace(/\[SUB-QUESTION[^\]]*\]/gi, '')
+        .replace(/\[ID:[^\]]+\]/gi, '')
+        .replace(/\s+/g, '')
+        .trim();
+      if (hasDrawingStep || cleanedWork.length >= 30) {
+        return 'False "not solved" verdict on visibly attempted work/diagram';
+      }
+    }
+  }
+
+  // Check 2: MCQ self-contradiction (student answer matches the option letter + term cited as correct)
+  const findStepByLine = (lineId: string): any | null => {
+    const cleanTarget = String(lineId || '').trim();
+    if (!cleanTarget) return null;
+    const suffixTarget = cleanTarget.replace(/^p\d+_/i, '');
+    return (
+      (stepsDataForMapping || []).find((s: any) => {
+        const sid = String(s?.line_id || s?.lineId || s?.id || '').trim();
+        return sid === cleanTarget || (suffixTarget && sid.replace(/^p\d+_/i, '') === suffixTarget);
+      }) || null
+    );
+  };
+
+  for (const a of annotations) {
+    const isZeroCross = a?.action === 'cross' || String(a?.text ?? '').trim() === '0';
+    if (!isZeroCross) continue;
+    const reasoning = String(a?.reasoning || '').trim();
+    if (!reasoning) continue;
+    const step = findStepByLine(String(a?.line_id || a?.lineId || ''));
+    const stepText = String(step?.text || step?.content || a?.student_text || '').trim();
+    const mcqMatch = stepText.match(/^([A-E])\s*[\)\.\:]\s*([A-Za-z][A-Za-z0-9\s\-]{2,})$/i);
+    if (!mcqMatch) continue;
+
+    const studentLetter = mcqMatch[1].toUpperCase();
+    const normTerm = mcqMatch[2]
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    if (normTerm.length < 3) continue;
+
+    const normReasoning = reasoning
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    const letterInReasoning = new RegExp(`(?:^|[^a-z0-9])${studentLetter.toLowerCase()}(?:[^a-z0-9]|$)`, 'i').test(reasoning);
+    const termInReasoning = normReasoning.includes(normTerm);
+
+    const diffLetterMatch = reasoning.match(
+      /\b(?:correct(?:\s+answer)?|should\s+be|answer\s+is)\s*(?:[:\-]|is)?\s*\(?([A-E])\)?(?:\b|[\)\.,:])/i
+    );
+    const namesDifferentCorrectLetter = Boolean(
+      diffLetterMatch && diffLetterMatch[1].toUpperCase() !== studentLetter
+    );
+
+    if (letterInReasoning && termInReasoning && !namesDifferentCorrectLetter) {
+      return `MCQ self-contradiction: student answer (${studentLetter}: ${mcqMatch[2].trim()}) matches cited answer`;
+    }
+  }
+
+  return null;
+}
+
 export async function executeMarkingForQuestion(
   task: MarkingTask,
   res: any,
@@ -29,7 +126,8 @@ export async function executeMarkingForQuestion(
   allPagesOcrData?: any[],
   tracker?: UsageTracker,
   customText?: string,
-  precomputedRawAiResponse?: string
+  precomputedRawAiResponse?: string,
+  studentInstructionOpts?: StudentInstructionOpts
 ): Promise<QuestionResult> {
 
   const questionId = task.questionNumber;
@@ -277,6 +375,7 @@ export async function executeMarkingForQuestion(
       questionDetection: task.markingScheme, questionText: sanitizedQuestionText, questionNumber: String(questionId),
       sourceImageIndices: task.sourcePages, subQuestionPageMap: task.subQuestionPageMap, tracker: tracker,
       customText,
+      ...(studentInstructionOpts ? { studentInstructionOpts } : {}),
       ...(precomputedRawAiResponse ? { precomputedRawAiResponse } : {})
     };
 
@@ -294,6 +393,29 @@ export async function executeMarkingForQuestion(
       }
     } else {
       markingResult = await MarkingInstructionService.executeMarking(markingInputs);
+    }
+
+    // Post-marking prompt-anchoring sanity retry (false "not solved" or MCQ self-contradiction)
+    const anomaly = detectPromptAnchoringAnomaly(markingResult, task, stepsDataForMapping);
+    if (anomaly && ((customText && customText.trim().length > 0) || Boolean(precomputedRawAiResponse))) {
+      console.warn(`🛡️ [MARKING-SANITY-RETRY] Q${questionId}: ${anomaly} — retrying solo without customText.`);
+      try {
+        const retryInputs = {
+          ...markingInputs,
+          customText: ''
+        };
+        delete retryInputs.precomputedRawAiResponse;
+        delete retryInputs.studentInstructionOpts;
+        const retriedResult = await MarkingInstructionService.executeMarking(retryInputs);
+        if (retriedResult && retriedResult.annotations && retriedResult.studentScore) {
+          markingResult = retriedResult;
+        }
+      } catch (retryErr) {
+        console.warn(
+          `⚠️ [MARKING-SANITY-RETRY] Q${questionId} retry failed; keeping original result:`,
+          retryErr instanceof Error ? retryErr.message : String(retryErr)
+        );
+      }
     }
 
     // 🕵️ [DEBUG-ID-SYNC]: Inspect IDs for Q23
@@ -1299,7 +1421,8 @@ export async function precomputeObjectiveMcqBatches(
   tasks: MarkingTask[],
   model: ModelType = 'auto',
   tracker?: UsageTracker,
-  customText?: string
+  customText?: string,
+  studentInstructionOpts?: StudentInstructionOpts
 ): Promise<Map<string, string>> {
   const precomputed = new Map<string, string>();
   if (process.env.ENABLE_MCQ_BATCH_MARKING === 'false') return precomputed;
@@ -1454,7 +1577,7 @@ export async function precomputeObjectiveMcqBatches(
   if (batches.length === 0) return precomputed;
 
   const isTestEnv = process.env.NODE_ENV === 'test';
-  const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText);
+  const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText, studentInstructionOpts);
 
   await Promise.all(
     batches.map(async (batchTasks) => {
@@ -1794,7 +1917,8 @@ export async function precomputePointBasedBatches(
   model: ModelType = 'auto',
   tracker?: UsageTracker,
   customText?: string,
-  existingPrecomputed?: Map<string, string>
+  existingPrecomputed?: Map<string, string>,
+  studentInstructionOpts?: StudentInstructionOpts
 ): Promise<Map<string, string>> {
   const precomputed = new Map<string, string>(existingPrecomputed ? Array.from(existingPrecomputed.entries()) : []);
   if (process.env.ENABLE_POINT_BASED_BATCH_MARKING === 'false') return precomputed;
@@ -1891,7 +2015,7 @@ export async function precomputePointBasedBatches(
   if (batches.length === 0) return precomputed;
 
   const isTestEnv = process.env.NODE_ENV === 'test';
-  const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText);
+  const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText, studentInstructionOpts);
   const BATCH_CONCURRENCY = Math.max(1, parseInt(process.env.POINT_BATCH_CONCURRENCY || '4', 10));
 
   const runSingleBatch = async (batchTasks: MarkingTask[]) => {

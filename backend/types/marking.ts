@@ -42,6 +42,10 @@ export interface MarkingInputs {
     extractedOcrText?: string;
     subQuestionPageMap?: Record<string, number[]>;
     customText?: string;
+    studentInstructionOpts?: {
+        isMultiPaperDeferred?: boolean;
+        markedFileName?: string;
+    };
     allowedPageUnion?: number[];
     tracker?: any;
     pageDimensions?: Map<number, { width: number; height: number }>;

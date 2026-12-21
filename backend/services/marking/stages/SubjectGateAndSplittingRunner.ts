@@ -1170,7 +1170,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         ).sort((a, b) => a - b);
 
         const skippedGroups = allGroups.slice(1).map((g, idx) => ({ ...g, paperIndex: idx }));
-        let markedLabel = firstBucket.paperLabel;
+        let markedLabel = allGroups[0]?.label || firstBucket.paperLabel;
         let markedCount = firstUniqueRaw.length;
 
         if (firstUniqueRaw.length > MAX_FREE_PAGES) {
@@ -1184,14 +1184,14 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             firstStd = keptIndices.map((idx, newIdx) => ({ ...firstStd[idx], pageIndex: newIdx }));
             firstLight = keptIndices.map((idx, newIdx) => ({ ...firstLight[idx], pageIndex: newIdx }));
             firstGeo = keptIndices.map(idx => firstGeo[idx]);
-            markedLabel = `${firstBucket.paperLabel} (Pages 1–${MAX_FREE_PAGES})`;
+            markedLabel = `${allGroups[0]?.label || firstBucket.paperLabel} (Pages 1–${MAX_FREE_PAGES})`;
             markedCount = MAX_FREE_PAGES;
 
             const overflowRaw = firstUniqueRaw.slice(MAX_FREE_PAGES);
             const firstGroup = allGroups[0];
             skippedGroups.unshift({
                 paperIndex: 0,
-                label: `${firstBucket.paperLabel} (Pages ${MAX_FREE_PAGES + 1}–${firstUniqueRaw.length})`,
+                label: `${allGroups[0]?.label || firstBucket.paperLabel} (Pages ${MAX_FREE_PAGES + 1}–${firstUniqueRaw.length})`,
                 subject: firstGroup?.subject,
                 pageCount: overflowRaw.length,
                 fileIndices: firstGroup?.fileIndices || [],

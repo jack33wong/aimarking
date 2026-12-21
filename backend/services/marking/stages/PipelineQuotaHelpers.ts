@@ -373,9 +373,22 @@ export function buildDetectedPaperGroupsHelper(params: {
         const markSchemeCount =
             (b.deferredSchemePdfFiles?.length || 0) +
             ((b.interceptedSchemeImages?.length || 0) > 0 ? 1 : 0);
+        const distinctFileNames = Array.from(
+            new Set(
+                b.standardizedPages
+                    .map(p => String((p as any).originalFileName || '').trim())
+                    .filter(Boolean)
+            )
+        );
+        const isGenericPaperLabel = /^Paper\s+\d+$/i.test(String(b.paperLabel || '').trim());
+        const singleFileName = distinctFileNames.length === 1 ? distinctFileNames[0] : '';
+        const groupLabel =
+            isGenericPaperLabel && singleFileName && !String(b.paperLabel).toLowerCase().includes(singleFileName.toLowerCase())
+                ? `${b.paperLabel} (${singleFileName})`
+                : b.paperLabel;
         return {
             paperIndex: idx,
-            label: b.paperLabel,
+            label: groupLabel,
             subject: prettySubj,
             pageCount: rawPageIndices.length,
             fileIndices,

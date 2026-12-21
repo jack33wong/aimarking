@@ -71,8 +71,42 @@ export class ChatContextBuilder {
                 // Use annotation.subQuestion directly as the part
                 const part = a.subQuestion || '';
 
-                // Clean student text
-                let studentWork = a.studentText || a.classificationText || '';
+                // Prefer clean transcribed classificationText over raw Mathpix OCR anchor fragment
+                const cleanClassText = String(a.classificationText || '').trim();
+                const rawStudentText = String(a.studentText || '').trim();
+                let studentWork =
+                    cleanClassText && cleanClassText !== '[DRAWING]'
+                        ? cleanClassText
+                        : rawStudentText;
+
+                // Rescue tiny trailing fragments (e.g. "this") using clean sub-question lines when available
+                const wordCount = studentWork ? studentWork.split(/\s+/).filter(Boolean).length : 0;
+                if (studentWork.length < 15 && wordCount <= 2 && part && typeof qr.studentWork === 'string') {
+                    const normalizedPart = part.toLowerCase().startsWith(questionNumber.toLowerCase())
+                        ? part
+                        : `${questionNumber}${part}`;
+                    const escapedNorm = normalizedPart.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const escapedRaw = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const sectionRe = new RegExp(
+                        `\\[SUB-QUESTION\\s+(?:${escapedNorm}|${escapedRaw})\\]([\\s\\S]*?)(?=\\[SUB-QUESTION\\s+|$)`,
+                        'i'
+                    );
+                    const sectionMatch = qr.studentWork.match(sectionRe);
+                    if (sectionMatch && sectionMatch[1]) {
+                        const cleanJoined = sectionMatch[1]
+                            .split('\n')
+                            .map((line: string) => line.replace(/\[ID:[^\]]+\]\s*/g, '').trim())
+                            .filter(Boolean)
+                            .join(' ')
+                            .replace(/\s+/g, ' ')
+                            .trim();
+                        if (cleanJoined.length > studentWork.length) {
+                            studentWork = cleanJoined.length > 120
+                                ? `${cleanJoined.slice(0, 117).trimEnd()}…`
+                                : cleanJoined;
+                        }
+                    }
+                }
 
                 // [VISUAL] Override text for drawings with AI observation if available
                 if ((a.isDrawing || a.ocr_match_status === 'VISUAL') && (a as any).visualObservation) {
@@ -638,6 +672,33 @@ export class ChatContextBuilder {
                         prompt += `  - [${m.icon}] ${m.code}${workLabel} ${cleanReasoning ? `(${cleanReasoning})` : ''}\n`;
                     });
                 });
+
+                // Flag skipped lettered sub-questions (e.g. 10a,10b,10c,10e,10f -> missing 10d) when below full marks
+                if (q.earnedMarks < q.totalMarks && Array.isArray(q.parts) && q.parts.length >= 2) {
+                    const qNumLower = String(q.number).toLowerCase();
+                    const seenLetters = new Set<number>();
+                    for (const p of q.parts) {
+                        const rawP = String(p.part || '').trim().toLowerCase();
+                        const stripped = rawP.startsWith(qNumLower) ? rawP.slice(qNumLower.length) : rawP;
+                        if (/^[a-z]$/.test(stripped)) {
+                            seenLetters.add(stripped.charCodeAt(0));
+                        }
+                    }
+                    if (seenLetters.size >= 2) {
+                        const sortedCodes = Array.from(seenLetters).sort((x, y) => x - y);
+                        const minCode = sortedCodes[0];
+                        const maxCode = sortedCodes[sortedCodes.length - 1];
+                        const missingParts: string[] = [];
+                        for (let code = minCode + 1; code < maxCode; code++) {
+                            if (!seenLetters.has(code)) {
+                                missingParts.push(`${q.number}${String.fromCharCode(code)}`);
+                            }
+                        }
+                        if (missingParts.length > 0) {
+                            prompt += `*(Note: sub-question ${missingParts.join(', ')} has no attempted work detected in the script.)*\n`;
+                        }
+                    }
+                }
 
                 // Show Level-of-Response Rubric Evaluation & 3-Part Coaching Block if present
                 if (q.rubricEvaluation) {

@@ -318,6 +318,51 @@ export class AnnotationLinker {
         pageDimensionsMap?: Map<number, { width: number; height: number }>
     ): any[] {
         const unmatchedLineUsage: Record<string, number> = {};
+        const placedPath3: Array<{ pageIndex: number; x: number; y: number }> = [];
+
+        const normalizeBoxToPct = (box: any, stepPageIdx: number, unit?: string) => {
+            let x = box.x !== undefined ? box.x : box[0];
+            let y = box.y !== undefined ? box.y : box[1];
+            let w = box.width !== undefined ? box.width : box[2];
+            let h = box.height !== undefined ? box.height : box[3];
+
+            const isNormalized = x <= 1 && y <= 1 && w <= 1 && h <= 1 && (x > 0 || y > 0);
+            const isPixels = unit === 'pixels' || x > 100 || y > 100 || w > 100 || h > 100;
+            const pageDims = pageDimensionsMap?.get(stepPageIdx);
+
+            if (isNormalized) {
+                x *= 100; y *= 100; w *= 100; h *= 100;
+            } else if (isPixels && pageDims && pageDims.width > 0 && pageDims.height > 0) {
+                x = (x / pageDims.width) * 100;
+                y = (y / pageDims.height) * 100;
+                w = (w / pageDims.width) * 100;
+                h = (h / pageDims.height) * 100;
+            }
+            return { x, y, w, h };
+        };
+
+        // Pre-compute vertical zone bounds per page from this task's steps so PATH 3 labels never bleed across questions.
+        const pageZoneBounds = new Map<number, { minY: number; maxY: number }>();
+        let taskHasDrawingStep = false;
+        for (const s of (stepsDataForMapping || [])) {
+            const sText = String(s?.text || s?.content || '');
+            const sId = String(s?.line_id || s?.lineId || s?.id || '');
+            if (sText.includes('[DRAWING]') || /visual_drawing_/i.test(sId)) {
+                taskHasDrawingStep = true;
+            }
+            const rawBox = s?.bbox || (s as any)?.position;
+            if (!rawBox) continue;
+            const sPage = Number(s?.pageIndex ?? task?.sourcePages?.[0] ?? 0);
+            const { y, h } = normalizeBoxToPct(rawBox, sPage, (s as any)?.unit);
+            if (!Number.isFinite(y) || !Number.isFinite(h) || (y === 0 && h === 0)) continue;
+            const prev = pageZoneBounds.get(sPage);
+            if (!prev) {
+                pageZoneBounds.set(sPage, { minY: y, maxY: y + Math.max(0, h) });
+            } else {
+                prev.minY = Math.min(prev.minY, y);
+                prev.maxY = Math.max(prev.maxY, y + Math.max(0, h));
+            }
+        }
 
         return annotations.map(anno => {
             let currentId = sanitizeAiLineId(anno.line_id || anno.lineId || "");
@@ -342,23 +387,8 @@ export class AnnotationLinker {
             if (anno.ocr_match_status === 'UNMATCHED') {
                 if (sourceStep && (sourceStep.bbox || (sourceStep as any).position)) {
                     const box: any = sourceStep.bbox || (sourceStep as any).position;
-                    let x = box.x !== undefined ? box.x : box[0];
-                    let y = box.y !== undefined ? box.y : box[1];
-                    let w = box.width !== undefined ? box.width : box[2];
-                    let h = box.height !== undefined ? box.height : box[3];
-
-                    const isNormalized = x <= 1 && y <= 1 && w <= 1 && h <= 1 && (x > 0 || y > 0);
-                    const isPixels = (sourceStep as any).unit === 'pixels' || x > 100 || y > 100 || w > 100 || h > 100;
-                    const pageDims = pageDimensionsMap?.get(anno.pageIndex ?? sourceStep.pageIndex ?? 0);
-
-                    if (isNormalized) {
-                        x *= 100; y *= 100; w *= 100; h *= 100;
-                    } else if (isPixels && pageDims && pageDims.width > 0 && pageDims.height > 0) {
-                        x = (x / pageDims.width) * 100;
-                        y = (y / pageDims.height) * 100;
-                        w = (w / pageDims.width) * 100;
-                        h = (h / pageDims.height) * 100;
-                    }
+                    const targetPage = Number(anno.pageIndex ?? sourceStep.pageIndex ?? 0);
+                    const { x, y, w, h } = normalizeBoxToPct(box, targetPage, (sourceStep as any).unit);
 
                     const usageKey = currentId;
                     const usageCount = unmatchedLineUsage[usageKey] || 0;
@@ -376,8 +406,53 @@ export class AnnotationLinker {
                         : posHint === 'below'
                             ? Math.max(2.2, h * 0.9)
                             : (stackVertically ? usageCount * Math.max(2.2, h * 0.9) : 0);
-                    const recoveredX = Math.min(88, x + w + rightPadding + staggerX);
-                    const recoveredY = Math.max(2, Math.min(96, y + (h / 2) + verticalOffset));
+                    let recoveredX = Math.min(88, x + w + rightPadding + staggerX);
+                    let recoveredY = Math.max(2, Math.min(96, y + (h / 2) + verticalOffset));
+
+                    // Bias verbose 0-mark cross labels on [DRAWING] tasks toward the right margin so they don't overwrite diagram text.
+                    const isVerboseCross =
+                        (anno.action === 'cross' || String(anno.text ?? '').trim() === '0') &&
+                        String(anno.reasoning || '').trim().length > 20;
+                    if (taskHasDrawingStep && isVerboseCross) {
+                        recoveredX = Math.min(86, Math.max(recoveredX, 74));
+                    }
+
+                    // Strict vertical zone clamping so PATH 3 labels stay inside this question's own Y band.
+                    const bounds = pageZoneBounds.get(targetPage);
+                    const clampMinY = bounds ? Math.max(2, bounds.minY + 1) : 2;
+                    const clampMaxY = bounds ? Math.min(96, bounds.maxY - 1) : 96;
+                    if (bounds) {
+                        if (bounds.maxY - bounds.minY < 2) {
+                            recoveredY = Math.max(2, Math.min(96, (bounds.minY + bounds.maxY) / 2));
+                        } else {
+                            recoveredY = Math.max(clampMinY, Math.min(clampMaxY, recoveredY));
+                        }
+                    }
+
+                    // Avoid stacking multiple PATH 3 annotations on the same coordinates within the clamped zone.
+                    const collides = (px: number, py: number) =>
+                        placedPath3.some(p => p.pageIndex === targetPage && Math.abs(p.y - py) < 2.6 && Math.abs(p.x - px) < 12);
+                    if (collides(recoveredX, recoveredY)) {
+                        let resolved = false;
+                        for (let step = 1; step <= 8; step++) {
+                            const downY = recoveredY + step * 2.8;
+                            if (downY <= clampMaxY && !collides(recoveredX, downY)) {
+                                recoveredY = downY;
+                                resolved = true;
+                                break;
+                            }
+                            const upY = recoveredY - step * 2.8;
+                            if (upY >= clampMinY && !collides(recoveredX, upY)) {
+                                recoveredY = upY;
+                                resolved = true;
+                                break;
+                            }
+                        }
+                        if (!resolved && bounds && bounds.maxY - bounds.minY >= 2) {
+                            recoveredY = Math.max(clampMinY, Math.min(clampMaxY, recoveredY));
+                        }
+                    }
+                    placedPath3.push({ pageIndex: targetPage, x: recoveredX, y: recoveredY });
 
                     console.log(` 📍 [PATH 3] Q${anno.subQuestion}: Line "${currentId}" is UNMATCHED. Recovering position at right edge (x=${recoveredX.toFixed(1)}%).`);
                     anno.visual_position = {

@@ -123,14 +123,72 @@ const formatActiveReadingTime = (seconds) => {
   return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
 };
 
+const getEngagementDisplayStats = (eng) => {
+  if (!eng) return null;
+  const totalPages = Math.max(1, Number(eng.totalPages) || 1);
+  const dwellKeys = Object.keys(eng.pageDwellSec || {});
+  const readPages = Math.min(totalPages, Number(eng.uniquePagesViewed) || 0);
+  const openedPages = Math.min(
+    totalPages,
+    Math.max(readPages, Number(eng.pagesOpened) || dwellKeys.length || 0)
+  );
+  const openedPct = eng.openedCoveragePct ?? Math.min(100, Math.round((openedPages / totalPages) * 100));
+  const readPct = eng.coveragePct ?? Math.min(100, Math.round((readPages / totalPages) * 100));
+  const lastSessionTotalPages = Number(eng.lastSessionTotalPages) || totalPages;
+
+  let lastPage = Number(eng.lastPageViewed) > 0 ? Math.round(Number(eng.lastPageViewed)) : 0;
+  if (!lastPage && dwellKeys.length > 0) {
+    let maxSession = 0;
+    const sessionPages = [];
+    const plainPages = [];
+    dwellKeys.forEach((k) => {
+      const multiMatch = /^S(\d+)\.p(\d+)$/.exec(k);
+      if (multiMatch) {
+        const sIdx = parseInt(multiMatch[1], 10);
+        const pNum = parseInt(multiMatch[2], 10);
+        if (sIdx > maxSession) maxSession = sIdx;
+        sessionPages.push({ sIdx, pNum });
+        return;
+      }
+      const singleMatch = /^p(\d+)$/.exec(k);
+      if (singleMatch) {
+        plainPages.push(parseInt(singleMatch[1], 10));
+      }
+    });
+    if (maxSession > 0) {
+      lastPage = sessionPages
+        .filter((e) => e.sIdx === maxSession)
+        .reduce((max, e) => (e.pNum > max ? e.pNum : max), 0);
+    } else if (plainPages.length > 0) {
+      lastPage = Math.max(...plainPages);
+    }
+  }
+
+  return {
+    totalPages,
+    readPages,
+    openedPages,
+    openedPct,
+    readPct,
+    lastPage: lastPage > 0 ? lastPage : null,
+    lastSessionTotalPages
+  };
+};
+
 const buildEngagementTooltip = (eng) => {
   if (!eng) return '';
+  const stats = getEngagementDisplayStats(eng);
   const dwellEntries = Object.entries(eng.pageDwellSec || {})
     .map(([k, v]) => `${k}: ${v}s`)
     .join(', ');
+  const isMultiSession = (eng.sessionsTracked || 0) > 1;
   return [
     `Active Reading Time: ${eng.totalActiveSec || 0}s`,
-    `Pages Viewed: ${eng.uniquePagesViewed || 0} / ${eng.totalPages || 1} (${eng.coveragePct || 0}%)`,
+    `Pages Viewed (Opened): ${stats.openedPages} / ${stats.totalPages} (${stats.openedPct}%)`,
+    `Pages Read (≥1s): ${stats.readPages} / ${stats.totalPages} (${stats.readPct}%)`,
+    stats.lastPage
+      ? `Last Page Viewed: p${stats.lastPage} (of ${stats.lastSessionTotalPages}${isMultiSession ? ' in latest session' : ''})`
+      : '',
     `Split Mode Used: ${eng.openedSplitMode ? 'Yes' : 'No'} | Question Nav Clicks: ${eng.questionNavClicks || 0}`,
     dwellEntries ? `Per-Page Dwell: ${dwellEntries}` : ''
   ].filter(Boolean).join('\n');
@@ -2765,25 +2823,33 @@ function AdminPage() {
                     <tbody>
                       {usageData.map((userStats) => {
                         const eng = userStats.engagement;
-                        const coveragePct = eng?.coveragePct ?? 0;
-                        const badgeMod = coveragePct === 100
+                        const engStats = getEngagementDisplayStats(eng);
+                        const openedPct = engStats?.openedPct ?? 0;
+                        const badgeMod = openedPct === 100
                           ? 'engagement-badge--full'
-                          : coveragePct >= 50
+                          : openedPct >= 50
                             ? 'engagement-badge--medium'
                             : 'engagement-badge--low';
+                        const isMultiSession = (eng?.sessionsTracked || 0) > 1;
 
                         return (
                         <tr key={userStats.userId} className="admin-table__row">
                           <td className="admin-table__cell" style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis' }} title={userStats.email}>{userStats.email}</td>
                           <td className="admin-table__cell">{formatDate(userStats.lastActive)}</td>
                           <td className="admin-table__cell">
-                            {eng ? (
-                              <span
-                                className={`engagement-badge ${badgeMod}`}
-                                title={buildEngagementTooltip(eng)}
-                              >
-                                {formatActiveReadingTime(eng.totalActiveSec)} · {eng.uniquePagesViewed}/{eng.totalPages} pages ({coveragePct}%)
-                              </span>
+                            {eng && engStats ? (
+                              <div className="engagement-cell" title={buildEngagementTooltip(eng)}>
+                                <span className={`engagement-badge ${badgeMod}`}>
+                                  {formatActiveReadingTime(eng.totalActiveSec)} · {engStats.openedPages}/{engStats.totalPages} viewed ({openedPct}%)
+                                </span>
+                                {(engStats.lastPage || engStats.readPages < engStats.openedPages) && (
+                                  <div className="engagement-meta">
+                                    {engStats.lastPage ? `Last: p${engStats.lastPage}${isMultiSession ? `/${engStats.lastSessionTotalPages}` : ''}` : ''}
+                                    {engStats.lastPage && engStats.readPages < engStats.openedPages ? ' · ' : ''}
+                                    {engStats.readPages < engStats.openedPages ? `${engStats.readPages} read ≥1s` : ''}
+                                  </div>
+                                )}
+                              </div>
                             ) : '—'}
                           </td>
                           <td className="admin-table__cell">

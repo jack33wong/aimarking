@@ -1503,18 +1503,48 @@ router.get('/usage', async (req: Request, res: Response) => {
         const engEntries: Array<[string, any]> = Array.from(u.sessionEngagements?.entries() || []);
         let engagement: any = null;
         if (engEntries.length > 0) {
+          const maxPageFromDwell = (dwell: any): number => {
+            if (!dwell || typeof dwell !== 'object') return 0;
+            let maxPage = 0;
+            Object.keys(dwell).forEach((k) => {
+              const m = /^p(\d+)$/.exec(k);
+              if (m) {
+                const n = parseInt(m[1], 10);
+                if (n > maxPage) maxPage = n;
+              }
+            });
+            return maxPage;
+          };
+
           let totalActiveSec = 0;
           let uniquePagesViewed = 0;
+          let pagesOpened = 0;
           let totalPages = 0;
           let openedSplitMode = false;
           let questionNavClicks = 0;
           let summaryChipClicks = 0;
+          let latestEng: any = null;
+          let latestEngTs = -1;
           const mergedDwell: Record<string, number> = {};
 
           engEntries.forEach(([, eng], idx) => {
             totalActiveSec += Number(eng.totalActiveSec) || 0;
             uniquePagesViewed += Number(eng.uniquePagesViewed) || 0;
+            const sessTotalPages = Math.max(1, Number(eng.totalPages) || 0);
             totalPages += Number(eng.totalPages) || 0;
+            const sessDwellCount = eng.pageDwellSec && typeof eng.pageDwellSec === 'object'
+              ? Object.keys(eng.pageDwellSec).length
+              : 0;
+            pagesOpened += Math.min(
+              sessTotalPages,
+              Math.max(sessDwellCount, Number(eng.pagesOpened) || 0, Number(eng.uniquePagesViewed) || 0)
+            );
+            const rawTs = eng.lastViewedAt ? new Date(eng.lastViewedAt).getTime() : 0;
+            const engTs = Number.isFinite(rawTs) ? rawTs : 0;
+            if (!latestEng || engTs >= latestEngTs) {
+              latestEng = eng;
+              latestEngTs = engTs;
+            }
             if (eng.openedSplitMode) openedSplitMode = true;
             questionNavClicks += Number(eng.questionNavClicks) || 0;
             summaryChipClicks += Number(eng.summaryChipClicks) || 0;
@@ -1529,13 +1559,24 @@ router.get('/usage', async (req: Request, res: Response) => {
           totalActiveSec = Math.round(totalActiveSec * 10) / 10;
           totalPages = Math.max(1, totalPages);
           uniquePagesViewed = Math.min(totalPages, uniquePagesViewed);
+          pagesOpened = Math.min(totalPages, Math.max(uniquePagesViewed, pagesOpened));
           const coveragePct = Math.min(100, Math.round((uniquePagesViewed / totalPages) * 100));
+          const openedCoveragePct = Math.min(100, Math.round((pagesOpened / totalPages) * 100));
+          const lastSessionTotalPages = Math.max(1, Number(latestEng?.totalPages) || 1);
+          const derivedLastPage = Number(latestEng?.lastPageViewed) > 0
+            ? Number(latestEng.lastPageViewed)
+            : (maxPageFromDwell(latestEng?.pageDwellSec) || 1);
+          const lastPageViewed = Math.min(lastSessionTotalPages, Math.max(1, Math.round(derivedLastPage)));
 
           engagement = {
             totalActiveSec,
             uniquePagesViewed,
+            pagesOpened,
             totalPages,
             coveragePct,
+            openedCoveragePct,
+            lastPageViewed,
+            lastSessionTotalPages,
             viewedAllPages: uniquePagesViewed >= totalPages,
             openedSplitMode,
             questionNavClicks,

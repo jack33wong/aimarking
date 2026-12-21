@@ -2098,6 +2098,8 @@ export class FirestoreService {
       totalActiveSec: number;
       totalPages: number;
       uniquePagesViewed: number;
+      pagesOpened?: number;
+      lastPageViewed?: number;
       coveragePct: number;
       viewedAllPages: boolean;
       openedSplitMode: boolean;
@@ -2150,10 +2152,34 @@ export class FirestoreService {
         Math.max(Number(payload.totalActiveSec) || 0, Number(prevEngagement.totalActiveSec) || 0) * 10
       ) / 10;
 
+      const maxDwellPage = Object.keys(mergedDwell).reduce((max, k) => {
+        const match = /^p(\d+)$/.exec(k);
+        if (!match) return max;
+        const pageNum = parseInt(match[1], 10);
+        return pageNum > max ? pageNum : max;
+      }, 0);
+      const pagesOpened = Math.min(
+        totalPages,
+        Math.max(
+          Object.keys(mergedDwell).length,
+          Number(payload.pagesOpened) || 0,
+          Number(prevEngagement.pagesOpened) || 0,
+          uniquePagesViewed
+        )
+      );
+      const rawLastPage = Number(payload.lastPageViewed) > 0
+        ? Number(payload.lastPageViewed)
+        : (Number(prevEngagement.lastPageViewed) > 0
+          ? Number(prevEngagement.lastPageViewed)
+          : (maxDwellPage > 0 ? maxDwellPage : 1));
+      const lastPageViewed = Math.min(totalPages, Math.max(1, Math.round(rawLastPage)));
+
       const engagementRecord = {
         totalActiveSec,
         totalPages,
         uniquePagesViewed,
+        pagesOpened,
+        lastPageViewed,
         coveragePct,
         viewedAllPages: uniquePagesViewed >= totalPages,
         openedSplitMode: Boolean(prevEngagement.openedSplitMode || payload.openedSplitMode),

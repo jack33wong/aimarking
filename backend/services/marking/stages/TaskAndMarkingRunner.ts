@@ -441,18 +441,26 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             // Implement Worker Pool for Marking (Concurrency Limit: Global)
             // This prevents "thundering herd" on the API and network saturation
             const MARKING_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
+            const studentInstructionOpts = {
+                isMultiPaperDeferred: Boolean(
+                    ctx.freeTierPartialMarkingInfo?.skippedPaperGroups?.some(g => !g.isPageChunk)
+                ),
+                markedFileName: ctx.standardizedPages?.[0]?.originalFileName
+            };
             const mcqPrecomputed = await precomputeObjectiveMcqBatches(
                 tasksWithSchemes,
                 actualModel as ModelType,
                 usageTracker,
-                options.customText
+                options.customText,
+                studentInstructionOpts
             );
             const precomputedMcqResponses = await precomputePointBasedBatches(
                 tasksWithSchemes,
                 actualModel as ModelType,
                 usageTracker,
                 options.customText,
-                mcqPrecomputed
+                mcqPrecomputed,
+                studentInstructionOpts
             );
             const results: QuestionResult[] = [];
             const queue = [...tasksWithSchemes];
@@ -480,7 +488,8 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
                         allPagesOcrData,
                         usageTracker,
                         options.customText,
-                        precomputedRaw
+                        precomputedRaw,
+                        studentInstructionOpts
                     );
 
                     // [GUILLOTINE] Hard-Coded Post-Processing for Point-Based Questions
