@@ -132,6 +132,9 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
   // Synchronization Lock: Prevents circular updates during programmatic navigation
   const isSyncingRef = React.useRef(false);
   const syncLockTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Tracks the last scrollTop observed by scroll-spy so passive re-renders/DOM mutations
+  // never hijack the user's clicked thumbnail in ImageViewer.
+  const lastScrollTopRef = React.useRef<number>(0);
 
   // Reliable Ref Callback to capture the container node
   const setChatContainerRef = React.useCallback((node: HTMLDivElement | null) => {
@@ -252,6 +255,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
     // 3. Scroll Chat (only if triggered by ribbon or image)
     if (source !== 'scroll') {
       const normalizedQ = String(qNum).toLowerCase();
+      let didScrollChat = false;
       // Prefer scrolling to the latest follow-up explanation message for this question if one exists
       const followUpForQ = [...(chatMessages || [])]
         .reverse()
@@ -264,30 +268,39 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
         );
 
       if (followUpForQ) {
+        didScrollChat = true;
         scrollToMessage(followUpForQ.id, { behavior: 'smooth', block: 'start' });
       } else {
         const targetId = `question-${normalizedQ}`;
         const el = document.getElementById(targetId);
 
         if (el) {
+          didScrollChat = true;
           // Native scroll with the CSS/inline scroll-margin-top handles the offset
           el.scrollIntoView({ behavior: 'smooth', block: 'start' });
         } else {
           // Fallback: search for any message containing this question if the specific header hasn't rendered yet
           const msg = chatMessages.find((m: any) => String(m.contextQuestionId || '').toLowerCase() === normalizedQ);
           if (msg) {
+            didScrollChat = true;
             scrollToMessage(msg.id, { behavior: 'smooth', block: 'start' });
           }
         }
       }
 
-      // 4. Clear lock after navigation settlement (to allow smooth scroll to finish)
+      // 4. Clear lock after navigation settlement (to allow smooth scroll to finish).
+      // Snapshot scrollTop when unlocking so if no anchor existed in the chat DOM,
+      // scroll-spy will NOT revert the user's clicked image back to whatever message happens to be visible.
+      const releaseDelayMs = didScrollChat ? 1000 : 150;
       syncLockTimerRef.current = setTimeout(() => {
+        if (containerElement) {
+          lastScrollTopRef.current = containerElement.scrollTop;
+        }
         isSyncingRef.current = false;
         syncLockTimerRef.current = null;
-      }, 1000);
+      }, releaseDelayMs);
     }
-  }, [currentSession, chatMessages, scrollToMessage, cancelStabilization, setActiveQuestionId, setActiveImageIndex, enterSplitMode, groupedQuestions, splitModeImages, activeImageIndex]);
+  }, [currentSession, chatMessages, scrollToMessage, cancelStabilization, setActiveQuestionId, setActiveImageIndex, enterSplitMode, groupedQuestions, splitModeImages, activeImageIndex, containerElement]);
 
   // Refs for scroll-spy so the IntersectionObserver does NOT tear down and re-fire
   // every time activeQuestionId or activeImageIndex changes (which previously caused ping-pong loops).
@@ -311,12 +324,21 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
     }
 
     let rafId: number | null = null;
+    lastScrollTopRef.current = containerElement.scrollTop;
 
     const evaluateActiveQuestion = () => {
       rafId = null;
       if (isSyncingRef.current) {
+        lastScrollTopRef.current = containerElement.scrollTop;
         return;
       }
+
+      // Only react to genuine user scroll movement (ignore passive layout shifts / mount).
+      const currentScrollTop = containerElement.scrollTop;
+      if (Math.abs(currentScrollTop - lastScrollTopRef.current) < 4) {
+        return;
+      }
+      lastScrollTopRef.current = currentScrollTop;
 
       const containerRect = containerElement.getBoundingClientRect();
       // Reading line near top of chat container (just below header / bubble padding)
@@ -403,16 +425,10 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
     };
 
     containerElement.addEventListener('scroll', scheduleEvaluate, { passive: true });
-    scheduleEvaluate();
-
-    // Re-evaluate when new messages/headers render or images expand
-    const mutationObserver = new MutationObserver(scheduleEvaluate);
-    mutationObserver.observe(containerElement, { childList: true, subtree: true });
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       containerElement.removeEventListener('scroll', scheduleEvaluate);
-      mutationObserver.disconnect();
     };
   }, [containerElement, currentSession?.id]);
 
@@ -587,21 +603,25 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
     );
   };
 
-  // Handler for image change (e.g. from thumbnail click) to sync ribbon and chat
+  // Handler for image change (e.g. from thumbnail click) to sync ribbon and chat.
+  // Showing the clicked thumbnail image in ImageViewer is the #1 invariant; chat sync follows.
   const handleImageChange = (index: number) => {
-    if (activeImageIndex === index) return;
+    setActiveImageIndex(index);
 
     const img = splitModeImages?.[index];
     const pageIdx = img?.pageIndex ?? index;
-    // Find the question that maps to this page index (prioritizing mistakes when multiple share a page)
-    const matches = groupedQuestions.filter(
-      q => q.allImageIndices.includes(pageIdx) || q.allImageIndices.includes(index)
+    // Prefer a question whose primary page is this page before falling back to continuation pages
+    const primaryMatches = groupedQuestions.filter(
+      q => q.sourceImageIndex === pageIdx
     );
+    const matches = primaryMatches.length > 0
+      ? primaryMatches
+      : groupedQuestions.filter(
+          q => q.allImageIndices.includes(pageIdx) || q.allImageIndices.includes(index)
+        );
     if (matches.length > 0) {
       const question = sortQuestionsByMistakePriority(matches)[0];
       navigateToQuestion(question.questionNumber, index, 'image');
-    } else {
-      setActiveImageIndex(index);
     }
   };
 
@@ -670,10 +690,13 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
       return;
     }
     const timer = setTimeout(() => {
+      if (containerElement) {
+        lastScrollTopRef.current = containerElement.scrollTop;
+      }
       isSyncingRef.current = false;
     }, 1000);
     return () => clearTimeout(timer);
-  }, [isProcessing, isAIThinking, currentSession?.id]);
+  }, [isProcessing, isAIThinking, currentSession?.id, containerElement]);
 
   const handleViewerSendFollowUp = useCallback(async (rawText: string, questionNumber?: string | null) => {
     const trimmed = rawText.trim();

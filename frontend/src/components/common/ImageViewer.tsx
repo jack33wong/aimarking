@@ -134,19 +134,6 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
         }
     }, [initialImageIndex]);
 
-    // Auto-scroll thumbnails to active image
-    useEffect(() => {
-        if (!isOpen || !images || images.length <= 1) return;
-
-        const timerId = setTimeout(() => {
-            const el = document.getElementById(`thumb-btn-${currentImageIndex}`);
-            if (el) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
-            }
-        }, 100);
-        return () => clearTimeout(timerId);
-    }, [currentImageIndex, isOpen, images]);
-
     // Use single hook for all functionality
     const {
         zoomLevel,
@@ -184,7 +171,10 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     const currentImage = images[currentImageIndex];
 
     // Navigation Handlers - these trigger the callback to parent
+    // User's clicked thumbnail is the #1 invariant: update lastPropIndexRef immediately
+    // so a stale parent prop render can never snap ImageViewer back to a previous page.
     const performNavigation = useCallback((newIndex: number) => {
+        lastPropIndexRef.current = newIndex;
         setCurrentImageIndex(newIndex);
         setIsSheetCollapsed(true);
         engagementTracker.recordPageView(newIndex);
@@ -402,16 +392,24 @@ const ImageViewer: React.FC<ImageViewerProps> = ({
     const thumbnailListRef = useRef<HTMLDivElement>(null);
     const thumbnailRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
+    // Only scroll the thumbnail sidebar when the active thumbnail is actually out of view.
+    // Never shift an already-visible thumbnail under the user's cursor.
     useEffect(() => {
-        if (thumbnailListRef.current && thumbnailRefs.current[currentImageIndex]) {
-            const thumbnail = thumbnailRefs.current[currentImageIndex];
-            if (thumbnail) {
-                thumbnail.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'nearest',
-                    inline: 'center'
-                });
-            }
+        const listEl = thumbnailListRef.current;
+        const thumbnail = thumbnailRefs.current[currentImageIndex];
+        if (!listEl || !thumbnail) return;
+
+        const listRect = listEl.getBoundingClientRect();
+        const thumbRect = thumbnail.getBoundingClientRect();
+        const isClippedVertically = listRect.height > 0 && (thumbRect.top < listRect.top || thumbRect.bottom > listRect.bottom);
+        const isClippedHorizontally = listRect.width > 0 && (thumbRect.left < listRect.left || thumbRect.right > listRect.right);
+
+        if (isClippedVertically || isClippedHorizontally) {
+            thumbnail.scrollIntoView({
+                behavior: 'smooth',
+                block: 'nearest',
+                inline: 'nearest'
+            });
         }
     }, [currentImageIndex]);
 

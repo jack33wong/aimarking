@@ -165,24 +165,61 @@ export class MarkingPromptAdapter {
             // 2. Pure printed body line duplicating QUESTION TEXT (and not matching student work)
             const normBlock = normAlphaNum(rawText);
             const blockWords = normBlock ? normBlock.split(/\s+/).filter(w => w.length >= 2) : [];
+            const studentWords = normStudent ? normStudent.split(/\s+/).filter(w => w.length >= 2) : [];
+            const studentWordSet = new Set(studentWords);
+
+            // Fuzzy token-overlap check so stylus handwriting with minor Mathpix OCR typos
+            // (e.g. "is a ban as ousitive", "electrons embedaed in it.") is NEVER dropped.
+            const isFuzzyWordMatch = (w: string): boolean => {
+                if (studentWordSet.has(w)) return true;
+                if (w.length < 4) return false;
+                const prefix = w.slice(0, 3);
+                const suffix = w.slice(-2);
+                for (const sw of studentWordSet) {
+                    if (sw.length < 4 || Math.abs(sw.length - w.length) > 2) continue;
+                    if (sw.startsWith(prefix) || (sw.slice(0, 2) === w.slice(0, 2) && sw.endsWith(suffix))) {
+                        return true;
+                    }
+                    // Trigram similarity for single-letter OCR substitutions (e.g. "ban"~"ball", "embedaed"~"embedded")
+                    let shared = 0;
+                    for (let i = 0; i <= w.length - 3; i++) {
+                        if (sw.includes(w.slice(i, i + 3))) shared++;
+                    }
+                    const minTrigrams = Math.max(1, Math.min(w.length, sw.length) - 2);
+                    if (shared / minTrigrams >= 0.5) return true;
+                }
+                return false;
+            };
+
+            const fuzzyOverlapRatio =
+                blockWords.length >= 2 && studentWords.length > 0
+                    ? blockWords.filter(isFuzzyWordMatch).length / blockWords.length
+                    : 0;
+
+            const isCorpusSubstring =
+                normCorpus.length >= 20 &&
+                normBlock.length >= 18 &&
+                blockWords.length >= 4 &&
+                normCorpus.includes(normBlock);
+            const wordOverlapRatio =
+                normCorpus.length >= 20 && blockWords.length >= 5
+                    ? blockWords.filter(w => normCorpus.includes(w)).length / blockWords.length
+                    : 0;
+            const explicitlyPrinted = b?.isHandwritten === false && b?.isPrinted === true;
+
+            // Exact match against student work always wins; fuzzy match protects OCR typos
+            // (e.g. "is a ban as ousitive", "electrons embedaed in it.") as long as the line
+            // is NOT already an exact printed question sentence duplicating ## QUESTION TEXT.
+            const exactMatchesStudentWork =
+                normStudent.length > 0 && normBlock.length >= 3 && normStudent.includes(normBlock);
             const matchesStudentWork =
-                normBlock.length >= 3 &&
-                normStudent.length > 0 &&
-                normStudent.includes(normBlock);
+                exactMatchesStudentWork ||
+                (!isCorpusSubstring && normStudent.length > 0 && fuzzyOverlapRatio >= 0.4);
 
             if (!matchesStudentWork) {
-                const explicitlyPrinted = b?.isHandwritten === false && b?.isPrinted === true;
-                const isCorpusSubstring =
-                    normCorpus.length >= 20 &&
-                    normBlock.length >= 18 &&
-                    blockWords.length >= 4 &&
-                    normCorpus.includes(normBlock);
-                const wordOverlapRatio =
-                    normCorpus.length >= 20 && blockWords.length >= 5
-                        ? blockWords.filter(w => normCorpus.includes(w)).length / blockWords.length
-                        : 0;
-
-                if ((explicitlyPrinted && blockWords.length >= 4) || isCorpusSubstring || wordOverlapRatio >= 0.88) {
+                // Never drop a block solely because Mathpix set isPrinted=true;
+                // only omit printed lines that actually duplicate ## QUESTION TEXT.
+                if (isCorpusSubstring || (explicitlyPrinted && wordOverlapRatio >= 0.80) || wordOverlapRatio >= 0.88) {
                     // Omit redundant printed question body line (already in ## QUESTION TEXT; section header already emitted `[QT ...]`)
                     continue;
                 }

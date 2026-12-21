@@ -1286,9 +1286,20 @@ function getPageIndexFromQuestionResult(
     }
   }
 
+  // Fallback: check question result metadata before classificationResult
+  if (pageIndex === undefined) {
+    if (typeof qr.pageIndex === 'number' && qr.pageIndex >= 0) {
+      pageIndex = qr.pageIndex;
+    } else if (Array.isArray(qr.sourceImageIndices) && qr.sourceImageIndices.length > 0 && typeof qr.sourceImageIndices[0] === 'number' && qr.sourceImageIndices[0] >= 0) {
+      pageIndex = qr.sourceImageIndices[0];
+    } else if (Array.isArray((qr as any).sourcePages) && (qr as any).sourcePages.length > 0 && typeof (qr as any).sourcePages[0] === 'number' && (qr as any).sourcePages[0] >= 0) {
+      pageIndex = (qr as any).sourcePages[0];
+    }
+  }
+
   // Fallback: try to match by question number from classificationResult
   if (pageIndex === undefined) {
-    const matchingQuestion = classificationResult.questions?.find((q: any) => {
+    const matchingQuestion = classificationResult?.questions?.find((q: any) => {
       const qNum = String(q.questionNumber || '').replace(/[a-z]/i, '');
       const resultQNum = String(qr.questionNumber || '').split('_')[0].replace(/[a-z]/i, '');
       return qNum === resultQNum;

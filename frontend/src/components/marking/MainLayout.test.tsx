@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import MainLayout from './MainLayout';
 
 const mockFollowUpChatInput = jest.fn();
@@ -26,7 +26,17 @@ jest.mock('../focused/ChatMessage', () => () => <div data-testid="chat-message" 
 jest.mock('./MarkdownMathRenderer', () => () => null);
 jest.mock('./QuestionNavigator', () => () => null);
 jest.mock('../common/SEO', () => () => null);
-jest.mock('../common/ImageViewer', () => () => null);
+let lastImageViewerProps: any = null;
+jest.mock('../common/ImageViewer', () => (props: any) => {
+  lastImageViewerProps = props;
+  return (
+    <div data-testid="mock-image-viewer">
+      <button type="button" data-testid="viewer-jump-p14" onClick={() => props.onImageChange?.(13)}>
+        Go P14
+      </button>
+    </div>
+  );
+});
 
 let mockGroupedQuestions: any[] = [];
 jest.mock('../../hooks/useQuestionGrouping', () => ({
@@ -164,5 +174,47 @@ describe('MainLayout contextQuestionId propagation', () => {
     const { container } = render(<MainLayout />);
     expect(container.querySelector('.ribbon-thumbnail-stack-btn')).toBeInTheDocument();
     expect(container.querySelector('.ribbon-thumbnail-tick-badge')).toBeInTheDocument();
+  });
+
+  it('keeps clicked Page 14 (index 13) selected when #question-4 is absent and follow-up bubble has data-context-question-id="5"', () => {
+    jest.useFakeTimers();
+    const setActiveImageIndex = jest.fn();
+    const setActiveQuestionId = jest.fn();
+    mockMarkingPageState.setActiveImageIndex = setActiveImageIndex;
+    mockMarkingPageState.setActiveQuestionId = setActiveQuestionId;
+    mockMarkingPageState.activeImageIndex = 12;
+    mockMarkingPageState.activeQuestionId = '4';
+    mockMarkingPageState.splitModeImages = Array.from({ length: 16 }, (_, i) => ({
+      id: `img-${i}`,
+      src: `data:image/jpeg;base64,p${i + 1}`,
+      pageIndex: i,
+      messageRole: 'assistant',
+      messageType: 'marking_annotated',
+    }));
+    mockMarkingPageState.currentSession = {
+      id: 'sess-p14-bug',
+      messages: [
+        { id: 'a1', role: 'assistant', content: 'Summary without #question-4', contextQuestionId: '5' }
+      ]
+    };
+    mockMarkingPageState.chatMessages = mockMarkingPageState.currentSession.messages;
+    mockGroupedQuestions = [
+      { questionNumber: '4', sourceImageIndex: 12, allImageIndices: [12, 13], awardedMarks: 2, totalMarks: 11, hasResults: true },
+      { questionNumber: '5', sourceImageIndex: 14, allImageIndices: [14, 15, 16], awardedMarks: 5, totalMarks: 12, hasResults: true },
+    ];
+
+    const { getByTestId } = render(<MainLayout />);
+    expect(lastImageViewerProps).toBeTruthy();
+
+    fireEvent.click(getByTestId('viewer-jump-p14'));
+    expect(setActiveImageIndex).toHaveBeenCalledWith(13);
+
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
+
+    // Must never snap activeImageIndex to Page 15 (index 14)
+    expect(setActiveImageIndex).not.toHaveBeenCalledWith(14);
+    jest.useRealTimers();
   });
 });

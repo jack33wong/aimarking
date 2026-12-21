@@ -5,7 +5,7 @@
  */
 
 import type { Request } from 'express';
-import { generateSessionTitle, getShortSubjectName, getShortExamBoard, getQuestionSortValue } from '../services/marking/MarkingHelpers.js';
+import { generateSessionTitle, getShortSubjectName, getShortExamBoard, getQuestionSortValue, calculateQuestionFirstPageScores } from '../services/marking/MarkingHelpers.js';
 import { createUserMessage, createAIMessage, calculateMessageProcessingStats, calculateSessionStats } from '../utils/messageUtils.js';
 import { ImageStorageService } from './imageStorageService.js';
 import { getBaseQuestionNumber, sanitizePaperCodeForTitle } from '../utils/TextNormalizationUtils.js';
@@ -1672,35 +1672,7 @@ export class SessionManagementService {
     });
 
     // Build deterministic per-page score badges ($0 LLM cost) for Nano Banana filmstrip & filter pills
-    const buildPageScores = () => {
-      const pageMap = new Map<number, { pageIndex: number; awarded: number; max: number; lost: number; questions: string[] }>();
-      for (const qr of allQuestionResults as any[]) {
-        const qNum = String(qr.questionNumber || '').replace(/^Q/i, '').trim();
-        const awarded = Number(qr.score?.awardedMarks ?? qr.marks ?? 0);
-        const max = Number(qr.score?.totalMarks ?? qr.totalMarks ?? 0);
-        const lost = Math.max(0, max - awarded);
-        const anns = Array.isArray(qr.annotations) ? qr.annotations : [];
-        const annPages = anns
-          .map((a: any) => (typeof a?.pageIndex === 'number' && a.pageIndex >= 0 ? a.pageIndex : null))
-          .filter((p: number | null): p is number => p !== null);
-        const candidatePages: number[] =
-          Array.isArray(qr.sourcePages) && qr.sourcePages.length > 0
-            ? qr.sourcePages.filter((p: any) => typeof p === 'number' && p >= 0)
-            : annPages.length > 0
-              ? [annPages[0]]
-              : typeof qr.pageIndex === 'number' && qr.pageIndex >= 0
-                ? [qr.pageIndex]
-                : [0];
-        const primaryPage = candidatePages[0] ?? 0;
-        const entry = pageMap.get(primaryPage) || { pageIndex: primaryPage, awarded: 0, max: 0, lost: 0, questions: [] };
-        entry.awarded += awarded;
-        entry.max += max;
-        entry.lost += lost;
-        if (qNum && !entry.questions.includes(qNum)) entry.questions.push(qNum);
-        pageMap.set(primaryPage, entry);
-      }
-      return Array.from(pageMap.values()).sort((a, b) => a.pageIndex - b.pageIndex);
-    };
+    const buildPageScores = () => SessionManagementService.buildPageScoresFromResults(allQuestionResults as any[]);
 
     // Build deterministic mark chips ($0 LLM cost) for compact 1-3 question Science/Maths Nano Banana cards
     const buildMarkChips = () => {
@@ -2410,5 +2382,75 @@ export class SessionManagementService {
       console.error('[MASTER SUMMARY] Error generating summary:', error);
       return undefined;
     }
+  }
+
+  /**
+   * Builds deterministic per-page score badges ($0 LLM cost) for the Nano Banana filmstrip & filter pills.
+   * Reads `sourceImageIndices` (the canonical QuestionResult property) as well as legacy `sourcePages`,
+   * and delegates multi-page sub-question splitting to `calculateQuestionFirstPageScores`.
+   */
+  public static buildPageScoresFromResults(
+    allQuestionResults: any[]
+  ): Array<{ pageIndex: number; awarded: number; max: number; lost: number; questions: string[] }> {
+    if (!Array.isArray(allQuestionResults) || allQuestionResults.length === 0) return [];
+
+    const normalizedResults = allQuestionResults.map((qr: any) => {
+      const sourceImageIndices =
+        Array.isArray(qr?.sourceImageIndices) && qr.sourceImageIndices.length > 0
+          ? qr.sourceImageIndices.filter((p: any) => typeof p === 'number' && p >= 0)
+          : Array.isArray(qr?.sourcePages) && qr.sourcePages.length > 0
+            ? qr.sourcePages.filter((p: any) => typeof p === 'number' && p >= 0)
+            : [];
+      return {
+        ...qr,
+        sourceImageIndices: sourceImageIndices.length > 0 ? sourceImageIndices : qr?.sourceImageIndices,
+      };
+    });
+
+    const pageToScores = calculateQuestionFirstPageScores(normalizedResults as any[], null);
+    const pageQuestionsMap = new Map<number, string[]>();
+
+    const addQuestionToPage = (pageIdx: number, qNum: string) => {
+      if (!qNum || typeof pageIdx !== 'number' || pageIdx < 0) return;
+      const list = pageQuestionsMap.get(pageIdx) || [];
+      if (!list.includes(qNum)) list.push(qNum);
+      pageQuestionsMap.set(pageIdx, list);
+    };
+
+    for (const qr of normalizedResults) {
+      const qNum = String(qr.questionNumber || '').replace(/^Q/i, '').trim();
+      if (!qNum) continue;
+      const anns = Array.isArray(qr.annotations) ? qr.annotations : [];
+      const annPages = anns
+        .map((a: any) => (typeof a?.pageIndex === 'number' && a.pageIndex >= 0 ? a.pageIndex : null))
+        .filter((p: number | null): p is number => p !== null);
+
+      if (annPages.length > 0) {
+        new Set<number>(annPages).forEach((p) => addQuestionToPage(p, qNum));
+      } else {
+        const fallbackPage =
+          (Array.isArray(qr.sourceImageIndices) && qr.sourceImageIndices[0] >= 0 ? qr.sourceImageIndices[0] : undefined) ??
+          (typeof qr.pageIndex === 'number' && qr.pageIndex >= 0 ? qr.pageIndex : 0);
+        addQuestionToPage(fallbackPage, qNum);
+      }
+    }
+
+    const result: Array<{ pageIndex: number; awarded: number; max: number; lost: number; questions: string[] }> = [];
+    for (const [pageIndex, entries] of pageToScores.entries()) {
+      const entry = entries[0];
+      if (!entry) continue;
+      const awarded = Number(entry.awarded || 0);
+      const max = Number(entry.total || 0);
+      const lost = Math.max(0, max - awarded);
+      result.push({
+        pageIndex,
+        awarded,
+        max,
+        lost,
+        questions: pageQuestionsMap.get(pageIndex) || []
+      });
+    }
+
+    return result.sort((a, b) => a.pageIndex - b.pageIndex);
   }
 }

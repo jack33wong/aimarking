@@ -127,7 +127,8 @@ export class SVGOverlayService {
     rubricStamps?: RubricStampItem[],
     printedFooterRects?: Array<{ x: number; y: number; w: number; h: number }>,
     allPageStudentRects?: Array<{ x: number; y: number; w: number; h: number }>,
-    gradeText?: string
+    gradeText?: string,
+    printedPromptRects?: Array<{ x: number; y: number; w: number; h: number }>
   ): Promise<string> {
     try {
       const hasScores = (Array.isArray(scoreToDraw) ? scoreToDraw.length > 0 : !!scoreToDraw);
@@ -166,7 +167,7 @@ export class SVGOverlayService {
         console.warn('[SVGOverlayService] Could not build ink integral map, falling back to bbox-only placement:', inkErr);
       }
 
-      const svgOverlay = this.createSVGOverlay(annotations, burnWidth, burnHeight, { width: burnWidth, height: burnHeight }, scoreToDraw, totalScoreText, hasMetaPage, semanticZones, hasDensityError, inkMap, rubricStamps, printedFooterRects, allPageStudentRects, gradeText);
+      const svgOverlay = this.createSVGOverlay(annotations, burnWidth, burnHeight, { width: burnWidth, height: burnHeight }, scoreToDraw, totalScoreText, hasMetaPage, semanticZones, hasDensityError, inkMap, rubricStamps, printedFooterRects, allPageStudentRects, gradeText, printedPromptRects);
       const svgBuffer = Buffer.from(svgOverlay);
 
       const burnedImageBuffer = await sharp(uprightImageBuffer)
@@ -185,7 +186,7 @@ export class SVGOverlayService {
   // SVG GENERATION LOGIC
   // =========================================================================
 
-  private static createSVGOverlay(annotations: Annotation[], actualWidth: number, actualHeight: number, originalDimensions: ImageDimensions, scoreToDraw?: any, totalScoreText?: string, hasMetaPage?: boolean, semanticZones?: any[], hasDensityError?: boolean, inkMap?: InkDensityMap, rubricStamps?: RubricStampItem[], printedFooterRects?: Array<{ x: number; y: number; w: number; h: number }>, allPageStudentRects?: Array<{ x: number; y: number; w: number; h: number }>, gradeText?: string): string {
+  private static createSVGOverlay(annotations: Annotation[], actualWidth: number, actualHeight: number, originalDimensions: ImageDimensions, scoreToDraw?: any, totalScoreText?: string, hasMetaPage?: boolean, semanticZones?: any[], hasDensityError?: boolean, inkMap?: InkDensityMap, rubricStamps?: RubricStampItem[], printedFooterRects?: Array<{ x: number; y: number; w: number; h: number }>, allPageStudentRects?: Array<{ x: number; y: number; w: number; h: number }>, gradeText?: string, printedPromptRects?: Array<{ x: number; y: number; w: number; h: number }>): string {
     const hasScores = (Array.isArray(scoreToDraw) ? scoreToDraw.length > 0 : !!scoreToDraw);
     const hasStamps = Array.isArray(rubricStamps) && rubricStamps.length > 0;
     if ((!annotations || annotations.length === 0) && !hasScores && !totalScoreText && (!semanticZones || semanticZones.length === 0) && !hasDensityError && !hasStamps) {
@@ -253,6 +254,15 @@ export class SVGOverlayService {
       printedFooterRects.forEach(r => {
         if (r && r.w > 0 && r.h > 0 && !isNaN(r.x) && !isNaN(r.y)) {
           occupiedRects.push({ x: r.x, y: r.y, w: r.w, h: r.h });
+        }
+      });
+    }
+
+    const promptObstacleRects: Rect2D[] = [];
+    if (Array.isArray(printedPromptRects) && printedPromptRects.length > 0) {
+      printedPromptRects.forEach(r => {
+        if (r && r.w > 5 && r.h > 5 && !isNaN(r.x) && !isNaN(r.y)) {
+          promptObstacleRects.push({ x: r.x, y: r.y, w: r.w, h: r.h });
         }
       });
     }
@@ -379,14 +389,20 @@ export class SVGOverlayService {
         const maxExpandedBottomY = Math.min(zoneBottom, item.symbolRect.y + Math.round(300 * fontScaleFactor));
         let maxSubQuestionLineBottomY = item.studentRect.y + item.studentRect.h;
 
+        const maxLineBoxHeight = Math.round(140 * fontScaleFactor);
         const sortedRects = allPageStudentRects
           .filter(sw => {
+            if (sw.h > maxLineBoxHeight) return false; // Ignore oversized classification boxes covering blank space
             const swCenterY = sw.y + sw.h / 2;
             return swCenterY >= zoneTop && swCenterY <= maxExpandedBottomY && sw.y + sw.h > maxSubQuestionLineBottomY;
           })
           .sort((a, b) => a.y - b.y);
 
         for (const sw of sortedRects) {
+          const crossesPrompt = promptObstacleRects.some(
+            pr => pr.y >= maxSubQuestionLineBottomY - 4 && pr.y + pr.h <= sw.y + 4
+          );
+          if (crossesPrompt) break;
           if (sw.y <= maxSubQuestionLineBottomY + maxContiguousLineGap) {
             if (sw.y + sw.h > maxSubQuestionLineBottomY) {
               maxSubQuestionLineBottomY = sw.y + sw.h;
@@ -415,7 +431,8 @@ export class SVGOverlayService {
             studentWorkRects,
             flatZones,
             inkMap,
-            otherSymbolRects
+            otherSymbolRects,
+            promptObstacleRects
           );
         } catch (error) {
           console.error('SVG Reasoning Placement Error:', error);
@@ -1249,7 +1266,8 @@ export class SVGOverlayService {
     studentWorkRects: Rect2D[],
     flatZones: any[],
     inkMap?: InkDensityMap,
-    otherSymbolRects: Rect2D[] = []
+    otherSymbolRects: Rect2D[] = [],
+    printedPromptRects: Rect2D[] = []
   ): string {
     return CalloutPlacementEngine.renderTeacherStyleReasoning(
       item,
@@ -1264,7 +1282,8 @@ export class SVGOverlayService {
         baseReferenceHeight: this.CONFIG.baseReferenceHeight
       },
       inkMap,
-      otherSymbolRects
+      otherSymbolRects,
+      printedPromptRects
     );
   }
 

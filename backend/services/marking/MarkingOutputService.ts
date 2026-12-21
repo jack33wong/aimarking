@@ -170,6 +170,7 @@ export class MarkingOutputService {
                     p => p.pageIndex === pageIndex || (page.originalPageIndex !== undefined && p.pageIndex === page.originalPageIndex)
                 );
                 const printedFooterRects = MarkingOutputService.extractPrintedBoilerplateRects(pageOcrEntry?.ocrData);
+                const printedPromptRects = MarkingOutputService.extractPrintedPromptRects(pageOcrEntry?.ocrData, pageQuestions);
 
                 // Collect all student work bounding boxes on this page (including unannotated lines) from classification results
                 // so SVGOverlayService avoids placing margin reasoning over unannotated handwriting lines.
@@ -229,7 +230,8 @@ export class MarkingOutputService {
                     rubricStampsForThisPage,
                     printedFooterRects,
                     extraStudentRects,
-                    gradeToDraw
+                    gradeToDraw,
+                    printedPromptRects
                 );
                 return annotatedImageData;
             } catch (drawError) {
@@ -356,6 +358,73 @@ export class MarkingOutputService {
         };
     }
 
+    private static extractBlockBbox(item: any): { x: number; y: number; w: number; h: number } | null {
+        if (!item) return null;
+        if (Array.isArray(item.bbox) && item.bbox.length === 4) {
+            return { x: Number(item.bbox[0]), y: Number(item.bbox[1]), w: Number(item.bbox[2]), h: Number(item.bbox[3]) };
+        }
+        if (item.coordinates && typeof item.coordinates.x === 'number') {
+            return {
+                x: Number(item.coordinates.x),
+                y: Number(item.coordinates.y),
+                w: Number(item.coordinates.width ?? item.coordinates.w),
+                h: Number(item.coordinates.height ?? item.coordinates.h)
+            };
+        }
+        if (item.geometry && typeof item.geometry.minX === 'number') {
+            return {
+                x: Number(item.geometry.minX),
+                y: Number(item.geometry.minY),
+                w: Number(item.geometry.width),
+                h: Number(item.geometry.height)
+            };
+        }
+        if (item.region) {
+            if (typeof item.region.top_left_x === 'number') {
+                return {
+                    x: Number(item.region.top_left_x),
+                    y: Number(item.region.top_left_y),
+                    w: Number(item.region.width),
+                    h: Number(item.region.height)
+                };
+            }
+            if (typeof item.region.x === 'number') {
+                return {
+                    x: Number(item.region.x),
+                    y: Number(item.region.y),
+                    w: Number(item.region.w ?? item.region.width),
+                    h: Number(item.region.h ?? item.region.height)
+                };
+            }
+        }
+        if (typeof item.x === 'number' && typeof item.y === 'number' && (typeof item.width === 'number' || typeof item.w === 'number')) {
+            return {
+                x: Number(item.x),
+                y: Number(item.y),
+                w: Number(item.width ?? item.w),
+                h: Number(item.height ?? item.h)
+            };
+        }
+        const points = item.cnt || item.contours || item.points || item.poly_2d;
+        if (Array.isArray(points) && points.length > 0) {
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (const pt of points) {
+                const px = Array.isArray(pt) ? Number(pt[0]) : Number(pt?.x);
+                const py = Array.isArray(pt) ? Number(pt[1]) : Number(pt?.y);
+                if (!isNaN(px) && !isNaN(py)) {
+                    minX = Math.min(minX, px);
+                    minY = Math.min(minY, py);
+                    maxX = Math.max(maxX, px);
+                    maxY = Math.max(maxY, py);
+                }
+            }
+            if (minX !== Infinity && minY !== Infinity && maxX > minX && maxY > minY) {
+                return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+            }
+        }
+        return null;
+    }
+
     /**
      * Extracts bounding boxes for printed boilerplate/footers (e.g. "(Total for Question X is Y marks)",
      * "DO NOT WRITE IN THIS AREA", "Turn over", "BLANK PAGE", "Barcode", "ISBN") from OCR data on a page
@@ -383,67 +452,70 @@ export class MarkingOutputService {
             ).trim();
             if (!rawText || !BOILERPLATE_REGEX.test(rawText)) continue;
 
-            let box: { x: number; y: number; w: number; h: number } | null = null;
-            if (Array.isArray(item.bbox) && item.bbox.length === 4) {
-                box = { x: Number(item.bbox[0]), y: Number(item.bbox[1]), w: Number(item.bbox[2]), h: Number(item.bbox[3]) };
-            } else if (item.coordinates && typeof item.coordinates.x === 'number') {
-                box = {
-                    x: Number(item.coordinates.x),
-                    y: Number(item.coordinates.y),
-                    w: Number(item.coordinates.width ?? item.coordinates.w),
-                    h: Number(item.coordinates.height ?? item.coordinates.h)
-                };
-            } else if (item.geometry && typeof item.geometry.minX === 'number') {
-                box = {
-                    x: Number(item.geometry.minX),
-                    y: Number(item.geometry.minY),
-                    w: Number(item.geometry.width),
-                    h: Number(item.geometry.height)
-                };
-            } else if (item.region) {
-                if (typeof item.region.top_left_x === 'number') {
-                    box = {
-                        x: Number(item.region.top_left_x),
-                        y: Number(item.region.top_left_y),
-                        w: Number(item.region.width),
-                        h: Number(item.region.height)
-                    };
-                } else if (typeof item.region.x === 'number') {
-                    box = {
-                        x: Number(item.region.x),
-                        y: Number(item.region.y),
-                        w: Number(item.region.w ?? item.region.width),
-                        h: Number(item.region.h ?? item.region.height)
-                    };
-                }
-            } else if (typeof item.x === 'number' && typeof item.y === 'number' && (typeof item.width === 'number' || typeof item.w === 'number')) {
-                box = {
-                    x: Number(item.x),
-                    y: Number(item.y),
-                    w: Number(item.width ?? item.w),
-                    h: Number(item.height ?? item.h)
-                };
-            } else {
-                const points = item.cnt || item.contours || item.points || item.poly_2d;
-                if (Array.isArray(points) && points.length > 0) {
-                    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-                    for (const pt of points) {
-                        const px = Array.isArray(pt) ? Number(pt[0]) : Number(pt?.x);
-                        const py = Array.isArray(pt) ? Number(pt[1]) : Number(pt?.y);
-                        if (!isNaN(px) && !isNaN(py)) {
-                            minX = Math.min(minX, px);
-                            minY = Math.min(minY, py);
-                            maxX = Math.max(maxX, px);
-                            maxY = Math.max(maxY, py);
-                        }
-                    }
-                    if (minX !== Infinity && minY !== Infinity && maxX > minX && maxY > minY) {
-                        box = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
-                    }
+            const box = MarkingOutputService.extractBlockBbox(item);
+            if (box && box.w > 0 && box.h > 0 && !isNaN(box.x) && !isNaN(box.y)) {
+                const key = `${Math.round(box.x)}_${Math.round(box.y)}_${Math.round(box.w)}_${Math.round(box.h)}`;
+                if (!seenKeys.has(key)) {
+                    seenKeys.add(key);
+                    rects.push(box);
                 }
             }
+        }
 
-            if (box && box.w > 0 && box.h > 0 && !isNaN(box.x) && !isNaN(box.y)) {
+        return rects;
+    }
+
+    /**
+     * Extracts bounding boxes for printed question headers/stems on a page so Pass-2 reasoning
+     * callouts and dashed leader lines avoid covering printed prompts (e.g. "04.5 Explain the trend...").
+     * Excludes any block referenced by an annotation's linked_ocr_id so ticked MCQ options remain safe.
+     */
+    private static extractPrintedPromptRects(
+        ocrData: any,
+        pageQuestions: QuestionResult[] = []
+    ): Array<{ x: number; y: number; w: number; h: number }> {
+        if (!ocrData) return [];
+        const PRINTED_STEM_REGEX = /(?:\[\s*\d{1,2}\s*marks?\s*\]|\(\s*\d{1,2}\s*\)|Use\s+Figure\s+\d+|Tick\s*\(?[✓✔]?\)?\s*one\s*box|Question\s+\d+\s+continues|Extra\s+space|\b0\d\s*\.\s*\d\b)/i;
+
+        const linkedOcrIds = new Set<string>();
+        for (const q of pageQuestions || []) {
+            for (const a of (q.annotations || []) as any[]) {
+                const oid = a?.linked_ocr_id || a?.linkedOcrId;
+                if (oid) linkedOcrIds.add(String(oid));
+            }
+        }
+
+        const rects: Array<{ x: number; y: number; w: number; h: number }> = [];
+        const seenKeys = new Set<string>();
+        const candidates: any[] = [
+            ...(Array.isArray(ocrData.mathBlocks) ? ocrData.mathBlocks : []),
+            ...(Array.isArray(ocrData.blocks) ? ocrData.blocks : []),
+            ...(Array.isArray(ocrData.rawResponse?.detectedBlocks) ? ocrData.rawResponse.detectedBlocks : []),
+        ];
+
+        for (const item of candidates) {
+            if (!item || item.isHandwritten === true) continue;
+            const id = item.globalBlockId || item.id;
+            if (id && linkedOcrIds.has(String(id))) continue;
+
+            const rawText = String(
+                item.text || item.latex_styled || item.mathpixLatex || item.googleVisionText || ''
+            ).trim();
+            if (!rawText) continue;
+
+            const isTaggedInstruction =
+                item._isInstruction === true ||
+                rawText.includes('[PRINTED_INSTRUCTION') ||
+                rawText.includes('[QT');
+            const isPrintedStem =
+                item.isPrinted === true &&
+                item.isHandwritten === false &&
+                (PRINTED_STEM_REGEX.test(rawText) || (rawText.length >= 18 && /[?.:]$/.test(rawText)));
+
+            if (!isTaggedInstruction && !isPrintedStem) continue;
+
+            const box = MarkingOutputService.extractBlockBbox(item);
+            if (box && box.w > 5 && box.h > 5 && !isNaN(box.x) && !isNaN(box.y)) {
                 const key = `${Math.round(box.x)}_${Math.round(box.y)}_${Math.round(box.w)}_${Math.round(box.h)}`;
                 if (!seenKeys.has(key)) {
                     seenKeys.add(key);

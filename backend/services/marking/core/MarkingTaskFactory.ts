@@ -606,14 +606,21 @@ export class MarkingTaskFactory {
                 if (!isRelevant) return;
 
                 if (eq.targetPages && eq.targetPages.length > 0) {
-                    // Store both full label (3a) and normalized suffix (a) for maximum coverage
-                    subQuestionPageMap[eq.label] = eq.targetPages;
+                    // Store both full label (3a) and normalized letter-based suffix (a) for maximum coverage.
+                    // Never overwrite the parent question key or write a purely numeric suffix (e.g. "2.2" -> "2", "5.5" -> "5").
+                    const isParentLabel = eq.label === baseQNum;
+                    if (!isParentLabel || !subQuestionPageMap[eq.label]) {
+                        subQuestionPageMap[eq.label] = eq.targetPages;
+                    }
                     const suffix = eq.label.replace(/^\d+/, '').toLowerCase();
-                    if (suffix && suffix !== eq.label.toLowerCase()) {
+                    const isNumericOnly = (val: string) => /^\d+$/.test(val);
+                    if (suffix && suffix !== eq.label.toLowerCase() && !isNumericOnly(suffix)) {
                         subQuestionPageMap[suffix] = eq.targetPages;
                         if (suffix.startsWith('.')) {
                             const trimmedSuffix = suffix.substring(1);
-                            if (trimmedSuffix) subQuestionPageMap[trimmedSuffix] = eq.targetPages;
+                            if (trimmedSuffix && !isNumericOnly(trimmedSuffix) && /[a-z]/i.test(trimmedSuffix)) {
+                                subQuestionPageMap[trimmedSuffix] = eq.targetPages;
+                            }
                         }
                     }
                 }

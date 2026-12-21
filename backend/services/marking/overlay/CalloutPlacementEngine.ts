@@ -217,7 +217,8 @@ export class CalloutPlacementEngine {
     flatZones: any[],
     styleConfig: CalloutStyleConfig,
     inkMap?: InkDensityMap,
-    otherSymbolRects: Rect2D[] = []
+    otherSymbolRects: Rect2D[] = [],
+    printedPromptRects: Rect2D[] = []
   ): string {
     const fontScaleFactor = Math.min(
       actualHeight / styleConfig.baseReferenceHeight,
@@ -243,6 +244,7 @@ export class CalloutPlacementEngine {
 
     let zoneMinY = Math.max(edgeMargin, symbolRect.y - Math.round(30 * fontScaleFactor));
     let zoneMaxY = Math.min(maxBottomY, symbolRect.y + Math.round(220 * fontScaleFactor));
+    let hasStrictSubZone = false;
     if (subQuestion && flatZones.length > 0) {
       const normSub = String(subQuestion).toLowerCase().replace(/\s+/g, '');
       const matchingZone =
@@ -253,7 +255,8 @@ export class CalloutPlacementEngine {
         });
       if (matchingZone && matchingZone.endY - matchingZone.startY > 100 * fontScaleFactor) {
         zoneMinY = Math.max(edgeMargin, matchingZone.startY + 10 * fontScaleFactor);
-        zoneMaxY = Math.min(maxBottomY, matchingZone.endY + Math.round(60 * fontScaleFactor));
+        zoneMaxY = Math.min(maxBottomY, matchingZone.endY);
+        hasStrictSubZone = true;
       }
     }
 
@@ -265,14 +268,17 @@ export class CalloutPlacementEngine {
       studentRect.y + studentRect.h > symbolRect.y + symbolRect.h + Math.round(20 * fontScaleFactor);
 
     const searchMinY = Math.max(edgeMargin, Math.min(zoneMinY, symbolRect.y - 110 * fontScaleFactor));
-    const searchMaxY = Math.min(
-      maxBottomY,
-      Math.max(
-        zoneMaxY,
-        symbolRect.y + 240 * fontScaleFactor,
-        studentRect.y + studentRect.h + Math.round(120 * fontScaleFactor)
-      )
-    );
+    // Clamp strictly to the matched sub-question zone endY so callouts never spill across the next sub-question header
+    const searchMaxY = hasStrictSubZone
+      ? Math.min(maxBottomY, Math.max(zoneMaxY + Math.round(12 * fontScaleFactor), symbolRect.y + Math.round(48 * fontScaleFactor)))
+      : Math.min(
+          maxBottomY,
+          Math.max(
+            zoneMaxY,
+            symbolRect.y + 240 * fontScaleFactor,
+            studentRect.y + studentRect.h + Math.round(120 * fontScaleFactor)
+          )
+        );
 
     const charLimits = isEnglishPositiveAoComment ? [24, 20] : [72, 32, 22];
     let bestCandidate: {
@@ -369,6 +375,12 @@ export class CalloutPlacementEngine {
           }
           const studentOverlapRatio = Math.min(1, studentOverlapArea / Math.max(1, boxW * boxH));
 
+          let promptOverlapArea = 0;
+          for (const pr of printedPromptRects) {
+            promptOverlapArea += this.rectIntersectionArea(candRect, pr);
+          }
+          const promptOverlapRatio = Math.min(1, promptOverlapArea / Math.max(1, boxW * boxH));
+
           const belowIdealY = hasMultiLineContinuationBelowSymbol
             ? belowStudentWorkY
             : symbolRect.y + symbolRect.h + 6 * fontScaleFactor;
@@ -420,10 +432,16 @@ export class CalloutPlacementEngine {
               ? 2800 + inkDensity * 2200
               : inkDensity * 900;
 
+          const promptOverlapPenalty =
+            promptOverlapRatio > 0.02
+              ? 12000 + promptOverlapRatio * 4000
+              : promptOverlapRatio * 2000;
+
           const totalCost =
             placedCollisionPenalty +
             inkPenalty +
             studentOverlapPenalty +
+            promptOverlapPenalty +
             crossOrderPenalty +
             dxNorm * 1.35 +
             dyNorm * 0.95 +
@@ -507,19 +525,37 @@ export class CalloutPlacementEngine {
     const maxLeaderDistance = 260 * fontScaleFactor;
     if (gapBetween > 60 * fontScaleFactor && gapBetween <= maxLeaderDistance) {
       const [sx, sy, tx, ty] = this.getClosestConnectorPoints(symbolRect, chosenRect);
-      let crossesHeavyInk = false;
-      if (inkMap) {
-        const probeSize = Math.max(12, Math.round(24 * fontScaleFactor));
-        for (const t of [0.33, 0.5, 0.67]) {
-          const px = sx + (tx - sx) * t - probeSize / 2;
-          const py = sy + (ty - sy) * t - probeSize / 2;
-          if (inkMap.getInkDensity(px, py, probeSize, probeSize) > 0.06) {
-            crossesHeavyInk = true;
+      let crossesObstacle = false;
+      const sampleCount = 9;
+      for (let i = 1; i <= sampleCount; i++) {
+        const t = i / (sampleCount + 1);
+        const px = sx + (tx - sx) * t;
+        const py = sy + (ty - sy) * t;
+        const hitPrompt = printedPromptRects.some(
+          pr => px >= pr.x - 2 && px <= pr.x + pr.w + 2 && py >= pr.y - 2 && py <= pr.y + pr.h + 2
+        );
+        if (hitPrompt) {
+          crossesObstacle = true;
+          break;
+        }
+        const hitOtherStudent = studentWorkRects.some(sw => {
+          const isOwn = sw.x === studentRect.x && sw.y === studentRect.y && sw.w === studentRect.w && sw.h === studentRect.h;
+          if (isOwn) return false;
+          return px >= sw.x && px <= sw.x + sw.w && py >= sw.y && py <= sw.y + sw.h;
+        });
+        if (hitOtherStudent) {
+          crossesObstacle = true;
+          break;
+        }
+        if (inkMap) {
+          const probeSize = Math.max(12, Math.round(24 * fontScaleFactor));
+          if (inkMap.getInkDensity(px - probeSize / 2, py - probeSize / 2, probeSize, probeSize) > 0.06) {
+            crossesObstacle = true;
             break;
           }
         }
       }
-      if (!crossesHeavyInk) {
+      if (!crossesObstacle) {
         const strokeW = Math.max(1.0, Number((2 * fontScaleFactor).toFixed(1)));
         const dash = `${Math.max(2, Math.round(5 * fontScaleFactor))},${Math.max(2, Math.round(4 * fontScaleFactor))}`;
         outSvg += `<line x1="${Math.round(sx)}" y1="${Math.round(sy)}" x2="${Math.round(tx)}" y2="${Math.round(ty)}" stroke="${textColor}" stroke-width="${strokeW}" stroke-dasharray="${dash}" opacity="0.70" stroke-linecap="round" />`;

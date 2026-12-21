@@ -620,10 +620,7 @@ export class ChatContextBuilder {
                     part => Array.isArray(part.marks) && part.marks.some(m => Boolean(m.work && String(m.work).trim()))
                 );
                 const isRawPageOcrDump = /^\[p\d+_ocr_\d+\]:/m.test(rawFullTranscript);
-                const useCompactAnchoredWork =
-                    questionsToInclude.length >= 10 &&
-                    isRawPageOcrDump &&
-                    hasAnchoredMarkWork;
+                const useCompactAnchoredWork = isRawPageOcrDump && hasAnchoredMarkWork;
 
                 if (rawFullTranscript && !useCompactAnchoredWork) {
                     const transcriptLineCount = rawFullTranscript.split('\n').length;
@@ -719,11 +716,15 @@ export class ChatContextBuilder {
                     }
                 }
 
-                // Show marking scheme (strip duplicated generic boilerplate when hoisted above)
+                // Show marking scheme (strip Chief Examiner marking-time preamble and duplicated generic boilerplate)
                 if (q.scheme) {
-                    const effectiveScheme = sharedGenericRubricBlock && q.scheme.includes(sharedGenericRubricBlock)
+                    let effectiveScheme = sharedGenericRubricBlock && q.scheme.includes(sharedGenericRubricBlock)
                         ? q.scheme.replace(sharedGenericRubricBlock, '').trim()
                         : q.scheme;
+                    if (effectiveScheme.includes('[OFFICIAL SCHEME]')) {
+                        const officialIdx = effectiveScheme.indexOf('[OFFICIAL SCHEME]');
+                        effectiveScheme = effectiveScheme.slice(officialIdx).trim();
+                    }
                     if (effectiveScheme) {
                         prompt += `** Marking criteria **: \n${effectiveScheme} \n`;
                         prompt += `> [!IMPORTANT]\n> STRICTLY follow the provided marking criteria above. Do not deviate. \n`;

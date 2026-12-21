@@ -16,7 +16,7 @@ import { ScoreAuditor } from './core/ScoreAuditor.js';
 // Utils
 import { enrichAnnotationsWithPositions } from './AnnotationEnrichmentService.js';
 import { sanitizeAiLineId, getQuestionSortValue } from './MarkingHelpers.js';
-import { combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { combineQuestionAndPart, getScopedBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
 import { resolveAnnotationSubQuestionLabel } from '../../domain/curriculum/index.js';
 import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
 import { extractPrintedTotalMarksFromQuestionText } from './stages/PipelineQuotaHelpers.js';
@@ -1034,58 +1034,101 @@ export function buildUnattemptedQuestionResult(
   const targets = subKeys.length > 0 ? subKeys : [questionId];
 
   const normKey = (s?: string) => String(s || '').replace(/^0+(?=\d)/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const isLetterSuffix = (s?: string) => Boolean(s && !/^\d+$/.test(s) && /[a-z]/i.test(s));
+  const allowedPagesSet = new Set<number>(
+    Array.isArray(task.sourcePages)
+      ? task.sourcePages.filter((p): p is number => typeof p === 'number' && Number.isFinite(p))
+      : []
+  );
+  const normBaseQId = normKey(getScopedBaseQuestionNumber(questionId) || questionId);
+  const escapedQId = questionId.replace(/^0+(?=\d)/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const qOwnerRegex = new RegExp(`^0*${escapedQId}(?:$|[a-z.(])`, 'i');
 
-  // Pre-index semanticZones and subQuestionPageMap by normalized key so "5ai" matches "5a.i" / "5a(i)"
+  const keyBelongsToQuestion = (rawKey: string): boolean => {
+    const trimmed = String(rawKey || '').trim();
+    if (!trimmed) return false;
+    const baseOfKey = normKey(getScopedBaseQuestionNumber(trimmed) || '');
+    if (baseOfKey && normBaseQId && baseOfKey === normBaseQId) return true;
+    return qOwnerRegex.test(trimmed);
+  };
+
+  const filterZonesToAllowedPages = (zones: any[]): any[] => {
+    if (!Array.isArray(zones)) return [];
+    if (allowedPagesSet.size === 0) return zones;
+    return zones.filter(z => z && (z.pageIndex === undefined || allowedPagesSet.has(Number(z.pageIndex))));
+  };
+
+  // Scope semanticZones & subQuestionPageMap strictly to THIS question so blank sub-questions
+  // like "6.1".."9.2" NEVER match another question's zones ("1".."5") via numeric suffix collisions.
+  const scopedZonesRaw: Record<string, any[]> = {};
   const normalizedZonesMap = new Map<string, any[]>();
   for (const [k, v] of Object.entries(semanticZones || {})) {
-    if (Array.isArray(v) && v.length > 0) {
-      const nk = normKey(k);
-      if (nk && !normalizedZonesMap.has(nk)) normalizedZonesMap.set(nk, v);
-    }
-  }
-  const normalizedPageMap = new Map<string, number[]>();
-  for (const [k, v] of Object.entries(task.subQuestionPageMap || {})) {
-    if (Array.isArray(v) && v.length > 0) {
-      const nk = normKey(k);
-      if (nk && !normalizedPageMap.has(nk)) normalizedPageMap.set(nk, v);
-    }
+    if (!keyBelongsToQuestion(k) || !Array.isArray(v) || v.length === 0) continue;
+    const validZones = filterZonesToAllowedPages(v);
+    if (validZones.length === 0) continue;
+    scopedZonesRaw[k] = validZones;
+    const nk = normKey(k);
+    if (nk && !normalizedZonesMap.has(nk)) normalizedZonesMap.set(nk, validZones);
   }
 
-  // First pass: resolve each sub-question's physical page using exact sub-question zone ->
-  // normalized subQuestionPageMap -> parent question zone -> defaultPage.
+  const scopedPageMapRaw: Record<string, number[]> = {};
+  const normalizedPageMap = new Map<string, number[]>();
+  for (const [k, v] of Object.entries(task.subQuestionPageMap || {})) {
+    if (!keyBelongsToQuestion(k) || !Array.isArray(v) || v.length === 0) continue;
+    const validPages = allowedPagesSet.size === 0
+      ? v
+      : v.filter(p => allowedPagesSet.has(Number(p)));
+    if (validPages.length === 0) continue;
+    scopedPageMapRaw[k] = validPages;
+    const nk = normKey(k);
+    if (nk && !normalizedPageMap.has(nk)) normalizedPageMap.set(nk, validPages);
+  }
+
+  // First pass: resolve each sub-question's physical page using exact question-scoped sub-question zone ->
+  // normalized question-scoped subQuestionPageMap -> parent question zone -> defaultPage.
   // Never let a parent figure-page zone (e.g. "5a" Figure 5 map on Page 12) override
-  // an explicit sub-question page mapping (e.g. "5a.i" on Page 13).
+  // an explicit sub-question page mapping (e.g. "5a.i" on Page 13), and NEVER fall back to
+  // purely numeric suffixes ("1", "2", "4", "5") or pages outside task.sourcePages.
   const resolvedTargets = targets.map((label) => {
     const suffix = label.replace(/^\d+/, '');
     const dotStripped = suffix.replace(/^\./, '');
     const nLabel = normKey(label);
     const nSuffix = normKey(suffix);
+    const safeLetterSuffix = isLetterSuffix(suffix) ? suffix : undefined;
+    const safeDotStripped = isLetterSuffix(dotStripped) ? dotStripped : undefined;
+    const safeNSuffix = isLetterSuffix(nSuffix) ? nSuffix : undefined;
 
     const exactSubZoneList =
-      semanticZones?.[label] ||
-      semanticZones?.[suffix] ||
+      scopedZonesRaw[label] ||
+      (safeLetterSuffix ? scopedZonesRaw[safeLetterSuffix] : undefined) ||
       normalizedZonesMap.get(nLabel) ||
-      (nSuffix ? normalizedZonesMap.get(nSuffix) : undefined) ||
+      (safeNSuffix ? normalizedZonesMap.get(safeNSuffix) : undefined) ||
       [];
     const mappedPages =
-      task.subQuestionPageMap?.[label] ||
-      task.subQuestionPageMap?.[suffix] ||
-      task.subQuestionPageMap?.[dotStripped] ||
+      scopedPageMapRaw[label] ||
+      (safeLetterSuffix ? scopedPageMapRaw[safeLetterSuffix] : undefined) ||
+      (safeDotStripped ? scopedPageMapRaw[safeDotStripped] : undefined) ||
       normalizedPageMap.get(nLabel) ||
-      (nSuffix ? normalizedPageMap.get(nSuffix) : undefined);
+      (safeNSuffix ? normalizedPageMap.get(safeNSuffix) : undefined);
 
     const mappedPage = Array.isArray(mappedPages) && mappedPages.length > 0 ? mappedPages[0] : undefined;
-    const parentZoneList = semanticZones?.[questionId] || normalizedZonesMap.get(normKey(questionId)) || [];
+    const parentZoneList = scopedZonesRaw[questionId] || normalizedZonesMap.get(normKey(questionId)) || [];
 
     // Use exact sub-question zone first; only fall back to parent zone when no distinct sub-question page is mapped
-    const zone =
+    let zone =
       exactSubZoneList[0] ||
       (mappedPage === undefined || parentZoneList[0]?.pageIndex === mappedPage ? parentZoneList[0] : undefined);
-    const pIdx =
+    let pIdx =
       exactSubZoneList[0]?.pageIndex ??
       mappedPage ??
       parentZoneList[0]?.pageIndex ??
       defaultPage;
+
+    // Hard clamp: never emit an unattempted pill onto a page outside this question's sourcePages
+    if (allowedPagesSet.size > 0 && !allowedPagesSet.has(Number(pIdx))) {
+      pIdx = defaultPage;
+      zone = undefined;
+    }
     return { label, zone, pIdx };
   });
 
@@ -1221,7 +1264,23 @@ export function normalizeUnattemptedSubQuestionAnnotations(
       seenUnattemptedSubQs.add(dedupKey);
 
       const pIdx = anno.pageIndex ?? defaultPageIndex;
-      const zoneList = semanticZones?.[anno.subQuestion] || semanticZones?.[subSuffix] || semanticZones?.[subKey] || [];
+      const parentBase = normLabel(getScopedBaseQuestionNumber(String(anno.subQuestion || '')) || '');
+      const hasLetterSuffix = Boolean(subSuffix && !/^\d+$/.test(subSuffix) && /[a-z]/i.test(subSuffix));
+      const sameParentZoneList = (rawKey: string | undefined): any[] => {
+        if (!rawKey) return [];
+        const direct = semanticZones?.[rawKey];
+        if (Array.isArray(direct) && direct.length > 0) {
+          const zBase = normLabel(getScopedBaseQuestionNumber(rawKey) || '');
+          if (!parentBase || !zBase || zBase === parentBase) return direct;
+        }
+        return [];
+      };
+      const exactList = sameParentZoneList(anno.subQuestion);
+      const subKeyList = exactList.length > 0 ? exactList : sameParentZoneList(subKey);
+      const zoneList =
+        subKeyList.length > 0
+          ? subKeyList
+          : (hasLetterSuffix ? sameParentZoneList(subSuffix) : []);
       const zone = zoneList.find((z: any) => z.pageIndex === pIdx) || zoneList[0];
       const resolvedPageIdx = zone?.pageIndex !== undefined ? zone.pageIndex : pIdx;
       const dims = pageDimensions?.get(resolvedPageIdx) || (pageDimensions ? Array.from(pageDimensions.values())[0] : undefined);
