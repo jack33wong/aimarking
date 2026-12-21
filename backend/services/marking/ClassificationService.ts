@@ -16,6 +16,7 @@ import {
   verifyCanaryChunkAndLateAnchor,
   backfillSkippedPrintedTextFromDb,
   SKIP_PRINTED_TEXT_SYSTEM_RULE,
+  SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE,
   type DbSkipContext,
   type LockedDbPaperCandidate
 } from './ClassificationDbSkipGuard.js';
@@ -627,10 +628,11 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // Helper to process a single question task (which may contain multiple connected questions)
       const processQuestionTask = async (
         task: { questionNumber: string; pageIndices: number[]; baseQNumbers?: string[] },
-        skipOptions?: { skipPrintedText?: boolean; lockedPaper?: LockedDbPaperCandidate }
+        skipOptions?: { skipPrintedText?: boolean; lockedPaper?: LockedDbPaperCandidate; slimNonDbText?: boolean }
       ): Promise<number[]> => {
         const { questionNumber, pageIndices, baseQNumbers } = task;
         const skipPrintedText = Boolean(skipOptions?.skipPrintedText && skipOptions?.lockedPaper);
+        const slimNonDbText = Boolean(!skipPrintedText && skipOptions?.slimNonDbText);
         const lockedPaper = skipOptions?.lockedPaper;
         const selfHealPageIndices: number[] = [];
 
@@ -705,6 +707,8 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
 
           if (skipPrintedText) {
             taskSystemPrompt += SKIP_PRINTED_TEXT_SYSTEM_RULE;
+          } else if (slimNonDbText) {
+            taskSystemPrompt += SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE;
           }
 
           // Put ALL dynamic per-chunk page numbers, question hints, and scoped rules in taskUserPrompt!
@@ -1038,6 +1042,7 @@ ${pageHints}
       //  2) Canary Chunk-0 (>= 2 Qs incl. numeric tokens, 0 contradictions) passes
       //  3) Back-half Pre-Flight evidence_text_snippet (>= 1 match, < 2 contradictions) passes
       let skipPrintedTextUnlocked = false;
+      let slimNonDbTextUnlocked = false;
       let lockedPaperForSkip: LockedDbPaperCandidate | null = null;
       const pagesToSelfHeal = new Set<number>();
 
@@ -1076,6 +1081,45 @@ ${pageHints}
               `🛡️ [CLASSIFICATION-DB-SKIP] Guardrail held (${check.reason}) — classifying remaining ${markingTasks.length} task(s) with full printed text.`
             );
           }
+        } else if (
+          process.env.ENABLE_CLASSIFICATION_SLIM_NON_DB !== 'false' &&
+          !dbSkipContext.hasUploadedMarkScheme &&
+          markingTasks.length >= 2
+        ) {
+          // Confirmed NOT in DB and NO uploaded Mark Scheme to auto-catalog:
+          // Run Task 0 with full printed text (serves as DB-detection safety probe + implicit prefix cache warmup),
+          // then slim verbatim printed question text on Tasks 1..N (Marking receives full wording from Vision/OCR + image).
+          const probeTask = markingTasks.shift()!;
+          try {
+            await processQuestionTask(probeTask);
+            completedTasks++;
+          } catch (err) {
+            console.error(`❌ [CLASSIFICATION] Non-DB probe task Q${probeTask.questionNumber} failed:`, err);
+          }
+          slimNonDbTextUnlocked = true;
+          console.log(
+            `⚡ [CLASSIFICATION-SLIM] Paper not in DB & no MS attached — probed Q${probeTask.questionNumber} with full text; slimming verbatim question text on remaining ${markingTasks.length} task(s).`
+          );
+        }
+      }
+
+      // 🔥 Wave-1 Implicit Prefix Cache Warmup for Classification when neither DB canary nor non-DB probe ran
+      const clsModelLower = String(validatedModel || '').toLowerCase();
+      if (
+        !lockedPaperForSkip &&
+        !slimNonDbTextUnlocked &&
+        markingTasks.length >= 2 &&
+        process.env.NODE_ENV !== 'test' &&
+        process.env.DISABLE_CLASSIFICATION_CACHE_WARMUP !== 'true' &&
+        (clsModelLower === 'fast' || clsModelLower.includes('gemini-helium') || clsModelLower.includes('gemini-4-hydrogen'))
+      ) {
+        const warmupTask = markingTasks.shift()!;
+        console.log(`🔥 [CLASSIFICATION CACHE-WARMUP] Priming implicit prefix cache with Q${warmupTask.questionNumber} before fanning out ${markingTasks.length} remaining task(s)...`);
+        try {
+          await processQuestionTask(warmupTask);
+          completedTasks++;
+        } catch (err) {
+          console.error(`❌ [CLASSIFICATION] Warmup task Q${warmupTask.questionNumber} failed:`, err);
         }
       }
 
@@ -1091,7 +1135,9 @@ ${pageHints}
               task,
               skipPrintedTextUnlocked && lockedPaperForSkip
                 ? { skipPrintedText: true, lockedPaper: lockedPaperForSkip }
-                : undefined
+                : slimNonDbTextUnlocked
+                  ? { slimNonDbText: true }
+                  : undefined
             );
             healPages.forEach(p => pagesToSelfHeal.add(p));
             const duration = (Date.now() - startTime) / 1000;

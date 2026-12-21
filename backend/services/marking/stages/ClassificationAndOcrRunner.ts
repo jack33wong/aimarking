@@ -105,6 +105,15 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         req.body?.disableDuplicateQuestionScoping === 'true'
     );
 
+    const isEnglishProseMode =
+        subjectProfile.key === 'ENGLISH_LANGUAGE' ||
+        subjectProfile.key === 'ENGLISH_LITERATURE';
+    const hasUploadedMarkSchemeForCls = Boolean(
+        (Array.isArray(interceptedSchemeImages) && interceptedSchemeImages.length > 0) ||
+        (Array.isArray(deferredSchemePdfFiles) && deferredSchemePdfFiles.length > 0) ||
+        inputMarkingScheme
+    );
+
     // Classify ALL images at once for better cross-page context (solves continuation page question number detection)
     // 🛑 CRITICAL: We pass the lightweightPages (Tier 2) which was already generated before Semantic Geometry
     // This prevents Gemini from doing massive inference on 2000px Mathpix images.
@@ -113,7 +122,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         actualModel as ModelType,  // Cast to ModelType
         debugClassification,  // debug (controlled by ENV)
         usageTracker,  // Pass tracker for auto-recording
-        subjectProfile.ocrStrategy === 'VISION_VERBATIM',
+        isEnglishProseMode,
         undefined,
         markingScope,
         allowDuplicateQuestionScoping,
@@ -122,7 +131,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             preInspectDbCandidate,
             geometryResults,
             geoPaperCodeHint,
-            customText: options.customText
+            customText: options.customText,
+            hasUploadedMarkScheme: hasUploadedMarkSchemeForCls
         }
     );
 

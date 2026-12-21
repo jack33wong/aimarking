@@ -129,16 +129,29 @@ export class MarkingPromptAdapter {
             if (!rawText) continue;
 
             // 1. Printed Instruction / Sub-question Landmark Block -> Compact `[QT Q...]` divider
+            //    ONLY when `questionTextCorpus` already covers this printed sentence! If Classification
+            //    used slim non-DB question summaries, keep the full printed OCR block so Marking never loses wording.
             const instrMatch = rawText.match(/\[PRINTED_INSTRUCTION(?:\s*\[(Q[^\]]+)\])?\]/i);
             if (instrMatch) {
                 const qTag = instrMatch[1] ? ` ${instrMatch[1]}` : '';
                 const stripped = rawText.replace(/\[PRINTED_INSTRUCTION(?:\s*\[[^\]]+\])?\]/gi, '').trim();
-                // Keep ultra-short tokens (e.g. "(1)") verbatim alongside the QT tag; compress long printed sentences
+                const normStripped = normAlphaNum(stripped);
+                const strippedWords = normStripped ? normStripped.split(/\s+/).filter(w => w.length >= 2) : [];
+                const coveredByCorpus =
+                    strippedWords.length === 0 ||
+                    (normCorpus.length >= 15 &&
+                        (normCorpus.includes(normStripped) ||
+                            strippedWords.filter(w => normCorpus.includes(w)).length / strippedWords.length >= 0.6));
+
+                // Keep ultra-short tokens (e.g. "(1)") verbatim alongside the QT tag;
+                // compress long printed sentences ONLY when already present in ## QUESTION TEXT
                 if (stripped.length > 0 && stripped.length <= 12) {
                     out.push({ ...b, text: `${stripped} [QT${qTag}]` });
-                } else {
+                } else if (coveredByCorpus) {
                     const markBadge = extractTrailingMarkBadge(rawText);
                     out.push({ ...b, text: `[QT${qTag}${markBadge}]` });
+                } else {
+                    out.push({ ...b, text: `${stripped} [QT${qTag}]` });
                 }
                 continue;
             }

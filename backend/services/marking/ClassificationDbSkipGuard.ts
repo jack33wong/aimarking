@@ -30,9 +30,17 @@ export interface DbSkipContext {
   geometryResults?: any[];
   geoPaperCodeHint?: string;
   customText?: string;
+  /** True when user attached a Mark Scheme (so Auto-Catalog needs full verbatim question text) */
+  hasUploadedMarkScheme?: boolean;
   /** Optional injection for deterministic offline unit tests */
   allDbPapers?: any[];
 }
+
+export const SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE = `\n\n**SLIM NON-DB QUESTION-TEXT MODE (CRITICAL — SAVES OUTPUT TOKENS)**:
+- This paper is NOT in the official database and has NO attached mark scheme to auto-catalog.
+- For every question and sub-question, write ONLY a concise **<= 10-word stem summary + printed mark allocation** in \`"t"\` (e.g. \`"Explain importance of AVN delay [2]"\`, \`"Define polysaccharide [2]"\`, \`"Calculate price elasticity of supply [4]"\`). Do NOT copy multi-sentence printed paragraphs, data extracts, or instructions verbatim.
+- **ALWAYS preserve the exact printed mark allocation** (e.g. \`[2]\`, \`(4)\`, \`[6 marks]\`) at the end of \`"t"\` so mark budgets stay 100% accurate.
+- **KEEP 100% FULL VERBATIM STUDENT WORK**: Never shorten, omit, or summarize handwritten/typed \`studentWorkLines\` (\`"w"\`), \`"d"\`, \`"dp"\`, or coordinates — transcribe every student word/equation completely.`;
 
 export interface QuestionTokenIndex {
   norm: string;
