@@ -193,9 +193,11 @@ export function scopeDuplicateMapperPages(
             seenInCurrentSectionByCat.set(catGroup, new Map());
         }
 
-        // Track raw bases already seen ON THIS PAGE so same-page duplicate entries (e.g. Ex 1A Q1 + Ex 1B Q1)
-        // immediately trigger a new section scope.
-        const rawBasesOnThisPage = new Set<string>();
+        // Track raw bases & their normalized sub-parts already seen ON THIS PAGE so same-page duplicate
+        // entries (e.g. Ex 1A Q1 + Ex 1B Q1) trigger a new section scope, while distinct non-opening
+        // sub-parts of the SAME question listed as separate rows (e.g. AQA 01.1, 01.2, 01.3 or 1a, 1b)
+        // stay in the same section.
+        const rawBaseSubPartsOnThisPage = new Map<string, Set<string>>();
 
         for (const q of pm.questions) {
             const existingPrefix = extractQuestionScopePrefix(q.questionNumber);
@@ -212,7 +214,21 @@ export function scopeDuplicateMapperPages(
 
             const packNum = normalizePackQuestionNumber((q as any).packQuestionNumber);
             const qSource = normalizeSourcePaperId((q as any).sourcePaperId);
-            const subParts = Array.isArray(q.subQuestions) ? q.subQuestions.map(s => String(s || '').trim()) : [];
+            const inlineSubPart = stripQuestionScopePrefix(q.questionNumber)
+                .replace(/^0*\d+/, '')
+                .replace(/^[.\s()]+|[.\s()]+$/g, '')
+                .trim();
+            const subParts = Array.isArray(q.subQuestions) && q.subQuestions.length > 0
+                ? q.subQuestions.map(s => String(s || '').trim()).filter(Boolean)
+                : (inlineSubPart ? [inlineSubPart] : []);
+            const normalizedSubParts = subParts.map(s => s.toLowerCase().replace(/[().\s]/g, '')).filter(Boolean);
+            const recordRawBaseOnPage = () => {
+                if (!rawBaseSubPartsOnThisPage.has(rawBase)) {
+                    rawBaseSubPartsOnThisPage.set(rawBase, new Set());
+                }
+                const set = rawBaseSubPartsOnThisPage.get(rawBase)!;
+                normalizedSubParts.forEach(sp => set.add(sp));
+            };
 
             // Priority 1: Topic pack with explicit wrapper packQuestionNumber (e.g. GradeMax "Q4 · ... · Question 2")
             if (packNum && (hasPackMetadataConflict || packNum !== rawBase)) {
@@ -222,7 +238,7 @@ export function scopeDuplicateMapperPages(
                 scopedCount++;
                 globalOrderPos++;
                 lastActiveRawBaseByCat.set(catGroup, rawBase);
-                rawBasesOnThisPage.add(rawBase);
+                recordRawBaseOnPage();
                 continue;
             }
 
@@ -243,7 +259,7 @@ export function scopeDuplicateMapperPages(
                 }
                 globalOrderPos++;
                 lastActiveRawBaseByCat.set(catGroup, rawBase);
-                rawBasesOnThisPage.add(rawBase);
+                recordRawBaseOnPage();
                 continue;
             }
 
@@ -254,9 +270,17 @@ export function scopeDuplicateMapperPages(
 
             let shouldStartNewSection = false;
             let isInsertedContinuationSheet = false;
-            if (rawBasesOnThisPage.has(rawBase)) {
-                // Same-page duplicate entry in mapper output (e.g. Ex 1A Q1 + Ex 1B Q1)
-                shouldStartNewSection = true;
+            if (rawBaseSubPartsOnThisPage.has(rawBase)) {
+                const prevPartsOnPage = rawBaseSubPartsOnThisPage.get(rawBase)!;
+                const isSamePageDistinctSubPartContinuation =
+                    prevPartsOnPage.size > 0 &&
+                    normalizedSubParts.length > 0 &&
+                    !normalizedSubParts.some(isOpeningSubPart) &&
+                    !normalizedSubParts.some(sp => prevPartsOnPage.has(sp));
+                if (!isSamePageDistinctSubPartContinuation) {
+                    // Same-page duplicate entry in mapper output (e.g. Ex 1A Q1 + Ex 1B Q1)
+                    shouldStartNewSection = true;
+                }
             } else if (prevSeen) {
                 // In a compiled topic pack (already bumped into S2+), two consecutive standalone
                 // questions with the same printed number and NO sub-parts (e.g. Page 19: Q1 Frequency
@@ -327,7 +351,7 @@ export function scopeDuplicateMapperPages(
             if (!isInsertedContinuationSheet) {
                 lastActiveRawBaseByCat.set(catGroup, rawBase);
             }
-            rawBasesOnThisPage.add(rawBase);
+            recordRawBaseOnPage();
 
             if (currentSection > 1) {
                 q.questionNumber = `S${currentSection}-${rawBase}`;

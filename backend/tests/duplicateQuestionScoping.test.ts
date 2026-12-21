@@ -13,6 +13,8 @@ import {
     mergeParsedSchemeChunks,
     assertNoDuplicateQuestionsInMarkScheme
 } from '../services/marking/MarkingSchemeParserService.js';
+import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
+import { resolveSubjectProfile } from '../config/subjectProfiles.js';
 import type { PageMap } from '../services/marking/ClassificationMapper.js';
 
 describe('DuplicateQuestionScopeService (Phase 1 & Phase 2)', () => {
@@ -267,5 +269,138 @@ describe('DuplicateQuestionScopeService (Phase 1 & Phase 2)', () => {
         expect(p19.questions.map(q => q.questionNumber)).toEqual(['S3-1']);
         expect(p20.questions.map(q => q.questionNumber)).toEqual(['S4-1', 'S4-9', 'S5-1']);
         expect(p19.questions[0].questionNumber).not.toBe(p20.questions[0].questionNumber);
+    });
+
+    it('does NOT falsely scope same-page or cross-page AQA decimal sub-questions (01.1, 01.2, 01.3, 02.1..04.1)', () => {
+        const pages: PageMap[] = [
+            {
+                pageIndex: 0,
+                category: 'questionAnswer',
+                questions: [
+                    { questionNumber: '01.1' },
+                    { questionNumber: '01.2' },
+                    { questionNumber: '01.3' },
+                    { questionNumber: '02.1' },
+                    { questionNumber: '02.2' },
+                    { questionNumber: '02.3' },
+                    { questionNumber: '03.1' }
+                ]
+            },
+            {
+                pageIndex: 1,
+                category: 'questionAnswer',
+                questions: [
+                    { questionNumber: '03.2' },
+                    { questionNumber: '03.3' },
+                    { questionNumber: '03.4' },
+                    { questionNumber: '04.1' }
+                ]
+            }
+        ];
+
+        const { pageMaps, didScope } = scopeDuplicateMapperPages(pages);
+        expect(didScope).toBe(false);
+        expect(pageMaps[0].questions.map(q => q.questionNumber)).toEqual(['01.1', '01.2', '01.3', '02.1', '02.2', '02.3', '03.1']);
+        expect(pageMaps[1].questions.map(q => q.questionNumber)).toEqual(['03.2', '03.3', '03.4', '04.1']);
+    });
+
+    it('matches scoped student questions (S2-1, S5-2, S8-3) to an unscoped single-paper custom uploaded mark scheme without tearing down to Generic Mode', async () => {
+        const customAqaScheme = {
+            examDetails: {
+                board: 'AQA',
+                subject: 'Citizenship Studies',
+                qualification: 'GCSE',
+                paperCode: '8100/2',
+                exam_series: 'Specimen'
+            },
+            subQuestionMaxScores: {
+                '1.1': 1, '1.2': 2, '1.3': 4,
+                '2.1': 1, '2.2': 2, '2.3': 4,
+                '3.1': 1, '3.2': 1, '3.3': 2, '3.4': 4,
+                '4.1': 1
+            },
+            questions: {
+                '1.1': { answer: 'B', marks: [{ mark: 'AO1', answer: 'B' }] },
+                '1.2': { answer: 'Multiple identity explanation + example', marks: [{ mark: 'AO1', answer: 'Account' }, { mark: 'AO1', answer: 'Example' }] },
+                '1.3': { paradigm: 'LEVEL_OF_RESPONSE', totalMarks: 4, levels: [{ level: 2, markRange: '3-4', descriptor: 'Good application' }] },
+                '2.1': { answer: 'C', marks: [{ mark: 'AO1', answer: 'C' }] },
+                '2.2': { answer: 'Charter impartiality / publicly funded', marks: [{ mark: 'AO1', answer: 'Reason 1' }, { mark: 'AO1', answer: 'Reason 2' }] },
+                '2.3': { paradigm: 'LEVEL_OF_RESPONSE', totalMarks: 4, levels: [{ level: 2, markRange: '3-4', descriptor: 'Good application' }] },
+                '3.1': { answer: 'D', marks: [{ mark: 'AO1', answer: 'D' }] },
+                '3.2': { answer: 'Movement of citizens from own country to another', marks: [{ mark: 'AO1', answer: 'Definition' }] },
+                '3.3': { answer: 'Civil war, persecution, unemployment', marks: [{ mark: 'AO1', answer: 'Reason 1' }, { mark: 'AO1', answer: 'Reason 2' }] },
+                '3.4': { paradigm: 'LEVEL_OF_RESPONSE', totalMarks: 4, levels: [{ level: 2, markRange: '3-4', descriptor: 'Good application' }] },
+                '4.1': { answer: 'D', marks: [{ mark: 'AO1', answer: 'D' }] }
+            }
+        };
+
+        const individualQuestions = [
+            { questionNumber: '1.1', text: 'Question 01.1' },
+            { questionNumber: 'S2-1', text: '01.1' },
+            { questionNumber: 'S3-1', text: '01.2' },
+            { questionNumber: 'S5-2.1', text: 'Question 02.1' },
+            { questionNumber: 'S5-2.2', text: 'Question 02.2' },
+            { questionNumber: 'S5-2.3', text: 'Question 02.3' },
+            { questionNumber: 'S8-3', text: '03.4' },
+            { questionNumber: 'S8-4', text: '04.1' }
+        ];
+
+        const subjectProfile = resolveSubjectProfile({ subject: 'Citizenship Studies', paperCode: '8100/2' });
+        const result = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+            individualQuestions,
+            { questions: individualQuestions },
+            null,
+            customAqaScheme,
+            false,
+            subjectProfile
+        );
+
+        const schemes = Array.from(result.markingSchemesMap.values());
+        expect(schemes.length).toBeGreaterThanOrEqual(6);
+        for (const s of schemes) {
+            expect(s.isGeneric).toBe(false);
+            expect(s.subQuestionNumbers.length).toBeGreaterThan(0);
+        }
+        const s5_2 = schemes.find(s => s.questionNumber === 'S5-2');
+        expect(s5_2).toBeDefined();
+        expect(s5_2.isGeneric).toBe(false);
+        expect(s5_2.subQuestionNumbers).toEqual(['2.1', '2.2', '2.3']);
+        expect(s5_2.totalMarks).toBe(7);
+
+        const s8_3 = schemes.find(s => s.questionNumber === 'S8-3');
+        expect(s8_3).toBeDefined();
+        expect(s8_3.isGeneric).toBe(false);
+        expect(s8_3.subQuestionNumbers).toEqual(['3.1', '3.2', '3.3', '3.4']);
+    });
+
+    it('never tears down matched custom-scheme questions to Generic Mode even when < 20% of groups match', async () => {
+        const partialCustomScheme = {
+            examDetails: { board: 'AQA', subject: 'Citizenship Studies', paperCode: '8100/2' },
+            subQuestionMaxScores: { '1.1': 1 },
+            questions: {
+                '1.1': { answer: 'B', marks: [{ mark: 'AO1', answer: 'B' }] }
+            }
+        };
+
+        // 11 parent groups, only Q1 exists in the uploaded custom scheme (1/11 = 9.1% < 20%)
+        const individualQuestions = Array.from({ length: 11 }, (_, i) => ({
+            questionNumber: String(i + 1),
+            text: `Question ${i + 1}`
+        }));
+
+        const subjectProfile = resolveSubjectProfile({ subject: 'Citizenship Studies', paperCode: '8100/2' });
+        const result = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+            individualQuestions,
+            { questions: individualQuestions },
+            null,
+            partialCustomScheme,
+            false,
+            subjectProfile
+        );
+
+        const q1Scheme = Array.from(result.markingSchemesMap.values()).find(s => s.questionNumber === '1');
+        expect(q1Scheme).toBeDefined();
+        expect(q1Scheme.isGeneric).toBe(false);
+        expect(q1Scheme.totalMarks).toBe(1);
     });
 });

@@ -9,7 +9,7 @@
 
 import { logDetectionAudit, getQuestionSortValue, cleanSubjectAndQualification } from './MarkingHelpers.js';
 import { questionDetectionService, hasSeriesConflict } from './questionDetectionService.js';
-import { getBaseQuestionNumber, getScopedBaseQuestionNumber, normalizeSubQuestionPart, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, stripQuestionScopePrefix, extractQuestionScopePrefix, normalizeSubQuestionPart, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
 import {
   resolveSubjectProfile,
   buildUniversalEnglishRubricFallback,
@@ -420,10 +420,20 @@ export class MarkingSchemeOrchestrationService {
         };
       } else if (hasCustomSchemeQuestions) {
         const allQKeys = Object.keys(inputMarkingScheme.questions);
-        const hasMatchingSchemeKey = allQKeys.some((key) => {
+        const msHasScopedKeys = allQKeys.some((key) => Boolean(extractQuestionScopePrefix(key)));
+        const unscopedBaseNum = stripQuestionScopePrefix(baseNum) || getBaseQuestionNumber(baseNum) || baseNum;
+        const hasExactScopedMatch = allQKeys.some((key) => {
           const keyBase = getScopedBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
           return keyBase === baseNum;
         });
+        // If the student question has a scope prefix (e.g. S2-1, S5-2) while the uploaded custom scheme
+        // is a normal single-paper scheme with unscoped keys (1.1, 2.1, ...), match by unscoped base number.
+        const hasUnscopedFallbackMatch = !hasExactScopedMatch && !msHasScopedKeys && unscopedBaseNum !== baseNum && allQKeys.some((key) => {
+          const keyBase = getScopedBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
+          return keyBase === unscopedBaseNum;
+        });
+        const hasMatchingSchemeKey = hasExactScopedMatch || hasUnscopedFallbackMatch;
+        const effectiveSchemeBase = hasExactScopedMatch ? baseNum : unscopedBaseNum;
         const soleKey = allQKeys.length === 1 ? allQKeys[0] : '';
         const soleObj = soleKey ? inputMarkingScheme.questions[soleKey] : null;
         const isSoleHolistic = Boolean(
@@ -461,12 +471,12 @@ export class MarkingSchemeOrchestrationService {
         const subScores = inputMarkingScheme.subQuestionMaxScores || {};
         const matchingScoreEntries = Object.entries(subScores).filter(([key]) => {
           const keyBase = getScopedBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
-          return keyBase === baseNum;
+          return keyBase === effectiveSchemeBase;
         });
-        const hasChildScoreKeys = matchingScoreEntries.some(([key]) => key.trim().replace(/^0+(?=\d)/, '') !== baseNum);
+        const hasChildScoreKeys = matchingScoreEntries.some(([key]) => key.trim().replace(/^0+(?=\d)/, '') !== effectiveSchemeBase);
         for (const [key, val] of matchingScoreEntries) {
           const cleanKey = key.trim().replace(/^0+(?=\d)/, '');
-          if (hasChildScoreKeys && cleanKey === baseNum) continue;
+          if (hasChildScoreKeys && cleanKey === effectiveSchemeBase) continue;
           parentTotalMarks += Number(val);
         }
         // Standalone holistic rubric fallback: if the uploaded scheme has a single Level-of-Response rubric
@@ -921,8 +931,9 @@ export class MarkingSchemeOrchestrationService {
 
     // --- STEP 4.5: TEARDOWN ROGUE MATCHES ---
     // If the document failed the Dynamic Gate (no dominant paper), 
-    // invalidate any isolated coincidental matches to force Generic Mode.
-    if (!dominantPaper && detectionStats.detected > 0) {
+    // invalidate any isolated coincidental DB matches to force Generic Mode.
+    // Never tear down user-uploaded custom mark scheme matches (they are authoritative, not coincidental DB hits).
+    if (!hasCustomSchemeQuestions && !dominantPaper && detectionStats.detected > 0) {
       if (process.env.LOG_QUESTION_DETECTION === 'true') {
         console.log(`   🚨 [TEARDOWN] Consensus failed. Stripping official identities from ${detectionStats.detected} rogue match(es).`);
       }
@@ -1200,6 +1211,18 @@ export class MarkingSchemeOrchestrationService {
       const finalSubQuestionMaxScores = masterMatch.subQuestionMaxScores ? { ...masterMatch.subQuestionMaxScores } : {};
 
       let matchingPaperKeys = Object.keys(allPaperQuestions).filter(rawKey => baseNumRegex.test(rawKey));
+      let effectiveBaseForScheme = baseQuestionNumber;
+      if (matchingPaperKeys.length === 0) {
+        const unscopedBase = stripQuestionScopePrefix(baseQuestionNumber);
+        if (unscopedBase && unscopedBase !== baseQuestionNumber) {
+          const unscopedRegex = new RegExp(`^0*${unscopedBase}([^0-9]|$)`, 'i');
+          const unscopedMatches = Object.keys(allPaperQuestions).filter(rawKey => unscopedRegex.test(rawKey));
+          if (unscopedMatches.length > 0) {
+            matchingPaperKeys = unscopedMatches;
+            effectiveBaseForScheme = unscopedBase;
+          }
+        }
+      }
       if (matchingPaperKeys.length === 0) {
         const allKeys = Object.keys(allPaperQuestions);
         if (allKeys.length === 1) {
@@ -1215,11 +1238,11 @@ export class MarkingSchemeOrchestrationService {
           }
         }
       }
-      const hasChildPaperKeys = matchingPaperKeys.some(rawKey => rawKey.trim().replace(/^0+(?=\d)/, '') !== baseQuestionNumber);
+      const hasChildPaperKeys = matchingPaperKeys.some(rawKey => rawKey.trim().replace(/^0+(?=\d)/, '') !== effectiveBaseForScheme);
 
       matchingPaperKeys.forEach(rawKey => {
         const key = rawKey.trim().replace(/^0+(?=\d)/, '');
-        if (hasChildPaperKeys && key === baseQuestionNumber) {
+        if (hasChildPaperKeys && key === effectiveBaseForScheme) {
           return;
         }
         {
@@ -1265,7 +1288,7 @@ export class MarkingSchemeOrchestrationService {
             (typeof qObj?.maxMarks === 'number' ? qObj.maxMarks : undefined);
 
           // [TRUTH RECONCILIATION] 
-          if (strippedKey === baseQuestionNumber && masterMatch.marks !== undefined) {
+          if (strippedKey === effectiveBaseForScheme && masterMatch.marks !== undefined) {
             dbScore = masterMatch.marks;
           }
 

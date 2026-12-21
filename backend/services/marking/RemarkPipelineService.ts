@@ -16,6 +16,7 @@ import { getDefaultModel } from '../../config/aiModels.js';
 import type { StandardizedPage, PageOcrResult } from '../../types/markingRouter.js';
 import { executeMarkingForQuestion, createMarkingTasksFromClassification } from './MarkingExecutor.js';
 import { MarkingSchemeOrchestrationService } from './MarkingSchemeOrchestrationService.js';
+import { resolveDuplicateMarkSchemeMapping } from './DuplicateQuestionScopeService.js';
 import { SessionManagementService } from '../sessionManagementService.js';
 import { resolveSubjectProfile, type SubjectProfile } from '../../config/subjectProfiles.js';
 import { REMARK_STEPS } from './stages/PipelineTypes.js';
@@ -323,11 +324,23 @@ export class RemarkPipelineService {
             });
         }
 
+        let effectiveCustomScheme = parsedCustomScheme;
+        if (effectiveCustomScheme && effectiveCustomScheme.questions) {
+            const msResolution = await resolveDuplicateMarkSchemeMapping(
+                individualQuestions,
+                effectiveCustomScheme,
+                { tracker: usageTracker, model: 'fast' }
+            );
+            if (msResolution.didResolve) {
+                effectiveCustomScheme = msResolution.resolvedMarkingScheme;
+            }
+        }
+
         const orchestrationResult = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
             individualQuestions,
             classificationResult,
             options.paperTitle || null,
-            parsedCustomScheme,
+            effectiveCustomScheme,
             subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
             subjectProfile
         );
