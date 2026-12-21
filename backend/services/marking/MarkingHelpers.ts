@@ -226,6 +226,8 @@ export function cleanSubjectAndQualification(
     .replace(/\(\s*9\s*[-–]\s*1\s*\)/g, '')
     .replace(/\b9\s*[-–]\s*1\b/g, '')
     .replace(/\blevel\s+(?:1\/2|[123])\b/gi, '')
+    // Strip verbose paper/component subtitles after a colon (e.g. "English: Reading for Understanding, Analysis and Evaluation" -> "English")
+    .replace(/^([A-Za-z& ]{3,35}?)\s*:\s*(?:reading\s+for\s+understanding\b|critical\s+reading\b|explorations\s+in\b|writers['’]?\s+viewpoints\b|paper\s*\d+|unit\s*\d+|component\s*\d+|module\s*\d+|section\s*[a-z0-9]).*$/i, '$1')
     // Clean up leading/trailing punctuation (colons, dashes, pipes, slashes, spaces)
     .replace(/^[\s:\-,–|/]+/, '')
     .replace(/[\s:\-,–|/]+$/, '')
@@ -947,6 +949,81 @@ export function convertMarkingSchemeToPlainText(
       questionLevelAnswer = markingScheme.answer;
     } else if (Array.isArray(markingScheme)) {
       marksArray = markingScheme;
+    }
+
+    // Support custom-uploaded / DB allQuestions map (e.g. SQA / Edexcel / CIE parsed mark schemes)
+    if (marksArray.length === 0 && markingScheme.allQuestions && typeof markingScheme.allQuestions === 'object') {
+      const allQ = markingScheme.allQuestions as Record<string, any>;
+      const normKey = (s: string) => String(s || '').trim().toLowerCase().replace(/^q\.?\s*/i, '').replace(/\s+/g, '');
+      const targetKey = normKey(questionNumber);
+      const baseTarget = targetKey.replace(/[a-z()]+$/i, '');
+
+      const matchedEntries: Array<{ key: string; val: any }> = [];
+      for (const [k, v] of Object.entries(allQ)) {
+        const nk = normKey(k);
+        if (
+          nk === targetKey ||
+          (baseTarget && nk === baseTarget) ||
+          (baseTarget && new RegExp(`^${baseTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[a-z]|\\([a-z0-9]+\\)|\\.[0-9]+)$`, 'i').test(nk))
+        ) {
+          matchedEntries.push({ key: k, val: v });
+        }
+      }
+
+      if (matchedEntries.length > 0) {
+        const lines: string[] = [];
+        for (const { key, val } of matchedEntries) {
+          if (!val || typeof val !== 'object') continue;
+          const header = matchedEntries.length > 1 ? `Part ${key}:` : '';
+          if (header) lines.push(header);
+
+          if (Array.isArray(val.marks) && val.marks.length > 0) {
+            for (const m of val.marks) {
+              if (typeof m === 'string') {
+                lines.push(`- ${m}`);
+              } else if (m && typeof m === 'object') {
+                const code = m.mark || m.code || '';
+                const text = [m.answer, m.comments, m.comment, m.description, m.guidance, m.criteria].filter(Boolean).join(' — ');
+                lines.push(`- ${code ? `[${code}] ` : ''}${text || JSON.stringify(m)}`);
+              }
+            }
+          }
+          if (typeof val.answer === 'string' && val.answer.trim()) {
+            lines.push(`Expected Answer: ${val.answer.trim()}`);
+          }
+          if (typeof val.expected_response === 'string' && val.expected_response.trim()) {
+            lines.push(`Expected Response: ${val.expected_response.trim()}`);
+          }
+          if (Array.isArray(val.possible_answers) && val.possible_answers.length > 0) {
+            lines.push(`Possible Answers:\n${val.possible_answers.map((a: any) => `- ${typeof a === 'string' ? a : JSON.stringify(a)}`).join('\n')}`);
+          }
+          if (Array.isArray(val.indicative_content) && val.indicative_content.length > 0) {
+            lines.push(`Indicative Content:\n${val.indicative_content.map((a: any) => `- ${typeof a === 'string' ? a : JSON.stringify(a)}`).join('\n')}`);
+          }
+          if (typeof val.guidance === 'string' && val.guidance.trim()) {
+            lines.push(`Guidance: ${val.guidance.trim()}`);
+          }
+          if (typeof val.notes === 'string' && val.notes.trim()) {
+            lines.push(`Notes: ${val.notes.trim()}`);
+          }
+          if (Array.isArray(val.notes) && val.notes.length > 0) {
+            lines.push(`Notes:\n${val.notes.map((n: any) => `- ${typeof n === 'string' ? n : JSON.stringify(n)}`).join('\n')}`);
+          }
+          if (Array.isArray(val.level_descriptors) && val.level_descriptors.length > 0) {
+            lines.push(`Level Descriptors:\n${val.level_descriptors.map((l: any) => `- ${typeof l === 'string' ? l : JSON.stringify(l)}`).join('\n')}`);
+          }
+          if (lines.length === (header ? 1 : 0)) {
+            // Fallback: serialize remaining non-empty fields on the question scheme object
+            const fallbackSummary = Object.entries(val)
+              .filter(([fk, fv]) => !['totalMarks', 'maxMarks', 'marks', 'questionNumber'].includes(fk) && fv !== null && fv !== undefined && fv !== '')
+              .map(([fk, fv]) => `${fk}: ${typeof fv === 'string' ? fv : JSON.stringify(fv)}`)
+              .join('\n');
+            if (fallbackSummary) lines.push(fallbackSummary);
+          }
+        }
+        const combined = lines.join('\n').trim();
+        if (combined) return combined;
+      }
     }
 
     // If no marks found, return empty string

@@ -35,9 +35,16 @@ router.get('/public-list', async (req: Request, res: Response) => {
         }> = [];
 
         const normalizeSubjectLabel = (raw: string, code: string): string => {
-            const trimmed = String(raw || '').trim().replace(/\s+/g, ' ');
+            let trimmed = String(raw || '').trim().replace(/\s+/g, ' ');
+            // Strip verbose paper/component subtitles after a colon (e.g. "English: Reading for Understanding, Analysis and Evaluation" -> "English")
+            if (trimmed.includes(':')) {
+                const beforeColon = trimmed.split(':')[0].trim();
+                if (/^(?:english(?:\s+(?:language|literature))?|mathematics|maths|further\s+mathematics|physics|chemistry|biology|combined\s+science|economics|history|geography|computer\s+science|computing\s+science|psychology|business(?:\s+studies)?|accounting|sociology|french|spanish|german)$/i.test(beforeColon)) {
+                    trimmed = beforeColon;
+                }
+            }
             if (!trimmed) {
-                return /\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b|english/i.test(code) ? 'English Language' : 'Mathematics';
+                return /\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720|X824)\b|english/i.test(code) ? 'English Language' : 'Mathematics';
             }
             if (/^maths?$/i.test(trimmed)) return 'Mathematics';
             return trimmed

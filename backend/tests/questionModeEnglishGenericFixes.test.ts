@@ -5,6 +5,7 @@ import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSc
 import { questionDetectionService } from '../services/marking/questionDetectionService.js';
 import { MarkingServiceLocator } from '../services/marking/MarkingServiceLocator.js';
 import { QuestionModeHandlerService } from '../services/marking/QuestionModeHandlerService.js';
+import { convertMarkingSchemeToPlainText } from '../services/marking/MarkingHelpers.js';
 import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
 import { SessionManagementService } from '../services/sessionManagementService.js';
@@ -315,6 +316,243 @@ describe('Question Mode & Generic Mode English Subject-Awareness Fixes (Problems
       expect(q2Rubric).toContain('5-6 marks');
       expect(q2Rubric).toContain('3-4 marks');
       expect(q2Rubric).toContain('1-2 marks');
+    });
+  });
+
+  describe('SQA National 5 RUAE Question Mode Fixes (Passage Attachment, Attached MS & Point-Based Rubrics)', () => {
+    it('does NOT misclassify SQA N5 Q5/Q6/Q7 reading questions as 40-mark GCSE Writing tasks', () => {
+      const q5Rubric = buildUniversalEnglishRubricFallback({
+        subjectKey: 'ENGLISH_LANGUAGE',
+        questionNumber: '5',
+        questionText: 'Look at lines 26–31. By referring to one example of language, explain how the writer makes it clear that Frankie is in control of the situation. (2)',
+        paperCode: 'X824/75',
+        board: 'SQA',
+        totalMarks: 2
+      });
+      expect(q5Rubric).not.toContain('WRITING RUBRIC');
+      expect(q5Rubric).not.toContain('AO5');
+      expect(q5Rubric).toContain('POINT_BASED');
+      expect(q5Rubric).toContain('2 Marks');
+
+      const q6Rubric = buildUniversalEnglishRubricFallback({
+        subjectKey: 'ENGLISH_LANGUAGE',
+        questionNumber: '6',
+        questionText: 'Look at lines 32–43. Using your own words as far as possible, explain which aspects of the song appealed to the writer. You should make six key points in your answer. (6)',
+        paperCode: 'X824/75',
+        board: 'SQA',
+        totalMarks: 6
+      });
+      expect(q6Rubric).not.toContain('WRITING RUBRIC');
+      expect(q6Rubric).toContain('OWN-WORDS COMPREHENSION RUBRIC');
+      expect(q6Rubric).toContain('6 Marks');
+
+      const q7Rubric = buildUniversalEnglishRubricFallback({
+        subjectKey: 'ENGLISH_LANGUAGE',
+        questionNumber: '7',
+        questionText: 'Look at lines 44–52. Using your own words as far as possible, explain how listening to Taylor Swift has affected the writer. You should make four key points in your answer. (4)',
+        paperCode: 'X824/75',
+        board: 'SQA',
+        totalMarks: 4
+      });
+      expect(q7Rubric).not.toContain('WRITING RUBRIC');
+      expect(q7Rubric).toContain('OWN-WORDS COMPREHENSION RUBRIC');
+      expect(q7Rubric).toContain('4 Marks');
+    });
+
+    it('attaches preserved referencePassagePages images via callGeminiChat (forceJsonResponse=false) and uses SQA point-based instructions', async () => {
+      jest.spyOn(questionDetectionService, 'detectQuestion').mockResolvedValue({
+        found: false,
+        message: 'No match found'
+      } as any);
+
+      const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
+        content: '<span class="model_question">Look at lines 1–7...</span><div class="model_answer"><p>He is overly self-critical. <span class="marking-code">[1: own-words point]</span></p></div>',
+        usageTokens: 150,
+        inputTokens: 100,
+        outputTokens: 50
+      } as any);
+      const textSpy = jest.spyOn(ModelProvider, 'callGeminiText');
+
+      jest.spyOn(SessionManagementService, 'uploadOriginalFiles').mockResolvedValue({ originalImageLinks: [] } as any);
+      jest.spyOn(SessionManagementService, 'persistQuestionSession').mockResolvedValue({ sessionId: 'sess-sqa', unifiedSession: {} } as any);
+
+      const q1Text = 'Look at lines 1–7. Using your own words as far as possible, explain what impression we are given of the writer. You should make two key points in your answer. (2)';
+      await QuestionModeHandlerService.handleQuestionMode({
+        classificationResult: {
+          category: 'questionOnly',
+          questions: [{ questionNumber: '1', text: q1Text }]
+        },
+        standardizedPages: [{ pageIndex: 3, imageData: 'data:image/jpeg;base64,QPAGE', originalFileName: 'N5_2025.pdf' } as any],
+        referencePassagePages: [
+          { pageIndex: 1, imageData: 'data:image/jpeg;base64,PASSAGE1', originalFileName: 'N5_2025.pdf' } as any,
+          { pageIndex: 2, imageData: 'data:image/jpeg;base64,PASSAGE2', originalFileName: 'N5_2025.pdf' } as any
+        ],
+        files: [{ originalname: 'N5_2025.pdf', buffer: Buffer.from('') } as any],
+        actualModel: 'gemini-helium',
+        userId: 'user-1',
+        submissionId: 'sub-sqa',
+        req: { body: {} },
+        res: { write: jest.fn(), end: jest.fn() } as any,
+        startTime: Date.now(),
+        logStep: () => () => {},
+        usageTracker: undefined as any,
+        suppressSseCompletion: true,
+        examPaperHint: 'X824/75 May 2025',
+        subjectProfile: SUBJECT_PROFILES.ENGLISH_LANGUAGE,
+        coverMeta: { examBoard: 'SQA', paperCode: 'X824/75', examSeries: 'May 2025', qualification: 'National 5' }
+      });
+
+      expect(textSpy).not.toHaveBeenCalled();
+      expect(chatSpy).toHaveBeenCalledTimes(1);
+      const [_sysPrompt, userPrompt, attachedImages, _model, forceJson, _tracker, phase] = chatSpy.mock.calls[0];
+      expect(attachedImages).toEqual(['data:image/jpeg;base64,PASSAGE1', 'data:image/jpeg;base64,PASSAGE2']);
+      expect(forceJson).toBe(false);
+      expect(phase).toBe('questionMode');
+      expect(userPrompt).toContain('[SOURCE PASSAGE / READING INSERT ATTACHED]');
+      expect(userPrompt).toContain('SQA RUAE / POINT-BASED OWN-WORDS COMPREHENSION RUBRIC');
+      expect(userPrompt).not.toContain('WRITING RUBRIC');
+    });
+
+    it('passes user-attached customMarkingScheme through QuestionModeHandlerService into orchestration', async () => {
+      const orchSpy = jest.spyOn(MarkingSchemeOrchestrationService, 'orchestrateMarkingSchemeLookup').mockResolvedValue({
+        markingSchemesMap: new Map(),
+        detectionStats: { totalQuestions: 1, detected: 1, notDetected: 0, withMarkingScheme: 1, withoutMarkingScheme: 0, bySimilarityRange: { high: 1, medium: 0, low: 0 }, questionDetails: [] },
+        updatedClassificationResult: { category: 'questionOnly', questions: [{ questionNumber: '1', text: 'Look at lines 1-7. (2)' }] },
+        detectionResults: [{
+          question: { questionNumber: '1', text: 'Look at lines 1-7. (2)', sourceImageIndex: 0 },
+          detectionResult: {
+            found: true,
+            match: {
+              board: 'SQA',
+              paperCode: 'X824/75',
+              examSeries: 'May 2025',
+              subject: 'English Language',
+              questionNumber: '1',
+              marks: 2,
+              parentQuestionMarks: 2,
+              markingScheme: {
+                questionMarks: { marks: [{ mark: 'B1', answer: 'He is insecure / self-critical' }] }
+              }
+            }
+          }
+        }]
+      } as any);
+
+      jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+        content: '<span class="model_question">Q1</span><div class="model_answer"><p>He feels insecure. <span class="marking-code">[1]</span></p></div>',
+        usageTokens: 100,
+        inputTokens: 60,
+        outputTokens: 40
+      } as any);
+      jest.spyOn(SessionManagementService, 'uploadOriginalFiles').mockResolvedValue({ originalImageLinks: [] } as any);
+      jest.spyOn(SessionManagementService, 'persistQuestionSession').mockResolvedValue({ sessionId: 'sess-ms', unifiedSession: {} } as any);
+
+      const customScheme = { examDetails: { board: 'SQA', paperCode: 'X824/75' }, questions: { '1': { marks: 2 } } };
+      await QuestionModeHandlerService.handleQuestionMode({
+        classificationResult: {
+          category: 'questionOnly',
+          questions: [{ questionNumber: '1', text: 'Look at lines 1-7. (2)' }]
+        },
+        standardizedPages: [{ pageIndex: 0, imageData: 'base64', originalFileName: 'N5_2025.pdf' } as any],
+        files: [{ originalname: 'N5_2025.pdf', buffer: Buffer.from('') } as any],
+        actualModel: 'gemini-helium',
+        userId: 'user-1',
+        submissionId: 'sub-ms',
+        req: { body: {} },
+        res: { write: jest.fn(), end: jest.fn() } as any,
+        startTime: Date.now(),
+        logStep: () => () => {},
+        usageTracker: undefined as any,
+        suppressSseCompletion: true,
+        examPaperHint: 'X824/75 May 2025',
+        subjectProfile: SUBJECT_PROFILES.ENGLISH_LANGUAGE,
+        customMarkingScheme: customScheme
+      });
+
+      expect(orchSpy).toHaveBeenCalledTimes(1);
+      expect(orchSpy.mock.calls[0][3]).toBe(customScheme);
+    });
+
+    it('serializes custom allQuestions mark schemes into plain text and never downgrades ENGLISH_LANGUAGE to MATHS on paperCode="Uploaded"', async () => {
+      const sqaAllQuestionsScheme = {
+        allQuestions: {
+          '1': {
+            totalMarks: 2,
+            expected_response: 'Any two points.',
+            possible_answers: [
+              "'feeling worthless' glossed by eg he thinks he is of little value/he is insecure (1)",
+              "'I always have been tough on myself' glossed by eg he has been constantly self-critical (1)"
+            ]
+          }
+        },
+        generalMarkingGuidance: 'Marking should always be positive.'
+      };
+
+      const plain = convertMarkingSchemeToPlainText(sqaAllQuestionsScheme, '1');
+      expect(plain).toContain('Any two points.');
+      expect(plain).toContain('feeling worthless');
+      expect(plain).toContain('constantly self-critical');
+
+      jest.spyOn(MarkingSchemeOrchestrationService, 'orchestrateMarkingSchemeLookup').mockResolvedValue({
+        markingSchemesMap: new Map(),
+        detectionStats: { totalQuestions: 1, detected: 1, notDetected: 0, withMarkingScheme: 1, withoutMarkingScheme: 0, bySimilarityRange: { high: 1, medium: 0, low: 0 }, questionDetails: [] },
+        updatedClassificationResult: { category: 'questionOnly', questions: [{ questionNumber: '1', text: 'Look at lines 1–7. (2)' }] },
+        detectionResults: [{
+          question: { questionNumber: '1', text: 'Look at lines 1–7. (2)', sourceImageIndex: 0 },
+          detectionResult: {
+            found: true,
+            match: {
+              board: 'SQA',
+              paperCode: 'Uploaded',
+              examSeries: '2025',
+              subject: 'General Subject',
+              paperTitle: 'Custom Uploaded Marking Scheme',
+              questionNumber: '1',
+              marks: 2,
+              parentQuestionMarks: 2,
+              markingScheme: sqaAllQuestionsScheme
+            }
+          }
+        }]
+      } as any);
+
+      const textSpy = jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+        content: '<span class="model_question">Q1</span><div class="model_answer"><p>He is insecure. <span class="marking-code">[1]</span></p></div>',
+        usageTokens: 100,
+        inputTokens: 60,
+        outputTokens: 40
+      } as any);
+      jest.spyOn(SessionManagementService, 'uploadOriginalFiles').mockResolvedValue({ originalImageLinks: [] } as any);
+      jest.spyOn(SessionManagementService, 'persistQuestionSession').mockResolvedValue({ sessionId: 'sess-sqa-2', unifiedSession: {} } as any);
+
+      await QuestionModeHandlerService.handleQuestionMode({
+        classificationResult: {
+          category: 'questionOnly',
+          questions: [{ questionNumber: '1', text: 'Look at lines 1–7. (2)' }]
+        },
+        standardizedPages: [{ pageIndex: 0, imageData: 'base64', originalFileName: 'N5_2025.pdf' } as any],
+        files: [{ originalname: 'N5_2025.pdf', buffer: Buffer.from('') } as any],
+        actualModel: 'gemini-helium',
+        userId: 'user-1',
+        submissionId: 'sub-sqa-2',
+        req: { body: {} },
+        res: { write: jest.fn(), end: jest.fn() } as any,
+        startTime: Date.now(),
+        logStep: () => () => {},
+        usageTracker: undefined as any,
+        suppressSseCompletion: true,
+        examPaperHint: 'X824/75 May 2025',
+        subjectProfile: SUBJECT_PROFILES.ENGLISH_LANGUAGE,
+        coverMeta: { examBoard: 'SQA', paperCode: 'X824/75', examSeries: 'May 2025', qualification: 'National 5' }
+      });
+
+      expect(textSpy).toHaveBeenCalledTimes(1);
+      const [sysPrompt, userPrompt] = textSpy.mock.calls[0];
+      expect(sysPrompt).not.toContain('mathematics examiner');
+      expect(userPrompt).not.toContain('following mathematics question');
+      expect(userPrompt).toContain('Any two points.');
+      expect(userPrompt).toContain('feeling worthless');
+      expect(userPrompt).not.toContain('No marking scheme available.');
     });
   });
 });

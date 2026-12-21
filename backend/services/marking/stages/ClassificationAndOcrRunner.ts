@@ -35,6 +35,7 @@ import {
 import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers } from './ClassificationMappingStage.js';
 import { runFastDbPreCheck, extractAttachedMarkSchemeCoverMetadata } from './SchemeCatalogStage.js';
 import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
+import { hasSeriesConflict } from '../questionDetectionService.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -747,8 +748,9 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         });
     }
 
-    // Save original results BEFORE split for mode detection
+    // Save original results & pages BEFORE split for mode detection and source/reading passage preservation
     const originalClassificationResults = [...allClassificationResults];
+    const preSplitStandardizedPages = [...standardizedPages];
 
     // ========================= PERFECT SPLIT: USE MODE SPLIT SERVICE =========================
     const splitResult = ModeSplitService.splitMixedContent(standardizedPages, allClassificationResults);
@@ -1466,6 +1468,189 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         }
 
         // ========================= ENHANCED QUESTION MODE (Normal Flow) =========================
+        // 1. Preserve reading passage / source insert pages dropped by ModeSplit (e.g. SQA RUAE passages on pages 2-3)
+        const questionPageIndexSet = new Set(standardizedPages.map(p => p.pageIndex));
+        const maxQuestionPageIndex = standardizedPages.reduce((max, p) => Math.max(max, p.pageIndex), -1);
+        const originalCategoryByPageIdx = new Map<number, string>();
+        originalClassificationResults.forEach(r => {
+            if (typeof r?.pageIndex === 'number' && r?.result?.category) {
+                originalCategoryByPageIdx.set(r.pageIndex, r.result.category);
+            }
+        });
+        const isBlankOrFillerMetaPage = (geo: any): boolean => {
+            if (!geo) return false;
+            const obsAndSnippet = `${geo.visual_observations || ''} ${geo.evidence_text_snippet || ''}`.toLowerCase();
+            return /\b(blank\s+page|mostly\s+blank|nearly\s+blank|intentionally\s+left\s+blank|do\s+not\s+write\s+on\s+this\s+page|open\s+out\s+for\s+questions|acknowledgement\s+of\s+copyright|copyright\s+acknowledgement|end\s+of\s+question\s+paper|empty\s+page)\b/i.test(obsAndSnippet);
+        };
+        const referencePassagePages = preSplitStandardizedPages.filter((page) => {
+            if (questionPageIndexSet.has(page.pageIndex)) return false;
+            const geo = geometryResults[page.pageIndex];
+            const origCat = originalCategoryByPageIdx.get(page.pageIndex);
+            if (geo?.is_marking_scheme || geo?.is_cover_page || origCat === 'frontPage') return false;
+            if (isBlankOrFillerMetaPage(geo)) return false;
+            // Preserve explicit reference/source inserts anywhere in the PDF, plus pre-question metadata pages
+            // (e.g. embedded SQA reading passages on pages 2-3 before questions on page 4), while dropping
+            // trailing unflagged blank/copyright filler pages after the last question page.
+            return Boolean(geo?.is_reference_insert) || (origCat === 'metadata' && page.pageIndex < maxQuestionPageIndex);
+        });
+        if (referencePassagePages.length > 0) {
+            console.log(`📖 [QUESTION MODE] Preserved ${referencePassagePages.length} reading passage / source insert page(s): [${referencePassagePages.map(p => p.pageIndex).join(', ')}]`);
+        }
+
+        // 2. Parse user-attached Mark Scheme (deferred PDF or intercepted images) for Question Mode + auto-catalog
+        let questionModeCustomScheme: any = inputMarkingScheme || undefined;
+        if (!questionModeCustomScheme && pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0)) {
+            const schemeParserModel = resolveExecutionPlan('fast', 'markingScheme').modelName;
+            const logQmSchemeParserComplete = logStep('Custom Scheme Parsing', schemeParserModel);
+            try {
+                const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
+                const sourceFileName = deferredSchemePdfFiles[0]?.originalname || files?.find(isExplicitMarkSchemePdfFile)?.originalname;
+                const isPurePdfScheme = deferredSchemePdfFiles.length > 0 && interceptedSchemeImages.length === 0;
+                let rawPdfCacheKey = '';
+
+                if (isPurePdfScheme) {
+                    const pdfBuffers = deferredSchemePdfFiles.map(f => f.buffer);
+                    const cached = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers(pdfBuffers, sourceFileName);
+                    rawPdfCacheKey = cached.cacheKey;
+                    if (cached.parsedScheme) {
+                        console.log(`⚡ [QUESTION MODE MS] Pre-rasterization SHA-256 cache HIT — reused parsed Mark Scheme!`);
+                        questionModeCustomScheme = cached.parsedScheme;
+                    } else if (deferredSchemePdfFiles.length === 1) {
+                        const digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
+                            pdfBuffer: deferredSchemePdfFiles[0].buffer,
+                            rawPdfCacheKey,
+                            tracker: usageTracker,
+                            auditContext: {
+                                userId: userId || 'anonymous',
+                                sessionId: options.sessionId || submissionId,
+                                sourceFileName
+                            }
+                        });
+                        if (digitalParsed && Object.keys(digitalParsed).length > 0) {
+                            console.log(`✅ [QUESTION MODE MS] Extracted digital marking scheme via ${schemeParserModel}.`);
+                            questionModeCustomScheme = digitalParsed;
+                        }
+                    }
+                }
+
+                if (!questionModeCustomScheme) {
+                    if (deferredSchemePdfFiles.length > 0) {
+                        console.log(`📄 [QUESTION MODE MS] Rasterizing ${deferredSchemePdfFiles.length} deferred Mark Scheme PDF(s) on demand at 130 DPI...`);
+                        for (const msFile of deferredSchemePdfFiles) {
+                            const msPages = await PdfProcessingService.convertPdfToImages(msFile.buffer, {
+                                maxPages: MAX_RAW_COMBINED_PAGES,
+                                maxPagesErrorMessage: getPageLimitErrorMessage,
+                                density: 130
+                            });
+                            msPages.forEach(p => interceptedSchemeImages.push(p.imageData));
+                        }
+                    }
+                    if (interceptedSchemeImages.length > 0) {
+                        const parsedObj = await MarkingSchemeParserService.parseImagesToObject(
+                            interceptedSchemeImages,
+                            usageTracker,
+                            {
+                                userId: userId || 'anonymous',
+                                sessionId: options.sessionId || submissionId,
+                                sourceFileName
+                            }
+                        );
+                        if (parsedObj && Object.keys(parsedObj).length > 0) {
+                            questionModeCustomScheme = parsedObj;
+                            if (isPurePdfScheme && rawPdfCacheKey) {
+                                void MarkingSchemeParserService.cacheSchemeByPdfBuffers(
+                                    rawPdfCacheKey,
+                                    parsedObj,
+                                    interceptedSchemeImages.length
+                                );
+                            }
+                        }
+                    }
+                }
+            } catch (qmMsErr) {
+                console.warn('⚠️ [QUESTION MODE MS] Failed to parse attached mark scheme:', qmMsErr instanceof Error ? qmMsErr.message : String(qmMsErr));
+            } finally {
+                logQmSchemeParserComplete();
+            }
+        }
+
+        // 2b. Backfill missing/placeholder examDetails (e.g. paperCode="Uploaded" on SQA MS covers) from coverMeta
+        if (questionModeCustomScheme && coverMeta) {
+            const ed = (questionModeCustomScheme.examDetails = questionModeCustomScheme.examDetails || {});
+            const isPlaceholder = (v: any) => !v || /^(uploaded|unknown|custom|n\/a|none|general|general subject)$/i.test(String(v).trim());
+            if (isPlaceholder(ed.paperCode) && coverMeta.paperCode) {
+                ed.paperCode = coverMeta.paperCode;
+            }
+            if (isPlaceholder(ed.board) && coverMeta.examBoard) {
+                ed.board = coverMeta.examBoard;
+            }
+            if (isPlaceholder(ed.subject) && coverMeta.subject) {
+                ed.subject = coverMeta.subject;
+            }
+            if (isPlaceholder(ed.qualification) && coverMeta.qualification) {
+                ed.qualification = coverMeta.qualification;
+            }
+            const curSeries = String(ed.exam_series || '').trim();
+            if ((!curSeries || /^\d{4}$/.test(curSeries)) && coverMeta.examSeries) {
+                ed.exam_series = coverMeta.examSeries;
+            }
+        }
+
+        // 3. Background Auto-Catalog for official mark scheme uploaded in Question Mode
+        if (questionModeCustomScheme && !inputMarkingSchemeCameFromDb) {
+            const qmSeriesConflict = Boolean(
+                coverMeta?.examSeries &&
+                questionModeCustomScheme?.examDetails?.exam_series &&
+                hasSeriesConflict(coverMeta.examSeries, questionModeCustomScheme.examDetails.exam_series)
+            );
+            if (!qmSeriesConflict) {
+                const qmTotalVotes = new Map<number, number>();
+                geometryResults
+                    .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
+                    .forEach(g => qmTotalVotes.set(g!.paper_total_marks_hint!, (qmTotalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
+                const paperStatedTotal = Array.from(qmTotalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+                const uploadEvidenceText = [
+                    ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
+                    ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.evidence_text_snippet || ''),
+                    ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.unofficial_reason || ''),
+                    options.customText || ''
+                ].filter(Boolean).join(' ');
+                const qmQuestionsSnapshot = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
+                const hasGeoUnofficial = hasVerifiedUnofficialGeometryFlag(geometryResults);
+
+                import('../MarkingSchemeParserService.js')
+                    .then(({ MarkingSchemeParserService }) => {
+                        void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+                            parsedScheme: questionModeCustomScheme,
+                            extractedQuestions: qmQuestionsSnapshot,
+                            paperStatedTotal,
+                            isUnofficialOrPracticePaper: hasGeoUnofficial,
+                            documentEvidenceText: uploadEvidenceText,
+                            blankMappedPages: [],
+                            attemptedQuestionPages: standardizedPages.map((p) => ({
+                                pageIndex: p.pageIndex,
+                                questionNumbers: qmQuestionsSnapshot
+                                    .filter(q => q.sourceImageIndex === p.pageIndex)
+                                    .map(q => String(q.questionNumber || ''))
+                                    .filter(Boolean),
+                                imageData: p.imageData
+                            })).filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData)),
+                            hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                            auditContext: {
+                                userId: userId || 'anonymous',
+                                sessionId: options.sessionId || submissionId,
+                                sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
+                            }
+                        });
+                    })
+                    .catch((err) => {
+                        console.warn('⚠️ [AUTO-CATALOG] Question Mode background auto-catalog dispatch failed:', err);
+                    });
+            } else {
+                console.warn(`🛡️ [AUTO-CATALOG] Skipped persisting in Question Mode — cover series "${coverMeta?.examSeries}" conflicts with scheme series "${questionModeCustomScheme?.examDetails?.exam_series}".`);
+            }
+        }
+
         // If questions DO exist, proceed to the solver as normal
         questionOnlyResult = await QuestionModeHandlerService.handleQuestionMode({
             classificationResult,
@@ -1494,7 +1679,9 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             usageTracker,
             examPaperHint: effectiveExamPaperHint ?? null,
             subjectProfile,
-            coverMeta
+            coverMeta,
+            referencePassagePages,
+            customMarkingScheme: questionModeCustomScheme
         });
 
         const pureQuestionResult: any = {

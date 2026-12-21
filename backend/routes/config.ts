@@ -85,7 +85,13 @@ router.get('/exam-metadata', async (req, res) => {
         }> = {};
 
         const normalizeSubjectName = (raw: string): string => {
-            const trimmed = raw.trim().replace(/\s+/g, ' ');
+            let trimmed = raw.trim().replace(/\s+/g, ' ');
+            if (trimmed.includes(':')) {
+                const beforeColon = trimmed.split(':')[0].trim();
+                if (/^(?:english(?:\s+(?:language|literature))?|mathematics|maths|further\s+mathematics|physics|chemistry|biology|combined\s+science|economics|history|geography|computer\s+science|computing\s+science|psychology|business(?:\s+studies)?|accounting|sociology|french|spanish|german)$/i.test(beforeColon)) {
+                    trimmed = beforeColon;
+                }
+            }
             if (!trimmed) return '';
             if (/^maths?$/i.test(trimmed)) return 'Mathematics';
             return trimmed

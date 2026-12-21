@@ -645,6 +645,8 @@ export function buildUniversalEnglishRubricFallback(params: {
   questionText?: string;
   studentWork?: string;
   paperCode?: string;
+  board?: string;
+  qualification?: string;
   totalMarks?: number;
 }): string {
   const {
@@ -653,6 +655,8 @@ export function buildUniversalEnglishRubricFallback(params: {
     questionText = '',
     studentWork = '',
     paperCode = '',
+    board = '',
+    qualification = '',
     totalMarks = 0
   } = params;
   const qNum = String(questionNumber).replace(/[^0-9]/g, '');
@@ -682,30 +686,42 @@ function computeLorBands(max: number) {
   };
 }
 
-  // Extract printed total marks from questionText if totalMarks was not supplied (e.g. "(Total for Question 7 = 45 marks)")
+  // Extract printed total marks from questionText if totalMarks was not supplied (e.g. "(Total for Question 7 = 45 marks)" or trailing "(4)")
   const extractedMarksFromText = (() => {
     const m =
       questionText.match(/total\s+for\s+question\s+\d+\s*(?:=|is)\s*(\d{1,3})\s*marks?/i) ||
-      questionText.match(/[\[(]\s*(\d{1,3})\s*marks?\s*[\])]/i);
+      questionText.match(/[\[(]\s*(\d{1,3})\s*marks?\s*[\])]/i) ||
+      questionText.trim().match(/(?:\s|^)[\[(]\s*(\d{1,2})\s*[\])]\s*$/);
     return m ? parseInt(m[1], 10) : 0;
   })();
   const resolvedTotalMarks = totalMarks > 0 ? totalMarks : extractedMarksFromText;
 
+  const isReadingQuestion =
+    /\b(look\s+at\s+lines?|lines?\s+\d+\s*[–-]\s*\d+|using\s+your\s+own\s+words|by\s+referring\s+to|in\s+the\s+passage|passage['’]s|reading\s+insert|select\s+any\s+expression|provide\s+a\s+link|how\s+does\s+the\s+writer|how\s+the\s+writer\s+makes\s+it\s+clear|summarise\s+what\s+the\s+writer)\b/i.test(qLower);
+
+  const isSqaRuae =
+    /\bSQA\b/i.test(String(board || '')) ||
+    /\b(national\s*5|n5|higher|ruae)\b/i.test(String(qualification || '')) ||
+    /^(?:X824|X724|C824)\b/i.test(String(paperCode || '').trim());
+
   // 1. Detect Creative / Transactional Writing (Section B / Q5-Q7 / 24-45 marks)
+  // Guard: NEVER misclassify low-mark reading questions (e.g. SQA N5 Q5=2m, Q6=6m, Q7=4m) as 40-mark writing tasks!
   const hasWritingStudentHeading =
     /\b(transactional\s+writing|creative\s+writing|descriptive\s+writing|narrative\s+writing|guide\s+for\s+(?:teachers|staff|students|parents|teenagers)|speech\s+(?:to|for)|letter\s+to\s+the\s+editor|dear\s+(?:sir|madam|editor|headteacher))\b/i.test(
       studentHeadLower
     );
+  const allowQNumWritingHeuristic =
+    !isSqaRuae &&
+    !isReadingQuestion &&
+    (resolvedTotalMarks === 0 || resolvedTotalMarks >= 16);
   const isWritingTask =
     resolvedTotalMarks >= 24 ||
-    qNum === '5' ||
-    qNum === '6' ||
-    qNum === '7' ||
+    (allowQNumWritingHeuristic && (qNum === '5' || qNum === '6' || qNum === '7')) ||
     /write\s+a\s+(description|story|narrative|speech|letter|article|leaflet|report|review|guide)/i.test(qLower) ||
     /transactional\s+writing/i.test(qLower) ||
     /content\s+and\s+organisation[\s\S]*technical\s+accuracy/i.test(qLower) ||
     /vocabulary,\s*spelling,\s*punctuation\s+and\s+grammar/i.test(qLower) ||
-    (resolvedTotalMarks === 0 && hasWritingStudentHeading);
+    (resolvedTotalMarks === 0 && !isReadingQuestion && hasWritingStudentHeading);
 
   if (isWritingTask) {
     // Edexcel IGCSE English Language (4EA1/01 & 4EB1/01) Section B Transactional Writing is 45 marks (27 + 18)
@@ -728,9 +744,34 @@ function computeLorBands(max: number) {
    - Level 1 (${ao6Bands.l1} marks): Occasional sentence demarcation; simple range of sentence forms.`;
   }
 
+  // 1b. Detect SQA National 5 / Higher RUAE (or explicit point-marked reading analysis / own-words questions)
+  const isPointMarkedReadingCue =
+    /\b(using\s+your\s+own\s+words|key\s+points?|by\s+referring\s+to\s+(?:one|two|any)|provide\s+a\s+link|select\s+any\s+expression)\b/i.test(qLower);
+  if (isSqaRuae || (isReadingQuestion && resolvedTotalMarks > 0 && resolvedTotalMarks <= 10 && isPointMarkedReadingCue)) {
+    const maxM = resolvedTotalMarks > 0 ? resolvedTotalMarks : 2;
+    const isOwnWords = /\b(using\s+your\s+own\s+words|summarise|key\s+points?)\b/i.test(qLower);
+    const isLinkQ = /\bprovide\s+a\s+link\b/i.test(qLower);
+    const isConclusionQ = /\b(effective\s+conclusion|contributes\s+to\s+the\s+passage['’]s\s+effective\s+conclusion)\b/i.test(qLower);
+
+    if (isOwnWords) {
+      return `[SQA RUAE / POINT-BASED OWN-WORDS COMPREHENSION RUBRIC (${maxM} Marks — POINT_BASED)]
+- Award 1 mark for each distinct, accurate point paraphrased in the candidate's own words from the specified lines (up to ${maxM} marks). Do NOT lift key phrases verbatim from the passage. Set scoringType to "POINT_BASED" and upgradeRewrite to null.`;
+    }
+    if (isLinkQ) {
+      return `[SQA RUAE / POINT-BASED LINK QUESTION RUBRIC (${maxM} Marks — POINT_BASED)]
+- Award 1 mark for quoting/referring to the part of the sentence that links back AND explaining the earlier idea in the passage it refers to, and 1 mark for quoting/referring to the part that links forward AND explaining the new idea it introduces (up to ${maxM} marks). Set scoringType to "POINT_BASED" and upgradeRewrite to null.`;
+    }
+    if (isConclusionQ) {
+      return `[SQA RUAE / POINT-BASED EFFECTIVE CONCLUSION RUBRIC (${maxM} Marks — POINT_BASED)]
+- Award 1 mark for selecting an apt expression/quotation from the specified concluding lines and 1 mark for explaining specifically how it links back to or sums up an earlier idea/image from the passage (up to ${maxM} marks). Set scoringType to "POINT_BASED" and upgradeRewrite to null.`;
+    }
+    return `[SQA RUAE / POINT-BASED LANGUAGE ANALYSIS RUBRIC (${maxM} Marks — POINT_BASED)]
+- For each required example of language (word choice, imagery, sentence structure, tone), award 1 mark for an accurate textual reference/quotation and 1 mark for a valid analytical comment explaining its connotations or effect in context (up to ${maxM} marks). Set scoringType to "POINT_BASED" and upgradeRewrite to null.`;
+  }
+
   // 2. Detect 4-Mark Point-Based Retrieval (Q1)
-  if ((totalMarks > 0 && totalMarks <= 4) || (qNum === '1' && /list\s+four\s+things|choose\s+four\s+statements/i.test(qLower))) {
-    const maxM = totalMarks > 0 ? totalMarks : 4;
+  if ((resolvedTotalMarks > 0 && resolvedTotalMarks <= 4) || (qNum === '1' && /list\s+four\s+things|choose\s+four\s+statements/i.test(qLower))) {
+    const maxM = resolvedTotalMarks > 0 ? resolvedTotalMarks : 4;
     return `[UNIVERSAL GCSE ENGLISH LANGUAGE AO1 RETRIEVAL RUBRIC (${maxM} Marks — POINT_BASED)]
 - Award 1 mark for each valid, accurate piece of explicit/implicit information or correct statement identified from the specified lines (up to ${maxM} marks). Set scoringType to "POINT_BASED" and upgradeRewrite to null.`;
   }

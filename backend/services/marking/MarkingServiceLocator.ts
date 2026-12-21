@@ -170,7 +170,8 @@ export class MarkingServiceLocator {
     useOcrText: boolean = false,
     tracker?: UsageTracker,  // UsageTracker (optional)
     markingScheme?: string,  // NEW: Marking scheme for model answer generation
-    subjectProfile?: SubjectProfile
+    subjectProfile?: SubjectProfile,
+    referenceImages?: string[] // Optional source/passage or visual question page images for multimodal Question Mode
   ): Promise<{ response: string; apiUsed: string; confidence: number; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
 
     // Debug mode: Return mock response
@@ -225,8 +226,18 @@ export class MarkingServiceLocator {
       if (logUserPrompt) {
         console.log('USER PROMPT:\n', userPrompt);
       }
+      const validRefImages = Array.isArray(referenceImages)
+        ? referenceImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
+        : [];
+      if (validRefImages.length > 0) {
+        console.log(`ATTACHED REFERENCE IMAGES: ${validRefImages.length}`);
+      }
       console.log('==================================================================\n');
     }
+
+    const validRefImagesForCall = Array.isArray(referenceImages)
+      ? referenceImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
+      : [];
 
 
     try {
@@ -247,12 +258,19 @@ export class MarkingServiceLocator {
       // Validate model using centralized validation
       const validatedModel = validateModel(model);
 
-      // Both marking mode and question mode use text-only responses (no image sent to AI)
-      // For Question Mode: message contains question text from database
-      // For Marking Mode: ocrText contains student work
+      // When reference images (e.g. reading passage / source insert or visual diagram page) are attached
+      // in Question Mode, send them via multimodal chat (forceJsonResponse=false so HTML output is preserved).
       const textInput = isQuestionOnly ? message : ocrText;
 
-      return await this.callGeminiForTextResponse(textInput, systemPrompt, userPrompt, validatedModel, tracker, category);
+      return await this.callGeminiForTextResponse(
+        textInput,
+        systemPrompt,
+        userPrompt,
+        validatedModel,
+        tracker,
+        category,
+        validRefImagesForCall
+      );
     } catch (error) {
       // Check if this is our validation error (fail fast)
       if (error instanceof Error && error.message.includes('Unsupported model')) {
@@ -352,17 +370,25 @@ export class MarkingServiceLocator {
     userPrompt: string,
     model: ModelType = 'gemini-2.5-flash',
     tracker?: any,
-    category?: "questionOnly" | "questionAnswer" | "metadata" | "frontPage"
+    category?: "questionOnly" | "questionAnswer" | "metadata" | "frontPage",
+    referenceImages?: string[]
   ): Promise<{ response: string; apiUsed: string; confidence: number; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
     try {
+      const validRefImages = Array.isArray(referenceImages)
+        ? referenceImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
+        : [];
       // Check if model is OpenAI - route to OpenAI API instead
       const isOpenAI = model.toString().startsWith('openai-');
 
       if (isOpenAI) {
-        // Use OpenAI Text API for OpenAI models
+        // Use OpenAI API for OpenAI models
         const { ModelProvider } = await import('../../utils/ModelProvider.js');
         const openaiModelName = model.toString().replace('openai-', '');
-        const result = await ModelProvider.callOpenAIText(systemPrompt, userPrompt, openaiModelName, false, tracker, 'marking');
+        const isQuestionOnlyOpenAI = category === "questionOnly";
+        const openAiPhase = isQuestionOnlyOpenAI ? 'questionMode' : 'marking';
+        const result = validRefImages.length > 0
+          ? await ModelProvider.callOpenAIChat(systemPrompt, userPrompt, validRefImages, openaiModelName, false, tracker, openAiPhase)
+          : await ModelProvider.callOpenAIText(systemPrompt, userPrompt, openaiModelName, false, tracker, openAiPhase);
 
         if (process.env.LOG_AI_MARKING_RESPONSE === 'true') {
           console.log('\n========================================');
@@ -389,7 +415,9 @@ export class MarkingServiceLocator {
       const isQuestionOnly = category === "questionOnly";
       const phase = isQuestionOnly ? 'questionMode' : 'marking';
 
-      const result = await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, phase);
+      const result = validRefImages.length > 0
+        ? await ModelProvider.callGeminiChat(systemPrompt, userPrompt, validRefImages, model, false, tracker, phase)
+        : await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, phase);
 
       if (process.env.LOG_AI_MARKING_RESPONSE === 'true') {
         console.log('\n========================================');

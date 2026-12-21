@@ -59,7 +59,9 @@ export class QuestionModeHandlerService {
     suppressSseCompletion = false,  // Skip SSE completion in mixed mode
     examPaperHint = null, // ✅ Accept optional paper hint
     subjectProfile, // ✅ Optional SubjectProfile from MarkingPipelineService
-    coverMeta
+    coverMeta,
+    referencePassagePages = [], // Optional reading passage / source insert pages preserved before ModeSplit
+    customMarkingScheme // Optional user-attached parsed marking scheme
   }: {
     classificationResult: any;
     standardizedPages: StandardizedPage[];
@@ -76,8 +78,14 @@ export class QuestionModeHandlerService {
     examPaperHint?: string | null; // ✅ Optional hint for mixed mode
     subjectProfile?: SubjectProfile;
     coverMeta?: CoverExamMetadata;
+    referencePassagePages?: StandardizedPage[];
+    customMarkingScheme?: any;
   }): Promise<QuestionModeResult> {
-    console.log(`📚 [QUESTION MODE] Processing ${standardizedPages.length} question-only image(s)`);
+    console.log(
+      `📚 [QUESTION MODE] Processing ${standardizedPages.length} question-only image(s)` +
+      (referencePassagePages.length > 0 ? ` + ${referencePassagePages.length} reference passage/insert page(s)` : '') +
+      (customMarkingScheme ? ' (with attached mark scheme)' : '')
+    );
 
     // Step 1: Enhanced Question Detection for Multiple Questions
     sendSseUpdate(res, createProgressData(4, 'Detecting question types...', MULTI_IMAGE_STEPS));
@@ -96,7 +104,7 @@ export class QuestionModeHandlerService {
       individualQuestions,
       classificationResult,
       examPaperHint, // ✅ Pass paper hint for consistent detection
-      undefined,
+      customMarkingScheme, // ✅ Pass user-attached mark scheme when provided
       subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
       subjectProfile,
       undefined,
@@ -112,14 +120,28 @@ export class QuestionModeHandlerService {
       rawTextHint: rawQuestionTextHint
     });
     if (firstMatch) {
+      const matchSubjectStr = firstMatch.subject && !/^(general|general subject|unknown|n\/a)$/i.test(String(firstMatch.subject).trim())
+        ? firstMatch.subject
+        : undefined;
+      const matchPaperCode = firstMatch.paperCode && !/^(uploaded|unknown|n\/a|generic question)$/i.test(String(firstMatch.paperCode).trim())
+        ? firstMatch.paperCode
+        : (coverMeta?.paperCode || examPaperHint || undefined);
       const dbResolvedProfile = resolveSubjectProfile({
         detectedSubject: (firstMatch as any).detectedSubject,
-        subject: firstMatch.subject && !/^(general|unknown|n\/a)$/i.test(String(firstMatch.subject).trim()) ? firstMatch.subject : undefined,
-        paperCode: firstMatch.paperCode,
+        subject: matchSubjectStr,
+        paperCode: matchPaperCode,
         paperTitle: firstMatch.paperTitle,
         rawTextHint: rawQuestionTextHint
       });
-      if (dbResolvedProfile.key !== resolvedProfile.key) {
+      // Never downgrade an already-resolved non-MATHS profile (e.g. ENGLISH_LANGUAGE from Subject Gate)
+      // back to the default MATHS fallback unless the match explicitly confirms Mathematics.
+      const matchExplicitlyConfirmsMaths =
+        (firstMatch as any).detectedSubject === 'MATHS' ||
+        /\bmath/i.test(String(matchSubjectStr || ''));
+      if (
+        dbResolvedProfile.key !== resolvedProfile.key &&
+        (dbResolvedProfile.key !== 'MATHS' || resolvedProfile.key === 'MATHS' || matchExplicitlyConfirmsMaths)
+      ) {
         resolvedProfile = dbResolvedProfile;
       }
     }
@@ -397,21 +419,73 @@ export class QuestionModeHandlerService {
         // Inject Guidance if available
         const guidanceSection = combinedGuidance ? `\n\n## GENERAL MARKING GUIDANCE (CHIEF EXAMINER INSTRUCTION)\n${combinedGuidance}\n` : '';
 
+        // Attach preserved reading passage / source insert images when relevant,
+        // and attach the question's own page image when the question references visual elements (diagrams/graphs/tables).
+        const combinedQuestionBlob = `${mainLeadIn}\n${subTexts}`;
+        const referencesPassageOrSource =
+          resolvedProfile.paradigm === 'LEVEL_OF_RESPONSE' ||
+          /\b(lines?\s+\d+|passage|extract|source\s+[a-z0-9]|article|insert|poem|case\s+study|text\s+[a-z0-9]|the\s+writer|the\s+author)\b/i.test(combinedQuestionBlob);
+        const referencesVisualElement =
+          /\[Diagram:/i.test(combinedQuestionBlob) ||
+          /\b(diagram|graph|figure\s*\d*|fig\.?\s*\d*|table\s*\d*|chart|histogram|grid|circuit|map|sketch|not\s+drawn\s+accurately|shown\s+(?:below|above))\b/i.test(combinedQuestionBlob);
+
+        const attachedRefImages: string[] = [];
+        const attachedRefSet = new Set<string>();
+        const pushUniqueImage = (img?: string) => {
+          if (typeof img === 'string' && img.length > 0 && !attachedRefSet.has(img) && attachedRefImages.length < 6) {
+            attachedRefSet.add(img);
+            attachedRefImages.push(img);
+          }
+        };
+
+        let hasAttachedPassage = false;
+        if (referencePassagePages.length > 0 && referencesPassageOrSource) {
+          for (const rp of referencePassagePages.slice(0, 6)) {
+            pushUniqueImage(rp?.imageData);
+          }
+          hasAttachedPassage = attachedRefImages.length > 0;
+        }
+
+        if (referencesVisualElement && !combinedMarkingScheme) {
+          const srcIdx = subQuestions[0]?.sourceImageIndex;
+          const matchingPage = standardizedPages.find(
+            (p) => p.pageIndex === srcIdx || (p as any).originalPageIndex === srcIdx
+          ) || (typeof srcIdx === 'number' ? standardizedPages[srcIdx] : undefined);
+          pushUniqueImage(matchingPage?.imageData);
+        }
+
+        const attachedContextDirective = hasAttachedPassage
+          ? `\n\n[SOURCE PASSAGE / READING INSERT ATTACHED]\nThe attached image(s) contain the actual reading passage / source insert (including line numbers). You MUST read directly from the attached passage, quote accurately where required, and paraphrase in your own words where instructed. NEVER claim the Reading Insert was not uploaded and NEVER output "[Insert ...]" placeholders.`
+          : '';
+
+        const boardContextLine = coverMeta?.examBoard || coverMeta?.qualification
+          ? `\nExam Context: ${[coverMeta?.examBoard, coverMeta?.qualification, coverMeta?.paperCode, coverMeta?.examSeries].filter(Boolean).join(' · ')}`
+          : '';
+
         // Simplify: Instructions are now completely centralized in the 'marking.questionOnly.user' prompt.
         const questionTextWithInstruction = `Lead-in Context:
-${mainLeadIn}
+${mainLeadIn}${boardContextLine}
 
 Sub-Questions to Solve:
 ${subTexts}
-${guidanceSection}
+${guidanceSection}${attachedContextDirective}
 INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide excessive details or tutorials. Go straight to the point.`;
 
         // Ensure we tell the AI to solve from first principles AND apply appropriate subject criteria if missing
-        const noSchemeInstruction = resolvedProfile.paradigm === 'LEVEL_OF_RESPONSE'
-          ? 'No official marking scheme available. Write a full-mark (Level 4 / Grade 9) exemplar response following GCSE English Assessment Objectives (e.g. [AO2 L4], [AO5 L4], [AO6 L4]) — NEVER use Maths codes ([M1], [A1], [B1]).'
-          : resolvedProfile.key === 'UNIVERSAL_BYOMS'
-            ? `No marking scheme available. Solve from first principles as an expert ${resolvedProfile.displayName} examiner using standard subject mark allocations.`
-            : 'No marking scheme available. You MUST solve from first principles as an expert examiner AND apply your own standard mark codes ([M1], [A1], [B1]).';
+        const isPointBasedEnglishRubric =
+          resolvedProfile.paradigm === 'LEVEL_OF_RESPONSE' &&
+          (
+            /\bPOINT_BASED\b|\bSQA\b|\bRUAE\b/i.test(combinedGuidance) ||
+            /\bSQA\b/i.test(String(coverMeta?.examBoard || '')) ||
+            /^(?:X824|X724|C824)\b/i.test(String(coverMeta?.paperCode || examPaperHint || ''))
+          );
+        const noSchemeInstruction = isPointBasedEnglishRubric
+          ? `No official marking scheme available. Follow the point-based marking rubric above (e.g. 1 mark per distinct own-words point, or 1 mark textual reference + 1 mark analytical comment) and match the exact number of points/examples requested in the question stem. Use concise point badges like <span class="marking-code">[1: brief point/skill]</span> — NEVER use Maths codes ([M1], [A1], [B1]) or GCSE AO5/AO6 writing codes on reading questions.`
+          : resolvedProfile.paradigm === 'LEVEL_OF_RESPONSE'
+            ? 'No official marking scheme available. Write a full-mark (Level 4 / Grade 9) exemplar response following GCSE English Assessment Objectives (e.g. [AO2 L4], [AO5 L4], [AO6 L4]) — NEVER use Maths codes ([M1], [A1], [B1]).'
+            : resolvedProfile.key === 'UNIVERSAL_BYOMS'
+              ? `No marking scheme available. Solve from first principles as an expert ${resolvedProfile.displayName} examiner using standard subject mark allocations.`
+              : 'No marking scheme available. You MUST solve from first principles as an expert examiner AND apply your own standard mark codes ([M1], [A1], [B1]).';
 
         const finalMarkingScheme = combinedMarkingScheme
           ? `[${marksDisplay}] ${ceilingDisplay}\n\n${combinedMarkingScheme}`
@@ -437,7 +511,8 @@ INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide 
           false, // useOcrText
           usageTracker,
           finalMarkingScheme, // ✅ Use final scheme with total marks
-          resolvedProfile
+          resolvedProfile,
+          attachedRefImages.length > 0 ? attachedRefImages : undefined
         );
 
         // Reuse parent marks from comparison table (already calculated correctly)

@@ -479,16 +479,21 @@ export class MarkingSchemeOrchestrationService {
           inputMarkingScheme.examDetails?.subject,
           inputMarkingScheme.examDetails?.qualification
         );
+        const rawCustomPaperCode = String(inputMarkingScheme.examDetails?.paperCode || '').trim();
+        const resolvedCustomPaperCode = (rawCustomPaperCode && !/^(uploaded|unknown|n\/a|none)$/i.test(rawCustomPaperCode))
+          ? rawCustomPaperCode
+          : (coverMeta?.paperCode || rawCustomPaperCode || 'Uploaded');
         groupDetectionResult = {
           found: true,
           match: {
             board: inputMarkingScheme.examDetails?.board || coverMeta?.examBoard || 'Custom',
             qualification: cleanQual || inputMarkingScheme.examDetails?.qualification || coverMeta?.qualification || 'GCSE',
-            paperCode: inputMarkingScheme.examDetails?.paperCode || coverMeta?.paperCode || 'Uploaded',
+            paperCode: resolvedCustomPaperCode,
             examSeries: inputMarkingScheme.examDetails?.exam_series || coverMeta?.examSeries || 'N/A',
             tier: inputMarkingScheme.examDetails?.tier || coverMeta?.tier || 'N/A',
             ...(coverMeta?.paperNumber ? { paperNumber: coverMeta.paperNumber } : {}),
             subject: cleanSubj || inputMarkingScheme.examDetails?.subject || coverMeta?.subject || subjectProfile?.displayName || 'General Subject',
+            ...(subjectProfile?.key ? { detectedSubject: subjectProfile.key } : {}),
             paperTitle: 'Custom Uploaded Marking Scheme',
             questionNumber: baseNum,
             confidence: 1.0,
@@ -1009,6 +1014,9 @@ export class MarkingSchemeOrchestrationService {
             subjectKey: effectiveProfile.key,
             questionNumber: qNum,
             questionText: item.question.text,
+            paperCode: effectiveHintCode,
+            board: inferredHintBoard,
+            qualification: inferredHintQualification,
             totalMarks: detectedMarks
           });
 
