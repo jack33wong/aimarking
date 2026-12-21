@@ -1103,26 +1103,6 @@ ${pageHints}
         }
       }
 
-      // 🔥 Wave-1 Implicit Prefix Cache Warmup for Classification when neither DB canary nor non-DB probe ran
-      const clsModelLower = String(validatedModel || '').toLowerCase();
-      if (
-        !lockedPaperForSkip &&
-        !slimNonDbTextUnlocked &&
-        markingTasks.length >= 2 &&
-        process.env.NODE_ENV !== 'test' &&
-        process.env.DISABLE_CLASSIFICATION_CACHE_WARMUP !== 'true' &&
-        (clsModelLower === 'fast' || clsModelLower.includes('gemini-helium') || clsModelLower.includes('gemini-4-hydrogen'))
-      ) {
-        const warmupTask = markingTasks.shift()!;
-        console.log(`🔥 [CLASSIFICATION CACHE-WARMUP] Priming implicit prefix cache with Q${warmupTask.questionNumber} before fanning out ${markingTasks.length} remaining task(s)...`);
-        try {
-          await processQuestionTask(warmupTask);
-          completedTasks++;
-        } catch (err) {
-          console.error(`❌ [CLASSIFICATION] Warmup task Q${warmupTask.questionNumber} failed:`, err);
-        }
-      }
-
       // Worker Pool for Marking Pass
       const worker = async (workerId: number) => {
         while (markingTasks.length > 0) {

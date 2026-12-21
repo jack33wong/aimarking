@@ -558,6 +558,7 @@ export class MarkingInstructionService {
       paradigm?: string;
       isMcq?: boolean;
       omitGenericInstructions?: boolean;
+      omitOfficialInstructions?: boolean;
     }
   ): string {
     const anyScheme = scheme as any;
@@ -1080,7 +1081,9 @@ export class MarkingInstructionService {
       const prompt = AI_PROMPTS.markingInstructions.withMarkingScheme;
       systemPrompt = typeof prompt.system === 'function' ? prompt.system(normalizedScheme.isGeneric === true) : prompt.system;
 
-      schemeText = this.formatMarkingSchemeForPrompt(normalizedScheme);
+      schemeText = this.formatMarkingSchemeForPrompt(normalizedScheme, {
+        subjectFamily: 'QUANTITATIVE'
+      });
 
       liveQuestion = this.extractLiveQuestion(sanitizedBlocks, baseQNum);
 

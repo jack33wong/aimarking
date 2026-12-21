@@ -353,7 +353,7 @@ describe('Gemini Helium/Carbon Migration, Cost Reduction & Zero-Regression Guard
     });
 
     it('compacts printed RAW OCR BLOCKS into [QT Q...] dividers while preserving student work, tables, and MCQ options', () => {
-      const qCorpus = `Unilever, a manufacturer of food, personal care and home care products, experienced an increase in total costs of €4.4 billion in 2022. As a result, the company raised its prices, on average, by 13.2% in Europe. Explain what is meant by rational decision making.`;
+      const qCorpus = `Unilever, a manufacturer of food, personal care and home care products, experienced an increase in total costs of €4.4 billion in 2022. As a result, the company raised its prices, on average, by 13.2% in Europe. Explain what is meant by rational decision making. (a) (i) By drawing a line of best fit, find an estimate (2)`;
       const studentWork = `[ID: p0_q8_line_1] Rational decision making is when consumers maximize utility.`;
       const rawBlocks = [
         { id: 'p0_ocr_0', text: '8 Unilever, a manufacturer of food, personal care and home care products, experienced [PRINTED_INSTRUCTION [Q8]]', isPrinted: true, isHandwritten: false },

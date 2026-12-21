@@ -1646,6 +1646,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 );
 
                 const runSingleUnifiedCall = async (targetModel: any) => {
+                    const useMinimalMsThinking = String(targetModel || '').toLowerCase().includes('gemini-helium');
                     const resp = attachedDiagramImages.length > 0
                         ? await ModelProvider.callGeminiChat(
                             systemPrompt,
@@ -1655,8 +1656,12 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                             true,
                             tracker,
                             'markingScheme',
-                            undefined,
-                            { maxOutputTokensOverride: 32768, defaultMediaResolution: 'MEDIUM' }
+                            useMinimalMsThinking ? 'MINIMAL' : undefined,
+                            {
+                                maxOutputTokensOverride: 32768,
+                                defaultMediaResolution: 'MEDIUM',
+                                ...(useMinimalMsThinking ? { forceThinkingLevel: true } : {})
+                            }
                         )
                         : await ModelProvider.callGeminiText(
                             systemPrompt,
@@ -1664,7 +1669,9 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                             targetModel,
                             true,
                             tracker,
-                            'markingScheme'
+                            'markingScheme',
+                            useMinimalMsThinking ? 'MINIMAL' : undefined,
+                            useMinimalMsThinking ? { forceThinkingLevel: true } : undefined
                         );
                     const { MarkingResultParser } = await import('./MarkingResultParser.js');
                     const extractedJson = MarkingResultParser.extractJsonFromResponse(resp.content);
@@ -1713,6 +1720,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                             }
                         });
                         const userPrompt = `Extract the marking scheme data from pages ${start + 1}–${end} (batch ${cIdx + 1} of ${chunkRanges.length}) into the requested JSON format.${conciseWireSuffix}\n\n${textPayload}`;
+                        const useMinimalMsThinking = String(PRIMARY_DIGITAL_MODEL || '').toLowerCase().includes('gemini-helium');
                         const res = chunkImgs.length > 0
                             ? await ModelProvider.callGeminiChat(
                                 systemPrompt,
@@ -1722,8 +1730,12 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                                 true,
                                 tracker,
                                 'markingScheme',
-                                undefined,
-                                { maxOutputTokensOverride: 32768, defaultMediaResolution: 'MEDIUM' }
+                                useMinimalMsThinking ? 'MINIMAL' : undefined,
+                                {
+                                    maxOutputTokensOverride: 32768,
+                                    defaultMediaResolution: 'MEDIUM',
+                                    ...(useMinimalMsThinking ? { forceThinkingLevel: true } : {})
+                                }
                             )
                             : await ModelProvider.callGeminiText(
                                 systemPrompt,
@@ -1731,7 +1743,9 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                                 PRIMARY_DIGITAL_MODEL,
                                 true,
                                 tracker,
-                                'markingScheme'
+                                'markingScheme',
+                                useMinimalMsThinking ? 'MINIMAL' : undefined,
+                                useMinimalMsThinking ? { forceThinkingLevel: true } : undefined
                             );
                         return JSON.parse(stripJsonCodeFences(res.content));
                     })

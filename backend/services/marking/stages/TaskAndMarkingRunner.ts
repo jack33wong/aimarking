@@ -596,10 +596,12 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             // Running 1 live call first primes the shared prefix cache so calls #2..N get 95% off cached input!
             const modelLower = String(actualModel || '').toLowerCase();
             const supportsImplicitPrefixCache =
-                modelLower.includes('gemini-helium') ||
-                modelLower.includes('gemini-4-hydrogen') ||
-                modelLower === 'fast' ||
-                modelLower === 'thinking';
+                subjectProfile.key !== 'MATHS' && (
+                    modelLower.includes('gemini-helium') ||
+                    modelLower.includes('gemini-4-hydrogen') ||
+                    modelLower === 'fast' ||
+                    modelLower === 'thinking'
+                );
             const liveQueueIndices = queue
                 .map((t, idx) => (!precomputedMcqResponses.has(String(t.questionNumber)) ? idx : -1))
                 .filter(idx => idx >= 0);

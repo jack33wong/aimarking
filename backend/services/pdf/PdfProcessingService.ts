@@ -46,6 +46,27 @@ interface ConversionResult {
 }
 
 const MAX_PIXEL_DIMENSION = 10000; // Well below GraphicsMagick's 65500px JPEG limit
+const MAX_TARGET_RASTER_DIM = 3200; // Normal A4 @ 260 DPI is ~2158x3052px; caps oversized iPhone-scan PDFs (e.g. 2100x3400pt)
+
+/**
+ * Computes a safe rasterization DPI that keeps standard A4 pages at 260/220 DPI
+ * while preventing oversized mobile-scan PDF page boxes from rendering at 6000px+ (200s+ Ghostscript).
+ */
+export function computeSafePdfRasterDensity(
+  pageCount: number,
+  pdfPtW: number,
+  pdfPtH: number,
+  requestedDensity?: number
+): { density: number; baseDensity: number; capped: boolean } {
+  const req = Number(requestedDensity);
+  const baseDensity = (Number.isFinite(req) && req >= 72 && req <= 300)
+    ? Math.round(req)
+    : (pageCount <= 6 ? 260 : 220);
+  const maxPtDim = Math.max(pdfPtW || 0, pdfPtH || 0, 1);
+  const maxSafeDensity = Math.max(72, Math.floor((MAX_TARGET_RASTER_DIM * 72) / maxPtDim));
+  const density = Math.min(baseDensity, maxSafeDensity);
+  return { density, baseDensity, capped: density < baseDensity };
+}
 
 export class PdfProcessingService {
   /**
@@ -495,10 +516,18 @@ export class PdfProcessingService {
     // - 1 to 6 pages: 260 DPI (~2158 x 3052 px)
     // - 7+ pages:     220 DPI (~1826 x 2582 px — ideal for Google Vision & Gemini OCR)
     // - Explicit caller override (e.g. Pre-Inspect at 96 DPI): respect custom density for fast previewing
-    const requestedDensity = Number(pdf2picCustomOptions?.density);
-    const TARGET_DENSITY = (Number.isFinite(requestedDensity) && requestedDensity >= 72 && requestedDensity <= 300)
-      ? Math.round(requestedDensity)
-      : (pageCount <= 6 ? 260 : 220);
+    // - Oversized mobile-scan PDFs: cap DPI so max side stays <= 3200px (avoids 200s+ 6400x11000px renders)
+    const { density: TARGET_DENSITY, baseDensity, capped: densityCapped } = computeSafePdfRasterDensity(
+      pageCount,
+      pdfPtW,
+      pdfPtH,
+      Number(pdf2picCustomOptions?.density)
+    );
+    if (densityCapped) {
+      console.log(
+        `⚡ [PDF Processing] Oversized PDF page box (${Math.round(pdfPtW)}x${Math.round(pdfPtH)}pt) — capping rasterization DPI ${baseDensity} -> ${TARGET_DENSITY} (max ${MAX_TARGET_RASTER_DIM}px).`
+      );
+    }
     const rawTargetWidth = Math.round((pdfPtW / 72) * TARGET_DENSITY);
     const rawTargetHeight = Math.round((pdfPtH / 72) * TARGET_DENSITY);
     const dimScale = Math.min(1, MAX_PIXEL_DIMENSION / Math.max(rawTargetWidth, rawTargetHeight, 1));

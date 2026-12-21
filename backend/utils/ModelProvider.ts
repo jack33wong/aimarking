@@ -208,7 +208,9 @@ export class ModelProvider {
     model: ModelType = 'auto',
     forceJsonResponse: boolean = false,
     tracker?: any,
-    phase: ModelPhase = 'other'
+    phase: ModelPhase = 'other',
+    thinkingLevelOverride?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
+    callOptions?: { forceThinkingLevel?: boolean }
   ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
       const { resolveExecutionPlan } = await import('../config/aiModels.js');
@@ -223,7 +225,13 @@ export class ModelProvider {
       const supportsCustomTemp = !lowerModelName.includes('argon') && !lowerModelName.includes('carbon') && !lowerModelName.includes('neon');
 
       const maxTokens = plan.maxOutputTokens;
-      const thinkingConfig = this.resolveThinkingConfig(plan.thinkingLevel, modelName, ThinkingLevel);
+      const rank: Record<string, number> = { NONE: 0, MINIMAL: 1, LOW: 2, MEDIUM: 3, HIGH: 4 };
+      const effectiveThinkingLevel =
+        thinkingLevelOverride &&
+        (callOptions?.forceThinkingLevel || (rank[thinkingLevelOverride] ?? 0) > (rank[plan.thinkingLevel] ?? 0))
+          ? thinkingLevelOverride
+          : plan.thinkingLevel;
+      const thinkingConfig = this.resolveThinkingConfig(effectiveThinkingLevel, modelName, ThinkingLevel);
 
       const safetySettings = [
         { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
@@ -306,7 +314,7 @@ export class ModelProvider {
         (outputTokens / 1_000_000) * plan.outputPricePer1M;
       const cacheLogSuffix = cachedTokens > 0 ? ` [cached=${cachedTokens.toLocaleString()}]` : '';
       console.log(
-        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${plan.thinkingLevel}) | in=${inputTokens.toLocaleString()}${cacheLogSuffix} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
+        `🤖 [LLM-EXEC] phase=${phase.padEnd(14)} | req=${String(model).padEnd(8)} -> model=${plan.modelName} (thinking=${effectiveThinkingLevel}) | in=${inputTokens.toLocaleString()}${cacheLogSuffix} out=${outputTokens.toLocaleString()} (thoughts=${thoughtTokens.toLocaleString()}) | cost=$${callCost.toFixed(6)}`
       );
       recordEvalSpend(callCost, phase, plan.modelName);
 

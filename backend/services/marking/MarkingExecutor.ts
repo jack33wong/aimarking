@@ -2021,55 +2021,56 @@ export async function precomputePointBasedBatches(
     return Math.max(Number(norm?.totalMarks || 0), Number(rawScheme?.totalMarks || 0), Number(rawScheme?.questionMarks?.totalMarks || 0), printed, 2);
   };
 
-  // Group adjacent eligible tasks with matching `isGeneric` mode and thinking profile so system prompts
-  // and thinking budgets stay 100% homogeneous, packing up to 4 Qs / 5 unique pages / 24 marks per call.
-  const batches: MarkingTask[][] = [];
-  let curBatch: MarkingTask[] = [];
-  let curPages = new Set<number>();
-  let curMarks = 0;
-  let curIsGeneric: boolean | null = null;
-  let curMinimalThinking: boolean | null = null;
-
-  const flushCur = () => {
-    if (curBatch.length >= 2) {
-      batches.push(curBatch);
-    }
-    curBatch = [];
-    curPages = new Set<number>();
-    curMarks = 0;
-    curIsGeneric = null;
-    curMinimalThinking = null;
-  };
-
+  // Group eligible tasks into homogeneous buckets keyed by (isGeneric, minimalThinking) BEFORE slicing
+  // so non-adjacent MINIMAL questions (e.g. Q10 and Q13 separated by a LOW-thinking Q12) pack cleanly together!
+  const bucketed = new Map<string, MarkingTask[]>();
   for (const t of eligible) {
     const norm = normalizeMarkingScheme(t.markingScheme);
     const isGen = Boolean(norm?.isGeneric);
     const isMinThink = shouldUseMinimalMarkingThinking([t], model);
-    const taskPages = (t.sourcePages || [0]).map(p => Number(p));
-    const taskMarks = getTaskMarkBudget(t);
-    const mergedPages = new Set<number>([...Array.from(curPages), ...taskPages]);
-
-    if (
-      curBatch.length > 0 &&
-      curIsGeneric === isGen &&
-      curMinimalThinking === isMinThink &&
-      curBatch.length + 1 <= MAX_QS_PER_BATCH &&
-      mergedPages.size <= MAX_PAGES_PER_BATCH &&
-      curMarks + taskMarks <= MAX_MARKS_PER_BATCH
-    ) {
-      curBatch.push(t);
-      taskPages.forEach(p => curPages.add(p));
-      curMarks += taskMarks;
-    } else {
-      flushCur();
-      curBatch = [t];
-      curPages = new Set<number>(taskPages);
-      curMarks = taskMarks;
-      curIsGeneric = isGen;
-      curMinimalThinking = isMinThink;
-    }
+    const key = `${isGen ? 'G' : 'O'}_${isMinThink ? 'M' : 'L'}`;
+    if (!bucketed.has(key)) bucketed.set(key, []);
+    bucketed.get(key)!.push(t);
   }
-  flushCur();
+
+  const batches: MarkingTask[][] = [];
+  for (const bucketTasks of bucketed.values()) {
+    let curBatch: MarkingTask[] = [];
+    let curPages = new Set<number>();
+    let curMarks = 0;
+
+    const flushCur = () => {
+      if (curBatch.length >= 2) {
+        batches.push(curBatch);
+      }
+      curBatch = [];
+      curPages = new Set<number>();
+      curMarks = 0;
+    };
+
+    for (const t of bucketTasks) {
+      const taskPages = (t.sourcePages || [0]).map(p => Number(p));
+      const taskMarks = getTaskMarkBudget(t);
+      const mergedPages = new Set<number>([...Array.from(curPages), ...taskPages]);
+
+      if (
+        curBatch.length > 0 &&
+        curBatch.length + 1 <= MAX_QS_PER_BATCH &&
+        mergedPages.size <= MAX_PAGES_PER_BATCH &&
+        curMarks + taskMarks <= MAX_MARKS_PER_BATCH
+      ) {
+        curBatch.push(t);
+        taskPages.forEach(p => curPages.add(p));
+        curMarks += taskMarks;
+      } else {
+        flushCur();
+        curBatch = [t];
+        curPages = new Set<number>(taskPages);
+        curMarks = taskMarks;
+      }
+    }
+    flushCur();
+  }
 
   if (batches.length === 0) return precomputed;
 
@@ -2189,13 +2190,14 @@ export async function precomputePointBasedBatches(
         }
       }
       const batchSystemPrompt = `${baseSystemPrompt}\n\n====================================================
-MULTI-QUESTION POINT-BASED BATCH MODE (${batchTasks.length} QUESTIONS)
+MULTI-QUESTION POINT-BASED BATCH MODE
 ====================================================
-You are grading ${batchTasks.length} independent exam questions in one pass (${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}).
+Grade every independent exam question listed in the user prompt in one pass.
 - Grade EVERY question and EVERY sub-question independently and thoroughly against its own MARKING SCHEME and its specified Attached Image (ignoring any red/green teacher marks or teacher-written corrections on the image).
+- Apply Gate D/E strictly: independent P/M marks unless marked \`dep\`; accept \`oe\` and unrounded estimation working; respect \`[MAX SCORE]\` silos; emit a 0-mark cross on wrong attempts and \`not_attempted\` on blank sub-questions.
 - CRITICAL ID ISOLATION: Each question section lists its own relative page IDs (\`p0_...\`, \`p1_...\`) for \`STUDENT WORK\` (\`l\`) and \`RAW OCR BLOCKS\` (\`o\`). Always copy the exact IDs from THAT question's own section (never mix IDs across questions).${sharedGenericRubricBlock}
-- Return ONLY minified compact JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} compact question grading objects (each MUST include \`"qn"\` matching the question number, \`"s":[awarded,max]\`, and \`"an":[...]\`):
-{"results":[{"qn":"${batchTasks[0].questionNumber}","s":[2,2],"qMax":2,"an":[{"a":"tick","t":"M1","l":"p0_q${batchTasks[0].questionNumber}_line_1","o":"p0_ocr_4","q":"${batchTasks[0].questionNumber}","r":"Correct method"}],"handwritingRisks":[]}, ...]}`;
+- Return ONLY minified compact JSON with a top-level \`"results"\` array containing one compact question grading object per requested question (each MUST include \`"qn"\` matching the question number, \`"s":[awarded,max]\`, and \`"an":[...]\`):
+{"results":[{"qn":"1","s":[2,2],"qMax":2,"an":[{"a":"tick","t":"M1","l":"p0_q1_line_1","o":"p0_ocr_4","q":"1","r":"Correct method"}],"handwritingRisks":[]}]}`;
 
       const taskSections: string[] = [];
       for (const t of batchTasks) {
@@ -2210,7 +2212,8 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
           subjectFamily,
           subjectName: effectiveSubjectName,
           paradigm: 'POINT_BASED',
-          omitGenericInstructions: isGenericBatch && Boolean(sharedGenericRubricBlock)
+          omitGenericInstructions: isGenericBatch && Boolean(sharedGenericRubricBlock),
+          omitOfficialInstructions: !isGenericBatch
         });
 
         let structuredQText = '';
@@ -2329,10 +2332,17 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
     }
   };
 
-  // Wave-1 implicit prefix cache warmup for batches on gemini-helium / gemini-4-hydrogen
+  // Wave-1 implicit prefix cache warmup ONLY when static prompt exceeds Gemini's ~2,048-token minimum
+  // (~8,000+ chars, e.g. Universal/Science BYOMS batches). Skip sequential wait on smaller Maths prompts (~5.2 KB).
+  const firstBatchIsUniversal = batches.length > 0 && (() => {
+    const t0 = batches[0][0];
+    const s0 = String((t0?.markingScheme as any)?.subject || (t0?.markingScheme as any)?.examDetails?.subject || (t0 as any)?.subject || '').toLowerCase();
+    return Boolean(s0 && !/\b(math|mathematics|further\s+maths|statistics)\b/i.test(s0));
+  })();
   let startIdx = 0;
   if (
     !isTestEnv &&
+    firstBatchIsUniversal &&
     batches.length >= 2 &&
     process.env.DISABLE_MARKING_CACHE_WARMUP !== 'true' &&
     (modelStr === 'fast' || modelStr === 'auto' || modelStr.includes('gemini-helium') || modelStr.includes('gemini-4-hydrogen'))
