@@ -82,7 +82,10 @@ router.get('/exam-metadata', async (req, res) => {
             code: string;
             series: string;
             tier: string;
+            hasFullPaper: boolean;
+            hasMarkScheme: boolean;
         }> = {};
+        const canonicalKeyToDescription = new Map<string, string>();
 
         const normalizeSubjectName = (raw: string): string => {
             let trimmed = raw.trim().replace(/\s+/g, ' ');
@@ -99,7 +102,7 @@ router.get('/exam-metadata', async (req, res) => {
                 .replace(/(^|[\s:\-\/(])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`);
         };
 
-        const collectMetadataEntry = (metadata: any) => {
+        const collectMetadataEntry = (metadata: any, source: 'fullExamPapers' | 'markingSchemes') => {
             if (!metadata) return;
             const rawBoard = String(metadata.exam_board || metadata.board || '').trim();
             const isValidBoard = Boolean(rawBoard) && !/^(custom|unknown|n\/a|none)$/i.test(rawBoard);
@@ -118,6 +121,7 @@ router.get('/exam-metadata', async (req, res) => {
 
             // Normalize Series, Tier, and Qualification using Centralized Service
             const { series: formattedSeries, tier: formattedTier, qualification } = ExamReferenceService.formatMetadataDisplay(normalizedMeta);
+            const normalizedSeries = NormalizationService.normalizeExamSeries(formattedSeries, board) || formattedSeries;
 
             if (isValidBoard) boards.add(board);
             if (code && !/^(uploaded|unknown|n\/a)$/i.test(code)) codes.add(code);
@@ -156,26 +160,39 @@ router.get('/exam-metadata', async (req, res) => {
                 tiers.add(formattedTier);
             }
 
-            if (isValidBoard && (code || formattedSeries)) {
+            if (isValidBoard && (code || normalizedSeries)) {
                 // Canonical paper description format: "[Qual] Board - Code - Exam Series[, Tier]"
                 const qualPrefix = qualification ? `${qualification} ` : 'GCSE ';
                 const tierSuffix = formattedTier ? `, ${formattedTier}` : '';
-                const fullDescription = `${qualPrefix}${board}${board && code ? ' - ' : ''}${code}${(board || code) && formattedSeries ? ' - ' : ''}${formattedSeries}${tierSuffix}`;
+                const fullDescription = `${qualPrefix}${board}${board && code ? ' - ' : ''}${code}${(board || code) && normalizedSeries ? ' - ' : ''}${normalizedSeries}${tierSuffix}`;
 
                 if (fullDescription.trim()) {
-                    papers.add(fullDescription);
-                    if (resolvedSubject && !paperSubjects[fullDescription]) {
-                        paperSubjects[fullDescription] = resolvedSubject;
-                    }
-                    if (!paperMeta[fullDescription]) {
+                    const normCode = code.toLowerCase().replace(/[\s\-/]+/g, '');
+                    const normSeries = normalizedSeries.toLowerCase().replace(/\s+/g, ' ').trim();
+                    const canonicalKey = normCode
+                        ? `${board.toLowerCase()}__${normCode}__${normSeries}`
+                        : fullDescription.toLowerCase();
+
+                    const existingDesc = canonicalKeyToDescription.get(canonicalKey);
+                    if (existingDesc && paperMeta[existingDesc]) {
+                        if (source === 'fullExamPapers') paperMeta[existingDesc].hasFullPaper = true;
+                        if (source === 'markingSchemes') paperMeta[existingDesc].hasMarkScheme = true;
+                    } else {
+                        papers.add(fullDescription);
+                        if (resolvedSubject && !paperSubjects[fullDescription]) {
+                            paperSubjects[fullDescription] = resolvedSubject;
+                        }
                         paperMeta[fullDescription] = {
                             qualification: qualification || 'GCSE',
                             board,
                             subject: resolvedSubject,
                             code,
-                            series: formattedSeries,
-                            tier: formattedTier
+                            series: normalizedSeries,
+                            tier: formattedTier,
+                            hasFullPaper: source === 'fullExamPapers',
+                            hasMarkScheme: source === 'markingSchemes'
                         };
+                        canonicalKeyToDescription.set(canonicalKey, fullDescription);
                     }
                 }
             }
@@ -183,12 +200,12 @@ router.get('/exam-metadata', async (req, res) => {
 
         papersSnapshot.forEach((doc: any) => {
             const data = doc.data();
-            collectMetadataEntry(data.metadata);
+            collectMetadataEntry(data.metadata, 'fullExamPapers');
         });
 
         schemesSnapshot.forEach((doc: any) => {
             const data = doc.data();
-            collectMetadataEntry(data.examDetails || data.metadata);
+            collectMetadataEntry(data.examDetails || data.metadata, 'markingSchemes');
         });
 
         const boardSubjects: Record<string, string[]> = {};

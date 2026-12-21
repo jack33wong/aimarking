@@ -1096,7 +1096,8 @@
     color: var(--text-secondary);
   }
 
-  .focused-app-entry:not(:has(.past-papers-gallery)) .pre-inspect-panel {
+  .focused-app-entry:not(:has(.past-papers-gallery)) .pre-inspect-panel,
+  .focused-app-entry:not(:has(.past-papers-gallery)) .paper-action-error-banner {
     order: 2;
     margin-top: 0;
     margin-bottom: 8px;
@@ -1962,6 +1963,67 @@
 .autocomplete-item.highlighted {
   background: var(--bg-surface-1);
   border-bottom-color: transparent;
+}
+
+.past-papers-list .autocomplete-item.past-paper-row .suggestion-icon {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+.past-papers-list .autocomplete-item.past-paper-row .suggestion-icon.suggestion-icon--dim {
+  color: var(--text-tertiary);
+  opacity: 0.3;
+}
+
+.past-papers-list .autocomplete-item.selected .suggestion-icon.suggestion-icon--dim {
+  opacity: 0.45;
+}
+
+.paper-action-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: var(--function-error, #dc2626);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.paper-action-error-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.paper-action-error-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.paper-action-error-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  padding: 2px;
+  margin: -1px -2px 0 0;
+  border-radius: 6px;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.paper-action-error-dismiss:hover {
+  opacity: 1;
+  background: rgba(239, 68, 68, 0.12);
 }
 
 .suggestion-icon {

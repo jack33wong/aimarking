@@ -8,6 +8,8 @@ export interface PaperMetaItem {
     code: string;
     series: string;
     tier: string;
+    hasFullPaper?: boolean;
+    hasMarkScheme?: boolean;
 }
 
 export interface ExamMetadata {
