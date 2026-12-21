@@ -189,6 +189,13 @@
     overflow: hidden;
 }
 
+.exemplar-preview-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+}
+
 /* Resources Section */
 .edexcel-landing-page .edexcel-resources-section {
     padding: 100px 24px;

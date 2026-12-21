@@ -1,25 +1,12 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
 import LandingPageHeader from '../components/layout/LandingPageHeader';
 import HeroAnimation from '../components/layout/HeroAnimation';
 import LandingFooter from '../components/layout/LandingFooter';
 import SeoHeader from '../components/common/SeoHeader';
-import { trackPaperInteraction } from '../utils/analytics';
 import { saveLandingExamContext } from '../utils/landingContext';
-import LevelToggle, { LevelToggleOption } from '../components/landing/LevelToggle';
+import SupportedPapers from '../components/landing/SupportedPapers';
 import './AqaLandingPage.css';
-import './PastPaperTable.css';
-
-const isEnglishPaper = (codeOrTitle: string = '') =>
-    /\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b|english/i.test(codeOrTitle);
-
-const getEnglishPaperTypeLabel = (code: string = '') => {
-    const uc = code.toUpperCase();
-    if (uc.includes('8700/1') || uc.includes('8700-1')) return 'PAPER 1 • CREATIVE';
-    if (uc.includes('8700/2') || uc.includes('8700-2')) return 'PAPER 2 • VIEWPOINTS';
-    return 'UNTIERED';
-};
 
 export const AqaLandingPage: React.FC = () => {
     const navigate = useNavigate();
@@ -30,94 +17,32 @@ export const AqaLandingPage: React.FC = () => {
         new URLSearchParams(location.search).get('tab') === 'english';
 
     const [startAnimations, setStartAnimations] = React.useState(false);
-    const [activeTab, setActiveTab] = React.useState<LevelToggleOption>(
-        isEnglishRoute ? 'gcse-english' : 'gcse-maths'
-    );
-    const [examData, setExamData] = React.useState<any>(null);
-    const [loading, setLoading] = React.useState(true);
-
-    React.useEffect(() => {
-        setActiveTab(isEnglishRoute ? 'gcse-english' : 'gcse-maths');
-    }, [isEnglishRoute]);
 
     React.useEffect(() => {
         saveLandingExamContext({
             board: 'AQA',
-            subject: activeTab === 'gcse-english' ? 'English Language' : 'Mathematics',
-            qualification: activeTab === 'alevel-maths' ? 'A-Level' : 'GCSE',
+            subject: isEnglishRoute ? 'English Language' : 'Mathematics',
+            qualification: isEnglishRoute ? 'GCSE' : '',
             sourcePath: location.pathname + location.search,
         });
-    }, [activeTab, location.pathname, location.search]);
+    }, [isEnglishRoute, location.pathname, location.search]);
 
     React.useEffect(() => {
         const timer = setTimeout(() => setStartAnimations(true), 100);
-        
-        const fetchData = async () => {
-            try {
-                const response = await fetch('/api/exams/public-list');
-                const json = await response.json();
-                if (json.success) {
-                    setExamData(json.data["AQA"] || {});
-                }
-            } catch (error) {
-                console.error('Error fetching exam data:', error);
-            } finally {
-                setLoading(false);
-            }
-        };
-        fetchData();
         return () => clearTimeout(timer);
     }, []);
 
-    const getSeriesList = () => {
-        if (!examData) return [];
-        if (activeTab === 'alevel-maths') {
-            // Group A-Level by series (merging pure and stats_mech)
-            const seriesMap = new Map<string, any>();
-            
-            const processGroup = (papers: any[]) => {
-                papers.forEach((s: any) => {
-                    if (!seriesMap.has(s.series)) {
-                        seriesMap.set(s.series, { series: s.series, papers: [] });
-                    }
-                    seriesMap.get(s.series).papers.push(...(s.papers || []));
-                });
-            };
-
-            if (examData.alevel?.pure) processGroup(examData.alevel.pure);
-            if (examData.alevel?.stats_mech) processGroup(examData.alevel.stats_mech);
-
-            return Array.from(seriesMap.values()).sort((a, b) => {
-                const parseDate = (s: string) => {
-                    const parts = s.split(' ');
-                    if (parts.length < 2) return new Date(0);
-                    const months: any = { 'January': 0, 'Summer': 5, 'June': 5, 'November': 10 };
-                    return new Date(parseInt(parts[1]), months[parts[0]] || 0);
-                };
-                return parseDate(b.series).getTime() - parseDate(a.series).getTime();
+    const handleFilterChange = React.useCallback(
+        ({ qualification, subject }: { qualification: string; board: string; subject: string }) => {
+            saveLandingExamContext({
+                board: 'AQA',
+                subject,
+                qualification,
+                sourcePath: location.pathname + location.search,
             });
-        }
-        
-        // For GCSE Maths vs GCSE English
-        const rawGcse = examData.gcse || [];
-        const isEnglish = activeTab === 'gcse-english';
-        
-        return rawGcse
-            .map((s: any) => {
-                const filtered = (s.papers || []).filter((p: any) => {
-                    const str = `${p.code || ''} ${p.name || ''} ${p.subject || ''}`;
-                    const eng = isEnglishPaper(str);
-                    return isEnglish ? eng : !eng;
-                });
-                return {
-                    ...s,
-                    papers: filtered
-                };
-            })
-            .filter((s: any) => s.papers.length > 0);
-    };
-
-    const seriesList = getSeriesList();
+        },
+        [location.pathname, location.search]
+    );
 
     return (
         <div className="light-mode-forced aqa-landing-page">
@@ -245,160 +170,17 @@ export const AqaLandingPage: React.FC = () => {
                 </div>
             </section>
 
-            <section id="papers" className="landing-section aqa-resources-section">
-                <div className="aqa-resources-content">
-                    <h2 className="aqa-section-title">
-                        {isEnglishRoute
-                            ? 'AQA English Language Past Papers & Model Answers'
-                            : 'AQA Maths Past Papers & Model Answers'}
-                    </h2>
-
-                    {!isEnglishRoute && (
-                        <LevelToggle level={activeTab} onChange={setActiveTab} primaryColor="#004B98" hideEnglish={true} />
-                    )}
-
-                    {loading ? (
-                        <div className="papers-loading">
-                            <Loader2 className="spinner" size={40} />
-                            <p>Loading AQA papers...</p>
-                        </div>
-                    ) : (
-                        <div className="year-card-grid">
-                            {seriesList.length > 0 ? seriesList.map((series: any, index: number) => (
-                                <div key={`${series.series}-${series.category || 'gcse'}`} className="year-card-static">
-                                    <div className="year-card-header">
-                                        <span className="year-title">{series.series} Series</span>
-                                        {index === 0 && <span className="new-tag">Latest</span>}
-                                        {series.category && <div className="category-pill-small">{series.category}</div>}
-                                    </div>
-
-                                    <div className="tier-groups-stack">
-                                        {activeTab === 'gcse-english' ? (
-                                            <div className="internal-tier-group">
-                                                <div className="tier-sublabel">
-                                                    AQA 8700 • GCSE English Language (Untiered)
-                                                </div>
-                                                <div className="paper-list-container">
-                                                    {series.papers.map((paper: any) => {
-                                                        const paperCode = paper.code.replace('/', '-');
-                                                        const seriesParts = series.series.split(' ');
-                                                        const seriesYear = seriesParts[0].substring(0, 3).toUpperCase() + seriesParts[1];
-                                                        const finalCode = `${paperCode}-${seriesYear}`;
-                                                        const typeLabel = getEnglishPaperTypeLabel(paper.code);
-
-                                                        return (
-                                                            <div key={paper.code} className="paper-item-row">
-                                                                <div className="paper-meta">
-                                                                    <span className="paper-name">{paper.name}:</span>
-                                                                    <span className="paper-code-tag">{paper.code}</span>
-                                                                    {typeLabel && (
-                                                                        <span className="paper-type-label">
-                                                                            {typeLabel}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="paper-actions">
-                                                                    <button
-                                                                        className="action-link model"
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            trackPaperInteraction(finalCode, 'MODEL');
-                                                                            navigate(`/app?code=${finalCode}&mode=model`);
-                                                                        }}
-                                                                    >
-                                                                        Model
-                                                                    </button>
-                                                                    <button
-                                                                        className="action-link mark"
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            trackPaperInteraction(finalCode, 'MARK');
-                                                                            navigate(`/app?code=${finalCode}&mode=markingscheme`);
-                                                                        }}
-                                                                    >
-                                                                        Mark
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            (activeTab === 'gcse-maths' ? ['F', 'H'] : ['Pure', 'Applied']).map(groupKey => {
-                                                const tierPapers = activeTab === 'gcse-maths' 
-                                                    ? series.papers.filter((p: any) => p.tierCode === groupKey)
-                                                    : series.papers.filter((p: any) => p.category === groupKey);
-                                                
-                                                if (tierPapers.length === 0) return null;
-
-                                                return (
-                                                    <div key={groupKey} className="internal-tier-group">
-                                                        <div className="tier-sublabel">
-                                                            {activeTab === 'gcse-maths' 
-                                                                ? (groupKey === 'H' ? 'Higher Tier' : 'Foundation Tier')
-                                                                : (groupKey === 'Pure' ? 'Pure Mathematics' : 'Statistics & Mechanics')
-                                                            }
-                                                        </div>
-                                                        <div className="paper-list-container">
-                                                            {tierPapers.map((paper: any) => {
-                                                                const paperCode = paper.code.replace('/', '-');
-                                                                const seriesParts = series.series.split(' ');
-                                                                const seriesYear = seriesParts[0].substring(0, 3).toUpperCase() + seriesParts[1];
-                                                                const finalCode = `${paperCode}-${seriesYear}`;
-
-                                                                return (
-                                                                    <div key={paper.code} className="paper-item-row">
-                                                                        <div className="paper-meta">
-                                                                            <span className="paper-name">{paper.name}:</span>
-                                                                            <span className="paper-code-tag">{paper.code}</span>
-                                                                            {paper.type && (
-                                                                                <span className="paper-type-label">
-                                                                                    {paper.type}
-                                                                                </span>
-                                                                            )}
-                                                                        </div>
-                                                                        <div className="paper-actions">
-                                                                            <button
-                                                                                className="action-link model"
-                                                                                onClick={(e) => {
-                                                                                    e.stopPropagation();
-                                                                                    trackPaperInteraction(finalCode, 'MODEL');
-                                                                                    navigate(`/app?code=${finalCode}&mode=model`);
-                                                                                }}
-                                                                            >
-                                                                                Model
-                                                                            </button>
-                                                                            <button
-                                                                                className="action-link mark"
-                                                                                onClick={(e) => {
-                                                                                    e.stopPropagation();
-                                                                                    trackPaperInteraction(finalCode, 'MARK');
-                                                                                    navigate(`/app?code=${finalCode}&mode=markingscheme`);
-                                                                                }}
-                                                                            >
-                                                                                Mark
-                                                                            </button>
-                                                                        </div>
-                                                                    </div>
-                                                                );
-                                                            })}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })
-                                        )}
-                                    </div>
-                                </div>
-                            )) : (
-                                <div className="no-papers-found">
-                                    <p>No {activeTab === 'gcse-english' ? 'English Language' : (activeTab === 'alevel-maths' ? 'A-Level Maths' : 'GCSE Maths')} papers found for AQA.</p>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
-            </section>
+            <SupportedPapers
+                sectionId="papers"
+                lockedBoard="AQA"
+                defaultQualification="ALL"
+                defaultSubject={isEnglishRoute ? 'English Language' : 'Mathematics'}
+                accentColor="#004B98"
+                title="AQA Official Past Paper Library"
+                byoTitle="Don't see your AQA paper yet?"
+                byoButtonLabel="Upload AQA Paper + Mark Scheme"
+                onFilterChange={handleFilterChange}
+            />
 
             <section className="tutor-feature-section">
                 <h2 className="section-title center">Stop Guessing Why You Lost Marks</h2>

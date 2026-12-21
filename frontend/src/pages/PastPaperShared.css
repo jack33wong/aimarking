@@ -91,11 +91,11 @@
 .action-link.model:hover {
     filter: brightness(0.9);
     transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(127, 0, 255, 0.1);
+    box-shadow: 0 4px 12px rgba(var(--sp-accent-rgb, 127, 0, 255), 0.12);
 }
 
 .action-link.mark:hover {
-    background: rgba(127, 0, 255, 0.05);
+    background: rgba(var(--sp-accent-rgb, 127, 0, 255), 0.06);
     transform: translateY(-1px);
 }
 

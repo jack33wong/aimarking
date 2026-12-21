@@ -1,27 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Loader2, Upload } from 'lucide-react';
 import LandingPageHeader from '../components/layout/LandingPageHeader';
 import HeroAnimation from '../components/layout/HeroAnimation';
 import LandingFooter from '../components/layout/LandingFooter';
 import SeoHeader from '../components/common/SeoHeader';
-import { trackPaperInteraction } from '../utils/analytics';
+import SupportedPapers, { CatalogPaper } from '../components/landing/SupportedPapers';
 import { saveLandingExamContext } from '../utils/landingContext';
 import './AqaLandingPage.css';
-import './PastPaperTable.css';
-
-interface CatalogPaper {
-    id: string;
-    qualification: string;
-    board: string;
-    subject: string;
-    code: string;
-    name: string;
-    series: string;
-    tier: string;
-    tierCode: string;
-    type: string;
-}
 
 interface ExamPreset {
     highlightText: string;
@@ -254,19 +239,6 @@ const formatSlugLabel = (raw?: string, fallback = ''): string => {
         .join(' ');
 };
 
-const parseSeriesDate = (s: string) => {
-    const parts = (s || '').split(' ');
-    if (parts.length < 2) return 0;
-    const months: Record<string, number> = {
-        'january': 0, 'february': 1, 'march': 2, 'april': 3, 'may': 4, 'june': 5,
-        'summer': 5, 'may/june': 5, 'july': 6, 'august': 7, 'september': 8,
-        'october': 9, 'october/november': 10, 'november': 10, 'december': 11
-    };
-    const m = months[parts[0].toLowerCase()] ?? 5;
-    const y = parseInt(parts[parts.length - 1], 10) || 0;
-    return new Date(y, m).getTime();
-};
-
 const ProgrammaticLandingPage: React.FC = () => {
     const { examSlug, examBoard, qualification, subject } = useParams<{
         examSlug?: string;
@@ -295,8 +267,6 @@ const ProgrammaticLandingPage: React.FC = () => {
         `Supports ${resolvedBoard} ${resolvedQual} ${resolvedSubject} handwritten papers. Mark scheme pages never count toward your limit.`;
 
     const [startAnimations, setStartAnimations] = useState(false);
-    const [catalog, setCatalog] = useState<CatalogPaper[]>([]);
-    const [loading, setLoading] = useState(true);
 
     useEffect(() => {
         saveLandingExamContext({
@@ -311,49 +281,16 @@ const ProgrammaticLandingPage: React.FC = () => {
 
     useEffect(() => {
         const timer = setTimeout(() => setStartAnimations(true), 100);
-        const fetchData = async () => {
-            try {
-                const response = await fetch('/api/exams/public-list');
-                const json = await response.json();
-                if (json.success && Array.isArray(json.catalog)) {
-                    setCatalog(json.catalog);
-                }
-            } catch (error) {
-                console.error('Error fetching exam catalog:', error);
-            } finally {
-                setLoading(false);
-            }
-        };
-        fetchData();
         return () => clearTimeout(timer);
     }, []);
 
-    // Filter live DB papers matching this exam page
-    const seriesList = useMemo(() => {
-        const matching = catalog.filter((p) => {
-            if (preset) return preset.filterFn(p);
-            const qualMatch = !qualification || p.qualification.toLowerCase() === resolvedQual.toLowerCase();
-            const boardMatch = !examBoard || p.board.toLowerCase().includes(resolvedBoard.toLowerCase());
-            const subjMatch = !subject || p.subject.toLowerCase().includes(resolvedSubject.toLowerCase());
-            return qualMatch && boardMatch && subjMatch;
-        });
-
-        const bySeries = new Map<string, CatalogPaper[]>();
-        matching.forEach((p) => {
-            const key = p.series || 'Other';
-            if (!bySeries.has(key)) bySeries.set(key, []);
-            bySeries.get(key)!.push(p);
-        });
-
-        return Array.from(bySeries.entries())
-            .map(([series, papers]) => ({
-                series,
-                papers: papers.sort((a, b) =>
-                    (a.code || '').localeCompare(b.code || '', undefined, { numeric: true, sensitivity: 'base' })
-                )
-            }))
-            .sort((a, b) => parseSeriesDate(b.series) - parseSeriesDate(a.series));
-    }, [catalog, preset, qualification, examBoard, subject, resolvedQual, resolvedBoard, resolvedSubject]);
+    const lockedBoard = preset
+        ? (!preset.multiBoard ? preset.board : undefined)
+        : (examBoard ? resolvedBoard : undefined);
+    const lockedQualifications = preset
+        ? (preset.qualificationAliases || [preset.qualification])
+        : (qualification ? [resolvedQual] : undefined);
+    const lockedSubject = !preset && subject ? resolvedSubject : undefined;
 
     const seoTitle = `${highlightText} ${heroSuffix} Model Answers & AI Marking`;
 
@@ -489,98 +426,21 @@ const ProgrammaticLandingPage: React.FC = () => {
                 </div>
             </section>
 
-            <section id="papers" className="landing-section aqa-resources-section">
-                <div className="aqa-resources-content">
-                    <h2 className="aqa-section-title">
-                        {highlightText} Past Papers &amp; Model Answers
-                    </h2>
-
-                    {loading ? (
-                        <div className="papers-loading">
-                            <Loader2 className="spinner" size={40} />
-                            <p>Loading {highlightText} papers...</p>
-                        </div>
-                    ) : seriesList.length > 0 ? (
-                        <div className="year-card-grid">
-                            {seriesList.map((series, index) => (
-                                <div key={series.series} className="year-card-static">
-                                    <div className="year-card-header">
-                                        <span className="year-title">{series.series} Series</span>
-                                        {index === 0 && <span className="new-tag">Latest</span>}
-                                    </div>
-                                    <div className="tier-groups-stack">
-                                        <div className="internal-tier-group">
-                                            <div className="paper-list-container">
-                                                {series.papers.map((paper) => {
-                                                    const paperCode = (paper.code || '').replace('/', '-');
-                                                    const seriesParts = (series.series || '').split(' ');
-                                                    const seriesYear = seriesParts.length >= 2
-                                                        ? seriesParts[0].substring(0, 3).toUpperCase() + seriesParts[seriesParts.length - 1]
-                                                        : '';
-                                                    const finalCode = seriesYear ? `${paperCode}-${seriesYear}` : paperCode;
-
-                                                    return (
-                                                        <div key={paper.id || paper.code} className="paper-item-row">
-                                                            <div className="paper-meta">
-                                                                <span className="paper-name">{paper.subject}:</span>
-                                                                <span className="paper-code-tag">{paper.code}</span>
-                                                                {(paper.tier || paper.type) && (
-                                                                    <span className="paper-type-label">
-                                                                        {paper.tier || paper.type}
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <div className="paper-actions">
-                                                                <button
-                                                                    className="action-link model"
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        trackPaperInteraction(finalCode, 'MODEL');
-                                                                        navigate(`/app?code=${encodeURIComponent(finalCode)}&mode=model`);
-                                                                    }}
-                                                                >
-                                                                    Model
-                                                                </button>
-                                                                <button
-                                                                    className="action-link mark"
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        trackPaperInteraction(finalCode, 'MARK');
-                                                                        navigate(`/app?code=${encodeURIComponent(finalCode)}&mode=markingscheme`);
-                                                                    }}
-                                                                >
-                                                                    Mark
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    ) : (
-                        <div className="year-card-static" style={{ maxWidth: '720px', margin: '0 auto', textAlign: 'center', padding: '36px 28px' }}>
-                            <h3 style={{ margin: '0 0 10px', fontSize: '1.25rem', color: '#0f172a' }}>
-                                Upload Any {highlightText} Paper + Official Mark Scheme
-                            </h3>
-                            <p style={{ margin: '0 0 22px', color: '#475569', lineHeight: 1.6 }}>
-                                No {highlightText} papers are cached in the public library yet — upload your handwritten answers together with the official mark scheme PDF. Your work is marked immediately and verified official schemes are automatically added to the library.
-                            </p>
-                            <button
-                                className="hero-primary-cta"
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-                                onClick={() => navigate('/app?action=select')}
-                            >
-                                <Upload size={18} />
-                                <span>Upload {resolvedQual} Paper + Mark Scheme</span>
-                            </button>
-                        </div>
-                    )}
-                </div>
-            </section>
+            <SupportedPapers
+                sectionId="papers"
+                title={`${highlightText} Official Past Paper Library`}
+                accentColor={preset?.accentColor || '#004B98'}
+                lockedBoard={lockedBoard}
+                lockedQualifications={lockedQualifications}
+                lockedSubject={lockedSubject}
+                catalogFilter={preset?.filterFn}
+                defaultQualification="ALL"
+                defaultSubject="Mathematics"
+                byoTitle={`Upload Any ${highlightText} Paper + Official Mark Scheme`}
+                byoDescription={`Don't see your ${highlightText} paper yet? Upload your handwritten answers together with the official mark scheme PDF — it's marked immediately and verified official schemes are automatically added to the library.`}
+                byoButtonLabel={`Upload ${resolvedQual} Paper + Mark Scheme`}
+                emptyMessage={`No ${highlightText} papers are cached in the public library yet — upload yours below to mark immediately.`}
+            />
 
             <section className="tutor-feature-section">
                 <h2 className="section-title center">Stop Guessing Why You Lost Marks</h2>

@@ -1,11 +1,12 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { ShieldCheck, ChevronLeft, ChevronRight, Loader2, Upload } from 'lucide-react';
 import { trackPaperInteraction } from '../../utils/analytics';
+import { saveLandingExamContext } from '../../utils/landingContext';
 import '../../pages/PastPaperShared.css';
 import './SupportedPapers.css';
 
-interface CatalogPaper {
+export interface CatalogPaper {
     id: string;
     qualification: string;
     board: string;
@@ -18,6 +19,72 @@ interface CatalogPaper {
     type: string;
     publicDownloadable?: boolean;
 }
+
+export interface SupportedPapersProps {
+    sectionId?: string;
+    badgeText?: string;
+    title?: string;
+    statusText?: string;
+    accentColor?: string;
+    lockedBoard?: string;
+    lockedQualifications?: string[];
+    lockedSubject?: string;
+    catalogFilter?: (paper: CatalogPaper) => boolean;
+    defaultQualification?: string;
+    defaultSubject?: string;
+    byoTitle?: string;
+    byoDescription?: string;
+    byoButtonLabel?: string;
+    emptyMessage?: string;
+    onFilterChange?: (selection: { qualification: string; board: string; subject: string }) => void;
+}
+
+const DEFAULT_ACCENT_COLOR = '#7f00ff';
+
+const QUAL_ORDER = [
+    'GCSE', 'IGCSE', 'A-Level', 'IAL', 'AS-Level', 'International AS',
+    'O Level', 'National 5', 'Level 3', 'IB', 'AP'
+];
+
+const compareQualifications = (a: string, b: string): number => {
+    const ia = QUAL_ORDER.indexOf(a);
+    const ib = QUAL_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+};
+
+const hexToRgbString = (hex: string): string => {
+    const cleaned = (hex || '').trim().replace(/^#/, '');
+    if (cleaned.length === 3) {
+        const r = parseInt(cleaned[0] + cleaned[0], 16);
+        const g = parseInt(cleaned[1] + cleaned[1], 16);
+        const b = parseInt(cleaned[2] + cleaned[2], 16);
+        if ([r, g, b].every((n) => !Number.isNaN(n))) return `${r}, ${g}, ${b}`;
+    } else if (cleaned.length === 6) {
+        const r = parseInt(cleaned.slice(0, 2), 16);
+        const g = parseInt(cleaned.slice(2, 4), 16);
+        const b = parseInt(cleaned.slice(4, 6), 16);
+        if ([r, g, b].every((n) => !Number.isNaN(n))) return `${r}, ${g}, ${b}`;
+    }
+    return '127, 0, 255';
+};
+
+const getShortBoardName = (board: string): string => {
+    if (/pearson\s+edexcel/i.test(board || '')) return 'Edexcel';
+    return board;
+};
+
+const matchesBoard = (paperBoard: string, targetBoard: string): boolean => {
+    const a = (paperBoard || '').trim().toLowerCase();
+    const b = (targetBoard || '').trim().toLowerCase();
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const isEdexcel = (s: string) => s === 'edexcel' || s === 'pearson edexcel';
+    if (isEdexcel(a) && isEdexcel(b)) return true;
+    return false;
+};
 
 const isEnglishPaper = (codeOrTitle: string = '') =>
     /\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b|english/i.test(codeOrTitle);
@@ -70,15 +137,43 @@ const parseSeriesDate = (s: string) => {
     return new Date(y, m).getTime();
 };
 
-export const SupportedPapers: React.FC = () => {
+export const SupportedPapers: React.FC<SupportedPapersProps> = ({
+    sectionId = 'supported-papers',
+    badgeText = 'Live Syllabus Coverage',
+    title = 'Auto-Growing Official Past Paper Library',
+    statusText = 'Updated dynamically from verified official mark schemes in our database',
+    accentColor = DEFAULT_ACCENT_COLOR,
+    lockedBoard,
+    lockedQualifications,
+    lockedSubject,
+    catalogFilter,
+    defaultQualification,
+    defaultSubject,
+    byoTitle = "Don't see your paper yet (e.g. IGCSE, IAL, O Level, National 5, IB, or AP® STEM FRQ)?",
+    byoDescription = "Upload your handwritten paper together with its official mark scheme PDF — it's marked immediately and automatically added to the library.",
+    byoButtonLabel = 'Upload Paper + Mark Scheme',
+    emptyMessage = 'No papers match this filter yet.',
+    onFilterChange
+}) => {
     const navigate = useNavigate();
+    const location = useLocation();
     const scrollRefs = useRef<(HTMLDivElement | null)[]>([]);
+    const onFilterChangeRef = useRef(onFilterChange);
+    onFilterChangeRef.current = onFilterChange;
 
     const [catalog, setCatalog] = useState<CatalogPaper[]>([]);
     const [loading, setLoading] = useState(true);
     const [selectedQualification, setSelectedQualification] = useState<string>('ALL');
     const [selectedBoard, setSelectedBoard] = useState<string>('ALL');
     const [selectedSubject, setSelectedSubject] = useState<string>('ALL');
+
+    const resolvedAccent = accentColor || DEFAULT_ACCENT_COLOR;
+    const accentRgb = useMemo(() => hexToRgbString(resolvedAccent), [resolvedAccent]);
+    const lockedQualificationsKey = useMemo(
+        () => (lockedQualifications ? lockedQualifications.map((q) => q.toLowerCase()).join('|') : ''),
+        [lockedQualifications]
+    );
+    const hasCustomFilter = Boolean(catalogFilter);
 
     const handleScroll = (index: number, direction: 'left' | 'right') => {
         const container = scrollRefs.current[index];
@@ -92,65 +187,125 @@ export const SupportedPapers: React.FC = () => {
     };
 
     useEffect(() => {
+        let isMounted = true;
         const fetchData = async () => {
             try {
                 const response = await fetch('/api/exams/public-list');
                 const json = await response.json();
-                if (json.success && Array.isArray(json.catalog)) {
+                if (isMounted && json.success && Array.isArray(json.catalog)) {
                     setCatalog(json.catalog);
-                    // Default to GCSE + Mathematics first for a clean initial landing view
-                    const quals: string[] = json.filters?.qualifications || [];
-                    const defaultQual = quals.includes('GCSE') ? 'GCSE' : (quals[0] || 'ALL');
-                    setSelectedQualification(defaultQual);
-                    const hasMathsInDefaultQual = json.catalog.some(
-                        (p: CatalogPaper) =>
-                            (defaultQual === 'ALL' || p.qualification === defaultQual) &&
-                            p.subject === 'Mathematics'
-                    );
-                    if (hasMathsInDefaultQual) {
-                        setSelectedSubject('Mathematics');
-                    }
                 }
             } catch (error) {
                 console.error('Error fetching exam data:', error);
             } finally {
-                setLoading(false);
+                if (isMounted) setLoading(false);
             }
         };
         fetchData();
+        return () => {
+            isMounted = false;
+        };
     }, []);
 
-    // Dynamic cascading filter options derived strictly from DB records
-    const availableQualifications = useMemo(() => {
-        const QUAL_ORDER = [
-            'GCSE', 'IGCSE', 'A-Level', 'IAL', 'AS-Level', 'International AS',
-            'O Level', 'National 5', 'Level 3', 'IB', 'AP'
-        ];
-        const set = new Set(catalog.map((p) => p.qualification).filter(Boolean));
-        return Array.from(set).sort((a, b) => {
-            const ia = QUAL_ORDER.indexOf(a);
-            const ib = QUAL_ORDER.indexOf(b);
-            if (ia !== -1 && ib !== -1) return ia - ib;
-            if (ia !== -1) return -1;
-            if (ib !== -1) return 1;
-            return a.localeCompare(b);
+    // Scope catalog by locked props / custom predicate before computing filter options
+    const scopedCatalog = useMemo(() => {
+        const qualSet = lockedQualificationsKey
+            ? new Set(lockedQualificationsKey.split('|').filter(Boolean))
+            : null;
+        const subjLower = lockedSubject ? lockedSubject.trim().toLowerCase() : '';
+
+        return catalog.filter((p) => {
+            if (catalogFilter && !catalogFilter(p)) return false;
+            if (lockedBoard && !matchesBoard(p.board, lockedBoard)) return false;
+            if (qualSet && !qualSet.has((p.qualification || '').trim().toLowerCase())) return false;
+            if (subjLower && (p.subject || '').trim().toLowerCase() !== subjLower) return false;
+            return true;
         });
-    }, [catalog]);
+    }, [catalog, catalogFilter, lockedBoard, lockedQualificationsKey, lockedSubject]);
+
+    // Initialize/reset selections whenever catalog loads or scoping/defaults change
+    useEffect(() => {
+        if (loading) return;
+
+        let nextQual = 'ALL';
+        if (defaultQualification === 'ALL') {
+            nextQual = 'ALL';
+        } else if (defaultQualification) {
+            const match = scopedCatalog.find(
+                (p) => (p.qualification || '').trim().toLowerCase() === defaultQualification.trim().toLowerCase()
+            );
+            nextQual = match ? match.qualification : 'ALL';
+        } else if (lockedQualificationsKey) {
+            nextQual = 'ALL';
+        } else {
+            const gcseMatch = scopedCatalog.find((p) => (p.qualification || '').toLowerCase() === 'gcse');
+            nextQual = gcseMatch ? gcseMatch.qualification : 'ALL';
+        }
+
+        let nextSubject = 'ALL';
+        if (defaultSubject === 'ALL') {
+            nextSubject = 'ALL';
+        } else {
+            const requestedSubject =
+                defaultSubject !== undefined
+                    ? defaultSubject
+                    : (!lockedQualificationsKey && !hasCustomFilter ? 'Mathematics' : undefined);
+
+            if (requestedSubject) {
+                const reqLower = requestedSubject.trim().toLowerCase();
+                const subjMatch = scopedCatalog.find(
+                    (p) =>
+                        (nextQual === 'ALL' || p.qualification === nextQual) &&
+                        (p.subject || '').trim().toLowerCase() === reqLower
+                );
+                nextSubject = subjMatch ? subjMatch.subject : 'ALL';
+            }
+        }
+
+        setSelectedQualification(nextQual);
+        setSelectedBoard('ALL');
+        setSelectedSubject(nextSubject);
+    }, [
+        loading,
+        scopedCatalog,
+        lockedBoard,
+        lockedQualificationsKey,
+        lockedSubject,
+        defaultQualification,
+        defaultSubject,
+        hasCustomFilter
+    ]);
+
+    // Notify parent when effective selection changes
+    useEffect(() => {
+        if (loading || !onFilterChangeRef.current) return;
+        onFilterChangeRef.current({
+            qualification: selectedQualification === 'ALL' ? '' : selectedQualification,
+            board: lockedBoard || (selectedBoard === 'ALL' ? '' : selectedBoard),
+            subject: lockedSubject || (selectedSubject === 'ALL' ? '' : selectedSubject)
+        });
+    }, [loading, selectedQualification, selectedBoard, selectedSubject, lockedBoard, lockedSubject]);
+
+    // Dynamic cascading filter options derived strictly from scoped DB records
+    const availableQualifications = useMemo(() => {
+        const set = new Set(scopedCatalog.map((p) => p.qualification).filter(Boolean));
+        return Array.from(set).sort(compareQualifications);
+    }, [scopedCatalog]);
 
     const availableBoards = useMemo(() => {
         const filtered = selectedQualification === 'ALL'
-            ? catalog
-            : catalog.filter((p) => p.qualification === selectedQualification);
+            ? scopedCatalog
+            : scopedCatalog.filter((p) => p.qualification === selectedQualification);
         return Array.from(new Set(filtered.map((p) => p.board).filter(Boolean))).sort();
-    }, [catalog, selectedQualification]);
+    }, [scopedCatalog, selectedQualification]);
 
     const availableSubjects = useMemo(() => {
-        const filtered = catalog.filter((p) =>
+        const filtered = scopedCatalog.filter((p) =>
             (selectedQualification === 'ALL' || p.qualification === selectedQualification) &&
             (selectedBoard === 'ALL' || p.board === selectedBoard)
         );
         return Array.from(new Set(filtered.map((p) => p.subject).filter(Boolean))).sort();
-    }, [catalog, selectedQualification, selectedBoard]);
+    }, [scopedCatalog, selectedQualification, selectedBoard]);
 
     const handleSelectQualification = (qual: string) => {
         setSelectedQualification(qual);
@@ -165,7 +320,7 @@ export const SupportedPapers: React.FC = () => {
 
     // Group matching papers into sections by (board, qualification, subject) -> series[]
     const groupedSections = useMemo(() => {
-        const matching = catalog.filter((p) =>
+        const matching = scopedCatalog.filter((p) =>
             (selectedQualification === 'ALL' || p.qualification === selectedQualification) &&
             (selectedBoard === 'ALL' || p.board === selectedBoard) &&
             (selectedSubject === 'ALL' || p.subject === selectedSubject)
@@ -212,23 +367,39 @@ export const SupportedPapers: React.FC = () => {
                     seriesList
                 };
             })
-            .sort((a, b) => a.board.localeCompare(b.board) || a.subject.localeCompare(b.subject));
-    }, [catalog, selectedQualification, selectedBoard, selectedSubject]);
+            .sort((a, b) =>
+                a.board.localeCompare(b.board) ||
+                compareQualifications(a.qualification, b.qualification) ||
+                a.subject.localeCompare(b.subject)
+            );
+    }, [scopedCatalog, selectedQualification, selectedBoard, selectedSubject]);
+
+    const showLevelRow = !loading && availableQualifications.length > 1;
+    const showBoardRow = !loading && !lockedBoard && availableBoards.length > 1;
+    const showSubjectRow = !loading && !lockedSubject && availableSubjects.length > 1;
 
     return (
-        <section id="supported-papers" className="supported-papers">
+        <section
+            id={sectionId}
+            className="supported-papers"
+            style={{
+                '--sp-accent': resolvedAccent,
+                '--sp-accent-rgb': accentRgb,
+                '--board-accent-color': resolvedAccent
+            } as React.CSSProperties}
+        >
             <div className="papers-container">
                 <div className="badge-container center">
-                    <span className="performance-badge">Live Syllabus Coverage</span>
+                    <span className="performance-badge">{badgeText}</span>
                 </div>
-                <h2>Auto-Growing Official Past Paper Library</h2>
+                <h2>{title}</h2>
                 <div className="status-freshness">
                     <span className="live-dot"></span>
-                    <span className="status-text">Updated dynamically from verified official mark schemes in our database</span>
+                    <span className="status-text">{statusText}</span>
                 </div>
 
                 {/* Row 1: Dynamic Qualification / Level Pills */}
-                {availableQualifications.length > 0 && (
+                {showLevelRow && (
                     <div className="supported-papers-tabs" role="tablist" aria-label="Exam levels">
                         <button
                             type="button"
@@ -255,9 +426,9 @@ export const SupportedPapers: React.FC = () => {
                 )}
 
                 {/* Row 2 & 3: Dynamic Cascading Board & Subject Subfilters */}
-                {!loading && (availableBoards.length > 1 || availableSubjects.length > 1) && (
+                {(showBoardRow || showSubjectRow) && (
                     <div className="supported-papers-subfilters-wrap">
-                        {availableBoards.length > 1 && (
+                        {showBoardRow && (
                             <div className="supported-papers-subfilter-row" role="tablist" aria-label="Exam boards">
                                 <button
                                     type="button"
@@ -278,7 +449,7 @@ export const SupportedPapers: React.FC = () => {
                                 ))}
                             </div>
                         )}
-                        {availableSubjects.length > 1 && (
+                        {showSubjectRow && (
                             <div className="supported-papers-subfilter-row" role="tablist" aria-label="Subjects">
                                 <button
                                     type="button"
@@ -304,7 +475,7 @@ export const SupportedPapers: React.FC = () => {
 
                 <div className="papers-display">
                     {loading ? (
-                        <div className="papers-loading">
+                        <div className="papers-loading" style={{ gridColumn: '1 / -1' }}>
                             <Loader2 className="spinner" size={40} />
                             <p>Fetching the latest past papers...</p>
                         </div>
@@ -314,12 +485,30 @@ export const SupportedPapers: React.FC = () => {
                                 <div className="board-main-header">
                                     <div className="header-top">
                                         <span className="board-logo-pill">
-                                            {section.board} · {section.qualification} {section.subject}
+                                            <span className="board-pill-meta">{section.board} · {section.qualification}</span>
+                                            <span className="board-pill-subject">{section.subject}</span>
                                         </span>
                                     </div>
                                     <div className="header-bottom">
-                                        <a href={section.toolUrl} className="board-tool-link">
-                                            Try {section.board} {section.qualification} {section.subject} AI Marking →
+                                        <a
+                                            href={section.toolUrl}
+                                            className="board-tool-link"
+                                            onClick={(e) => {
+                                                e.preventDefault();
+                                                if (section.toolUrl === location.pathname) {
+                                                    saveLandingExamContext({
+                                                        board: section.board,
+                                                        qualification: section.qualification,
+                                                        subject: section.subject,
+                                                        sourcePath: location.pathname + location.search
+                                                    });
+                                                    navigate('/app?action=select');
+                                                } else {
+                                                    navigate(section.toolUrl);
+                                                }
+                                            }}
+                                        >
+                                            Try {getShortBoardName(section.board)} {section.subject} AI Marking →
                                         </a>
                                     </div>
                                 </div>
@@ -409,8 +598,8 @@ export const SupportedPapers: React.FC = () => {
                             </div>
                         ))
                     ) : (
-                        <div className="no-papers-found">
-                            <p>No papers match this filter yet.</p>
+                        <div className="no-papers-found" style={{ gridColumn: '1 / -1' }}>
+                            <p>{emptyMessage}</p>
                         </div>
                     )}
                 </div>
@@ -418,10 +607,8 @@ export const SupportedPapers: React.FC = () => {
                 {/* BYO Upload CTA for any handwritten paper not yet in DB */}
                 <div className="supported-papers-byo-cta">
                     <div className="byo-cta-copy">
-                        <strong>Don&apos;t see your paper yet (e.g. IGCSE, IAL, O Level, National 5, IB, or AP® STEM FRQ)?</strong>
-                        <span>
-                            Upload your handwritten paper together with its official mark scheme PDF — it&apos;s marked immediately and automatically added to the library.
-                        </span>
+                        <strong>{byoTitle}</strong>
+                        <span>{byoDescription}</span>
                     </div>
                     <button
                         type="button"
@@ -429,7 +616,7 @@ export const SupportedPapers: React.FC = () => {
                         onClick={() => navigate('/app?action=select')}
                     >
                         <Upload size={16} />
-                        <span>Upload Paper + Mark Scheme</span>
+                        <span>{byoButtonLabel}</span>
                     </button>
                 </div>
 
