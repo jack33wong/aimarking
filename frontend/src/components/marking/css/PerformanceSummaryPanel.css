@@ -1125,7 +1125,7 @@ html.dark .tmua-radar-sector.is-active {
   gap: 4px;
   padding: 6px 8px;
   border-radius: 8px;
-  background: var(--bg-surface-1);
+  background: var(--bg-surface-2);
   border: 1px solid var(--border-subtle);
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;

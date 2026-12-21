@@ -1583,6 +1583,9 @@ You are grading ${batchTasks.length} single-mark multiple-choice questions toget
           `⚡ [MCQ-BATCH] Grading ${batchTasks.length} objective MCQs [${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}] in 1 batched call across ${batchImages.length} unique page image(s)...`
         );
 
+        const useMinimalMcqThinking =
+          process.env.DISABLE_ADAPTIVE_MARKING_THINKING !== 'true' &&
+          (modelStr === 'fast' || modelStr === 'auto' || modelStr.includes('gemini-helium'));
         const aiResp = await ModelProvider.callGeminiChat(
           batchSystemPrompt,
           batchUserPrompt,
@@ -1590,7 +1593,9 @@ You are grading ${batchTasks.length} single-mark multiple-choice questions toget
           model,
           true,
           tracker,
-          'marking'
+          'marking',
+          useMinimalMcqThinking ? 'MINIMAL' : undefined,
+          useMinimalMcqThinking ? { forceThinkingLevel: true } : undefined
         );
 
         const rawJson = MarkingResultParser.extractJsonFromResponse(aiResp.content);
@@ -1627,18 +1632,82 @@ You are grading ${batchTasks.length} single-mark multiple-choice questions toget
 }
 
 /**
- * Determines whether a single-page point-based MarkingTask (official scheme OR generic rubric, <= 6 marks)
- * can be safely packed into a multi-question `gemini-4-hydrogen` batch call.
- * - Excludes multi-page questions (`sourcePages.length !== 1`) so every task's relative IDs stay strictly `p0_...`.
+ * Returns true when a Marking call (batch or individual) is safe to run with `thinking=MINIMAL`
+ * on `gemini-helium` (`fast` tier) to eliminate hidden thought-token burn (~$0.07/paper) with zero regression:
+ * - Official/uploaded mark scheme MUST be present (`!isGeneric`)
+ * - Every question must be <= 4 marks, non-LoR, non-English, non-drawing, and non-proof/derivation
+ * - Never downgrades user-selected `thinking` / `pro` / `carbon` / `neon` tiers
+ */
+export function shouldUseMinimalMarkingThinking(tasks: MarkingTask[], model: ModelType = 'auto'): boolean {
+  if (process.env.DISABLE_ADAPTIVE_MARKING_THINKING === 'true') return false;
+  if (!Array.isArray(tasks) || tasks.length === 0) return false;
+  const m = String(model || '').toLowerCase();
+  const isFastHelium = m === 'fast' || m === 'auto' || m.includes('gemini-helium');
+  if (!isFastHelium) return false;
+
+  const PROOF_OR_DERIVE_RE = /\b(show\s+that|prove\s+that|hence\s+show|derive|sketch\s+the\s+graph)\b/i;
+
+  for (const task of tasks) {
+    if (!task?.markingScheme) return false;
+    const norm = normalizeMarkingScheme(task.markingScheme);
+    if (!norm || norm.isGeneric) return false;
+
+    const anyNorm = norm as any;
+    const rawScheme = task.markingScheme as any;
+    if (
+      anyNorm.levels ||
+      rawScheme?.levels ||
+      anyNorm.indicativeStandard ||
+      anyNorm.scoringType === 'SINGLE_AO_LOR' ||
+      anyNorm.scoringType === 'DUAL_AO_LOR' ||
+      (anyNorm.subQuestionLevels && Object.keys(anyNorm.subQuestionLevels).length > 0)
+    ) {
+      return false;
+    }
+
+    const subjHint = String(
+      (task as any).subject || task.markingScheme?.subject || rawScheme?.examDetails?.subject || anyNorm.subjectProfile?.key || ''
+    ).toLowerCase();
+    if (/\benglish\b|english_language|english_literature/i.test(subjHint)) return false;
+
+    const subTextCorpus = norm.subQuestionTexts
+      ? Object.values(norm.subQuestionTexts).filter(Boolean).join('\n')
+      : '';
+    const fullQText = `${task.questionText || ''}\n${subTextCorpus}`;
+    if (PROOF_OR_DERIVE_RE.test(fullQText)) return false;
+
+    const printedMarks = extractPrintedTotalMarksFromQuestionText(fullQText) || 0;
+    const rawTotalMarks = Math.max(Number(rawScheme?.totalMarks || 0), Number(rawScheme?.questionMarks?.totalMarks || 0));
+    const effectiveBudget = Math.max(Number(norm.totalMarks || 0), rawTotalMarks, printedMarks);
+    if (effectiveBudget <= 0 || effectiveBudget > 4) return false;
+
+    const hasDrawing =
+      String(task.classificationStudentWork || '').includes('[DRAWING]') ||
+      (task.aiSegmentationResults || []).some(r =>
+        String(r?.content || '').includes('[DRAWING]') || /visual_drawing_/.test(String((r as any)?.line_id || r?.blockId || ''))
+      );
+    if (hasDrawing) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Determines whether a point-based MarkingTask (official scheme OR generic rubric, 1–3 pages, <= 14 marks)
+ * can be safely packed into a multi-question `gemini-helium` batch call.
  * - Excludes English Language / Literature and any Level-of-Response question (`levels`, `indicativeStandard`, or >= 6m LoR).
  * - Excludes unattempted questions so they continue taking the $0 unattempted fast path.
  */
 export function isEligiblePointBasedBatchTask(task: MarkingTask, alreadyPrecomputed?: Map<string, string>): boolean {
   if (!task || !task.markingScheme) return false;
   if (alreadyPrecomputed && alreadyPrecomputed.has(String(task.questionNumber))) return false;
-  if (!Array.isArray(task.sourcePages) || task.sourcePages.length !== 1) return false;
-  const rawImg = (Array.isArray(task.images) && task.images[0]) || task.imageData;
-  if (!rawImg || typeof rawImg !== 'string' || !rawImg.trim()) return false;
+  const maxTaskPages = Math.max(1, parseInt(process.env.POINT_BATCH_MAX_TASK_PAGES || '3', 10));
+  if (!Array.isArray(task.sourcePages) || task.sourcePages.length === 0 || task.sourcePages.length > maxTaskPages) {
+    return false;
+  }
+  const hasMultiPageImages = Array.isArray(task.images) && task.images.length >= task.sourcePages.length && task.images.every(img => typeof img === 'string' && img.trim().length > 0);
+  const hasSingleImage = task.sourcePages.length === 1 && typeof task.imageData === 'string' && task.imageData.trim().length > 0;
+  if (!hasMultiPageImages && !hasSingleImage) return false;
 
   const rawScheme = task.markingScheme as any;
   const rawQMarks = rawScheme?.questionMarks || {};
@@ -1687,8 +1756,9 @@ export function isEligiblePointBasedBatchTask(task: MarkingTask, alreadyPrecompu
     }
   }
 
-  // Cap per-question mark budget at MAX_POINT_BATCH_MARKS (default 6) so long multi-part questions stay solo
-  const maxAllowedMarks = Math.max(2, parseInt(process.env.POINT_BATCH_MAX_QUESTION_MARKS || '6', 10));
+  // Cap per-question mark budget at MAX_POINT_BATCH_MARKS (default 14) so 7–14 mark multi-part
+  // Science/CompSci/Maths point-based questions batch cleanly while 15–30m essays stay solo
+  const maxAllowedMarks = Math.max(2, parseInt(process.env.POINT_BATCH_MAX_QUESTION_MARKS || '14', 10));
   const subTextCorpus = normalized.subQuestionTexts
     ? Object.values(normalized.subQuestionTexts).filter(Boolean).join('\n')
     : '';
@@ -1757,14 +1827,25 @@ export async function precomputePointBasedBatches(
   const { ImageUtils } = await import('../../utils/ImageUtils.js');
 
   const MAX_QS_PER_BATCH = Math.max(2, parseInt(process.env.POINT_BATCH_MAX_QS || '4', 10));
-  const MAX_PAGES_PER_BATCH = Math.max(1, parseInt(process.env.POINT_BATCH_MAX_PAGES || '3', 10));
+  const MAX_PAGES_PER_BATCH = Math.max(1, parseInt(process.env.POINT_BATCH_MAX_PAGES || '5', 10));
+  const MAX_MARKS_PER_BATCH = Math.max(6, parseInt(process.env.POINT_BATCH_MAX_TOTAL_MARKS || '24', 10));
 
-  // Group adjacent eligible tasks with matching `isGeneric` mode so system prompts stay 100% homogeneous,
-  // allowing up to 4 questions when co-located on <= 3 physical pages (e.g. Q5+Q6 on p6 and Q7+Q8 on p7!).
+  const getTaskMarkBudget = (t: MarkingTask): number => {
+    const norm = normalizeMarkingScheme(t.markingScheme);
+    const rawScheme = t.markingScheme as any;
+    const subCorpus = norm?.subQuestionTexts ? Object.values(norm.subQuestionTexts).filter(Boolean).join('\n') : '';
+    const printed = extractPrintedTotalMarksFromQuestionText(`${t.questionText || ''}\n${subCorpus}`) || 0;
+    return Math.max(Number(norm?.totalMarks || 0), Number(rawScheme?.totalMarks || 0), Number(rawScheme?.questionMarks?.totalMarks || 0), printed, 2);
+  };
+
+  // Group adjacent eligible tasks with matching `isGeneric` mode and thinking profile so system prompts
+  // and thinking budgets stay 100% homogeneous, packing up to 4 Qs / 5 unique pages / 24 marks per call.
   const batches: MarkingTask[][] = [];
   let curBatch: MarkingTask[] = [];
   let curPages = new Set<number>();
+  let curMarks = 0;
   let curIsGeneric: boolean | null = null;
+  let curMinimalThinking: boolean | null = null;
 
   const flushCur = () => {
     if (curBatch.length >= 2) {
@@ -1772,28 +1853,37 @@ export async function precomputePointBasedBatches(
     }
     curBatch = [];
     curPages = new Set<number>();
+    curMarks = 0;
     curIsGeneric = null;
+    curMinimalThinking = null;
   };
 
   for (const t of eligible) {
     const norm = normalizeMarkingScheme(t.markingScheme);
     const isGen = Boolean(norm?.isGeneric);
-    const physPage = Number(t.sourcePages?.[0] ?? 0);
-    const nextPageCount = curPages.has(physPage) ? curPages.size : curPages.size + 1;
+    const isMinThink = shouldUseMinimalMarkingThinking([t], model);
+    const taskPages = (t.sourcePages || [0]).map(p => Number(p));
+    const taskMarks = getTaskMarkBudget(t);
+    const mergedPages = new Set<number>([...Array.from(curPages), ...taskPages]);
 
     if (
       curBatch.length > 0 &&
       curIsGeneric === isGen &&
+      curMinimalThinking === isMinThink &&
       curBatch.length + 1 <= MAX_QS_PER_BATCH &&
-      nextPageCount <= MAX_PAGES_PER_BATCH
+      mergedPages.size <= MAX_PAGES_PER_BATCH &&
+      curMarks + taskMarks <= MAX_MARKS_PER_BATCH
     ) {
       curBatch.push(t);
-      curPages.add(physPage);
+      taskPages.forEach(p => curPages.add(p));
+      curMarks += taskMarks;
     } else {
       flushCur();
       curBatch = [t];
-      curPages = new Set<number>([physPage]);
+      curPages = new Set<number>(taskPages);
+      curMarks = taskMarks;
       curIsGeneric = isGen;
+      curMinimalThinking = isMinThink;
     }
   }
   flushCur();
@@ -1810,14 +1900,12 @@ export async function precomputePointBasedBatches(
       const rawBatchImages: string[] = [];
       const pageNeedsHighRes = new Map<number, boolean>();
 
-      // First pass: collect unique physical pages & determine per-page HIGH vs LOW resolution
+      // First pass: collect all unique physical pages across single- and multi-page tasks & determine per-page HIGH vs LOW resolution
       for (const t of batchTasks) {
-        const physPage = Number(t.sourcePages?.[0] ?? 0);
-        if (!physPageToBatchImgNum.has(physPage)) {
-          const img = (Array.isArray(t.images) && t.images[0]) || t.imageData || '';
-          rawBatchImages.push(img);
-          physPageToBatchImgNum.set(physPage, rawBatchImages.length);
-        }
+        const taskPages = (t.sourcePages || [0]).map(p => Number(p));
+        const taskImages = Array.isArray(t.images) && t.images.length >= taskPages.length
+          ? t.images
+          : [t.imageData || ''];
 
         const norm = normalizeMarkingScheme(t.markingScheme);
         const subCorpus = norm?.subQuestionTexts
@@ -1834,11 +1922,18 @@ export async function precomputePointBasedBatches(
           /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(qCheckText) ||
           /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(qCheckText);
         const hasTranscript = workStr.trim().length > 15 || (t.aiSegmentationResults || []).length > 0;
-        if (hasDrawing || !hasTranscript) {
-          pageNeedsHighRes.set(physPage, true);
-        } else if (!pageNeedsHighRes.has(physPage)) {
-          pageNeedsHighRes.set(physPage, false);
-        }
+
+        taskPages.forEach((physPage, relIdx) => {
+          if (!physPageToBatchImgNum.has(physPage)) {
+            rawBatchImages.push(taskImages[relIdx] || taskImages[0] || '');
+            physPageToBatchImgNum.set(physPage, rawBatchImages.length);
+          }
+          if (hasDrawing || !hasTranscript) {
+            pageNeedsHighRes.set(physPage, true);
+          } else if (!pageNeedsHighRes.has(physPage)) {
+            pageNeedsHighRes.set(physPage, false);
+          }
+        });
       }
 
       const orderedPhysPages = Array.from(physPageToBatchImgNum.keys());
@@ -1915,7 +2010,7 @@ MULTI-QUESTION POINT-BASED BATCH MODE (${batchTasks.length} QUESTIONS)
 ====================================================
 You are grading ${batchTasks.length} independent exam questions in one pass (${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}).
 - Grade EVERY question and EVERY sub-question independently and thoroughly against its own MARKING SCHEME and its specified Attached Image (ignoring any red/green teacher marks or teacher-written corrections on the image).
-- CRITICAL ID ISOLATION: Each question section lists its own \`p0_...\` IDs for \`STUDENT WORK\` (\`l\`) and \`RAW OCR BLOCKS\` (\`o\`). Always copy the exact \`p0_...\` IDs from THAT question's own section (never mix IDs across questions, and keep \`pageIndex: 0\` if emitted).${sharedGenericRubricBlock}
+- CRITICAL ID ISOLATION: Each question section lists its own relative page IDs (\`p0_...\`, \`p1_...\`) for \`STUDENT WORK\` (\`l\`) and \`RAW OCR BLOCKS\` (\`o\`). Always copy the exact IDs from THAT question's own section (never mix IDs across questions).${sharedGenericRubricBlock}
 - Return ONLY minified compact JSON with a top-level \`"results"\` array containing EXACTLY ${batchTasks.length} compact question grading objects (each MUST include \`"qn"\` matching the question number, \`"s":[awarded,max]\`, and \`"an":[...]\`):
 {"results":[{"qn":"${batchTasks[0].questionNumber}","s":[2,2],"qMax":2,"an":[{"a":"tick","t":"M1","l":"p0_q${batchTasks[0].questionNumber}_line_1","o":"p0_ocr_4","q":"${batchTasks[0].questionNumber}","r":"Correct method"}],"handwritingRisks":[]}, ...]}`;
 
@@ -1923,8 +2018,10 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
       for (const t of batchTasks) {
         const qNum = String(t.questionNumber);
         const baseQNum = qNum.replace(/[a-z]/gi, '') || qNum;
-        const physPage = Number(t.sourcePages?.[0] ?? 0);
-        const attachedImgNum = physPageToBatchImgNum.get(physPage) || 1;
+        const taskPages = (t.sourcePages || [0]).map(p => Number(p));
+        const attachedPageDesc = taskPages
+          .map((physP, relIdx) => `p${relIdx} -> Attached Image ${physPageToBatchImgNum.get(physP) || 1}`)
+          .join(', ');
         const normScheme = normalizeMarkingScheme(t.markingScheme)!;
         const schemeStr = MarkingInstructionService.formatMarkingSchemeForPrompt(normScheme, {
           subjectFamily,
@@ -1945,17 +2042,21 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
               const txt = normScheme.subQuestionTexts![key];
               if (txt) {
                 const displayKey = combineQuestionAndPart(baseQNum, key);
+                if (displayKey === baseQNum && mainStem && txt.trim() === mainStem) return;
                 structuredQText += `**[${displayKey}]**: ${txt}\n\n`;
               }
             });
         }
 
-        const rawBlocks = (t.mathBlocks || []).map((block: any, idx: number) => ({
-          ...block,
-          id: block.globalBlockId || block.id || `p${physPage}_ocr_${idx}`,
-          pageIndex: physPage,
-          text: block.text || block.mathpixLatex || block.latex || block.content || ''
-        }));
+        const rawBlocks = (t.mathBlocks || []).map((block: any, idx: number) => {
+          const blkPage = typeof block.pageIndex === 'number' ? block.pageIndex : taskPages[0];
+          return {
+            ...block,
+            id: block.globalBlockId || block.id || `p${blkPage}_ocr_${idx}`,
+            pageIndex: blkPage,
+            text: block.text || block.mathpixLatex || block.latex || block.content || ''
+          };
+        });
         const fencedBlocks = MarkingInstructionService.sanitizeOcrBlocks(rawBlocks, t.questionText || '', baseQNum);
 
         let workText = t.classificationStudentWork || '';
@@ -1966,7 +2067,7 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
         }
 
         const { promptBlocks, promptStudentWork } = MarkingPromptAdapter.prepareRelativePrompt({
-          sourceImageIndices: [physPage],
+          sourceImageIndices: taskPages,
           subQuestionPageMap: t.subQuestionPageMap,
           questionNumber: qNum,
           model,
@@ -1982,7 +2083,7 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
           : 'No raw OCR blocks available.';
 
         taskSections.push(
-          `# MARKING TASK: Question ${qNum} (Inspect Attached Image ${attachedImgNum}; keep p0_... IDs)\n` +
+          `# MARKING TASK: Question ${qNum} (${attachedPageDesc}; keep this question's p0_/p1_ IDs)\n` +
           `## QUESTION TEXT\n${structuredQText.trim() || 'See attached question page'}\n\n` +
           `## MARKING SCHEME\n${schemeStr}\n\n` +
           `## STUDENT WORK\n${promptStudentWork || 'No student work provided'}\n\n` +
@@ -1996,8 +2097,9 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
         (studentInstructionBlock || '');
 
       const hasAnyHighRes = imageMediaResolutions.some(r => r === 'HIGH');
+      const useMinimalThinking = shouldUseMinimalMarkingThinking(batchTasks, model);
       console.log(
-        `⚡ [POINT-BATCH] Grading ${batchTasks.length} point-based Qs [${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}] in 1 call across ${batchImages.length} image(s) (res=${imageMediaResolutions.join(',')})...`
+        `⚡ [POINT-BATCH] Grading ${batchTasks.length} point-based Qs [${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}] in 1 call across ${batchImages.length} image(s) (res=${imageMediaResolutions.join(',')}${useMinimalThinking ? ', thinking=MINIMAL' : ''})...`
       );
 
       const aiResp = await ModelProvider.callGeminiChat(
@@ -2008,8 +2110,10 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
         true,
         tracker,
         'marking',
-        hasAnyHighRes ? 'LOW' : undefined,
-        isTestEnv ? undefined : { imageMediaResolutions, maxOutputTokensOverride: 16384 }
+        useMinimalThinking ? 'MINIMAL' : (hasAnyHighRes ? 'LOW' : undefined),
+        isTestEnv
+          ? (useMinimalThinking ? { forceThinkingLevel: true } : undefined)
+          : { imageMediaResolutions, maxOutputTokensOverride: 16384, ...(useMinimalThinking ? { forceThinkingLevel: true } : {}) }
       );
 
       const rawJson = MarkingResultParser.extractJsonFromResponse(aiResp.content);
@@ -2042,7 +2146,20 @@ You are grading ${batchTasks.length} independent exam questions in one pass (${b
     }
   };
 
-  for (let i = 0; i < batches.length; i += BATCH_CONCURRENCY) {
+  // Wave-1 implicit prefix cache warmup for batches on gemini-helium / gemini-4-hydrogen
+  let startIdx = 0;
+  if (
+    !isTestEnv &&
+    batches.length >= 2 &&
+    process.env.DISABLE_MARKING_CACHE_WARMUP !== 'true' &&
+    (modelStr === 'fast' || modelStr === 'auto' || modelStr.includes('gemini-helium') || modelStr.includes('gemini-4-hydrogen'))
+  ) {
+    console.log(`🔥 [POINT-BATCH CACHE-WARMUP] Priming implicit prefix cache with batch 1/${batches.length} before fanning out remaining ${batches.length - 1} batch(es)...`);
+    await runSingleBatch(batches[0]);
+    startIdx = 1;
+  }
+
+  for (let i = startIdx; i < batches.length; i += BATCH_CONCURRENCY) {
     const wave = batches.slice(i, i + BATCH_CONCURRENCY);
     await Promise.all(wave.map(b => runSingleBatch(b)));
   }

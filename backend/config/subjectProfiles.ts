@@ -192,6 +192,19 @@ export interface SubjectResolutionHints {
 }
 
 /**
+ * Returns true for prose-heavy / non-LaTeX subjects that should use Google Cloud Vision
+ * (`VISION_VERBATIM`) instead of Mathpix (`MATHPIX_LATEX`).
+ * Maths, Physics, Chemistry, and Combined Science remain strictly on Mathpix for LaTeX equations.
+ */
+export function isVisionVerbatimSubject(label: string): boolean {
+  if (!label || !label.trim()) return false;
+  if (/\b(math|mathematics|further\s+maths|statistics|physics|chemistry|combined\s+science|trilogy|synergy)\b/i.test(label)) {
+    return false;
+  }
+  return /\b(religious|religion|theology|philosophy|ethics|history|sociology|politics|law|classics|classical|drama|media\s+studies|film|art\s+history|biology|computer\s+science|computing|ict|geography|economics|business|psychology|citizenship|physical\s+education|food\s+preparation)\b/i.test(label);
+}
+
+/**
  * Deterministically resolves the SubjectProfile as early as possible in the pipeline
  * (before Stage 3 OCR runs, and refined after Question Detection).
  * Always defaults safely to SUBJECT_PROFILES.MATHS if no English or Universal BYOMS signal is present.
@@ -237,11 +250,10 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
       return SUBJECT_PROFILES.ENGLISH_LITERATURE;
     }
     if (isValidCustomLabel) {
-      const isPureProseHumanities = /\b(religious|religion|theology|philosophy|ethics|history|sociology|politics|law|classics|classical|drama|media\s+studies|film|art\s+history)\b/i.test(customLabel);
       return {
         ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
         displayName: customLabel,
-        ...(isPureProseHumanities ? { ocrStrategy: 'VISION_VERBATIM' as const } : {})
+        ...(isVisionVerbatimSubject(customLabel) ? { ocrStrategy: 'VISION_VERBATIM' as const } : {})
       };
     }
     return SUBJECT_PROFILES.UNIVERSAL_BYOMS;
@@ -300,9 +312,12 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     const isValidCustomLabel =
       customLabel &&
       !/^(mathematics|maths|general|unknown|custom)$/i.test(customLabel);
+    const visionStrategyOverride = isVisionVerbatimSubject(customLabel || combined)
+      ? { ocrStrategy: 'VISION_VERBATIM' as const }
+      : {};
     return isValidCustomLabel
-      ? { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, displayName: customLabel }
-      : SUBJECT_PROFILES.UNIVERSAL_BYOMS;
+      ? { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, displayName: customLabel, ...visionStrategyOverride }
+      : { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, ...visionStrategyOverride };
   }
 
   return SUBJECT_PROFILES.MATHS;

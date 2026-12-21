@@ -1220,12 +1220,26 @@ export class MarkingInstructionService {
             drawingRelPageSet.has(relIdx) || isSingleMarkTextOptionMcq || !hasExtractedTranscript ? 'HIGH' : 'LOW'
           );
 
-          // On Gemini 4 Hydrogen, MINIMAL (~0-100 thoughts) handles routine point-based questions and
-          // LOW (~600-2,000 thoughts) provides full examiner depth on LoR essays & diagrams without burning 7,500+ MEDIUM thoughts.
-          // Users who select 'thinking' or 'pro' keep HIGH via ModelProvider's non-downgrade rank guard.
+          // Adaptive Marking thinking budget:
+          // - On fast / gemini-helium, official-MS routine short answers (<= 4 marks, non-LoR, non-drawing, non-proof)
+          //   use forced MINIMAL thinking to eliminate unnecessary ~1,500-token hidden thought burn.
+          // - Generic no-MS, LoR essays, diagrams, proofs, and > 4m questions keep LOW (and user-selected pro/thinking tiers are never downgraded).
+          const modelStrLower = String(model || '').toLowerCase();
+          const isFastHeliumTier = modelStrLower === 'fast' || modelStrLower === 'auto' || modelStrLower.includes('gemini-helium');
+          const isRoutineOfficialShortAnswer =
+            process.env.DISABLE_ADAPTIVE_MARKING_THINKING !== 'true' &&
+            isFastHeliumTier &&
+            Boolean(normalizedScheme && !normalizedScheme.isGeneric) &&
+            !needsLoRThinking &&
+            !needsVisualDiagramThinking &&
+            schemeBudgetMarks > 0 &&
+            schemeBudgetMarks <= 4 &&
+            !/\b(show\s+that|prove\s+that|hence\s+show|derive|sketch\s+the\s+graph)\b/i.test(diagramCheckText);
           const resolvedThinkingOverride = (needsLoRThinking || needsVisualDiagramThinking)
             ? 'LOW'
-            : undefined;
+            : isRoutineOfficialShortAnswer
+              ? 'MINIMAL'
+              : undefined;
           let visionResult = await ModelProvider.callGeminiChat(
             systemPrompt,
             userPrompt,
@@ -1235,7 +1249,9 @@ export class MarkingInstructionService {
             tracker,
             'marking',
             resolvedThinkingOverride,
-            isTestEnv ? undefined : { imageMediaResolutions }
+            isTestEnv
+              ? (isRoutineOfficialShortAnswer ? { forceThinkingLevel: true } : undefined)
+              : { imageMediaResolutions, ...(isRoutineOfficialShortAnswer ? { forceThinkingLevel: true } : {}) }
           );
 
           // Dynamic MAX_TOKENS recovery: if thinking tokens exhausted maxOutputTokens before the

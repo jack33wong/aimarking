@@ -51,19 +51,23 @@ export interface OCROptions {
   dbscanMinPts?: number;
   pageIndex?: number;
   ocrStrategy?: 'MATHPIX_LATEX' | 'VISION_VERBATIM';
+  precomputedVisionAnnotation?: any;
+  precomputedVisionDimensions?: { width: number; height: number };
 }
 
 export class OCRService {
   // MODIFIED: Update DEFAULT_OPTIONS for better fallback clustering.
   // Increasing dbscanEpsPx (Epsilon) helps group handwritten elements that are further apart horizontally.
-  private static readonly DEFAULT_OPTIONS: Required<Omit<OCROptions, 'enablePreprocessing'>> = {
+  private static readonly DEFAULT_OPTIONS: Required<Omit<OCROptions, 'enablePreprocessing' | 'precomputedVisionAnnotation' | 'precomputedVisionDimensions'>> & Pick<OCROptions, 'precomputedVisionAnnotation' | 'precomputedVisionDimensions'> = {
     mathThreshold: 0.35,
     minMathBlockSize: 20,
     maxMathBlockSize: 2000,
     dbscanEpsPx: 60, // Increased from 40 to 60
     dbscanMinPts: 2,
     pageIndex: 0,
-    ocrStrategy: 'MATHPIX_LATEX'
+    ocrStrategy: 'MATHPIX_LATEX',
+    precomputedVisionAnnotation: undefined,
+    precomputedVisionDimensions: undefined
   };
 
   /**
@@ -230,7 +234,7 @@ export class OCRService {
   private static async fallbackHybridStrategy(
     imageBuffer: Buffer,
     dimensions: { width: number, height: number },
-    opts: Required<Omit<OCROptions, 'enablePreprocessing'>>,
+    opts: Required<Omit<OCROptions, 'enablePreprocessing' | 'precomputedVisionAnnotation' | 'precomputedVisionDimensions'>> & Pick<OCROptions, 'precomputedVisionAnnotation' | 'precomputedVisionDimensions'>,
     debug: boolean,
     tracker?: UsageTracker // Add tracker here
   ): Promise<{ mathBlocks: MathBlock[], mathpixCalls: number, detectedBlocks: DetectedBlock[], preClusterBlocks: DetectedBlock[] }> {
@@ -382,15 +386,29 @@ export class OCRService {
   private static async processVisionVerbatimStrategy(
     imageBuffer: Buffer,
     dimensions: { width: number; height: number },
-    opts: Required<Omit<OCROptions, 'enablePreprocessing'>>
+    opts: Required<Omit<OCROptions, 'enablePreprocessing' | 'precomputedVisionAnnotation' | 'precomputedVisionDimensions'>> & Pick<OCROptions, 'precomputedVisionAnnotation' | 'precomputedVisionDimensions'>
   ): Promise<{ mathBlocks: MathBlock[]; detectedBlocks: DetectedBlock[] }> {
     const pageIndex = opts.pageIndex ?? 0;
     let detectedBlocks: DetectedBlock[] = [];
 
     try {
-      const result = await GoogleVisionService.detectText(imageBuffer, 'DOCUMENT_TEXT_DETECTION');
+      const preDims = opts.precomputedVisionDimensions;
+      const canReuseOrientationVision = Boolean(
+        opts.precomputedVisionAnnotation &&
+        preDims &&
+        Math.abs(preDims.width - dimensions.width) <= 2 &&
+        Math.abs(preDims.height - dimensions.height) <= 2
+      );
+      let fullTextAnnotation: any;
+      if (canReuseOrientationVision) {
+        fullTextAnnotation = opts.precomputedVisionAnnotation;
+        console.log(`♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page ${pageIndex} ($0.00 extra)`);
+      } else {
+        const result = await GoogleVisionService.detectText(imageBuffer, 'DOCUMENT_TEXT_DETECTION');
+        fullTextAnnotation = result?.fullTextAnnotation;
+      }
       detectedBlocks = GoogleVisionService.processTextAnnotation(
-        result?.fullTextAnnotation,
+        fullTextAnnotation,
         'vision_verbatim',
         1
       );

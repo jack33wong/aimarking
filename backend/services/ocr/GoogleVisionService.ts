@@ -48,13 +48,23 @@ export class GoogleVisionService {
    * Returns the clockwise rotation degrees (0, 90, 180, 270) required to make the image upright.
    */
   static async detectOrientation(imageBuffer: Buffer): Promise<number> {
+    const { rotationNeeded } = await this.detectOrientationWithText(imageBuffer);
+    return rotationNeeded;
+  }
+
+  static async detectOrientationWithText(imageBuffer: Buffer): Promise<{
+    rotationNeeded: number;
+    fullTextAnnotation?: protos.google.cloud.vision.v1.ITextAnnotation | null;
+    width?: number;
+    height?: number;
+  }> {
     try {
       const result = await this.detectText(imageBuffer, 'DOCUMENT_TEXT_DETECTION');
 
       const page = result.fullTextAnnotation?.pages?.[0];
       if (!page || !page.blocks || page.blocks.length === 0) {
         console.warn('⚠️ [GOOGLE VISION] No text blocks found for orientation detection. Assuming 0 degrees.');
-        return 0;
+        return { rotationNeeded: 0, fullTextAnnotation: result.fullTextAnnotation };
       }
 
       const pageWidth = page.width || 1000;
@@ -144,22 +154,26 @@ export class GoogleVisionService {
       // overwhelm horizontal votes by > 3x!
       if (isPortraitImage && horizontalCoreBlockCount >= 2 && upVotes >= downVotes) {
         if (leftVotes < upVotes * 3 && rightVotes < upVotes * 3) {
-          return 0;
+          return { rotationNeeded: 0, fullTextAnnotation: result.fullTextAnnotation, width: page.width || undefined, height: page.height || undefined };
         }
       }
 
       const maxVotes = Math.max(upVotes, downVotes, rightVotes, leftVotes);
+      let rotationNeeded = 0;
+      if (maxVotes === 0 || maxVotes === upVotes) rotationNeeded = 0;
+      else if (maxVotes === rightVotes) rotationNeeded = 270;
+      else if (maxVotes === leftVotes) rotationNeeded = 90;
+      else if (maxVotes === downVotes) rotationNeeded = 180;
 
-      if (maxVotes === 0) return 0;
-      if (maxVotes === upVotes) return 0;
-      if (maxVotes === rightVotes) return 270;
-      if (maxVotes === leftVotes) return 90;
-      if (maxVotes === downVotes) return 180;
-
-      return 0;
+      return {
+        rotationNeeded,
+        fullTextAnnotation: rotationNeeded === 0 ? result.fullTextAnnotation : undefined,
+        width: page.width || undefined,
+        height: page.height || undefined
+      };
     } catch (error) {
       console.error('❌ [GOOGLE VISION] Error during detectOrientation:', error);
-      return 0; // Safe fallback
+      return { rotationNeeded: 0 }; // Safe fallback
     }
   }
 

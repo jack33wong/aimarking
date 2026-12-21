@@ -1228,7 +1228,8 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 const base64Data = page.imageData.replace(/^data:image\/\w+;base64,/, '');
                 const imageBuffer = Buffer.from(base64Data, 'base64');
 
-                const rotationNeeded = await GoogleVisionService.detectOrientation(imageBuffer);
+                const { rotationNeeded, fullTextAnnotation, width: visionW, height: visionH } =
+                    await GoogleVisionService.detectOrientationWithText(imageBuffer);
 
                 if (rotationNeeded > 0) {
                     console.log(`🔄 [VISION ORIENTATION] Page ${page.pageIndex} needs ${rotationNeeded} degrees. Rotating...`);
@@ -1242,6 +1243,12 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                         page.width = page.height;
                         page.height = temp;
                     }
+                } else if (fullTextAnnotation) {
+                    (page as any)._cachedVisionFullTextAnnotation = fullTextAnnotation;
+                    (page as any)._cachedVisionDimensions = {
+                        width: visionW || page.width,
+                        height: visionH || page.height
+                    };
                 }
 
                 (page as any)._lightweightImageData = await ImageUtils.createLightweightCopy(page.imageData, 800);

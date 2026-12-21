@@ -1738,9 +1738,22 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                     console.log(`🌐 [OCR-SCRIPT-ROUTE] Page ${page.pageIndex}: Detected Mathpix-unsupported script -> routing OCR to VISION_VERBATIM (Google Vision)`);
                 }
 
+                const canReuseCachedVision =
+                    effectiveOcrStrategy === 'VISION_VERBATIM' &&
+                    !(page as any)._visionRotatedDegrees &&
+                    !(page as any)._wasSplit &&
+                    Boolean((page as any)._cachedVisionFullTextAnnotation);
+
                 let ocrResult = await OCRService.processImage(
                     (page as any).ocrImageData || page.imageData,
-                    { pageIndex: page.pageIndex, ocrStrategy: effectiveOcrStrategy },
+                    {
+                        pageIndex: page.pageIndex,
+                        ocrStrategy: effectiveOcrStrategy,
+                        ...(canReuseCachedVision ? {
+                            precomputedVisionAnnotation: (page as any)._cachedVisionFullTextAnnotation,
+                            precomputedVisionDimensions: (page as any)._cachedVisionDimensions
+                        } : {})
+                    },
                     false,
                     'auto',
                     {}, // Empty hint
