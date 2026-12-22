@@ -134,7 +134,20 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     });
     const firstDetectionForOutput = validDetectionEntryForOutput?.detectionResult?.match || detectionResults?.[0]?.detectionResult?.match || {};
     const isAnyQuestionFoundForOutput = detectionResults?.some((r: any) => r.detectionResult?.found === true) || false;
-    const isRealPastPaperForOutput = Boolean(firstDetectionForOutput.board && firstDetectionForOutput.board !== 'Unknown' && isAnyQuestionFoundForOutput);
+    const isMeaningfulCoverField = (v?: string): boolean => {
+        const s = String(v || '').trim();
+        return Boolean(s) && !/^(unknown|n\/a|none|generic|generic question|uploaded|custom)$/i.test(s);
+    };
+    // When a real past paper (e.g. an unindexed older series like 2018) is not in Firestore,
+    // coverMeta still identifies the official board + paperCode so Performance Summary can estimate grade boundaries.
+    const hasVerifiedCoverPastPaper = Boolean(
+        !isModifiedPaperForOutput &&
+        coverMeta &&
+        isMeaningfulCoverField(coverMeta.examBoard) &&
+        isMeaningfulCoverField(coverMeta.paperCode)
+    );
+    const hasDbPastPaperForOutput = Boolean(firstDetectionForOutput.board && firstDetectionForOutput.board !== 'Unknown' && isAnyQuestionFoundForOutput);
+    const isRealPastPaperForOutput = hasDbPastPaperForOutput || hasVerifiedCoverPastPaper;
 
     let detectedQuestionForGradePre: any = undefined;
     if (!isModifiedPaperForOutput && markingSchemesMap && markingSchemesMap.size > 0) {
@@ -177,11 +190,11 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
         const summaryStart = Date.now();
         try {
             const examInfo = isRealPastPaperForOutput ? {
-                examBoard: firstDetectionForOutput.board || '',
-                examSeries: firstDetectionForOutput.examSeries || firstDetectionForOutput.year || '',
-                subject: firstDetectionForOutput.subject || firstDetectionForOutput.qualification || '',
-                examCode: firstDetectionForOutput.paperCode || '',
-                tier: firstDetectionForOutput.tier || '',
+                examBoard: (hasDbPastPaperForOutput ? firstDetectionForOutput.board : coverMeta?.examBoard) || '',
+                examSeries: (hasDbPastPaperForOutput ? (firstDetectionForOutput.examSeries || firstDetectionForOutput.year) : coverMeta?.examSeries) || '',
+                subject: (hasDbPastPaperForOutput ? (firstDetectionForOutput.subject || firstDetectionForOutput.qualification) : (coverMeta?.subject || coverMeta?.qualification)) || '',
+                examCode: (hasDbPastPaperForOutput ? firstDetectionForOutput.paperCode : coverMeta?.paperCode) || '',
+                tier: (hasDbPastPaperForOutput ? firstDetectionForOutput.tier : coverMeta?.tier) || '',
                 ...(isModifiedPaperForOutput ? { isModified: true } : {})
             } : undefined;
 

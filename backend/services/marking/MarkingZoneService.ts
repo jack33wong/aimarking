@@ -868,16 +868,19 @@ export class MarkingZoneService {
                 break;
             }
 
-            // 🛡️ [TABLE-CELL / BARE-DIGIT GUARD]:
-            // A bare integer block (e.g. "5" with no delimiter like ")", ".", ":", "Q") inside a LaTeX table
-            // or outside the left margin (x > 22% of page width) is a table/equation value, NOT a question header.
+            // 🛡️ [TABLE-CELL / BARE-DIGIT / PAGE-FOOTER GUARD]:
+            // A bare integer block (e.g. "5" or page number "16" with no delimiter like ")", ".", ":", "Q")
+            // inside a LaTeX table, outside the left margin (x > 22% of page width), or in the bottom page footer
+            // (y > 88% of page height) is a table value or page number, NOT a question header.
             if (/^\d+$/.test(label)) {
                 const firstBlockText = (firstBlock.text || '').trim();
                 if (/^\d+$/.test(firstBlockText)) {
                     const pDimsCheck = pageDimensionsMap.get(blockPage) || { width: 2480, height: 3508 };
                     const pWCheck = pDimsCheck.width || 2480;
+                    const pHCheck = pDimsCheck.height || 3508;
                     const blockX = MarkingZoneService.getX(firstBlock);
                     const isOutsideLeftMargin = blockX > (pWCheck * 0.22);
+                    const isPageFooter = blockY > (pHCheck * 0.88);
 
                     let isInsideTabular = false;
                     for (let k = i - 1; k >= Math.max(0, i - 25); k--) {
@@ -891,7 +894,7 @@ export class MarkingZoneService {
                         }
                     }
 
-                    if (isInsideTabular || isOutsideLeftMargin) {
+                    if (isInsideTabular || isOutsideLeftMargin || isPageFooter) {
                         continue;
                     }
                 }
@@ -926,28 +929,19 @@ export class MarkingZoneService {
                     finalScore += 0.5;
                 }
 
-                // Apply directional penalties (Footers/Totals)
+                // Apply directional penalties (Footers/Totals) — always penalize page footers/total lines
+                // even when targetCurrentPages is set so bottom page numbers never outscore real headers.
                 const dims_match = pageDimensionsMap.get(blockPage) || { width: 2480, height: 3508 };
                 const pH_match = dims_match.height || 3508;
                 const isFooter = blockY > (pH_match * 0.9);
                 const isTotalLine = /total/i.test(normalizedCandidate);
 
-                if ((isFooter || isTotalLine) && (!targetCurrentPages || targetCurrentPages.length === 0)) {
+                if (isFooter || isTotalLine) {
                     finalScore -= 0.5;
                 }
 
                 if (finalScore > 0.3) {
                     // console.log(`   🕵️ [SIMILARITY-TRACE] Q${labelRaw} candidate: "${normalizedCandidate.substring(0, 40)}" | Score: ${finalScore.toFixed(3)} (Raw: ${details.total.toFixed(3)}, Boost: ${isLabelMatch ? '+0.5' : '0.0'}) | P${blockPage}`);
-                }
-
-                const similarityThreshold = (targetCurrentPages && targetCurrentPages.length > 0) ? 0.7 : 0.85;
-                // [FIX]: Relax sub-question similarity (0.55) to handle noisy A-Level layouts.
-                const isSubPart = label.length <= 3 && /^[a-z0-9]+$/i.test(label);
-                const finalThreshold = (isSubPart && isLabelMatch) ? 0.55 : similarityThreshold;
-                if (finalScore >= finalThreshold && finalScore > bestSimilarity) {
-                    bestBlock = firstBlock;
-                    bestSimilarity = finalScore;
-                    break;
                 }
 
                 if (finalScore > bestSimilarity) {
