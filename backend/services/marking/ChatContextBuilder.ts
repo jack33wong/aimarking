@@ -67,17 +67,43 @@ export class ChatContextBuilder {
             // Smart mapping: use BOTH annotation.subQuestion AND mark codes
             const subQuestionMarks = qr.markingScheme?.questionMarks?.subQuestionMarks;
 
+            // Pre-index clean transcribed lines from qr.studentWork so MATCHED annotations
+            // (whose classificationText is cleared for UI canvas status) still resolve clean text
+            // instead of falling back to garbled raw Vision OCR fragments.
+            const cleanLineById = new Map<string, string>();
+            const cleanLineBySuffix = new Map<string, string>();
+            if (typeof qr.studentWork === 'string' && qr.studentWork.trim()) {
+                const lineMatches = qr.studentWork.matchAll(/\[ID:\s*([^\]]+)\]\s*([^\n]+)/g);
+                for (const lm of lineMatches) {
+                    const id = String(lm[1] || '').trim();
+                    const text = String(lm[2] || '').trim();
+                    if (!id || !text || /^\[DRAWING\]$/i.test(text)) continue;
+                    cleanLineById.set(id, text);
+                    const suffix = id.replace(/^p\d+_/, '');
+                    if (suffix && !cleanLineBySuffix.has(suffix)) {
+                        cleanLineBySuffix.set(suffix, text);
+                    }
+                }
+            }
+
             (qr.annotations || []).forEach((a: any) => {
                 // Use annotation.subQuestion directly as the part
                 const part = a.subQuestion || '';
 
-                // Prefer clean transcribed classificationText over raw Mathpix OCR anchor fragment
+                // Prefer clean transcribed classificationText or matching qr.studentWork line
+                // over raw Mathpix/Vision OCR anchor fragment
                 const cleanClassText = String(a.classificationText || '').trim();
                 const rawStudentText = String(a.studentText || '').trim();
+                const rawLineId = String(a.line_id || a.step_id || '').trim();
+                const cleanMappedLine = rawLineId
+                    ? (cleanLineById.get(rawLineId) || cleanLineBySuffix.get(rawLineId.replace(/^p\d+_/, '')) || '')
+                    : '';
                 let studentWork =
                     cleanClassText && cleanClassText !== '[DRAWING]'
                         ? cleanClassText
-                        : rawStudentText;
+                        : cleanMappedLine
+                            ? cleanMappedLine
+                            : rawStudentText;
 
                 // Rescue tiny trailing fragments (e.g. "this") using clean sub-question lines when available
                 const wordCount = studentWork ? studentWork.split(/\s+/).filter(Boolean).length : 0;
@@ -400,20 +426,64 @@ export class ChatContextBuilder {
 
     /**
      * Extracts all base question numbers explicitly referenced in a user's follow-up message
-     * (e.g. "Why did I lose marks on Question 1c and Question 3a?" -> ["1", "3"]).
+     * (e.g. "Why did I lose marks on Question 1c and Question 3a?" -> ["1", "3"],
+     *       "explain me question 4 and 5" -> ["4", "5"],
+     *       "check Q11-13" -> ["11", "12", "13"]).
      */
     static extractReferencedQuestionNumbers(messageText?: string | null): string[] {
         if (!messageText || typeof messageText !== 'string') return [];
-        const matches = messageText.matchAll(/\b(?:questions?|q)\s*(\d+)(?:[a-z]|\([a-z0-9]+\)|\.\d+)*/gi);
+
         const ordered: string[] = [];
         const seen = new Set<string>();
-        for (const m of matches) {
-            const qNum = String(m[1] || '').replace(/^0+(?=\d)/, '').trim();
-            if (qNum && !seen.has(qNum)) {
+        const pushNum = (rawNum: number) => {
+            if (!Number.isInteger(rawNum) || rawNum <= 0 || rawNum > 60) return;
+            const qNum = String(rawNum);
+            if (!seen.has(qNum)) {
                 seen.add(qNum);
                 ordered.push(qNum);
             }
+        };
+
+        const subSuffix = '(?:[a-z]|\\([a-z0-9]+\\)|\\.\\d+)*';
+        const qToken = `(?:(?:questions?|q)\\s*)?(\\d+)${subSuffix}(?!\\s*(?:%|\\/\\d))`;
+        const sep = `(?:\\s*(?:,\\s*(?:and|or)\\b|,|&|\\band\\b|\\bor\\b|-|–|\\bto\\b|\\/(?=\\s*(?:questions?|q)\\b))\\s*)`;
+        const clauseRegex = new RegExp(
+            `\\b(?:questions?|q)\\s*(\\d+)${subSuffix}(?!\\s*(?:%|\\/\\d))(?:${sep}${qToken})*`,
+            'gi'
+        );
+        const tokenOrSepRegex = new RegExp(
+            `(-|–|\\bto\\b)|(?:(?:questions?|q)\\s*)?(\\d+)${subSuffix}(?!\\s*(?:%|\\/\\d))`,
+            'gi'
+        );
+
+        for (const clauseMatch of messageText.matchAll(clauseRegex)) {
+            const clause = clauseMatch[0];
+            let prevNum: number | null = null;
+            let pendingRange = false;
+
+            for (const tm of clause.matchAll(tokenOrSepRegex)) {
+                if (tm[1]) {
+                    pendingRange = true;
+                    continue;
+                }
+                const num = parseInt(String(tm[2] || '').replace(/^0+(?=\d)/, ''), 10);
+                if (!Number.isInteger(num) || num <= 0 || num > 60) {
+                    pendingRange = false;
+                    prevNum = null;
+                    continue;
+                }
+                if (pendingRange && prevNum !== null && num > prevNum && num - prevNum <= 10) {
+                    for (let n = prevNum + 1; n <= num; n++) {
+                        pushNum(n);
+                    }
+                } else {
+                    pushNum(num);
+                }
+                prevNum = num;
+                pendingRange = false;
+            }
         }
+
         return ordered;
     }
 

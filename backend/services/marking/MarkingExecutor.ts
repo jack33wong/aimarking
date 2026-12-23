@@ -888,7 +888,9 @@ export async function executeMarkingForQuestion(
       mathpixCalls: 0,
       confidence: 0.9,
       markingScheme: markingResult.schemeTextForPrompt || JSON.stringify(cleanMarkingScheme),
-      studentWork: (markingResult as any).cleanedOcrText || task.classificationStudentWork,
+      studentWork: (task.classificationStudentWork && task.classificationStudentWork.trim())
+        ? task.classificationStudentWork
+        : ((markingResult as any).cleanedOcrText || ''),
       databaseQuestionText: task.markingScheme?.databaseQuestionText || task.questionText,
       questionText: markingResult.promptQuestionText || task.questionText || '',
       promptQuestionText: markingResult.promptQuestionText,
