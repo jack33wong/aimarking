@@ -19,7 +19,7 @@ import {
 import { getShortSubjectName, getShortExamBoard } from './MarkingHelpers.js';
 import * as stringSimilarity from 'string-similarity';
 import { isPaperAllowedBySubjectGate, type GateableSubjectKey } from '../../config/subjectProfiles.js';
-import { areExamSeriesEquivalent, canonicalizeExamSeries, hasExplicitSittingPeriod } from '../../domain/curriculum/index.js';
+import { areExamSeriesEquivalent, canonicalizeExamSeries, hasExplicitSittingPeriod, normalizeFullPaperCode } from '../../domain/curriculum/index.js';
 
 import { SimilarityService } from './SimilarityService.js';
 import { StemInvertedIndex } from './catalog/StemInvertedIndex.js';
@@ -853,6 +853,7 @@ export class QuestionDetectionService {
       return fourDigitCode ? fourDigitCode[1].toLowerCase() : null;
     };
     const requiredCodePrefix = extractPaperCodeRoot(normalizedHint);
+    const requiredFullCode = normalizeFullPaperCode(normalizedHint);
     const { year: requiredYear, season: requiredSeason } = this.extractSeriesHint(normalizedHint);
 
     const processedHint = normalizeForSearch(normalizedHint);
@@ -868,6 +869,15 @@ export class QuestionDetectionService {
       if (requiredCodePrefix) {
         const dbCode = String(metadata.exam_code || metadata.paper_code || '').toLowerCase();
         if (dbCode && !dbCode.includes(requiredCodePrefix)) {
+          return { paper, score: 0 };
+        }
+      }
+
+      // Hard-block cross-tier / cross-component collisions (e.g. "8464/B/1F" must NEVER match "8464/B/1H" or "8464/C/1F";
+      // "1MA1/1F" must NEVER match "1MA1/1H"). Legacy bare-code DB docs (no tier/component) are NOT over-rejected.
+      if (requiredFullCode) {
+        const dbFullCode = normalizeFullPaperCode(String(metadata.exam_code || metadata.paper_code || ''));
+        if (dbFullCode && dbFullCode !== requiredFullCode) {
           return { paper, score: 0 };
         }
       }

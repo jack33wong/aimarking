@@ -1465,9 +1465,25 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     // --- Preprocessing (Common for Multi-Page PDF & Multi-Image) ---
     progressCallback(createProgressData(2, `Preprocessing ${standardizedPages.length} image(s)...`, MULTI_IMAGE_STEPS));
     const logPreprocessingComplete = logStep('Preprocessing', 'image-processing');
+    const hasAnyHandwritingInDoc = geometryResults.some(g => g?.has_handwriting === true);
+    let fastPreprocessCount = 0;
     const preprocessedResults = await Promise.all(
-        standardizedPages.map(page => ImageUtils.preProcessWithMetadata(page.imageData))
+        standardizedPages.map((page, idx) => {
+            const geo = geometryResults[idx];
+            const skipOcrVariant = Boolean(
+                hasAnyHandwritingInDoc &&
+                geo &&
+                geo.has_handwriting === false &&
+                !geo.is_marking_scheme &&
+                !geo.is_two_page_spread
+            );
+            if (skipOcrVariant) fastPreprocessCount++;
+            return ImageUtils.preProcessWithMetadata(page.imageData, skipOcrVariant ? { skipOcrVariant: true } : undefined);
+        })
     );
+    if (fastPreprocessCount > 0) {
+        console.log(`⚡ [PREPROCESSING] Single-pass display-only preprocessing on ${fastPreprocessCount}/${standardizedPages.length} non-handwritten page(s).`);
+    }
 
     // Update image data and dimensions directly from single-pass Sharp output (avoids decoding 24 WebPs a second time)
     for (let i = 0; i < standardizedPages.length; i++) {

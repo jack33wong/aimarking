@@ -39,6 +39,7 @@ export interface UsageBreakdown {
     sampleQuestion: TokenUsage;
     analysis: TokenUsage;
     performanceSummary: TokenUsage;
+    autoCatalog: TokenUsage;
     other: TokenUsage;
     mathpixPages: number;
 }
@@ -56,6 +57,7 @@ export interface CostBreakdown {
     sampleQuestion: number;
     analysis: number;
     performanceSummary: number;
+    autoCatalog: number;
     other: number;
     mathpix: number;
     total: number;
@@ -75,6 +77,7 @@ export class UsageTracker {
         sampleQuestion: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
         analysis: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
         performanceSummary: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
+        autoCatalog: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
         other: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
         mathpixPages: 0
     };
@@ -107,7 +110,11 @@ export class UsageTracker {
         requestCount: number = 1,
         cachedInputTokens: number = 0
     ): void {
-        const key = (phase in this.usage ? phase : 'other') as keyof Omit<UsageBreakdown, 'mathpixPages'>;
+        const normalizedPhase =
+            phase === 'blankPageCatalog' || phase === 'diagramCatalog' || phase === 'autoCatalog'
+                ? 'autoCatalog'
+                : phase;
+        const key = (normalizedPhase in this.usage ? normalizedPhase : 'other') as keyof Omit<UsageBreakdown, 'mathpixPages'>;
         const bucket = this.usage[key];
         const safeCached = Math.max(0, Math.min(inputTokens, cachedInputTokens || 0));
         bucket.inputTokens += inputTokens;
@@ -178,6 +185,10 @@ export class UsageTracker {
         this.recordPhaseUsage('performanceSummary', inputTokens, outputTokens, thoughtTokens, modelId, costUsd);
     }
 
+    recordAutoCatalog(inputTokens: number, outputTokens: number, thoughtTokens: number = 0, modelId: string = '', costUsd?: number, requestCount: number = 1): void {
+        this.recordPhaseUsage('autoCatalog', inputTokens, outputTokens, thoughtTokens, modelId, costUsd, requestCount);
+    }
+
     recordOther(inputTokens: number, outputTokens: number, thoughtTokens: number = 0, modelId: string = '', costUsd?: number): void {
         this.recordPhaseUsage('other', inputTokens, outputTokens, thoughtTokens, modelId, costUsd);
     }
@@ -239,6 +250,7 @@ export class UsageTracker {
             sampleQuestion: this.usage.sampleQuestion.requestCount,
             analysis: this.usage.analysis.requestCount,
             performanceSummary: this.usage.performanceSummary.requestCount,
+            autoCatalog: this.usage.autoCatalog.requestCount,
             other: this.usage.other.requestCount
         };
     }
@@ -277,6 +289,7 @@ export class UsageTracker {
         const sampleQuestion = getPhaseCost('sampleQuestion');
         const analysis = getPhaseCost('analysis');
         const performanceSummary = getPhaseCost('performanceSummary');
+        const autoCatalog = getPhaseCost('autoCatalog');
         const other = getPhaseCost('other');
 
         const mathpixPrice = getMathpixPricing();
@@ -284,7 +297,7 @@ export class UsageTracker {
 
         const total = preInspect + preFlight + mapper + classification + marking + questionMode +
                       contextChat + modelAnswer + markingScheme + sampleQuestion +
-                      analysis + performanceSummary + other + mathpix;
+                      analysis + performanceSummary + autoCatalog + other + mathpix;
 
         return {
             preInspect,
@@ -299,6 +312,7 @@ export class UsageTracker {
             sampleQuestion,
             analysis,
             performanceSummary,
+            autoCatalog,
             other,
             mathpix,
             total
@@ -323,6 +337,7 @@ export class UsageTracker {
             sampleQuestion: { ...this.usage.sampleQuestion, modelsUsed: new Set(this.usage.sampleQuestion.modelsUsed) },
             analysis: { ...this.usage.analysis, modelsUsed: new Set(this.usage.analysis.modelsUsed) },
             performanceSummary: { ...this.usage.performanceSummary, modelsUsed: new Set(this.usage.performanceSummary.modelsUsed) },
+            autoCatalog: { ...this.usage.autoCatalog, modelsUsed: new Set(this.usage.autoCatalog.modelsUsed) },
             other: { ...this.usage.other, modelsUsed: new Set(this.usage.other.modelsUsed) }
         };
     }
@@ -381,6 +396,7 @@ export class UsageTracker {
             { name: 'Sample Question', key: 'sampleQuestion' },
             { name: 'Analysis', key: 'analysis' },
             { name: 'Perf Summary', key: 'performanceSummary' },
+            { name: 'Auto-Catalog', key: 'autoCatalog' },
             { name: 'Other', key: 'other' }
         ];
 
@@ -491,7 +507,7 @@ export class UsageTracker {
         const phaseKeys = [
             'preInspect', 'preFlight', 'mapper', 'classification', 'marking',
             'questionMode', 'contextChat', 'modelAnswer', 'markingScheme',
-            'sampleQuestion', 'analysis', 'performanceSummary', 'other'
+            'sampleQuestion', 'analysis', 'performanceSummary', 'autoCatalog', 'other'
         ] as const;
         const phases: Record<string, any> = {};
         let totalInputTokens = 0;
@@ -553,6 +569,7 @@ export class UsageTracker {
             sampleQuestion: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
             analysis: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
             performanceSummary: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
+            autoCatalog: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
             other: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, requestCount: 0, costUsd: 0, modelsUsed: new Set<string>() },
             mathpixPages: 0
         };

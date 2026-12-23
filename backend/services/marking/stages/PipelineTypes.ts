@@ -9,8 +9,57 @@ import type { InterceptedSchemeImageMeta } from '../PaperSplitterService.js';
 import type { parseMarkingScope } from '../MarkingScopeUtils.js';
 import type { SubjectProfile, SubjectGate } from '../../../config/subjectProfiles.js';
 import type { DetectedPaperGroup } from '../../../utils/UserFacingError.js';
-import type { CoverExamMetadata } from '../../../domain/curriculum/index.js';
+import type { CoverExamMetadata, PaperIdentity } from '../../../domain/curriculum/index.js';
 import { resolveExecutionPlan } from '../../../config/aiModels.js';
+
+export interface IntakePdfArtifact {
+    fileIndex: number;
+    originalName: string;
+    sha256: string;
+    pageCount: number;
+    pageTexts: string[];
+    totalChars: number;
+    nonEmptyPageCount: number;
+    isDigitalTextRich: boolean;
+    hasCorruptedGlyphs: boolean;
+}
+
+/**
+ * Builds an immutable Stage 1A digital PDF artifact from `PdfProcessingService.extractPdfPagesText`.
+ * Never throws; gracefully classifies scanned/corrupted/failed PDFs as `isDigitalTextRich: false`.
+ */
+export function buildIntakePdfArtifact(params: {
+    fileIndex: number;
+    originalName: string;
+    sha256: string;
+    extracted: { pages: string[]; totalChars: number; hasCorruptedGlyphs: boolean } | null;
+}): IntakePdfArtifact {
+    const pages = Array.isArray(params.extracted?.pages) ? params.extracted!.pages : [];
+    const pageCount = pages.length;
+    const totalChars = Number(params.extracted?.totalChars ?? 0);
+    const hasCorruptedGlyphs = Boolean(params.extracted?.hasCorruptedGlyphs);
+    const nonEmptyPageCount = pages.filter((p) => String(p || '').replace(/\s+/g, '').length >= 40).length;
+    const avgCharsPerPage = pageCount > 0 ? totalChars / pageCount : 0;
+    const isDigitalTextRich = Boolean(
+        params.extracted &&
+        !hasCorruptedGlyphs &&
+        pageCount > 0 &&
+        ((nonEmptyPageCount / pageCount) >= 0.5 || avgCharsPerPage >= 80) &&
+        totalChars >= 120
+    );
+
+    return {
+        fileIndex: params.fileIndex,
+        originalName: params.originalName,
+        sha256: params.sha256,
+        pageCount,
+        pageTexts: pages,
+        totalChars,
+        nonEmptyPageCount,
+        isDigitalTextRich,
+        hasCorruptedGlyphs,
+    };
+}
 
 export interface FreeTierPartialMarkingInfo {
     markedLabel: string;
@@ -117,6 +166,8 @@ export interface PipelineExecutionContext {
     logStep: (stepName: string, modelInfo: string) => () => void;
 
     // Stage 1A state
+    intakePdfArtifacts?: Map<number, IntakePdfArtifact>;
+    paperIdentity?: PaperIdentity;
     userId: string | null;
     isAuthenticated: boolean;
     model: string;

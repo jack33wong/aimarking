@@ -13,6 +13,7 @@ import type { StandardizedPage, PageOcrResult } from '../../../types/markingRout
 import { OCRService } from '../../ocr/OCRService.js';
 import { extractPageClassificationText, resolvePageOcrStrategy } from '../../ocr/ScriptRoutingUtils.js';
 import { ClassificationService } from '../ClassificationService.js';
+import { ClassificationMapper, type PageMap } from '../ClassificationMapper.js';
 import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
 import { PaperSplitterService } from '../PaperSplitterService.js';
 import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
@@ -115,6 +116,52 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         inputMarkingScheme
     );
 
+    // ⚡ Fast text-only Mapper for born-digital PDFs (0 Vision tokens; ~$0.001 instead of ~$0.019 on 32p).
+    // Automatically falls back to Vision Mapper if ineligible, mismatched, or errored.
+    let preComputedDigitalPageMaps: PageMap[] | null = null;
+    if (
+        ctx.intakePdfArtifacts &&
+        ctx.intakePdfArtifacts.size > 0 &&
+        lightweightPages.length >= 2 &&
+        geometryResults.length === lightweightPages.length &&
+        standardizedPages.length === lightweightPages.length &&
+        geometryResults.some(g => g?.has_printed_questions === true)
+    ) {
+        const seenPdfPages = new Set<string>();
+        const digitalMapperTexts: Array<{ pageIndex: number; text: string }> = [];
+        let allPagesDigitalAndUnique = true;
+        for (let i = 0; i < standardizedPages.length; i++) {
+            const stdP = standardizedPages[i] as any;
+            const fileIdx = Number(stdP?._sourceIndex ?? stdP?._fileIndex ?? 0);
+            const art = ctx.intakePdfArtifacts.get(fileIdx);
+            const localPdfIdx = Number(stdP?._localPdfPageIndex ?? stdP?.originalPageIndex ?? stdP?.pageIndex);
+            const pairKey = `${fileIdx}:${localPdfIdx}`;
+            if (
+                !art?.isDigitalTextRich ||
+                !Number.isInteger(localPdfIdx) ||
+                localPdfIdx < 0 ||
+                localPdfIdx >= art.pageTexts.length ||
+                seenPdfPages.has(pairKey)
+            ) {
+                allPagesDigitalAndUnique = false;
+                break;
+            }
+            seenPdfPages.add(pairKey);
+            digitalMapperTexts.push({
+                pageIndex: lightweightPages[i].pageIndex,
+                text: art.pageTexts[localPdfIdx] || '',
+            });
+        }
+        if (allPagesDigitalAndUnique && digitalMapperTexts.length === lightweightPages.length) {
+            preComputedDigitalPageMaps = await ClassificationMapper.mapDigitalPdfPages({
+                pageTexts: digitalMapperTexts,
+                geometryResults,
+                tracker: usageTracker,
+                markingScopeLabel: markingScope?.type === 'questions' ? markingScope.label : undefined,
+            });
+        }
+    }
+
     // Classify ALL images at once for better cross-page context (solves continuation page question number detection)
     // 🛑 CRITICAL: We pass the lightweightPages (Tier 2) which was already generated before Semantic Geometry
     // This prevents Gemini from doing massive inference on 2000px Mathpix images.
@@ -123,8 +170,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         actualModel as ModelType,  // Cast to ModelType
         debugClassification,  // debug (controlled by ENV)
         usageTracker,  // Pass tracker for auto-recording
-        isEnglishProseMode,
-        undefined,
+        preComputedDigitalPageMaps ? (preComputedDigitalPageMaps as any) : isEnglishProseMode,
+        preComputedDigitalPageMaps ? isEnglishProseMode : undefined,
         markingScope,
         allowDuplicateQuestionScoping,
         options.customText,

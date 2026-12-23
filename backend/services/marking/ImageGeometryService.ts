@@ -304,6 +304,102 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 {"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
     }
 
+    /**
+     * Expands a compact Pre-Flight batch wire item back into the full `RawGeometryAnalysisResult` shape.
+     * 100% backwards-compatible: verbose snake_case keys win whenever already present.
+     */
+    public static expandCompactGeometryItem(raw: any): RawGeometryAnalysisResult {
+        if (!raw || typeof raw !== 'object') return {} as RawGeometryAnalysisResult;
+
+        const ROLE_MAP: Record<string, PdfDocumentRole> = {
+            sp: 'student_paper',
+            ms: 'mark_scheme',
+            er: 'examiner_report',
+            si: 'source_insert',
+            na: 'non_academic',
+        };
+        const SUBJECT_MAP: Record<string, string> = {
+            M: 'MATHS',
+            EL: 'ENGLISH_LANGUAGE',
+            LIT: 'ENGLISH_LITERATURE',
+            US: 'UNSUPPORTED_SUBJECT',
+            NA: 'NON_ACADEMIC',
+        };
+
+        const rawRole = raw.document_role !== undefined ? raw.document_role : raw.dr;
+        const expandedRole: PdfDocumentRole =
+            typeof rawRole === 'string' && rawRole.trim()
+                ? (ROLE_MAP[rawRole.trim().toLowerCase()] || (rawRole.trim() as PdfDocumentRole))
+                : 'student_paper';
+
+        const rawSubject = raw.detected_subject !== undefined ? raw.detected_subject : raw.s;
+        const expandedSubject =
+            typeof rawSubject === 'string' && rawSubject.trim()
+                ? (SUBJECT_MAP[rawSubject.trim().toUpperCase()] || rawSubject.trim())
+                : undefined;
+
+        const hasExplicitMs = raw.is_marking_scheme !== undefined || raw.ms !== undefined;
+        let isMarkingScheme = raw.is_marking_scheme !== undefined ? Boolean(raw.is_marking_scheme) : Boolean(raw.ms);
+        if (expandedRole === 'examiner_report') {
+            isMarkingScheme = false;
+        } else if (!hasExplicitMs && expandedRole === 'mark_scheme') {
+            isMarkingScheme = true;
+        }
+
+        const inferredSupported =
+            expandedSubject === 'MATHS' || expandedSubject === 'ENGLISH_LANGUAGE';
+        const isSupportedDoc =
+            raw.is_supported_doc !== undefined
+                ? Boolean(raw.is_supported_doc)
+                : raw.sup !== undefined
+                    ? Boolean(raw.sup)
+                    : inferredSupported;
+
+        return {
+            visual_observations: raw.visual_observations !== undefined ? raw.visual_observations : (raw.obs ?? ''),
+            is_acceptable_quality:
+                raw.is_acceptable_quality !== undefined
+                    ? Boolean(raw.is_acceptable_quality)
+                    : raw.ok !== undefined
+                        ? Boolean(raw.ok)
+                        : true,
+            rejection_reason: raw.rejection_reason !== undefined ? raw.rejection_reason : (raw.rr ?? ''),
+            is_two_page_spread:
+                raw.is_two_page_spread !== undefined ? Boolean(raw.is_two_page_spread) : Boolean(raw.sp),
+            page_layout: (raw.page_layout !== undefined ? raw.page_layout : (raw.ly ?? '1x1')) as PageLayoutType,
+            unsupported_layout_reason:
+                raw.unsupported_layout_reason !== undefined ? raw.unsupported_layout_reason : (raw.ur ?? ''),
+            is_marking_scheme: isMarkingScheme,
+            document_role: expandedRole,
+            is_supported_doc: isSupportedDoc,
+            detected_subject: expandedSubject as any,
+            unsupported_subject_name:
+                raw.unsupported_subject_name !== undefined ? raw.unsupported_subject_name : (raw.sn ?? ''),
+            exam_board: raw.exam_board !== undefined ? raw.exam_board : (raw.b ?? ''),
+            paper_code_hint: raw.paper_code_hint !== undefined ? raw.paper_code_hint : (raw.pc ?? ''),
+            exam_series: raw.exam_series !== undefined ? raw.exam_series : (raw.es ?? ''),
+            paper_total_marks_hint:
+                raw.paper_total_marks_hint !== undefined ? raw.paper_total_marks_hint : (raw.tm ?? null),
+            is_cover_page: raw.is_cover_page !== undefined ? Boolean(raw.is_cover_page) : Boolean(raw.cov),
+            is_reference_insert:
+                raw.is_reference_insert !== undefined ? Boolean(raw.is_reference_insert) : Boolean(raw.ins),
+            has_handwriting: raw.has_handwriting !== undefined ? Boolean(raw.has_handwriting) : Boolean(raw.hw),
+            has_printed_questions:
+                raw.has_printed_questions !== undefined ? Boolean(raw.has_printed_questions) : Boolean(raw.pq),
+            booklet_page_number:
+                raw.booklet_page_number !== undefined ? raw.booklet_page_number : (raw.bp ?? null),
+            first_question_number:
+                raw.first_question_number !== undefined ? raw.first_question_number : (raw.fq ?? null),
+            is_unofficial_or_practice_paper:
+                raw.is_unofficial_or_practice_paper !== undefined
+                    ? Boolean(raw.is_unofficial_or_practice_paper)
+                    : Boolean(raw.un),
+            unofficial_reason: raw.unofficial_reason !== undefined ? raw.unofficial_reason : (raw.unr ?? ''),
+            evidence_text_snippet:
+                raw.evidence_text_snippet !== undefined ? raw.evidence_text_snippet : (raw.ev ?? ''),
+        };
+    }
+
     private static normalizeRawGeometryResult(
         parsed: RawGeometryAnalysisResult,
         width?: number,
@@ -529,12 +625,42 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                 return;
             }
 
-            const batchSystemPrompt = `${basePrompt}\n\n# Multi-Page Batch Mode (${chunk.length} Images)
+            const batchBaseRules = basePrompt.replace(/\n# Output Schema[\s\S]*$/m, '');
+            const batchSystemPrompt = `${batchBaseRules}
+
+# Compact Multi-Page Batch Output (${chunk.length} Images)
 You are given ${chunk.length} page images in exact sequential order (Image 1 to Image ${chunk.length}).
-Evaluate EACH image independently according to ALL Field Rules above and return ONLY valid JSON with a top-level "pages" array containing EXACTLY ${chunk.length} objects in the exact same order:
-{"pages":[<Page1Object>, <Page2Object>, ...]}
-CONCISENESS (BATCH MODE): For normal acceptable-quality interior pages (not cover page, not rejected, not unofficial, and not the first 2 pages of the batch), return "" for "visual_observations" and "" for "evidence_text_snippet" unless "is_supported_doc" is false and no printed questions exist. Keep all boolean, numeric, layout, board, paper_code_hint, and exam_series fields accurate on every page.`;
-            const batchUserPrompt = `Analyze all ${chunk.length} attached page images in order (Image 1 through Image ${chunk.length}) and return {"pages":[...]} with exactly ${chunk.length} entries.`;
+Evaluate EACH image independently according to ALL Field Rules above and return ONLY valid JSON:
+{"pages":[<Page1Obj>, <Page2Obj>, ...]} with EXACTLY ${chunk.length} objects.
+
+Use ONLY these compact keys (and **OMIT** any key equal to its default to save tokens):
+- ok: boolean (is_acceptable_quality, default true)
+- rr: string (rejection_reason, default "")
+- sp: boolean (is_two_page_spread, default false)
+- ly: "1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas" (page_layout, default "1x1")
+- ur: string (unsupported_layout_reason, default "")
+- ms: boolean (is_marking_scheme, default false)
+- dr: "sp"|"ms"|"er"|"si"|"na" (document_role: student_paper/mark_scheme/examiner_report/source_insert/non_academic, default "sp")
+- s: "M"|"EL"|"LIT"|"US"|"NA" (detected_subject: MATHS/ENGLISH_LANGUAGE/ENGLISH_LITERATURE/UNSUPPORTED_SUBJECT/NON_ACADEMIC)
+- sup: boolean (is_supported_doc; omit if obvious from s)
+- sn: string (unsupported_subject_name, default "")
+- b: string (exam_board, default "")
+- pc: string (paper_code_hint, default "")
+- es: string (exam_series, default "")
+- tm: integer (paper_total_marks_hint, omit if null)
+- cov: boolean (is_cover_page, default false)
+- ins: boolean (is_reference_insert, default false)
+- hw: boolean (has_handwriting, default false)
+- pq: boolean (has_printed_questions, default false)
+- bp: integer (booklet_page_number, omit if null)
+- fq: integer (first_question_number, omit if null)
+- un: boolean (is_unofficial_or_practice_paper, default false)
+- unr: string (unofficial_reason, default "")
+- obs: string (visual_observations; OMIT on normal acceptable interior pages except cover, rejected, unofficial, or first 2 pages of batch)
+- ev: string (evidence_text_snippet; OMIT on normal interior pages except cover, rejected, unofficial, unsupported with pq=false, or first 2 pages of batch)
+
+Keep all non-default booleans, numbers, layout, b, pc, es, hw, pq, bp, fq accurate on every page.`;
+            const batchUserPrompt = `Analyze all ${chunk.length} attached page images in order (Image 1 through Image ${chunk.length}) and return compact {"pages":[...]} with exactly ${chunk.length} entries.`;
 
             try {
                 const response = await ModelProvider.callGeminiChat(
@@ -580,7 +706,7 @@ CONCISENESS (BATCH MODE): For normal acceptable-quality interior pages (not cove
                 for (let k = 0; k < chunk.length; k++) {
                     const entry = chunk[k];
                     results[entry.origIdx] = this.normalizeRawGeometryResult(
-                        pagesArr[k] || ({} as RawGeometryAnalysisResult),
+                        this.expandCompactGeometryItem(pagesArr[k] || {}),
                         entry.item.width,
                         entry.item.height
                     );

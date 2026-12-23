@@ -250,6 +250,24 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             metaPageIndices
         });
 
+        const pageTextByPageIndex = new Map<number, string>();
+        if (ctx.intakePdfArtifacts && ctx.intakePdfArtifacts.size > 0) {
+            for (const page of standardizedPages) {
+                const fileIdx = Number((page as any)?._sourceIndex ?? (page as any)?._fileIndex ?? 0);
+                const artifact = ctx.intakePdfArtifacts.get(fileIdx);
+                if (!artifact?.isDigitalTextRich) continue;
+                const localPdfPageIdx = Number(
+                    (page as any)?._localPdfPageIndex ??
+                    (page as any)?.originalPageIndex ??
+                    page.pageIndex
+                );
+                const txt = artifact.pageTexts[localPdfPageIdx];
+                if (typeof txt === 'string' && txt.trim().length > 0) {
+                    pageTextByPageIndex.set(page.pageIndex, txt);
+                }
+            }
+        }
+
         markingTasks = createMarkingTasksFromClassification(
             classificationResult,
             allPagesOcrData,
@@ -257,7 +275,8 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             pageDimensionsMap,
             standardizedPages,
             allClassificationResults,
-            metaPageIndices
+            metaPageIndices,
+            pageTextByPageIndex
         );
         if (markingScope) {
             markingTasks.forEach(t => {

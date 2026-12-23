@@ -20,6 +20,16 @@ export interface SessionDigestUploadedFile {
   sizeBytes?: number;
 }
 
+export interface AutoCatalogRecoveryAttachment {
+  artifactType: 'question_paper' | 'marking_scheme';
+  docId: string;
+  label: string;
+  reasons: string[];
+  filename: string;
+  jsonContent: string;
+  recordedAt: string;
+}
+
 export interface SessionDigestTurn {
   turnType: SessionTurnType;
   timestamp: string;
@@ -48,6 +58,7 @@ interface SessionDigestEntry {
   lastActivityAt: string;
   turns: SessionDigestTurn[];
   uploadedFiles: SessionDigestUploadedFile[];
+  recoveryAttachments?: AutoCatalogRecoveryAttachment[];
   timer: NodeJS.Timeout;
   expiresAt: number;
 }
@@ -821,6 +832,119 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
   }
 
   /**
+   * Logs recoverable JSON to terminal AND attaches it to the active session digest email
+   * (or sends a standalone admin recovery email if the session digest already flushed).
+   */
+  public static recordAutoCatalogRecovery(params: {
+    sessionId?: string;
+    artifactType: 'question_paper' | 'marking_scheme';
+    label: string;
+    docId: string;
+    reasons: string[];
+    payload: any;
+    sourceFileName?: string;
+  }): AutoCatalogRecoveryAttachment {
+    const recordedAt = new Date().toISOString();
+    const safeDocId = String(params.docId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `auto-catalog-recovery-${params.artifactType}-${safeDocId}.json`;
+    const jsonContent = JSON.stringify(
+      {
+        recoveryMeta: {
+          artifactType: params.artifactType,
+          docId: params.docId,
+          label: params.label,
+          reasons: params.reasons,
+          ...(params.sourceFileName ? { sourceFileName: params.sourceFileName } : {}),
+          recordedAt,
+        },
+        ...(params.payload && typeof params.payload === 'object' ? params.payload : { data: params.payload }),
+      },
+      null,
+      2
+    );
+
+    console.log(
+      `🛟 [AUTO-CATALOG-RECOVERY-JSON] type=${params.artifactType} | docId=${params.docId} | label="${params.label}" | reasons=[${params.reasons.join('; ')}]\n${jsonContent}\n🛟 [/AUTO-CATALOG-RECOVERY-JSON]`
+    );
+
+    const attachment: AutoCatalogRecoveryAttachment = {
+      artifactType: params.artifactType,
+      docId: params.docId,
+      label: params.label,
+      reasons: params.reasons,
+      filename,
+      jsonContent,
+      recordedAt,
+    };
+
+    const rawSid = String(params.sessionId || '').trim();
+    const resolvedSid = rawSid ? (this.preInspectSessionAliases.get(rawSid) || rawSid) : '';
+    const activeDigest = resolvedSid ? this.sessionDigests.get(resolvedSid) : undefined;
+
+    if (activeDigest) {
+      if (!activeDigest.recoveryAttachments) activeDigest.recoveryAttachments = [];
+      const existingIdx = activeDigest.recoveryAttachments.findIndex((a) => a.filename === filename);
+      if (existingIdx >= 0) {
+        activeDigest.recoveryAttachments[existingIdx] = attachment;
+      } else if (activeDigest.recoveryAttachments.length < 4) {
+        activeDigest.recoveryAttachments.push(attachment);
+      }
+    } else {
+      void this.sendStandaloneAutoCatalogRecoveryEmail(attachment, resolvedSid || undefined);
+    }
+
+    return attachment;
+  }
+
+  private static async sendStandaloneAutoCatalogRecoveryEmail(
+    attachment: AutoCatalogRecoveryAttachment,
+    sessionId?: string
+  ): Promise<void> {
+    try {
+      const transporter = this.transporter || this.getTransporter();
+      const adminEmail = process.env.ADMIN_ALERT_EMAIL;
+      if (!transporter || !adminEmail) return;
+
+      const escapeHtml = (str: string) =>
+        String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+      await transporter.sendMail({
+        from: process.env.SMTP_FROM || process.env.SMTP_USER,
+        to: adminEmail,
+        subject: `🛟 [AUTO-CATALOG RECOVERY] ${attachment.artifactType} | ${attachment.label} (${attachment.docId})`,
+        text: [
+          `Auto-Catalog recovery JSON captured for manual patch & import (no LLM re-run needed).`,
+          `Type: ${attachment.artifactType}`,
+          `Doc ID: ${attachment.docId}`,
+          `Label: ${attachment.label}`,
+          sessionId ? `Session ID: ${sessionId}` : '',
+          `Reasons: ${attachment.reasons.join('; ')}`,
+          `Attachment: ${attachment.filename}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        html: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 720px; color: #222;">
+  <h3 style="margin: 0 0 8px 0;">🛟 Auto-Catalog Recovery JSON</h3>
+  <p style="margin: 4px 0;"><strong>Type:</strong> ${escapeHtml(attachment.artifactType)} | <strong>Doc ID:</strong> <code>${escapeHtml(attachment.docId)}</code></p>
+  <p style="margin: 4px 0;"><strong>Label:</strong> ${escapeHtml(attachment.label)}</p>
+  ${sessionId ? `<p style="margin: 4px 0;"><strong>Session ID:</strong> <code>${escapeHtml(sessionId)}</code></p>` : ''}
+  <p style="margin: 4px 0;"><strong>Reasons:</strong> ${escapeHtml(attachment.reasons.join('; '))}</p>
+  <p style="margin: 8px 0 0 0; color: #555; font-size: 13px;">Attached: <code>${escapeHtml(attachment.filename)}</code> (patch missing fields and import manually without re-running LLM).</p>
+</div>`,
+        attachments: [
+          {
+            filename: attachment.filename,
+            content: attachment.jsonContent,
+            contentType: 'application/json; charset=utf-8',
+          },
+        ],
+      });
+    } catch (err) {
+      console.warn('⚠️ [ADMIN-ALERT] Failed to send standalone auto-catalog recovery email:', err);
+    }
+  }
+
+  /**
    * Append a client funnel event line to an active PRE_INSPECT session digest
    * (matched by exact preInspectSessionId or most recent pre-inspect-* digest for actor).
    */
@@ -1386,6 +1510,28 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
       const threadRootId = `<session-${safeSessionId}@aimarking.ai>`;
       const emailMessageId = `<session-${safeSessionId}-${Date.now()}@aimarking.ai>`;
 
+      const recoveryList = entry.recoveryAttachments || [];
+      const recoveryText =
+        recoveryList.length > 0
+          ? [
+              '',
+              `Auto-Catalog Recovery JSON (${recoveryList.length}):`,
+              ...recoveryList.map(
+                (r) => `- [${r.artifactType}] ${r.label} (${r.docId}) -> ${r.filename} | Reasons: ${r.reasons.join('; ')}`
+              ),
+            ].join('\n')
+          : '';
+      const recoveryHtml =
+        recoveryList.length > 0
+          ? `<h3 style="font-size: 14px; margin: 16px 0 6px 0;">🛟 Auto-Catalog Recovery JSON (${recoveryList.length})</h3>
+<ul style="margin: 6px 0; padding-left: 20px; font-size: 13px;">${recoveryList
+              .map(
+                (r) =>
+                  `<li><strong>${escapeHtml(r.artifactType)}</strong> — ${escapeHtml(r.label)} (<code>${escapeHtml(r.docId)}</code>) → <code>${escapeHtml(r.filename)}</code><br/><span style="color:#666;">Reasons: ${escapeHtml(r.reasons.join('; '))}</span></li>`
+              )
+              .join('')}</ul>`
+          : '';
+
       await transporter.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
         to: adminEmail,
@@ -1408,6 +1554,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           '',
           'Uploaded Files:',
           filesText,
+          recoveryText,
           '',
           turnsText,
         ]
@@ -1435,6 +1582,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
   <h3 style="font-size: 14px; margin: 16px 0 6px 0;">Uploaded Files</h3>
   ${filesHtml}
+  ${recoveryHtml}
 
   <h3 style="font-size: 14px; margin: 18px 0 8px 0;">Session Turns (${entry.turns.length})</h3>
   ${turnsHtml}
@@ -1445,6 +1593,11 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
             content: combinedLogsText || '(No log output captured)',
             contentType: 'text/plain; charset=utf-8',
           },
+          ...recoveryList.map((r) => ({
+            filename: r.filename,
+            content: r.jsonContent,
+            contentType: 'application/json; charset=utf-8',
+          })),
         ],
       });
 

@@ -274,7 +274,10 @@ export function resolveExecutionPlan(
     (phase === 'performanceSummary' && process.env.ENABLE_LITE_PERF_SUMMARY !== 'false')
   ) {
     tierId = 'lite';
-  } else if (phase === 'classification' || phase === 'performanceSummary' || phase === 'markingScheme') {
+  } else if (phase === 'classification') {
+    // Classification is permanently locked to 'fast' (gemini-helium) — never downgrade to Lite
+    tierId = 'fast';
+  } else if (phase === 'performanceSummary' || phase === 'markingScheme') {
     tierId = (normalizedReq === 'lite' || normalizedReq === 'gemini-3.5-flash-lite') ? 'lite' : 'fast';
   } else {
     // 2. Reasoning / User-Facing Phases:

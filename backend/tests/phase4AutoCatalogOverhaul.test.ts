@@ -1,0 +1,285 @@
+import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
+import { AdminAlertService } from '../services/AdminAlertService.js';
+import { ModelProvider } from '../utils/ModelProvider.js';
+import { UsageTracker } from '../utils/UsageTracker.js';
+import { buildCatalogDocId } from '../domain/curriculum/index.js';
+
+describe('Phase 4: Auto-Catalog Overhaul (Digital-Only + Recoverable JSON)', () => {
+  const prevAdminEmail = process.env.ADMIN_ALERT_EMAIL;
+  const prevSmtpUser = process.env.SMTP_USER;
+  const prevSmtpPass = process.env.SMTP_PASS;
+
+  beforeEach(() => {
+    process.env.ADMIN_ALERT_EMAIL = 'admin@test.local';
+    process.env.SMTP_USER = 'sender@test.local';
+    process.env.SMTP_PASS = 'test-pass';
+    AdminAlertService.setTransporterForTesting(null);
+  });
+
+  afterEach(() => {
+    if (prevAdminEmail === undefined) delete process.env.ADMIN_ALERT_EMAIL;
+    else process.env.ADMIN_ALERT_EMAIL = prevAdminEmail;
+    if (prevSmtpUser === undefined) delete process.env.SMTP_USER;
+    else process.env.SMTP_USER = prevSmtpUser;
+    if (prevSmtpPass === undefined) delete process.env.SMTP_PASS;
+    else process.env.SMTP_PASS = prevSmtpPass;
+    AdminAlertService.setTransporterForTesting(null);
+    jest.restoreAllMocks();
+  });
+
+  describe('Digital-only Auto-Catalog gates', () => {
+    test('skips standalone QP persistence with 0 LLM calls when qpSourceIsDigitalPdf=false', async () => {
+      const llmSpy = jest.spyOn(ModelProvider, 'callGeminiChat');
+      const existsSpy = jest.spyOn(MarkingSchemeParserService, 'examPaperExistsInDatabase');
+
+      const res = await MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
+        board: 'AQA',
+        paperCode: '8464/B/1F',
+        examSeries: 'June 2022',
+        subject: 'Combined Science: Trilogy',
+        hasCoverVerifiedMetadata: true,
+        extractedQuestions: [
+          { questionNumber: '1', text: 'Q1 text', marks: 10 },
+          { questionNumber: '2', text: 'Q2 text', marks: 15 },
+          { questionNumber: '3', text: 'Q3 text', marks: 20 },
+        ],
+        paperStatedTotal: 70,
+        qpSourceIsDigitalPdf: false,
+      });
+
+      expect(res.persisted).toBe(false);
+      expect(llmSpy).not.toHaveBeenCalled();
+      expect(existsSpy).not.toHaveBeenCalled();
+    });
+
+    test('skips MS + QP persistence with 0 LLM calls when sourceIsDigitalPdf=false', async () => {
+      const saveMsSpy = jest.spyOn(MarkingSchemeParserService, 'saveOfficialSchemeToDatabase');
+      const saveQpSpy = jest.spyOn(MarkingSchemeParserService, 'saveOfficialExamPaperQuestionsToDatabase');
+      const blankVisionSpy = jest.spyOn(MarkingSchemeParserService, 'extractQuestionsFromBlankPages');
+
+      const res = await MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+        parsedScheme: {
+          examDetails: {
+            board: 'AQA',
+            paperCode: '8464/B/1F',
+            exam_series: 'June 2022',
+            subject: 'Combined Science: Trilogy',
+            totalMarks: 10,
+          },
+          questions: {
+            '1': { marks: [{ mark: 'B1', value: 1, answer: 'A' }, { mark: 'B1', value: 1, answer: 'B' }, { mark: 'B1', value: 1, answer: 'C' }] },
+            '2': { marks: [{ mark: 'B1', value: 1, answer: 'D' }, { mark: 'B1', value: 1, answer: 'E' }, { mark: 'B1', value: 1, answer: 'F' }] },
+            '3': { marks: [{ mark: 'B1', value: 1, answer: 'G' }, { mark: 'B1', value: 1, answer: 'H' }, { mark: 'B1', value: 1, answer: 'I' }, { mark: 'B1', value: 1, answer: 'J' }] },
+          },
+        },
+        extractedQuestions: [
+          { questionNumber: '1', text: 'Q1 text' },
+          { questionNumber: '2', text: 'Q2 text' },
+          { questionNumber: '3', text: 'Q3 text' },
+        ],
+        paperStatedTotal: 10,
+        sourceIsDigitalPdf: false,
+        qpSourceIsDigitalPdf: true,
+      });
+
+      expect(res.persisted).toBe(false);
+      expect(saveMsSpy).not.toHaveBeenCalled();
+      expect(saveQpSpy).not.toHaveBeenCalled();
+      expect(blankVisionSpy).not.toHaveBeenCalled();
+    });
+
+    test('skips Vision blank-page extraction for non-digital QP even when MS is digital', async () => {
+      jest.spyOn(MarkingSchemeParserService, 'saveOfficialSchemeToDatabase').mockResolvedValue('official_aqa_8464_b_1f_summer_2022');
+      jest.spyOn(MarkingSchemeParserService, 'schemeExistsInDatabase').mockResolvedValue(false);
+      const blankVisionSpy = jest.spyOn(MarkingSchemeParserService, 'extractQuestionsFromBlankPages');
+      const saveQpSpy = jest.spyOn(MarkingSchemeParserService, 'saveOfficialExamPaperQuestionsToDatabase');
+
+      const res = await MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+        parsedScheme: {
+          examDetails: {
+            board: 'AQA',
+            paperCode: '8464/B/1F',
+            exam_series: 'June 2022',
+            subject: 'Combined Science: Trilogy',
+            totalMarks: 9,
+          },
+          questions: {
+            '1': { marks: [{ mark: 'B1', value: 3, answer: 'Ans 1' }] },
+            '2': { marks: [{ mark: 'B1', value: 3, answer: 'Ans 2' }] },
+            '3': { marks: [{ mark: 'B1', value: 3, answer: 'Ans 3' }] },
+          },
+          subQuestionMaxScores: { '1': 3, '2': 3, '3': 3 },
+        },
+        extractedQuestions: [{ questionNumber: '1', text: 'Only Q1 extracted' }],
+        paperStatedTotal: 9,
+        blankMappedPages: [{ pageIndex: 2, questionNumbers: ['2', '3'], imageData: 'data:image/jpeg;base64,AA==' }],
+        sourceIsDigitalPdf: true,
+        qpSourceIsDigitalPdf: false,
+      });
+
+      expect(res.schemePersisted).toBe(true);
+      expect(res.paperPersisted).toBe(false);
+      expect(blankVisionSpy).not.toHaveBeenCalled();
+      expect(saveQpSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Digital-first text-only QP extraction (0 Vision tokens)', () => {
+    test('extractQuestionsFromDigitalPdfText sends empty images[] and records into UsageTracker.autoCatalog', async () => {
+      const tracker = new UsageTracker();
+      const llmSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(
+        async (_sys, _usr, images, _model, _json, tr, phase) => {
+          expect(images).toEqual([]);
+          if (tr) tr.recordPhaseUsage(phase || 'blankPageCatalog', 4000, 900, 0, 'gemini-3.5-flash-lite', 0.0021);
+          return {
+            content: JSON.stringify({
+              questions: [
+                { questionNumber: '1', text: '', marks: null, subQuestions: [{ part: '1', text: 'Acid in stomach [1 mark]', marks: 1 }, { part: '2', text: 'Enzyme [1 mark]', marks: 1 }] },
+                { questionNumber: '2', text: 'Photosynthesis experiment [8 marks]', marks: 8, subQuestions: [] },
+              ],
+            }),
+            modelName: 'gemini-3.5-flash-lite',
+            usageTokens: 4900,
+            inputTokens: 4000,
+            outputTokens: 900,
+          } as any;
+        }
+      );
+
+      const pageTexts = [
+        'There are no questions printed on this page',
+        '01.1 Which organ produces hydrochloric acid? [1 mark]\n01.2 Name the enzyme. [1 mark]',
+        '02 Describe photosynthesis experiment. [8 marks]',
+      ];
+
+      const extracted = await MarkingSchemeParserService.extractQuestionsFromDigitalPdfText({
+        pageTexts,
+        label: 'AQA 8464/B/1F June 2022',
+        tracker,
+      });
+
+      expect(llmSpy).toHaveBeenCalledTimes(1);
+      expect(extracted.length).toBeGreaterThanOrEqual(3);
+      expect(tracker.calculateCost('fast').autoCatalog).toBeCloseTo(0.0021, 6);
+    });
+  });
+
+  describe('Recoverable JSON logging + Admin Alert Email attachment', () => {
+    test('incomplete digital QP attaches auto-catalog-recovery-question_paper-*.json to active session digest email', async () => {
+      const sendMail = jest.fn().mockResolvedValue({ messageId: 'mock-msg-id' });
+      AdminAlertService.setTransporterForTesting({ sendMail } as any);
+
+      const sessionId = 'sub-phase4-recovery-qp';
+      AdminAlertService.recordSessionTurn({
+        sessionId,
+        userId: 'user-1',
+        turnType: 'MARKING',
+        model: 'fast',
+        durationMs: 12000,
+        lineCount: 1,
+        logsText: 'Sample marking log',
+      });
+
+      jest.spyOn(MarkingSchemeParserService, 'examPaperExistsInDatabase').mockResolvedValue(false);
+      jest.spyOn(MarkingSchemeParserService, 'extractQuestionsFromDigitalPdfText').mockResolvedValue([
+        { questionNumber: '1', text: 'Question 1 text', marks: 20 },
+        { questionNumber: '2', text: 'Question 2 text', marks: 25 },
+        { questionNumber: '3', text: 'Question 3 text', marks: 20 },
+      ]);
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+      const res = await MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
+        board: 'AQA',
+        paperCode: '8464/B/1F',
+        examSeries: 'June 2022',
+        subject: 'Combined Science: Trilogy',
+        hasCoverVerifiedMetadata: true,
+        extractedQuestions: [],
+        paperStatedTotal: 70, // 65 != 70 -> triggers recovery JSON
+        qpSourceIsDigitalPdf: true,
+        digitalQpPageTexts: ['01 Question 1 [20 marks]', '02 Question 2 [25 marks]', '03 Question 3 [20 marks]'],
+        auditContext: { sessionId, sourceFileName: '8464_B_1F_QP.pdf' },
+      });
+
+      expect(res.persisted).toBe(false);
+      const loggedRecovery = logSpy.mock.calls.some((args) =>
+        String(args[0] || '').includes('[AUTO-CATALOG-RECOVERY-JSON]')
+      );
+      expect(loggedRecovery).toBe(true);
+
+      const flushed = await AdminAlertService.flushSessionDigest(sessionId);
+      expect(flushed).toBe(true);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+
+      const mailArgs = sendMail.mock.calls[0][0];
+      expect(mailArgs.attachments).toHaveLength(2);
+      const recoveryAtt = mailArgs.attachments.find((a: any) =>
+        a.filename.startsWith('auto-catalog-recovery-question_paper-official_paper_aqa_8464_b_1f_summer_2022')
+      );
+      expect(recoveryAtt).toBeDefined();
+      const parsedJson = JSON.parse(recoveryAtt.content);
+      expect(parsedJson.recoveryMeta.artifactType).toBe('question_paper');
+      expect(parsedJson.recoveryMeta.reasons.join(' ')).toContain('65');
+      expect(parsedJson.extractedQuestions).toHaveLength(3);
+    });
+
+    test('incomplete digital MS emits auto-catalog-recovery-marking_scheme-*.json', async () => {
+      const sendMail = jest.fn().mockResolvedValue({ messageId: 'mock-ms-id' });
+      AdminAlertService.setTransporterForTesting({ sendMail } as any);
+
+      const sessionId = 'sub-phase4-recovery-ms';
+      AdminAlertService.recordSessionTurn({
+        sessionId,
+        userId: 'user-1',
+        turnType: 'MARKING',
+        model: 'fast',
+        durationMs: 12000,
+        lineCount: 1,
+        logsText: 'Sample MS log',
+      });
+
+      const res = await MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+        parsedScheme: {
+          examDetails: {
+            board: 'AQA',
+            paperCode: '8464/B/1F',
+            exam_series: 'June 2022',
+            subject: 'Combined Science: Trilogy',
+            totalMarks: 70,
+          },
+          questions: {
+            '1': { marks: [{ mark: 'B1', value: 10, answer: 'A' }] },
+            '2': { marks: [{ mark: 'B1', value: 10, answer: 'B' }] },
+            '3': { marks: [{ mark: 'B1', value: 10, answer: 'C' }] },
+          },
+          subQuestionMaxScores: { '1': 10, '2': 10, '3': 10 },
+        },
+        extractedQuestions: [],
+        paperStatedTotal: 70,
+        sourceIsDigitalPdf: true,
+        qpSourceIsDigitalPdf: false,
+        auditContext: { sessionId, sourceFileName: '8464_B_1F_MS.pdf' },
+      });
+
+      expect(res.persisted).toBe(false);
+      await AdminAlertService.flushSessionDigest(sessionId);
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      const recoveryAtt = sendMail.mock.calls[0][0].attachments.find((a: any) =>
+        a.filename.startsWith('auto-catalog-recovery-marking_scheme-official_aqa_8464_b_1f_summer_2022')
+      );
+      expect(recoveryAtt).toBeDefined();
+      const parsedJson = JSON.parse(recoveryAtt.content);
+      expect(parsedJson.recoveryMeta.artifactType).toBe('marking_scheme');
+      expect(parsedJson.examDetails.paperCode).toBe('8464/B/1F');
+    });
+  });
+
+  describe('Canonical buildCatalogDocId prefixes', () => {
+    test('aligns MS, QP, and Examiner Report doc IDs using canonical sitting keys', () => {
+      expect(buildCatalogDocId('AQA', '8464/B/1F', 'June 2022', 'official')).toBe('official_aqa_8464_b_1f_summer_2022');
+      expect(buildCatalogDocId('AQA', '8464/B/1F', 'June 2022', 'official_paper')).toBe('official_paper_aqa_8464_b_1f_summer_2022');
+      expect(buildCatalogDocId('AQA', '8464/B/1F', 'June 2022', 'official_examiner_report')).toBe('official_examiner_report_aqa_8464_b_1f_summer_2022');
+      expect(buildCatalogDocId('AQA', '8464/B/1F', 'June 2022', 'examiner_report')).toBe('official_examiner_report_aqa_8464_b_1f_summer_2022');
+    });
+  });
+});

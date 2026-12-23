@@ -766,23 +766,9 @@ ${pageHints}
               );
               apiUsed = `OpenAI ${aiResponse.modelName}`;
             } else {
-              const hasResolvedMaps = Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0;
-              const isPureQuestionOnlyChunk =
-                chunkIndices.length > 0 &&
-                chunkIndices.every(idx => (pageCategoryMap.get(idx) || 'questionAnswer') === 'questionOnly');
-              // Gate Lite strictly to printed `questionOnly` pages (`hw=false`): live teacher-ink benchmarks
-              // proved `gemini-3.5-flash-lite` leaks red teacher answers & swaps `[x, y]` boxes on handwritten pages,
-              // whereas 4-page batched `gemini-4-hydrogen` filters teacher ink accurately at low per-page cost!
-              const useLiteClassify =
-                process.env.ENABLE_LITE_SINGLE_Q_CLASSIFY !== 'false' &&
-                process.env.NODE_ENV !== 'test' &&
-                !isVerbatimProse &&
-                !(task as any).isFullPage &&
-                hasResolvedMaps &&
-                isPureQuestionOnlyChunk;
-              const effectiveClassifyModel = useLiteClassify ? ('lite' as any) : (validatedModel as any);
+              // Classification is permanently locked to the primary model (`gemini-helium` for Gemini tiers)
+              // — never downgrade to Lite, because Marking relies on accurate Classification transcripts & ticks.
               const useMediumResClassify =
-                !useLiteClassify &&
                 !isVerbatimProse &&
                 process.env.ENABLE_CLASSIFICATION_MEDIUM_RES !== 'false' &&
                 process.env.NODE_ENV !== 'test';
@@ -790,7 +776,7 @@ ${pageHints}
                 taskSystemPrompt,
                 taskUserPrompt,
                 imagePayload,
-                effectiveClassifyModel,
+                validatedModel as any,
                 true, // ⬅️ NEW: FORCE JSON RESPONSE
                 tracker,
                 'classification',
@@ -799,7 +785,7 @@ ${pageHints}
                   ? { imageMediaResolutions: imagePayload.map(() => 'MEDIUM' as const) }
                   : undefined
               );
-              apiUsed = `Google ${useLiteClassify ? 'gemini-3.5-flash-lite' : modelName} (Service Account)`;
+              apiUsed = `Google ${modelName} (Service Account)`;
             }
           } catch (error: any) {
             if (error.message && error.message.includes('MAX_TOKENS_EXCEEDED')) {
@@ -847,21 +833,55 @@ ${pageHints}
           try {
             parsedChunk = this.parseJsonWithSanitization(cleanContent);
           } catch (error) {
-            console.error(`❌ [CLASSIFICATION] JSON Parse Failure for Q${questionNumber} Chunk ${i/BATCH_SIZE + 1}. Creating Fallback.`, error);
-            parsedChunk = {
-              pages: chunkIndices.map(idx => ({
-                category: "questionAnswer",
-                reasoning: `JSON Parse Error for Q${questionNumber} on Page ${idx + 1}. Falling back to manual review placeholder.`,
-                questions: [
-                  {
-                    questionNumber: questionNumber,
-                    text: "MANUAL_REVIEW_REQUIRED_JSON_ERROR (The AI output was malformed)",
-                    studentWorkLines: [],
-                    confidence: 0.1
-                  }
-                ]
-              }))
-            };
+            let recoveredByRetry = false;
+            if (!isOpenAI) {
+              console.warn(`⚠️ [CLASSIFICATION] JSON parse failed on Q${questionNumber} Chunk ${i/BATCH_SIZE + 1} — retrying once with ${validatedModel} to avoid dropping student work.`);
+              try {
+                const retryUseMediumRes =
+                  !isVerbatimProse &&
+                  process.env.ENABLE_CLASSIFICATION_MEDIUM_RES !== 'false' &&
+                  process.env.NODE_ENV !== 'test';
+                const retryResponse = await ModelProvider.callGeminiChat(
+                  taskSystemPrompt,
+                  taskUserPrompt,
+                  imagePayload,
+                  validatedModel as any,
+                  true,
+                  tracker,
+                  'classification',
+                  undefined,
+                  retryUseMediumRes
+                    ? { imageMediaResolutions: imagePayload.map(() => 'MEDIUM' as const) }
+                    : undefined
+                );
+                const retryClean = this.cleanGeminiResponse(retryResponse.content);
+                parsedChunk = this.parseJsonWithSanitization(retryClean);
+                usageTokens += retryResponse.usageTokens || 0;
+                inputTokens += retryResponse.inputTokens || 0;
+                outputTokens += retryResponse.outputTokens || 0;
+                apiUsed = `Google ${modelName} (Service Account, retry)`;
+                recoveredByRetry = true;
+              } catch (retryErr) {
+                console.error(`❌ [CLASSIFICATION] Retry with ${validatedModel} also failed for Q${questionNumber} Chunk ${i/BATCH_SIZE + 1}:`, retryErr);
+              }
+            }
+            if (!recoveredByRetry) {
+              console.error(`❌ [CLASSIFICATION] JSON Parse Failure for Q${questionNumber} Chunk ${i/BATCH_SIZE + 1}. Creating Fallback.`, error);
+              parsedChunk = {
+                pages: chunkIndices.map(idx => ({
+                  category: "questionAnswer",
+                  reasoning: `JSON Parse Error for Q${questionNumber} on Page ${idx + 1}. Falling back to manual review placeholder.`,
+                  questions: [
+                    {
+                      questionNumber: questionNumber,
+                      text: "MANUAL_REVIEW_REQUIRED_JSON_ERROR (The AI output was malformed)",
+                      studentWorkLines: [],
+                      confidence: 0.1
+                    }
+                  ]
+                }))
+              };
+            }
           }
 
           // ALIGNMENT FIX: Zip parsed pages exactly with chunkIndices (normalize compact wire keys `c`/`rot`/`qs`)
@@ -1780,19 +1800,12 @@ ${pageHints}
         console.log('✅ [CLASSIFICATION] JSON parsing succeeded after sanitization');
         return returnString ? sanitized : parsed;
       } catch (secondError) {
-        // Attempt to repair truncated JSON if it's an unterminated string
+        // Attempt structural balanced-brace / LIFO-stack repair before failing
         const secondErrorMessage = secondError instanceof Error ? secondError.message : String(secondError);
-        if (secondErrorMessage.includes('Unterminated string') || secondErrorMessage.includes('End of data')) {
-          console.warn('⚠️ [CLASSIFICATION] JSON appears truncated, attempting basic repair...');
-          // Try closing the string and the structure (assuming typical structure)
-          try {
-            const repaired = sanitized + '"}]}]}';
-            const parsed = JSON.parse(repaired);
-            console.log('✅ [CLASSIFICATION] JSON parsing succeeded after truncation repair');
-            return returnString ? repaired : parsed;
-          } catch (repairError) {
-            // Ignore repair error and throw original
-          }
+        const repaired = ClassificationService.repairMalformedJson(sanitized);
+        if (repaired) {
+          console.log('✅ [CLASSIFICATION] JSON parsing succeeded after structural repair');
+          return returnString ? repaired : JSON.parse(repaired);
         }
 
         console.error('❌ [CLASSIFICATION] JSON Parse Error (after sanitization):');
@@ -1815,6 +1828,119 @@ ${pageHints}
         throw new Error(`Failed to parse Gemini response as JSON even after sanitization. Original error: ${errorMessage}. Sanitization error: ${secondErrorMessage}`);
       }
     }
+  }
+
+  /**
+   * Structurally repairs malformed or truncated JSON emitted by Vision/Lite models:
+   *   - Case A: Balanced root JSON object followed by trailing garbage (e.g. `{"pages":[...]},"}"`).
+   *   - Case B: Trailing comma/quote glitch or truncated tail inside open strings/arrays/objects
+   *     repaired via explicit LIFO delimiter stack closing.
+   * Returns a valid JSON string if `JSON.parse` succeeds, otherwise `null`.
+   */
+  public static repairMalformedJson(raw: string): string | null {
+    if (!raw || typeof raw !== 'string') return null;
+    const startObj = raw.indexOf('{');
+    const startArr = raw.indexOf('[');
+    let startIdx = -1;
+    if (startObj >= 0 && startArr >= 0) startIdx = Math.min(startObj, startArr);
+    else startIdx = Math.max(startObj, startArr);
+    if (startIdx < 0) return null;
+
+    const slice = raw.slice(startIdx).trim();
+    if (!slice) return null;
+
+    // Case A: Balanced root object/array followed by stray trailing characters
+    {
+      let inString = false;
+      let escaped = false;
+      const stack: string[] = [];
+      for (let i = 0; i < slice.length; i++) {
+        const ch = slice[i];
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === '\\') {
+            escaped = true;
+          } else if (ch === '"') {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          inString = true;
+        } else if (ch === '{') {
+          stack.push('}');
+        } else if (ch === '[') {
+          stack.push(']');
+        } else if (ch === '}' || ch === ']') {
+          if (stack.length > 0 && stack[stack.length - 1] === ch) {
+            stack.pop();
+            if (stack.length === 0) {
+              const candidate = slice.slice(0, i + 1);
+              try {
+                JSON.parse(candidate);
+                return candidate;
+              } catch {
+                break;
+              }
+            }
+          } else {
+            break;
+          }
+        }
+      }
+    }
+
+    // Case B: Strip stray trailing malformed tail and close open string / LIFO delimiters
+    const candidates = [
+      slice.replace(/,\s*"\s*\}?\s*$/, ''),
+      slice.replace(/,\s*\}?\s*$/, ''),
+      slice,
+    ];
+
+    for (const base of candidates) {
+      let text = base.trimEnd();
+      if (!text) continue;
+      let inString = false;
+      let escaped = false;
+      const stack: string[] = [];
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === '\\') {
+            escaped = true;
+          } else if (ch === '"') {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          inString = true;
+        } else if (ch === '{') {
+          stack.push('}');
+        } else if (ch === '[') {
+          stack.push(']');
+        } else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
+          stack.pop();
+        }
+      }
+      if (inString) {
+        if (escaped) text = text.slice(0, -1);
+        text += '"';
+      }
+      text = text.replace(/,\s*$/, '');
+      const repaired = text + stack.reverse().join('');
+      try {
+        JSON.parse(repaired);
+        return repaired;
+      } catch {
+        // Try next candidate
+      }
+    }
+
+    return null;
   }
 
   /**

@@ -14,6 +14,8 @@ import {
   inferExamBoardFromCode,
   inferSubjectFromCode,
   extractQualTierAndPaperNumberFromGeometry,
+  normalizeFullPaperCode,
+  pickBestPaperCode,
   type CoverExamMetadata,
 } from '../../domain/curriculum/index.js';
 
@@ -24,7 +26,6 @@ import {
   checkStudentPageLimit,
   filterAcademicUnsupportedPages,
   extractDistinctUnsupportedSubjects,
-  normalizeFullPaperCode,
   findDistinctFullPaperCodes,
   lookupCatalogedOfficialSchemeIfEligible,
   rescueMinorityUnsupportedPagesInSupportedBatch,
@@ -189,17 +190,6 @@ export function selectStrategicPdfPageIndices(pageCount: number): number[] {
 
 export function sha256Hex(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
-}
-
-function pickBestPaperCode(hints: Array<string | undefined>): string | undefined {
-  const cleaned = hints.map((h) => (h || '').trim()).filter(Boolean);
-  if (cleaned.length === 0) return undefined;
-  // Prefer full official paper codes like "1MA1/2H", "8700/2", "J560/01", "7357/2", or WJEC "C112U10-1" over partial fragments like "2H"
-  const fullCode = cleaned.find((c) => /\b(?:[0-9A-Z]{3,6}\/[0-9A-Z]{1,3}|[A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/i.test(c));
-  if (fullCode) {
-    return fullCode.match(/\b([0-9A-Z]{3,6}\/[0-9A-Z]{1,3}|[A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/i)?.[1]?.toUpperCase() || fullCode;
-  }
-  return cleaned.sort((a, b) => b.length - a.length)[0];
 }
 
 function normalizeExamBoard(raw?: string): string | undefined {
@@ -798,16 +788,9 @@ export class PreInspectService {
   } {
     const empty = { reusedByFileAndPage: new Map<string, GeometryAnalysisResult>(), reusedPageCount: 0 };
     const { preInspectToken, userId, files, usageTracker, targetSessionId } = params;
-    if (!preInspectToken || typeof preInspectToken !== 'string') return empty;
+    if (!Array.isArray(files) || files.length === 0) return empty;
 
     this.sweepExpiredCache();
-    const entry = this.cache.get(preInspectToken);
-    if (!entry) return empty;
-    // Allow a guest:<ip> pre-inspect token to be consumed after the user signs in at the auth wall
-    // (the random pi-<ts>-<hex> token is already held exclusively by that client session).
-    const entryIsGuest =
-      !entry.userId || entry.userId === 'anonymous' || entry.userId.startsWith('guest:');
-    if (entry.userId && userId && entry.userId !== userId && !entryIsGuest) return empty;
 
     const hashToFileIndices = new Map<string, number[]>();
     const nameToImageFileIndices = new Map<string, number[]>();
@@ -827,6 +810,46 @@ export class PreInspectService {
       }
     });
 
+    const isOwnerAllowed = (candidate: CachedPreInspectEntry): boolean => {
+      // Allow a guest:<ip> pre-inspect token to be consumed after the user signs in at the auth wall
+      const entryIsGuest =
+        !candidate.userId || candidate.userId === 'anonymous' || candidate.userId.startsWith('guest:');
+      return entryIsGuest || Boolean(candidate.userId && userId && candidate.userId === userId);
+    };
+
+    let entry: CachedPreInspectEntry | undefined;
+    let resolvedToken: string | undefined;
+    let reusedViaSha256Fallback = false;
+
+    if (preInspectToken && typeof preInspectToken === 'string') {
+      const tokenEntry = this.cache.get(preInspectToken);
+      if (tokenEntry && tokenEntry.expiresAt > Date.now() && isOwnerAllowed(tokenEntry)) {
+        entry = tokenEntry;
+        resolvedToken = preInspectToken;
+      }
+    }
+
+    // SHA-256 fallback when OAuth redirect / auth wall drops preInspectToken:
+    // Match strictly by exact binary SHA-256 under the same ownership rule (no weak filename fallback).
+    if (!entry && hashToFileIndices.size > 0) {
+      const now = Date.now();
+      const sortedCandidates = Array.from(this.cache.entries())
+        .filter(([, cand]) => cand.expiresAt > now && isOwnerAllowed(cand))
+        .sort((a, b) => b[1].createdAt - a[1].createdAt);
+
+      for (const [candToken, cand] of sortedCandidates) {
+        const hasExactHashMatch = cand.files.some((cf) => hashToFileIndices.has(cf.sha256));
+        if (hasExactHashMatch) {
+          entry = cand;
+          resolvedToken = candToken;
+          reusedViaSha256Fallback = true;
+          break;
+        }
+      }
+    }
+
+    if (!entry) return empty;
+
     const reusedByFileAndPage = new Map<string, GeometryAnalysisResult>();
     const claimedImageIndices = new Set<number>();
 
@@ -834,11 +857,14 @@ export class PreInspectService {
       const cachedFile = entry.files[cachedIdx];
       let matchingIndices = hashToFileIndices.get(cachedFile.sha256);
 
-      // Tier 2 Fallback for re-compressed images: on Attach, the frontend sends an 800px compressed JPEG
-      // (plus raw SHA-256), whereas on Send it sends a 2000px compressed JPEG whose buffer SHA-256 differs.
-      // Match single-page images by normalized originalFileName (preferring same file index) so Pre-Inspect
-      // LLM calls on images are 100% reused in Pre-Flight!
-      if ((!matchingIndices || matchingIndices.length === 0) && cachedFile.pageCount === 1 && cachedFile.originalName) {
+      // Tier 2 Fallback for re-compressed images (ONLY on explicit token match — never tokenless SHA-256 fallback):
+      // on Attach, the frontend sends an 800px compressed JPEG, whereas on Send it sends a 2000px JPEG.
+      if (
+        !reusedViaSha256Fallback &&
+        (!matchingIndices || matchingIndices.length === 0) &&
+        cachedFile.pageCount === 1 &&
+        cachedFile.originalName
+      ) {
         const normCachedName = cachedFile.originalName.trim().toLowerCase();
         const candidateIndices = (nameToImageFileIndices.get(normCachedName) || []).filter(
           (i) => !claimedImageIndices.has(i)
@@ -879,9 +905,15 @@ export class PreInspectService {
     }
 
     if (reusedByFileAndPage.size > 0) {
-      console.log(
-        `♻️ [PRE-INSPECT REUSE] Reused cached geometry for ${reusedByFileAndPage.size} page(s) from token ${preInspectToken} (merged preInspect cost: $${entry.usageSnapshot.costUsd.toFixed(6)})`
-      );
+      if (reusedViaSha256Fallback) {
+        console.log(
+          `♻️ [PRE-INSPECT REUSE] Reused cached geometry for ${reusedByFileAndPage.size} page(s) via SHA-256 fallback (token ${resolvedToken}, merged preInspect cost: $${entry.usageSnapshot.costUsd.toFixed(6)})`
+        );
+      } else {
+        console.log(
+          `♻️ [PRE-INSPECT REUSE] Reused cached geometry for ${reusedByFileAndPage.size} page(s) from token ${resolvedToken} (merged preInspect cost: $${entry.usageSnapshot.costUsd.toFixed(6)})`
+        );
+      }
     }
 
     return {

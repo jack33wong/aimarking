@@ -146,9 +146,9 @@ describe('Phase 0 & Phase 1 Eval Safety Guards and Persistent Eval Ledger ($0 Of
       visual_position: { x: 48, y: 35, width: 14, height: 10 },
     });
 
-    // Also verify explicit 'lite' override on markingScheme and classification phases
+    // Verify explicit 'lite' override on markingScheme is allowed, while classification stays locked to gemini-helium
     expect(resolveExecutionPlan('lite', 'markingScheme').modelId).toBe('gemini-3.5-flash-lite');
     expect(resolveExecutionPlan('lite', 'markingScheme').thinkingLevel).toBe('NONE');
-    expect(resolveExecutionPlan('lite', 'classification').modelId).toBe('gemini-3.5-flash-lite');
+    expect(resolveExecutionPlan('lite', 'classification').modelId).toBe('gemini-helium');
   });
 });

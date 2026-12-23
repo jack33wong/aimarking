@@ -21,8 +21,10 @@ import {
     normQuestionKey as curriculumNormQuestionKey,
     compareCanonicalQuestionKeys,
     sumSchemeMarkWeights,
-    evaluateMarkSchemeProvenance
+    evaluateMarkSchemeProvenance,
+    buildCatalogDocId
 } from '../../domain/curriculum/index.js';
+import { AdminAlertService } from '../AdminAlertService.js';
 import {
     CatalogCompletenessValidator,
     resolveSubQuestionTextWithChildRollup,
@@ -2225,8 +2227,134 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
      * unattempted exam pages skipped by Stage-2 classification so `fullExamPapers` can still be
      * cataloged cleanly.
      */
+    static async extractQuestionsFromDigitalPdfText(params: {
+        pageTexts: string[];
+        label: string;
+        tracker?: UsageTracker;
+    }): Promise<Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }>> {
+        const { pageTexts, label, tracker } = params;
+        if (!Array.isArray(pageTexts) || pageTexts.length === 0) return [];
+
+        const BOILERPLATE_BLANK_REGEX = /^(?:there are no questions printed on this page|blank page|do not write on this page)/i;
+        const substantivePages = pageTexts
+            .map((raw, idx) => ({ pageIndex: idx, text: String(raw || '').trim() }))
+            .filter(({ text }) => {
+                const compact = text.replace(/\s+/g, '');
+                if (compact.length < 25) return false;
+                if (BOILERPLATE_BLANK_REGEX.test(text) && compact.length < 180) return false;
+                return true;
+            });
+
+        if (substantivePages.length === 0) return [];
+
+        // Chunk up to 12 pages or ~20k chars per text-only Lite call (~$0.002 total for a 32p paper, 0 Vision tokens)
+        const MAX_PAGES_PER_CHUNK = 12;
+        const MAX_CHARS_PER_CHUNK = 20_000;
+        const chunks: Array<typeof substantivePages> = [];
+        let current: typeof substantivePages = [];
+        let currentChars = 0;
+        for (const p of substantivePages) {
+            const pLen = p.text.length + 24;
+            if (current.length > 0 && (current.length >= MAX_PAGES_PER_CHUNK || currentChars + pLen > MAX_CHARS_PER_CHUNK)) {
+                chunks.push(current);
+                current = [];
+                currentChars = 0;
+            }
+            current.push(p);
+            currentChars += pLen;
+        }
+        if (current.length > 0) chunks.push(current);
+
+        const systemPrompt = `Role: You are an Exam Data Extraction AI.
+Extract EVERY printed exam question and sub-question with its EXACT integer mark allocation from the provided digital PDF page text into valid JSON.
+
+Return ONLY valid JSON:
+{
+  "questions": [
+    {
+      "questionNumber": "1",
+      "text": "Verbatim introductory stem ONLY (or \\"\\" if none)",
+      "marks": null,
+      "subQuestions": [
+        { "part": "1", "text": "Verbatim text for 01.1 / 1.1", "marks": 1 },
+        { "part": "2", "text": "Verbatim text for 01.2 / 1.2", "marks": 2 }
+      ]
+    }
+  ]
+}
+
+Rules:
+- Normalize leading zeros: "01.1" -> questionNumber "1", subQuestions part "1".
+- Nested letter/roman parts: Question 7 (a)(i) -> questionNumber "7", part "ai".
+- Single-part questions: set "subQuestions": [] and put integer "marks" at root.
+- Multi-part questions: set root "marks": null and put exact integer "marks" on EVERY sub-question (read "[1 mark]", "[2 marks]", "(4)", etc.).
+- Ignore cover pages, candidate instructions, blank pages, copyright notices, barcodes, and "DO NOT WRITE IN THIS AREA".
+- Include EVERY question present in this chunk verbatim.`;
+
+        const parseChunkResponse = (raw: string): any[] => {
+            const cleaned = stripJsonCodeFences(raw);
+            try {
+                const parsed = JSON.parse(cleaned);
+                return Array.isArray(parsed?.questions) ? parsed.questions : [];
+            } catch {
+                const startObj = cleaned.indexOf('{');
+                const endObj = cleaned.lastIndexOf('}');
+                if (startObj >= 0 && endObj > startObj) {
+                    const parsed = JSON.parse(cleaned.slice(startObj, endObj + 1).replace(/,\s*([}\]])/g, '$1'));
+                    return Array.isArray(parsed?.questions) ? parsed.questions : [];
+                }
+                return [];
+            }
+        };
+
+        const runChunk = async (chunk: typeof substantivePages) => {
+            const body = chunk.map((p) => `--- PAGE ${p.pageIndex + 1} ---\n${p.text}`).join('\n\n');
+            const response = await ModelProvider.callGeminiChat(
+                systemPrompt,
+                `Paper: ${label}\n\n${body}`,
+                [],
+                'lite',
+                true,
+                tracker,
+                'blankPageCatalog'
+            );
+            const rawQuestions = parseChunkResponse(response.content);
+            return flattenBlankPageQuestionsResponse(rawQuestions);
+        };
+
+        const results: Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> = [];
+        const MAX_CONCURRENCY = 2;
+        for (let i = 0; i < chunks.length; i += MAX_CONCURRENCY) {
+            const wave = chunks.slice(i, i + MAX_CONCURRENCY);
+            const waveOut = await Promise.all(wave.map((c) => runChunk(c)));
+            for (const items of waveOut) results.push(...items);
+        }
+
+        // Deduplicate by normalized question key (keep richest text + positive marks)
+        const deduped = new Map<string, { questionNumber: string; text: string; parentText?: string; marks?: number }>();
+        for (const item of results) {
+            const nk = normQuestionKey(String(item.questionNumber || ''));
+            if (!nk) continue;
+            const existing = deduped.get(nk);
+            if (!existing) {
+                deduped.set(nk, { ...item });
+            } else {
+                const mergedText = (item.text || '').length > (existing.text || '').length ? item.text : existing.text;
+                const mergedParent = (item.parentText || '').length > (existing.parentText || '').length ? item.parentText : existing.parentText;
+                deduped.set(nk, {
+                    ...existing,
+                    text: mergedText,
+                    ...(mergedParent ? { parentText: mergedParent } : {}),
+                    marks: existing.marks && existing.marks > 0 ? existing.marks : item.marks,
+                });
+            }
+        }
+        return Array.from(deduped.values());
+    }
+
     static async extractQuestionsFromBlankPages(
-        pagesToExtract: BlankMappedPageForCatalog[]
+        pagesToExtract: BlankMappedPageForCatalog[],
+        tracker?: UsageTracker
     ): Promise<Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }>> {
         if (!Array.isArray(pagesToExtract) || pagesToExtract.length === 0) return [];
 
@@ -2284,7 +2412,7 @@ Strict Extraction Guidelines:
                 lightweightImages,
                 'lite',
                 true,
-                undefined,
+                tracker,
                 'blankPageCatalog'
             );
 
@@ -2329,8 +2457,9 @@ Strict Extraction Guidelines:
         extractedQuestions: T[];
         attemptedQuestionPages?: BlankMappedPageForCatalog[];
         label?: string;
+        tracker?: UsageTracker;
     }): Promise<T[]> {
-        const { subject, paperCode, extractedQuestions, attemptedQuestionPages = [], label = 'Maths paper' } = params;
+        const { subject, paperCode, extractedQuestions, attemptedQuestionPages = [], label = 'Maths paper', tracker } = params;
         if (!Array.isArray(extractedQuestions) || extractedQuestions.length === 0 || attemptedQuestionPages.length === 0) {
             return extractedQuestions;
         }
@@ -2419,8 +2548,8 @@ Strict Rules:
                     lightweightImages,
                     'fast',
                     true,
-                    undefined,
-                    'markingScheme'
+                    tracker,
+                    'blankPageCatalog'
                 );
                 const parsed = JSON.parse(stripJsonCodeFences(response.content));
                 const list = Array.isArray(parsed?.diagrams) ? parsed.diagrams : [];
@@ -2482,6 +2611,10 @@ Strict Rules:
         blankMappedPages?: BlankMappedPageForCatalog[];
         attemptedQuestionPages?: BlankMappedPageForCatalog[];
         hasSeparateOfficialSchemeUpload?: boolean;
+        sourceIsDigitalPdf?: boolean;
+        qpSourceIsDigitalPdf?: boolean;
+        digitalQpPageTexts?: string[];
+        tracker?: UsageTracker;
     }): Promise<{ persisted: boolean; schemePersisted?: boolean; paperPersisted?: boolean; report?: CompletenessReport }> {
         const {
             parsedScheme,
@@ -2492,7 +2625,11 @@ Strict Rules:
             documentEvidenceText,
             blankMappedPages,
             attemptedQuestionPages,
-            hasSeparateOfficialSchemeUpload = false
+            hasSeparateOfficialSchemeUpload = false,
+            sourceIsDigitalPdf,
+            qpSourceIsDigitalPdf,
+            digitalQpPageTexts,
+            tracker
         } = params;
         try {
             const schemeProvenance = evaluateMarkSchemeProvenance({ parsedScheme });
@@ -2543,6 +2680,20 @@ Strict Rules:
             const paperCode = parsedScheme.examDetails?.paperCode;
             const examSeries = parsedScheme.examDetails?.exam_series || parsedScheme.examDetails?.date;
             const label = `${board || ''} ${paperCode || ''} ${examSeries || ''}`.trim();
+            const msDocId = board && paperCode && examSeries
+                ? buildCatalogDocId(board, paperCode, examSeries, 'official')
+                : 'official_unknown';
+            const qpDocId = board && paperCode && examSeries
+                ? buildCatalogDocId(board, paperCode, examSeries, 'official_paper')
+                : 'official_paper_unknown';
+
+            // Digital-only Auto-Catalog gate for Mark Schemes (never spend Vision/DB writes on scanned/photo MS)
+            if (sourceIsDigitalPdf === false) {
+                console.log(
+                    `📊 [CATALOG-AUDIT] docId=${msDocId} | qp=SKIPPED(non_digital_ms) | ms=SKIPPED(non_digital_ms) | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:false)`
+                );
+                return { persisted: false, schemePersisted: false, paperPersisted: false };
+            }
 
             const isMathOrEnglish = this.isMathematicsOrEnglishLanguage(
                 parsedScheme.examDetails?.subject,
@@ -2568,6 +2719,18 @@ Strict Rules:
             if (!schemeReport.isComplete) {
                 console.log(`🚫 [AUTO-CATALOG] Skipped persisting ${label} — mark scheme is incomplete:`);
                 schemeReport.reasons.forEach(r => console.log(`     • [scheme] ${r}`));
+                AdminAlertService.recordAutoCatalogRecovery({
+                    sessionId: auditContext?.sessionId,
+                    artifactType: 'marking_scheme',
+                    label,
+                    docId: msDocId,
+                    reasons: schemeReport.reasons,
+                    payload: parsedScheme,
+                    sourceFileName: auditContext?.sourceFileName,
+                });
+                console.log(
+                    `📊 [CATALOG-AUDIT] docId=${msDocId} | qp=SKIPPED(ms_incomplete) | ms=RECOVERY_EMITTED | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:${sourceIsDigitalPdf ?? 'unknown'})`
+                );
                 return { persisted: false, schemePersisted: false, paperPersisted: false, report };
             }
 
@@ -2585,21 +2748,45 @@ Strict Rules:
                 schemePersisted = true;
             }
 
-            // 2. If Question Paper is official and only missing questions from unattempted/blank mapped pages (skipped by Stage-2
-            // classification in Marking Mode), extract their printed text in the background when `fullExamPapers`
-            // does not yet have this paper.
-            if (!isQuestionPaperUnofficial && !paperReport.isComplete && Array.isArray(blankMappedPages) && blankMappedPages.length > 0) {
-                const blankSelection = this.selectBlankPagesCoveringMissingQuestions(
-                    parsedScheme,
-                    effectiveExtractedQuestions,
-                    blankMappedPages
-                );
-                if (blankSelection.canComplete) {
-                    const alreadyInFullExamPapers = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
-                    if (!alreadyInFullExamPapers) {
+            // 2. If Question Paper is official, digital, and incomplete, extract cleanly from the digital PDF text layer first
+            //    (falls back to legacy Vision blank-page extraction ONLY when qpSourceIsDigitalPdf is undefined in legacy tests).
+            const allowQpCatalog = qpSourceIsDigitalPdf !== false;
+            const hasDigitalQpTexts = Array.isArray(digitalQpPageTexts) && digitalQpPageTexts.length > 0;
+            const legacyBlankSelection =
+                !hasDigitalQpTexts && qpSourceIsDigitalPdf === undefined && Array.isArray(blankMappedPages) && blankMappedPages.length > 0
+                    ? this.selectBlankPagesCoveringMissingQuestions(parsedScheme, effectiveExtractedQuestions, blankMappedPages)
+                    : null;
+            if (allowQpCatalog && !isQuestionPaperUnofficial && !paperReport.isComplete && (hasDigitalQpTexts || legacyBlankSelection?.canComplete)) {
+                const alreadyInFullExamPapers = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
+                if (!alreadyInFullExamPapers) {
+                    if (hasDigitalQpTexts) {
                         try {
-                            console.log(`📚 [AUTO-CATALOG] Extracting printed question text from ${blankSelection.pagesToExtract.length} unattempted page(s) for missing Q${blankSelection.missingBases.join(', ')} (${label})...`);
-                            const blankExtracted = await this.extractQuestionsFromBlankPages(blankSelection.pagesToExtract);
+                            console.log(`📚 [AUTO-CATALOG] Extracting digital QP text (${digitalQpPageTexts!.length}p, 0 Vision tokens) for ${label}...`);
+                            const digitalExtracted = await this.extractQuestionsFromDigitalPdfText({
+                                pageTexts: digitalQpPageTexts!,
+                                label,
+                                tracker,
+                            });
+                            if (digitalExtracted.length > 0) {
+                                effectiveExtractedQuestions = digitalExtracted;
+                                paperReport = this.assessQuestionPaperCompleteness(parsedScheme, effectiveExtractedQuestions);
+                                report = {
+                                    ...schemeReport,
+                                    isComplete: schemeReport.isComplete && paperReport.isComplete,
+                                    reasons: [
+                                        ...schemeReport.reasons.map(r => `[scheme] ${r}`),
+                                        ...paperReport.reasons.map(r => `[paper] ${r}`)
+                                    ],
+                                    warnings: [...schemeReport.warnings, ...paperReport.warnings]
+                                };
+                            }
+                        } catch (digErr) {
+                            console.warn(`⚠️ [AUTO-CATALOG] Digital QP text extraction failed for ${label}:`, digErr);
+                        }
+                    } else if (legacyBlankSelection && legacyBlankSelection.canComplete) {
+                        try {
+                            console.log(`📚 [AUTO-CATALOG] Extracting printed question text from ${legacyBlankSelection.pagesToExtract.length} unattempted page(s) for missing Q${legacyBlankSelection.missingBases.join(', ')} (${label})...`);
+                            const blankExtracted = await this.extractQuestionsFromBlankPages(legacyBlankSelection.pagesToExtract, tracker);
                             if (blankExtracted.length > 0) {
                                 effectiveExtractedQuestions = this.mergeExtractedBlankPageQuestions(
                                     effectiveExtractedQuestions,
@@ -2623,10 +2810,12 @@ Strict Rules:
                 }
             }
 
-            // 3. Persist Question Paper to `fullExamPapers` independently ONLY when question paper itself is official & complete
+            // 3. Persist Question Paper to `fullExamPapers` independently ONLY when digital, official & complete
             let paperPersisted = false;
             const schemeActionLabel = schemePersisted ? 'Cataloged official mark scheme for' : 'Preserved existing official mark scheme for';
-            if (isQuestionPaperUnofficial) {
+            if (qpSourceIsDigitalPdf === false) {
+                console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label}; skipped fullExamPapers (non-digital QP).`);
+            } else if (isQuestionPaperUnofficial) {
                 console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label}; skipped fullExamPapers (student script / question paper flagged as unofficial or lined-paper).`);
             } else if (paperReport.isComplete) {
                 const paperBlockedByCurated = isMathOrEnglish
@@ -2642,6 +2831,7 @@ Strict Rules:
                         extractedQuestions: effectiveExtractedQuestions,
                         attemptedQuestionPages,
                         label,
+                        tracker,
                     });
                     const paperCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: report };
                     await this.saveOfficialExamPaperQuestionsToDatabase(parsedScheme, effectiveExtractedQuestions, paperCtx);
@@ -2672,6 +2862,7 @@ Strict Rules:
                         extractedQuestions: effectiveExtractedQuestions,
                         attemptedQuestionPages,
                         label,
+                        tracker,
                     });
                     const paperCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: report };
                     await this.saveOfficialExamPaperQuestionsToDatabase(
@@ -2685,8 +2876,36 @@ Strict Rules:
                 } else {
                     const reasonSummary = paperReport.reasons.length > 0 ? paperReport.reasons.join('; ') : 'question paper incomplete';
                     console.log(`📚 [AUTO-CATALOG RESULT] ${label}: MS=${schemePersisted ? 'saved' : 'kept'}, QP=skipped (${paperBlockedByCurated ? 'curated Maths/English preserved' : reasonSummary}).`);
+                    if (!paperBlockedByCurated && allowQpCatalog && effectiveExtractedQuestions.length > 0) {
+                        AdminAlertService.recordAutoCatalogRecovery({
+                            sessionId: auditContext?.sessionId,
+                            artifactType: 'question_paper',
+                            label,
+                            docId: qpDocId,
+                            reasons: paperReport.reasons.length > 0 ? paperReport.reasons : ['question paper incomplete'],
+                            payload: {
+                                id: qpDocId,
+                                examDetails: parsedScheme.examDetails,
+                                extractedQuestions: effectiveExtractedQuestions,
+                                completenessDiagnostics: paperReport,
+                            },
+                            sourceFileName: auditContext?.sourceFileName,
+                        });
+                    }
                 }
             }
+
+            const qpAuditState =
+                qpSourceIsDigitalPdf === false
+                    ? 'SKIPPED(non_digital_qp)'
+                    : isQuestionPaperUnofficial
+                        ? 'SKIPPED(unofficial)'
+                        : paperPersisted
+                            ? 'SAVED'
+                            : 'SKIPPED(incomplete)';
+            console.log(
+                `📊 [CATALOG-AUDIT] docId=${msDocId} | qp=${qpAuditState} | ms=${schemePersisted ? 'SAVED' : 'KEPT'} | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:${sourceIsDigitalPdf ?? 'unknown'})`
+            );
 
             if (schemePersisted && paperPersisted && paperReport.isComplete) {
                 console.log(`✅ [AUTO-CATALOG RESULT] ${label}: MS=saved, QP=saved (${report.baseQuestionCount} questions / ${report.subQuestionCount} sub-questions / ${report.schemeTotalMarks} marks, matches ${report.expectedTotalSource?.replace('_', ' ')} total).`);
@@ -2731,7 +2950,10 @@ Strict Rules:
         documentEvidenceText?: string;
         blankMappedPages?: BlankMappedPageForCatalog[];
         attemptedQuestionPages?: BlankMappedPageForCatalog[];
+        qpSourceIsDigitalPdf?: boolean;
+        digitalQpPageTexts?: string[];
         auditContext?: AutoPersistenceAuditContext;
+        tracker?: UsageTracker;
     }): Promise<{ persisted: boolean; reasons?: string[]; warnings?: string[] }> {
         const {
             board,
@@ -2748,7 +2970,10 @@ Strict Rules:
             documentEvidenceText = '',
             blankMappedPages = [],
             attemptedQuestionPages = [],
-            auditContext
+            qpSourceIsDigitalPdf,
+            digitalQpPageTexts,
+            auditContext,
+            tracker
         } = params;
 
         try {
@@ -2773,36 +2998,70 @@ Strict Rules:
             }
 
             const label = `${board} ${paperCode} ${examSeries}`.trim();
+            const qpDocId = buildCatalogDocId(board, paperCode, examSeries, 'official_paper');
+
+            // Digital-only Auto-Catalog gate: never spend Vision tokens cataloging scanned/photographed QPs
+            if (qpSourceIsDigitalPdf === false) {
+                console.log(
+                    `📊 [CATALOG-AUDIT] docId=${qpDocId} | qp=SKIPPED(non_digital_qp) | ms=N/A | digital=(qp:false,ms:false)`
+                );
+                return {
+                    persisted: false,
+                    reasons: ['Non-digital QP upload (auto-catalog restricted to born-digital PDFs)'],
+                };
+            }
 
             // Zero-LLM-cost DB check FIRST: never re-extract or overwrite existing papers
             const alreadyExists = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
             if (alreadyExists) {
+                console.log(
+                    `📊 [CATALOG-AUDIT] docId=${qpDocId} | qp=SKIPPED(already_exists) | ms=N/A | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:false)`
+                );
                 return { persisted: false, reasons: ['Already exists in fullExamPapers'] };
             }
 
-            // Zero-LLM-cost contiguity gate BEFORE extracting blank/unattempted pages
-            const blankSelection = CatalogCompletenessValidator.selectBlankPagesForStandaloneQuestionPaper(
-                extractedQuestions,
-                blankMappedPages
-            );
-            if (!blankSelection.canComplete) {
-                return { persisted: false, reasons: ['Uploaded pages do not cover a contiguous Q1..Qn paper'] };
-            }
-
             let effectiveQuestions = extractedQuestions;
-            if (blankSelection.pagesToExtract.length > 0) {
+            const useDigitalTextExtraction = Array.isArray(digitalQpPageTexts) && digitalQpPageTexts.length > 0;
+
+            if (useDigitalTextExtraction) {
                 try {
-                    console.log(`📚 [AUTO-CATALOG QP-ONLY] Extracting printed text & marks from ${blankSelection.pagesToExtract.length} unattempted page(s) for missing Q${blankSelection.missingBases.join(', ')} (${label})...`);
-                    const blankExtracted = await this.extractQuestionsFromBlankPages(blankSelection.pagesToExtract);
-                    if (blankExtracted.length > 0) {
-                        effectiveQuestions = CatalogCompletenessValidator.mergeExtractedBlankPageQuestions(
-                            effectiveQuestions,
-                            blankExtracted
-                        );
+                    console.log(`📚 [AUTO-CATALOG QP-ONLY] Extracting digital QP text (${digitalQpPageTexts!.length}p, 0 Vision tokens) for ${label}...`);
+                    const digitalExtracted = await this.extractQuestionsFromDigitalPdfText({
+                        pageTexts: digitalQpPageTexts!,
+                        label,
+                        tracker,
+                    });
+                    if (digitalExtracted.length > 0) {
+                        effectiveQuestions = digitalExtracted;
                     }
-                } catch (blankErr) {
-                    console.warn(`⚠️ [AUTO-CATALOG QP-ONLY] Background blank-page extraction failed for ${label}:`, blankErr);
-                    return { persisted: false, reasons: ['Blank-page extraction failed'] };
+                } catch (digErr) {
+                    console.warn(`⚠️ [AUTO-CATALOG QP-ONLY] Digital QP text extraction failed for ${label}:`, digErr);
+                    return { persisted: false, reasons: ['Digital QP text extraction failed'] };
+                }
+            } else {
+                // Zero-LLM-cost contiguity gate BEFORE extracting blank/unattempted pages (legacy non-digital test seam)
+                const blankSelection = CatalogCompletenessValidator.selectBlankPagesForStandaloneQuestionPaper(
+                    extractedQuestions,
+                    blankMappedPages
+                );
+                if (!blankSelection.canComplete) {
+                    return { persisted: false, reasons: ['Uploaded pages do not cover a contiguous Q1..Qn paper'] };
+                }
+
+                if (blankSelection.pagesToExtract.length > 0) {
+                    try {
+                        console.log(`📚 [AUTO-CATALOG QP-ONLY] Extracting printed text & marks from ${blankSelection.pagesToExtract.length} unattempted page(s) for missing Q${blankSelection.missingBases.join(', ')} (${label})...`);
+                        const blankExtracted = await this.extractQuestionsFromBlankPages(blankSelection.pagesToExtract, tracker);
+                        if (blankExtracted.length > 0) {
+                            effectiveQuestions = CatalogCompletenessValidator.mergeExtractedBlankPageQuestions(
+                                effectiveQuestions,
+                                blankExtracted
+                            );
+                        }
+                    } catch (blankErr) {
+                        console.warn(`⚠️ [AUTO-CATALOG QP-ONLY] Background blank-page extraction failed for ${label}:`, blankErr);
+                        return { persisted: false, reasons: ['Blank-page extraction failed'] };
+                    }
                 }
             }
 
@@ -2817,6 +3076,40 @@ Strict Rules:
 
             if (!report.isComplete) {
                 console.log(`🚫 [AUTO-CATALOG QP-ONLY] Skipped persisting ${label} — incomplete: ${report.reasons.join('; ')}`);
+                if (effectiveQuestions.length > 0) {
+                    AdminAlertService.recordAutoCatalogRecovery({
+                        sessionId: auditContext?.sessionId,
+                        artifactType: 'question_paper',
+                        label,
+                        docId: qpDocId,
+                        reasons: report.reasons,
+                        payload: {
+                            id: qpDocId,
+                            metadata: {
+                                exam_board: board,
+                                exam_code: paperCode,
+                                exam_series: examSeries,
+                                subject: subject || 'General',
+                                qualification: qualification || 'GCSE',
+                                tier: tier || 'N/A',
+                                total_marks: report.expectedTotalMarks || report.extractedTotalMarks,
+                            },
+                            extractedQuestions: effectiveQuestions,
+                            completenessDiagnostics: {
+                                reasons: report.reasons,
+                                warnings: report.warnings,
+                                extractedTotalMarks: report.extractedTotalMarks,
+                                expectedTotalMarks: report.expectedTotalMarks,
+                                baseQuestionCount: report.baseQuestionCount,
+                                subQuestionCount: report.subQuestionCount,
+                            },
+                        },
+                        sourceFileName: auditContext?.sourceFileName,
+                    });
+                }
+                console.log(
+                    `📊 [CATALOG-AUDIT] docId=${qpDocId} | qp=RECOVERY_EMITTED(${report.extractedTotalMarks}/${report.expectedTotalMarks ?? '?'}) | ms=N/A | digital=(qp:${useDigitalTextExtraction},ms:false)`
+                );
                 return { persisted: false, reasons: report.reasons, warnings: report.warnings };
             }
 
@@ -2828,6 +3121,7 @@ Strict Rules:
                 extractedQuestions: effectiveQuestions,
                 attemptedQuestionPages,
                 label,
+                tracker,
             });
 
             const saved = await ExamCatalogRepository.saveStandaloneQuestionPaperToDatabase({
@@ -2844,6 +3138,9 @@ Strict Rules:
                 auditContext,
             });
 
+            console.log(
+                `📊 [CATALOG-AUDIT] docId=${qpDocId} | qp=${saved ? 'SAVED' : 'SKIPPED'}(${report.extractedTotalMarks}/${report.expectedTotalMarks ?? report.extractedTotalMarks}) | ms=N/A | digital=(qp:${useDigitalTextExtraction},ms:false)`
+            );
             return { persisted: saved, warnings: report.warnings };
         } catch (err) {
             console.warn('⚠️ [AUTO-CATALOG QP-ONLY] Unexpected error during standalone QP persistence:', err);

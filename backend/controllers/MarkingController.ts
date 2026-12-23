@@ -477,7 +477,7 @@ export class MarkingController {
         // Track critical IDs and completion state for credit deduction
         let finalUserId: string | null = null;
         let finalSessionId: string | null = null;
-        let finalModel: string = 'gemini-3.7-flash';
+        let finalModel: string = 'fast';
         let shouldDeductCredits = false;
         let creditsDeducted = false;
 

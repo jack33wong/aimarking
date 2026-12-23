@@ -529,4 +529,212 @@ export class ClassificationMapper {
             }
         }
     }
+
+    /**
+     * Builds canonical `PageMap[]` from text-only digital PDF mapper output combined with
+     * Pre-Flight `geometryResults`, including base-question handwriting continuity promotion:
+     * if ANY page of base question Q has `has_handwriting === true`, ALL pages of Q are promoted
+     * to `'questionAnswer'` so trailing tick/diagram pages (e.g. Q2 Page 10) are never skipped.
+     */
+    static buildDigitalPageMapsFromTextResult(params: {
+        pagesQuestionLists: string[][];
+        pageIndices: number[];
+        geometryResults: Array<{
+            is_cover_page?: boolean;
+            is_reference_insert?: boolean;
+            has_handwriting?: boolean;
+            has_printed_questions?: boolean;
+        } | null | undefined>;
+    }): PageMap[] {
+        const { pagesQuestionLists, pageIndices, geometryResults } = params;
+        const cleanQStr = (s: string) => String(s || '').trim().replace(/^0+(?=\d)/, '');
+        const isSentinelQ = (s: string) => {
+            const lower = s.trim().toLowerCase();
+            return !lower || lower === 'none' || lower === 'null' || lower === 'undefined' || lower === 'n/a' || lower === 'unknown' || lower === 'unnumbered';
+        };
+
+        const maps: PageMap[] = pageIndices.map((pageIndex, i) => {
+            const rawList = Array.isArray(pagesQuestionLists[i]) ? pagesQuestionLists[i] : [];
+            const structuredQuestions: PageMap['questions'] = [];
+            const flatQuestions: string[] = [];
+
+            for (const rawQ of rawList) {
+                const cleaned = cleanQStr(String(rawQ || ''));
+                if (isSentinelQ(cleaned)) continue;
+                const match = cleaned.match(/^(\d+)([a-z]*.*)/i);
+                if (match) {
+                    const base = cleanQStr(match[1]);
+                    const part = match[2];
+                    const existing = structuredQuestions.find((sq) => sq.questionNumber === base);
+                    if (existing) {
+                        if (part && !existing.subQuestions?.includes(part)) {
+                            existing.subQuestions = [...(existing.subQuestions || []), part];
+                        }
+                    } else {
+                        structuredQuestions.push({
+                            questionNumber: base,
+                            ...(part ? { subQuestions: [part] } : {}),
+                        });
+                    }
+                } else {
+                    structuredQuestions.push({ questionNumber: cleaned });
+                }
+                if (!flatQuestions.includes(cleaned)) flatQuestions.push(cleaned);
+            }
+
+            const geo = geometryResults[i];
+            let category: PageMap['category'];
+            if (geo?.is_cover_page === true && flatQuestions.length === 0) {
+                category = 'frontPage';
+            } else if (geo?.is_reference_insert === true) {
+                category = 'metadata';
+            } else if (flatQuestions.length === 0 && !geo?.has_handwriting) {
+                category = 'metadata';
+            } else if (geo?.has_handwriting === true) {
+                category = 'questionAnswer';
+            } else {
+                category = 'questionOnly';
+            }
+
+            return {
+                pageIndex,
+                questions: structuredQuestions,
+                category,
+                flatQuestions,
+            };
+        });
+
+        // Base-question handwriting continuity promotion:
+        // If ANY page belonging to base question Q has handwriting, promote ALL pages of Q to `questionAnswer`.
+        const attemptedBases = new Set<string>();
+        for (const m of maps) {
+            if (m.category !== 'questionAnswer') continue;
+            for (const q of m.questions) {
+                const base = cleanQStr(q.questionNumber).match(/^(\d+)/)?.[1];
+                if (base) attemptedBases.add(base);
+            }
+        }
+        if (attemptedBases.size > 0) {
+            for (const m of maps) {
+                if (m.category !== 'questionOnly') continue;
+                const sharesAttemptedBase = m.questions.some((q) => {
+                    const base = cleanQStr(q.questionNumber).match(/^(\d+)/)?.[1];
+                    return Boolean(base && attemptedBases.has(base));
+                });
+                if (sharesAttemptedBase) {
+                    m.category = 'questionAnswer';
+                }
+            }
+        }
+
+        return maps;
+    }
+
+    /**
+     * Text-only Fast Mapper for born-digital PDFs (`IntakePdfArtifact.isDigitalTextRich === true`).
+     * Replaces multi-batch Vision mapping (~$0.0192 on 32p) with a single `images: []` Lite call (~$0.0010).
+     * Returns `null` on any error or page-count mismatch so Stage 2 transparently falls back to Vision.
+     */
+    static async mapDigitalPdfPages(params: {
+        pageTexts: Array<{ pageIndex: number; text: string }>;
+        geometryResults: Array<{
+            is_cover_page?: boolean;
+            is_reference_insert?: boolean;
+            has_handwriting?: boolean;
+            has_printed_questions?: boolean;
+        } | null | undefined>;
+        tracker?: UsageTracker;
+        markingScopeLabel?: string;
+    }): Promise<PageMap[] | null> {
+        const { pageTexts, geometryResults, tracker, markingScopeLabel } = params;
+        if (!Array.isArray(pageTexts) || pageTexts.length === 0) return null;
+        if (!Array.isArray(geometryResults) || geometryResults.length !== pageTexts.length) return null;
+
+        const startTime = Date.now();
+        const MAX_CHARS_PER_PAGE = 900;
+        const pageBlock = pageTexts
+            .map((p, idx) => {
+                const compact = String(p.text || '')
+                    .replace(/\r\n/g, '\n')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim()
+                    .slice(0, MAX_CHARS_PER_PAGE);
+                return `[P${idx}] ${compact || '(empty)'}`;
+            })
+            .join('\n\n');
+
+        const scopeLine = markingScopeLabel?.trim()
+            ? `\nStudent scope hint (disambiguation only): ${markingScopeLabel.trim()}`
+            : '';
+
+        const systemPrompt = `You map printed exam paper pages to their question/sub-question labels.
+Return ONLY valid JSON: {"p":[[],["1.1","1.2"],...]}
+Rules:
+- "p" MUST have EXACTLY ${pageTexts.length} arrays (one per page [P0]..[P${pageTexts.length - 1}] in exact order).
+- List every printed question/sub-question label starting or continued on that page.
+- Normalize leading zeros: "01.1" -> "1.1", "03.2" -> "3.2", "Question 4 (a)" -> "4a", "Question 4 (a)(i)" -> "4ai".
+- Cover pages, instructions, blank pages, formula sheets, and end pages -> [].
+- Continuation pages showing only sub-parts like "(b)" or "(c)" inherit the preceding page's base question number.
+- Never invent labels that are not supported by the page text.${scopeLine}`;
+
+        try {
+            const response = await ModelProvider.callGeminiChat(
+                systemPrompt,
+                `Map these ${pageTexts.length} exam PDF pages:\n\n${pageBlock}`,
+                [],
+                'lite',
+                true,
+                tracker,
+                'mapper'
+            );
+
+            const cleaned = String(response.content || '')
+                .replace(/```json\s*/gi, '')
+                .replace(/```\s*/g, '')
+                .trim();
+
+            let parsed: any;
+            try {
+                parsed = JSON.parse(cleaned);
+            } catch {
+                const s = cleaned.indexOf('{');
+                const e = cleaned.lastIndexOf('}');
+                if (s >= 0 && e > s) {
+                    parsed = JSON.parse(cleaned.slice(s, e + 1).replace(/,\s*([}\]])/g, '$1'));
+                } else {
+                    return null;
+                }
+            }
+
+            const pArr: any = parsed?.p;
+            if (!Array.isArray(pArr) || pArr.length !== pageTexts.length) {
+                console.warn(
+                    `⚠️ [FAST-DIGITAL-MAPPER] Page-count mismatch (got ${Array.isArray(pArr) ? pArr.length : 'non-array'}, expected ${pageTexts.length}) — falling back to Vision mapper.`
+                );
+                return null;
+            }
+
+            const pagesQuestionLists: string[][] = pArr.map((entry: any) =>
+                Array.isArray(entry) ? entry.map((x: any) => String(x ?? '').trim()).filter(Boolean) : []
+            );
+
+            const maps = this.buildDigitalPageMapsFromTextResult({
+                pagesQuestionLists,
+                pageIndices: pageTexts.map((p) => p.pageIndex),
+                geometryResults,
+            });
+
+            const durationSec = ((Date.now() - startTime) / 1000).toFixed(2);
+            console.log(
+                `⚡ [FAST-DIGITAL-MAPPER] Mapped ${pageTexts.length} born-digital PDF page(s) via text-only Lite (0 Vision tokens) in ${durationSec}s.`
+            );
+            return maps;
+        } catch (err) {
+            console.warn(
+                '⚠️ [FAST-DIGITAL-MAPPER] Text-only mapping failed; falling back to Vision mapper:',
+                err instanceof Error ? err.message : String(err)
+            );
+            return null;
+        }
+    }
 }

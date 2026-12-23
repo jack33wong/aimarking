@@ -360,6 +360,31 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             })
             .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
 
+        const resolveArtifactForFile = (targetFile?: Express.Multer.File) => {
+            if (!targetFile || !ctx.intakePdfArtifacts) return undefined;
+            const fileIdx = Array.isArray(files) ? files.indexOf(targetFile) : -1;
+            if (fileIdx >= 0 && ctx.intakePdfArtifacts.has(fileIdx)) {
+                return ctx.intakePdfArtifacts.get(fileIdx);
+            }
+            const name = String(targetFile.originalname || '').trim().toLowerCase();
+            if (!name) return undefined;
+            for (const art of ctx.intakePdfArtifacts.values()) {
+                if (art.originalName.trim().toLowerCase() === name) return art;
+            }
+            return undefined;
+        };
+        const msArtifact = resolveArtifactForFile(deferredSchemePdfFiles[0]);
+        const msSourceIsDigitalPdf = Boolean(deferredSchemePdfFiles.length > 0 && msArtifact?.isDigitalTextRich);
+        const qpFile = (files || []).find(
+            (f: Express.Multer.File) =>
+                f?.mimetype === 'application/pdf' &&
+                !deferredSchemePdfFiles.includes(f) &&
+                !(ctx.deferredExaminerReportPdfFiles || []).includes(f)
+        );
+        const qpArtifact = resolveArtifactForFile(qpFile);
+        const qpSourceIsDigitalPdf = Boolean(qpArtifact?.isDigitalTextRich);
+        const digitalQpPageTexts = qpArtifact?.isDigitalTextRich ? qpArtifact.pageTexts : undefined;
+
         import('../MarkingSchemeParserService.js')
             .then(({ MarkingSchemeParserService }) => {
                 void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
@@ -371,6 +396,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                     blankMappedPages,
                     attemptedQuestionPages,
                     hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                    sourceIsDigitalPdf: msSourceIsDigitalPdf,
+                    qpSourceIsDigitalPdf,
+                    digitalQpPageTexts,
+                    tracker: usageTracker,
                     auditContext: {
                         userId: userId || 'anonymous',
                         sessionId: options.sessionId || submissionId,
@@ -454,6 +483,20 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 })
                 .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
 
+            const qpFileForCatalog = (files || []).find(
+                (f: Express.Multer.File) =>
+                    f?.mimetype === 'application/pdf' &&
+                    !deferredSchemePdfFiles.includes(f) &&
+                    !(ctx.deferredExaminerReportPdfFiles || []).includes(f)
+            );
+            const qpIdxForCatalog = qpFileForCatalog && Array.isArray(files) ? files.indexOf(qpFileForCatalog) : -1;
+            const qpArtifactForCatalog =
+                qpIdxForCatalog >= 0 && ctx.intakePdfArtifacts ? ctx.intakePdfArtifacts.get(qpIdxForCatalog) : undefined;
+            const qpOnlySourceIsDigitalPdf = Boolean(qpArtifactForCatalog?.isDigitalTextRich);
+            const qpOnlyDigitalPageTexts = qpArtifactForCatalog?.isDigitalTextRich
+                ? qpArtifactForCatalog.pageTexts
+                : undefined;
+
             const detectedSubj = (geometryResults || []).find(g => g && !g.is_marking_scheme && g.detected_subject)?.detected_subject;
             import('../MarkingSchemeParserService.js')
                 .then(({ MarkingSchemeParserService }) => {
@@ -470,6 +513,9 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                         documentEvidenceText: qpUploadEvidenceText,
                         blankMappedPages: qpBlankMappedPages,
                         attemptedQuestionPages: qpAttemptedQuestionPages,
+                        qpSourceIsDigitalPdf: qpOnlySourceIsDigitalPdf,
+                        digitalQpPageTexts: qpOnlyDigitalPageTexts,
+                        tracker: usageTracker,
                         auditContext: {
                             userId: userId || 'anonymous',
                             sessionId: options.sessionId || submissionId,

@@ -18,7 +18,7 @@ import { parseMarkingScope } from '../MarkingScopeUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
-import { MULTI_IMAGE_STEPS, formatMarkSchemeRequiredMessage, type FreeTierPartialMarkingInfo, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { MULTI_IMAGE_STEPS, formatMarkSchemeRequiredMessage, buildIntakePdfArtifact, type IntakePdfArtifact, type FreeTierPartialMarkingInfo, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { formatRejectionTitle } from '../../../utils/TextNormalizationUtils.js';
 import { filterPagesBySelectedRawIndices, buildPreRasterizationPlan, buildRawCombinedPageLimitError, planPreRasterFreeMultiPdfScope } from './PipelineQuotaHelpers.js';
 
@@ -148,6 +148,31 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                         ? 'Mixed (Images + PDFs)'
                         : 'Unknown';
     console.log(`[INPUT TYPE] Detected: ${inputType} (${files.length} files)`);
+
+    // --- Stage 1A One-Time Digital PDF Text Extraction ($0.00, Poppler pdftotext / GS fallback) ---
+    const intakePdfArtifacts = new Map<number, IntakePdfArtifact>();
+    const pdfTargets = files
+        .map((file, idx) => ({ file, idx }))
+        .filter(({ file }) => file?.mimetype === 'application/pdf' && file.buffer && file.buffer.length >= 8);
+    if (pdfTargets.length > 0) {
+        await Promise.all(
+            pdfTargets.map(async ({ file, idx }) => {
+                const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+                const extracted = await PdfProcessingService.extractPdfPagesText(file.buffer).catch(() => null);
+                const artifact = buildIntakePdfArtifact({
+                    fileIndex: idx,
+                    originalName: file.originalname || `document-${idx}.pdf`,
+                    sha256,
+                    extracted,
+                });
+                intakePdfArtifacts.set(idx, artifact);
+                console.log(
+                    `📄 [INTAKE-PDF-TEXT] "${artifact.originalName}": ${artifact.pageCount}p | digital=${artifact.isDigitalTextRich} (nonEmpty=${artifact.nonEmptyPageCount}/${artifact.pageCount}, chars=${artifact.totalChars.toLocaleString()}${artifact.hasCorruptedGlyphs ? ', corruptedGlyphs=true' : ''})`
+                );
+            })
+        );
+    }
+    ctx.intakePdfArtifacts = intakePdfArtifacts;
 
     // --- Hoisted Page Limits (shared DRY rule via PreFlightRules.ts) ---
     const pageLimits = resolvePageLimits(userId, (req as any).userPlan);
@@ -638,6 +663,9 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             standardizedPages.forEach((page, idx) => {
                 page.originalFileName = originalFileName;
                 (page as any)._sourceIndex = 0;
+                (page as any)._localPdfPageIndex = effectiveSelectedPageIndices
+                    ? effectiveSelectedPageIndices[idx]
+                    : page.pageIndex;
                 (page as any)._rawPageIndex = effectiveSelectedPageIndices
                     ? effectiveSelectedPageIndices[idx]
                     : (filePlan?.globalRawOffset ?? 0) + page.pageIndex;
@@ -734,6 +762,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                     pdfPages.forEach((page) => {
                         page.originalFileName = file.originalname || `pdf-${index + 1}.pdf`;
                         (page as any)._sourceIndex = index;
+                        (page as any)._localPdfPageIndex = page.pageIndex;
                         if (filePlan?.globalRawOffset !== null && filePlan?.globalRawOffset !== undefined) {
                             (page as any)._rawPageIndex = filePlan.globalRawOffset + page.pageIndex;
                         }
@@ -1041,6 +1070,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                     await Promise.all(pdfPages.map(async (page) => {
                         page.originalFileName = file.originalname || `pdf-${index + 1}.pdf`;
                         (page as any)._sourceIndex = index;
+                        (page as any)._localPdfPageIndex = page.pageIndex;
                         if (filePlan?.globalRawOffset !== null && filePlan?.globalRawOffset !== undefined) {
                             (page as any)._rawPageIndex = filePlan.globalRawOffset + page.pageIndex;
                         }
@@ -1624,6 +1654,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     }
     } // End of else (!preFlightBucket)
     Object.assign(ctx, {
+        intakePdfArtifacts,
         actualModel, userId, isAuthenticated, model, examType, subject, level, examBoard, paper, year, season,
         inputQuestionNumber, inputMarkingScheme, userConfirmedPaper, preInspectRejected, preInspectReuse,
         preInspectDbCandidate, inputMarkingSchemeCameFromDb, selectedTier, debugClassification,

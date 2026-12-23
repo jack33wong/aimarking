@@ -11,6 +11,7 @@ import {
   hasVerifiedUnofficialGeometryFlag
 } from './MarkingHelpers.js';
 import { hasSeriesConflict } from './questionDetectionService.js';
+import { normalizeFullPaperCode as canonicalNormalizeFullPaperCode } from '../../domain/curriculum/index.js';
 
 export type SupportedUserPlan = 'free' | 'pro' | 'ultra' | 'admin_test';
 
@@ -221,15 +222,11 @@ export function extractDistinctUnsupportedSubjects(unsupportedPages: GeometryAna
 }
 
 /**
- * Extract normalized full official paper codes (e.g. "1MA1/2H", "8700/1", "J560/01") and return unique list.
+ * Extract normalized full official paper codes (e.g. "8464/B/1F", "1MA1/2H", "8700/1", "J560/01", "C112U10-1").
+ * Delegates to the single canonical PaperIdentity parser.
  */
 export function normalizeFullPaperCode(code?: string): string | undefined {
-  if (!code) return undefined;
-  const upper = code.toUpperCase();
-  const wjec = upper.match(/\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/);
-  if (wjec) return wjec[1];
-  const m = upper.match(/\b([0-9A-Z]{3,6}\/[0-9A-Z]{1,3})\b/);
-  return m ? m[1] : undefined;
+  return canonicalNormalizeFullPaperCode(code);
 }
 
 export function findDistinctFullPaperCodes(codes: Array<string | undefined>): string[] {

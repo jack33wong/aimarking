@@ -640,9 +640,6 @@ router.post('/chat', optionalAuth, async (req, res) => {
           progressTracker.completeCurrentStep();
           progressTracker.startStep('generating_response');
 
-          // Simulate processing time for "Generating response..." step
-          await new Promise(resolve => setTimeout(resolve, 1500)); // 1.5 seconds
-
           contextualResult = await MarkingServiceLocator.generateContextualResponse(
             message,  // user's message text
             chatHistory,  // chat history for context (fallback if contextSummary used, or ignored)

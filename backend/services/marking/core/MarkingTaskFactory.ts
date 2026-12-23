@@ -12,6 +12,176 @@ export class MarkingTaskFactory {
      * Faithfully migrates the original "createMarkingTasksFromClassification" logic.
      * Includes Phase 1 (Grouping), Phase 1.5 (Master Landmarks), and Phase 2 (Task Assembly).
      */
+    /**
+     * Deterministically extracts printed per-sub-question and parent total mark allocations
+     * from born-digital PDF per-page text (`IntakePdfArtifact.pageTexts`).
+     * Stops leaking marks across question boundaries on shared pages (e.g. Q3 bottom + Q4 top).
+     */
+    static extractPrintedMarksFromPageTexts(params: {
+        baseQNum: string;
+        pageIndices: number[];
+        pageTextByIndex: Map<number, string>;
+        subLabels?: string[];
+    }): { subScores: Record<string, number>; parentTotal: number } {
+        const { baseQNum, pageIndices, pageTextByIndex, subLabels = [] } = params;
+        const cleanBase = String(baseQNum || '').trim().replace(/^0+(?=\d)/, '');
+        const subScores: Record<string, number> = {};
+        let parentTotal = 0;
+        let fallbackSingleTotal = 0;
+
+        if (!cleanBase || !pageTextByIndex || pageTextByIndex.size === 0) {
+            return { subScores, parentTotal };
+        }
+
+        const totalLineRegex = /(?:total\s+for\s+question\s+0*(\d{1,2})\s*(?:=|is|:)?\s*(\d{1,2})\s*marks?)/i;
+        const namedQuestionHeaderRegex = /^\s*question\s+0*(\d{1,2})\b/i;
+        const decimalSubHeaderRegex = /^\s*0*(\d{1,2})\.(\d{1,2})(?=\s|$|[.)])/;
+        const explicitPartRegex = /^\s*0*(\d{1,2})\s*\(\s*([a-z])\s*\)(?:\s*\(\s*([ivx]+)\s*\))?/i;
+        const standaloneLetterRegex = /^\s*\(\s*([a-z])\s*\)(?:\s*\(\s*([ivx]+)\s*\))?(?=\s|$)/i;
+        const standaloneRomanRegex = /^\s*\(\s*([ivx]{1,4})\s*\)(?=\s|$)/i;
+
+        const explicitMarksRegex = /(?:\[\s*(\d{1,2})\s*marks?\s*\]|\(\s*(\d{1,2})\s*marks?\s*\))/gi;
+        const trailingBareBracketRegex = /(?:\[\s*(\d{1,2})\s*\]|\(\s*(\d{1,2})\s*\))\s*$/;
+
+        const hasKnownSubLabels = subLabels.some(l => l !== cleanBase && l.startsWith(cleanBase));
+        let activeSubLabel: string | null = null;
+        let lastLetterPart = '';
+        let inOtherQuestion = false;
+
+        const orderedPages = Array.from(new Set(pageIndices)).sort((a, b) => a - b);
+        for (const pageIdx of orderedPages) {
+            const rawText = pageTextByIndex.get(pageIdx);
+            if (!rawText || !rawText.trim()) continue;
+            const lines = rawText.split(/\r?\n/);
+
+            for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line) continue;
+
+                // 1. Explicit "Total for Question N = M marks" line
+                const totalMatch = line.match(totalLineRegex);
+                if (totalMatch) {
+                    const tQ = totalMatch[1].replace(/^0+(?=\d)/, '');
+                    const tM = parseInt(totalMatch[2], 10);
+                    if (tQ === cleanBase && tM > 0 && tM <= 50) {
+                        parentTotal = tM;
+                    }
+                    activeSubLabel = null;
+                    inOtherQuestion = tQ !== cleanBase;
+                    continue;
+                }
+
+                // 2. Explicit "Question N" header
+                const qHeaderMatch = line.match(namedQuestionHeaderRegex);
+                if (qHeaderMatch) {
+                    const hQ = qHeaderMatch[1].replace(/^0+(?=\d)/, '');
+                    if (hQ === cleanBase) {
+                        inOtherQuestion = false;
+                        activeSubLabel = null;
+                        lastLetterPart = '';
+                    } else {
+                        inOtherQuestion = true;
+                        activeSubLabel = null;
+                    }
+                }
+
+                // 3. Decimal sub-question header (e.g. AQA "03.1", "3.2", "04.1")
+                const decMatch = line.match(decimalSubHeaderRegex);
+                if (decMatch) {
+                    const dBase = decMatch[1].replace(/^0+(?=\d)/, '');
+                    const dSub = decMatch[2];
+                    // Ignore pure decimal numbers like "0.5" or "2.93" that don't represent a question header unless matching base/positive
+                    if (parseInt(dBase, 10) >= 1 && parseInt(dSub, 10) >= 1) {
+                        if (dBase === cleanBase) {
+                            inOtherQuestion = false;
+                            activeSubLabel = `${cleanBase}.${dSub}`;
+                        } else if (!hasKnownSubLabels || parseInt(dBase, 10) > parseInt(cleanBase, 10) || parseInt(dBase, 10) < parseInt(cleanBase, 10)) {
+                            // Guard against decimal values mid-sentence (only switch away if line looks like a real header or another integer Q)
+                            const looksLikeQuestionStart = /^0*\d{1,2}\.\d{1,2}\s+(?:[A-Z]|What|Which|Why|How|Give|State|Explain|Describe|Calculate|Complete|Draw|Name|Suggest|Evaluate|Compare)/i.test(line)
+                                || line.match(/^0*\d{1,2}\.\d{1,2}\s*$/);
+                            if (looksLikeQuestionStart) {
+                                inOtherQuestion = true;
+                                activeSubLabel = null;
+                            }
+                        }
+                    }
+                } else {
+                    // 4. Explicit lettered header (e.g. "3(a)", "3(a)(i)")
+                    const expPart = line.match(explicitPartRegex);
+                    if (expPart) {
+                        const pBase = expPart[1].replace(/^0+(?=\d)/, '');
+                        if (pBase === cleanBase) {
+                            inOtherQuestion = false;
+                            lastLetterPart = expPart[2].toLowerCase();
+                            const part = lastLetterPart + (expPart[3] ? expPart[3].toLowerCase() : '');
+                            activeSubLabel = combineQuestionAndPart(cleanBase, part);
+                        } else {
+                            inOtherQuestion = true;
+                            activeSubLabel = null;
+                        }
+                    } else if (!inOtherQuestion) {
+                        // 5. Standalone "(a)" / "(b)(i)" / "(ii)" inside the current question
+                        const letterMatch = line.match(standaloneLetterRegex);
+                        if (letterMatch) {
+                            const letter = letterMatch[1].toLowerCase();
+                            if (!/^[ivx]+$/i.test(letter) || letter === 'i' || letter === 'v' || letter === 'x') {
+                                // Only treat standalone "(i)" as roman if we already have a parent letter part
+                                if (letterMatch[1].toLowerCase() === 'i' && lastLetterPart) {
+                                    activeSubLabel = combineQuestionAndPart(cleanBase, `${lastLetterPart}i`);
+                                } else {
+                                    lastLetterPart = letter;
+                                    const part = letter + (letterMatch[2] ? letterMatch[2].toLowerCase() : '');
+                                    activeSubLabel = combineQuestionAndPart(cleanBase, part);
+                                }
+                            }
+                        } else {
+                            const romanMatch = line.match(standaloneRomanRegex);
+                            if (romanMatch && lastLetterPart) {
+                                activeSubLabel = combineQuestionAndPart(cleanBase, `${lastLetterPart}${romanMatch[1].toLowerCase()}`);
+                            }
+                        }
+                    }
+                }
+
+                if (inOtherQuestion) continue;
+
+                // 6. Extract mark bracket from this line
+                let foundMark = 0;
+                explicitMarksRegex.lastIndex = 0;
+                let mMatch: RegExpExecArray | null;
+                while ((mMatch = explicitMarksRegex.exec(line)) !== null) {
+                    const val = parseInt(mMatch[1] || mMatch[2], 10);
+                    if (val > 0 && val <= 45) {
+                        foundMark = val;
+                    }
+                }
+                if (foundMark === 0) {
+                    const bareMatch = line.match(trailingBareBracketRegex);
+                    if (bareMatch) {
+                        const val = parseInt(bareMatch[1] || bareMatch[2], 10);
+                        if (val > 0 && val <= 45) {
+                            foundMark = val;
+                        }
+                    }
+                }
+
+                if (foundMark > 0) {
+                    if (activeSubLabel && !(subScores[activeSubLabel] > 0)) {
+                        subScores[activeSubLabel] = foundMark;
+                    } else if (!activeSubLabel && fallbackSingleTotal === 0) {
+                        fallbackSingleTotal = foundMark;
+                    }
+                }
+            }
+        }
+
+        if (Object.keys(subScores).length === 0 && parentTotal === 0 && fallbackSingleTotal > 0) {
+            parentTotal = fallbackSingleTotal;
+        }
+
+        return { subScores, parentTotal };
+    }
+
     static createTasksFromClassification(
         classificationResult: any,
         allPagesOcrData: any[],
@@ -19,7 +189,8 @@ export class MarkingTaskFactory {
         pageDimensionsMap: Map<number, { width: number; height: number }>,
         standardizedPages: any[],
         mapperResults?: any[],
-        metaPageIndices?: number[]
+        metaPageIndices?: number[],
+        pageTextByPageIndex?: Map<number, string>
     ): MarkingTask[] {
         const tasks: MarkingTask[] = [];
         if (!classificationResult?.questions) return tasks;
@@ -567,7 +738,8 @@ export class MarkingTaskFactory {
             });
 
             // Prune leading zero-work, zero-OCR section-intro cover page on multi-page tasks (e.g. Q12 Section C intro sheet)
-            // while keeping `effectiveSourceImageIndices` and `questionImages` strictly 1-to-1 aligned for MarkingPromptAdapter.
+            // ONLY when later pages actually have seg/OCR AND the first page does NOT own any sub-question of this question.
+            // This prevents silently deleting the opening page of completely blank multi-page questions (e.g. Q3.1-3.3, Q4.1-4.2, Q5.1-5.2, Q6.1).
             let effectiveSourceImageIndices: number[] = [...group.sourceImageIndices];
             if (effectiveSourceImageIndices.length >= 2) {
                 const firstPageIdx = effectiveSourceImageIndices[0];
@@ -577,7 +749,19 @@ export class MarkingTaskFactory {
                 const hasOcrOnFirstPage = allOcrBlocks.some(
                     (b: any) => Number(b?.pageIndex) === Number(firstPageIdx)
                 );
-                if (!hasSegOnFirstPage && !hasOcrOnFirstPage) {
+                const hasSegOrOcrOnLaterPage = effectiveSourceImageIndices.slice(1).some((pIdx) =>
+                    (group.aiSegmentationResults || []).some((s: any) => Number(s?.pageIndex) === Number(pIdx)) ||
+                    allOcrBlocks.some((b: any) => Number(b?.pageIndex) === Number(pIdx))
+                );
+                const firstPageOwnsSubQuestion = globalExpectedQuestions.some(
+                    (eq) =>
+                        eq.label !== baseQNum &&
+                        eq.label.startsWith(baseQNum) &&
+                        isNaN(Number(eq.label.charAt(baseQNum.length))) &&
+                        Array.isArray(eq.targetPages) &&
+                        eq.targetPages.includes(Number(firstPageIdx))
+                );
+                if (!hasSegOnFirstPage && !hasOcrOnFirstPage && hasSegOrOcrOnLaterPage && !firstPageOwnsSubQuestion) {
                     const candidatePages = effectiveSourceImageIndices.slice(1);
                     const stillHasImages = candidatePages.some(imageIdx =>
                         Boolean(standardizedPages.find(p => p.pageIndex === imageIdx)?.imageData)
@@ -745,6 +929,24 @@ export class MarkingTaskFactory {
                 }
                 if (parentHeaderMarks === 0) {
                     parentHeaderMarks = Number((group as any).mainQuestion?.marks || (group as any).mainQuestion?.totalMarks || 0);
+                }
+
+                // Pass B3: Deterministic born-digital PDF text mark recovery (zero LLM cost, covers blank & attempted pages alike)
+                if (pageTextByPageIndex && pageTextByPageIndex.size > 0) {
+                    const textRecovered = MarkingTaskFactory.extractPrintedMarksFromPageTexts({
+                        baseQNum,
+                        pageIndices: effectiveSourceImageIndices,
+                        pageTextByIndex: pageTextByPageIndex,
+                        subLabels: subLabelsForQ
+                    });
+                    for (const [k, v] of Object.entries(textRecovered.subScores)) {
+                        if (v > 0 && !(subScores[k] > 0)) {
+                            subScores[k] = v;
+                        }
+                    }
+                    if (parentHeaderMarks === 0 && textRecovered.parentTotal > 0) {
+                        parentHeaderMarks = textRecovered.parentTotal;
+                    }
                 }
 
                 // Pass C: Equal-Split Parent Budget Fallback (e.g. English Q1 "[ 4 marks ]" across 4 MCQ sub-questions 1.1–1.4)

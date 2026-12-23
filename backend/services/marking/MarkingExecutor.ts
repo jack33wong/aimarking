@@ -324,13 +324,24 @@ export async function executeMarkingForQuestion(
     const subScoresSum = Object.entries(task.markingScheme?.subQuestionMaxScores || {})
       .filter(([k]) => k !== qIdStr && k.startsWith(qIdStr))
       .reduce((sum, [, v]) => sum + (Number(v) || 0), 0);
+    const metaSubScoresSum =
+      subScoresSum === 0 && Array.isArray(task.subQuestionMetadata?.subQuestions)
+        ? task.subQuestionMetadata!.subQuestions.reduce((sum: number, sq: any) => {
+            const m = extractPrintedTotalMarksFromQuestionText(sq?.text);
+            return sum + (m > 0 ? m : 0);
+          }, 0)
+        : 0;
     const schemeTotalMarks =
       Number(task.markingScheme?.totalMarks || 0) ||
       subScoresSum ||
+      metaSubScoresSum ||
       extractPrintedTotalMarksFromQuestionText(task.questionText);
-    if (isTaskCompletelyUnattempted && schemeTotalMarks > 0) {
-      console.log(`⚪ [UNATTEMPTED-SHORTCIRCUIT] Q${questionId}: Zero student work detected. Short-circuiting to 0/${schemeTotalMarks} with neutral Not attempted pill.`);
-      return buildUnattemptedQuestionResult(task, semanticZones, schemeTotalMarks);
+    if (isTaskCompletelyUnattempted && (schemeTotalMarks > 0 || task.markingScheme?.isGeneric)) {
+      const safeTotal = Math.max(0, Number(schemeTotalMarks || 0));
+      console.log(
+        `⚪ [UNATTEMPTED-SHORTCIRCUIT] Q${questionId}: Zero student work detected (${safeTotal > 0 ? `0/${safeTotal}` : 'generic-unmarked'}). Short-circuiting with $0.00 LLM cost.`
+      );
+      return buildUnattemptedQuestionResult(task, semanticZones, safeTotal);
     }
 
     // --- 3. AI EXECUTION ---
@@ -931,7 +942,8 @@ export function createMarkingTasksFromClassification(
   pageDimensionsMap: Map<number, { width: number; height: number }>,
   standardizedPages: any[],
   allClassificationResults?: any[],
-  metaPageIndices?: number[]
+  metaPageIndices?: number[],
+  pageTextByPageIndex?: Map<number, string>
 ): MarkingTask[] {
   return MarkingTaskFactory.createTasksFromClassification(
     classificationResult,
@@ -940,7 +952,8 @@ export function createMarkingTasksFromClassification(
     pageDimensionsMap,
     standardizedPages,
     allClassificationResults,
-    metaPageIndices
+    metaPageIndices,
+    pageTextByPageIndex
   );
 }
 
@@ -1033,7 +1046,6 @@ export function buildUnattemptedQuestionResult(
   );
 
   const annotations: any[] = [];
-  const targets = subKeys.length > 0 ? subKeys : [questionId];
 
   const normKey = (s?: string) => String(s || '').replace(/^0+(?=\d)/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const isLetterSuffix = (s?: string) => Boolean(s && !/^\d+$/.test(s) && /[a-z]/i.test(s));
@@ -1053,6 +1065,20 @@ export function buildUnattemptedQuestionResult(
     if (baseOfKey && normBaseQId && baseOfKey === normBaseQId) return true;
     return qOwnerRegex.test(trimmed);
   };
+
+  // When Generic-Mode blank tasks on scanned PDFs have no recovered sub-question scores (totalMarks = 0),
+  // still discover sub-question labels from subQuestionPageMap so each blank sub-question gets a neutral pill.
+  const pageMapSubKeys =
+    subKeys.length === 0
+      ? (() => {
+          const allOwned = Object.keys(task.subQuestionPageMap || {}).filter(
+            k => k !== questionId && keyBelongsToQuestion(k)
+          );
+          const fullKeys = allOwned.filter(k => /^\d+(?:\.[a-z0-9]+|[a-z]+)$/i.test(k.trim()));
+          return fullKeys.length > 0 ? fullKeys : allOwned.filter(k => !/^\d+$/.test(k.trim()));
+        })()
+      : [];
+  const targets = subKeys.length > 0 ? subKeys : (pageMapSubKeys.length > 0 ? pageMapSubKeys : [questionId]);
 
   const filterZonesToAllowedPages = (zones: any[]): any[] => {
     if (!Array.isArray(zones)) return [];
@@ -1162,6 +1188,7 @@ export function buildUnattemptedQuestionResult(
     }
 
     const subMax = subKeys.length > 0 ? Number(subMaxMap[label]) : totalMarks;
+    const hasPositiveSubMax = Number.isFinite(subMax) && subMax > 0;
     const badgePrefix = samePageZonelessTotal > 1 && label !== questionId ? `${label} · ` : '';
 
     annotations.push({
@@ -1169,7 +1196,7 @@ export function buildUnattemptedQuestionResult(
       text: 'Not attempted',
       reasoning: 'Not attempted',
       isUnattempted: true,
-      scoreBadgeText: subMax > 0 ? `${badgePrefix}0/${subMax}` : undefined,
+      scoreBadgeText: hasPositiveSubMax ? `${badgePrefix}0/${subMax}` : undefined,
       subQuestion: label,
       pageIndex: pIdx,
       ocr_match_status: 'UNMATCHED',
