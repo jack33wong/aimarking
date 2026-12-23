@@ -27,7 +27,7 @@ export class MarkingTaskFactory {
         const cleanBase = String(baseQNum || '').trim().replace(/^0+(?=\d)/, '');
         const subScores: Record<string, number> = {};
         let parentTotal = 0;
-        let fallbackSingleTotal = 0;
+        const allMarksInQuestion: number[] = [];
 
         if (!cleanBase || !pageTextByIndex || pageTextByIndex.size === 0) {
             return { subScores, parentTotal };
@@ -35,7 +35,9 @@ export class MarkingTaskFactory {
 
         const totalLineRegex = /(?:total\s+for\s+question\s+0*(\d{1,2})\s*(?:=|is|:)?\s*(\d{1,2})\s*marks?)/i;
         const namedQuestionHeaderRegex = /^\s*question\s+0*(\d{1,2})\b/i;
-        const decimalSubHeaderRegex = /^\s*0*(\d{1,2})\.(\d{1,2})(?=\s|$|[.)])/;
+        const decimalSubHeaderRegex = /^\s*0?\s*(\d{1,2})\s*\.\s*(\d{1,2})(?=\s|$|[.)])/;
+        const splitBaseOnlyRegex = /^\s*0?\s*(\d{1,2})\s*\.?\s*$/;
+        const splitSubContinuationRegex = /^\s*\.?\s*(\d{1,2})(?:\s|$)/;
         const explicitPartRegex = /^\s*0*(\d{1,2})\s*\(\s*([a-z])\s*\)(?:\s*\(\s*([ivx]+)\s*\))?/i;
         const standaloneLetterRegex = /^\s*\(\s*([a-z])\s*\)(?:\s*\(\s*([ivx]+)\s*\))?(?=\s|$)/i;
         const standaloneRomanRegex = /^\s*\(\s*([ivx]{1,4})\s*\)(?=\s|$)/i;
@@ -47,6 +49,30 @@ export class MarkingTaskFactory {
         let activeSubLabel: string | null = null;
         let lastLetterPart = '';
         let inOtherQuestion = false;
+        let pendingSplitBase: string | null = null;
+
+        const applyDecimalHeader = (dBaseRaw: string, dSubRaw: string, line: string) => {
+            const dBase = dBaseRaw.replace(/^0+(?=\d)/, '');
+            const dSub = dSubRaw.replace(/^0+(?=\d)/, '');
+            const dBaseNum = parseInt(dBase, 10);
+            const dSubNum = parseInt(dSub, 10);
+            if (!(dBaseNum >= 1 && dSubNum >= 1 && dSubNum <= 20)) return;
+
+            if (dBase === cleanBase) {
+                inOtherQuestion = false;
+                activeSubLabel = `${cleanBase}.${dSub}`;
+            } else if (!hasKnownSubLabels || dBaseNum > parseInt(cleanBase, 10) || dBaseNum < parseInt(cleanBase, 10)) {
+                const looksLikeQuestionStart =
+                    /^0?\s*\d{1,2}\s*\.\s*\d{1,2}\s+(?:[A-Z]|What|Which|Why|How|Give|State|Explain|Describe|Calculate|Complete|Draw|Name|Suggest|Evaluate|Compare)/i.test(line) ||
+                    /^\s*0?\s*\d{1,2}\s*\.\s*\d{1,2}\s*$/.test(line) ||
+                    /^\s*\.?\s*\d{1,2}\s+(?:[A-Z]|What|Which|Why|How|Give|State|Explain|Describe|Calculate|Complete|Draw|Name|Suggest|Evaluate|Compare)/i.test(line) ||
+                    /^\s*\.?\s*\d{1,2}\s*$/.test(line);
+                if (looksLikeQuestionStart) {
+                    inOtherQuestion = true;
+                    activeSubLabel = null;
+                }
+            }
+        };
 
         const orderedPages = Array.from(new Set(pageIndices)).sort((a, b) => a - b);
         for (const pageIdx of orderedPages) {
@@ -57,6 +83,18 @@ export class MarkingTaskFactory {
             for (const rawLine of lines) {
                 const line = rawLine.trim();
                 if (!line) continue;
+
+                // 0. Resolve split-line AQA margin header (e.g. "02" on one line, "1  Photosynthesis..." or ". 1" on next)
+                if (pendingSplitBase) {
+                    const contMatch = line.match(splitSubContinuationRegex);
+                    if (contMatch) {
+                        const subNum = parseInt(contMatch[1], 10);
+                        if (subNum >= 1 && subNum <= 20) {
+                            applyDecimalHeader(pendingSplitBase, contMatch[1], line);
+                        }
+                    }
+                    pendingSplitBase = null;
+                }
 
                 // 1. Explicit "Total for Question N = M marks" line
                 const totalMatch = line.match(totalLineRegex);
@@ -85,26 +123,20 @@ export class MarkingTaskFactory {
                     }
                 }
 
-                // 3. Decimal sub-question header (e.g. AQA "03.1", "3.2", "04.1")
+                // 2b. Standalone split margin base number (e.g. "02", "0 2", "02.")
+                const splitBaseMatch = line.match(splitBaseOnlyRegex);
+                if (splitBaseMatch) {
+                    const bNum = parseInt(splitBaseMatch[1], 10);
+                    if (bNum >= 1 && bNum <= 60) {
+                        pendingSplitBase = splitBaseMatch[1].replace(/^0+(?=\d)/, '');
+                        continue;
+                    }
+                }
+
+                // 3. Decimal sub-question header (e.g. AQA "03.1", "0 3 . 1", "3.2", "04.1")
                 const decMatch = line.match(decimalSubHeaderRegex);
                 if (decMatch) {
-                    const dBase = decMatch[1].replace(/^0+(?=\d)/, '');
-                    const dSub = decMatch[2];
-                    // Ignore pure decimal numbers like "0.5" or "2.93" that don't represent a question header unless matching base/positive
-                    if (parseInt(dBase, 10) >= 1 && parseInt(dSub, 10) >= 1) {
-                        if (dBase === cleanBase) {
-                            inOtherQuestion = false;
-                            activeSubLabel = `${cleanBase}.${dSub}`;
-                        } else if (!hasKnownSubLabels || parseInt(dBase, 10) > parseInt(cleanBase, 10) || parseInt(dBase, 10) < parseInt(cleanBase, 10)) {
-                            // Guard against decimal values mid-sentence (only switch away if line looks like a real header or another integer Q)
-                            const looksLikeQuestionStart = /^0*\d{1,2}\.\d{1,2}\s+(?:[A-Z]|What|Which|Why|How|Give|State|Explain|Describe|Calculate|Complete|Draw|Name|Suggest|Evaluate|Compare)/i.test(line)
-                                || line.match(/^0*\d{1,2}\.\d{1,2}\s*$/);
-                            if (looksLikeQuestionStart) {
-                                inOtherQuestion = true;
-                                activeSubLabel = null;
-                            }
-                        }
-                    }
+                    applyDecimalHeader(decMatch[1], decMatch[2], line);
                 } else {
                     // 4. Explicit lettered header (e.g. "3(a)", "3(a)(i)")
                     const expPart = line.match(explicitPartRegex);
@@ -166,17 +198,31 @@ export class MarkingTaskFactory {
                 }
 
                 if (foundMark > 0) {
+                    allMarksInQuestion.push(foundMark);
                     if (activeSubLabel && !(subScores[activeSubLabel] > 0)) {
                         subScores[activeSubLabel] = foundMark;
-                    } else if (!activeSubLabel && fallbackSingleTotal === 0) {
-                        fallbackSingleTotal = foundMark;
                     }
                 }
             }
         }
 
-        if (Object.keys(subScores).length === 0 && parentTotal === 0 && fallbackSingleTotal > 0) {
-            parentTotal = fallbackSingleTotal;
+        if (Object.keys(subScores).length === 0 && allMarksInQuestion.length > 0) {
+            const sortedKnownSubs = Array.from(
+                new Set(
+                    subLabels
+                        .map(l => String(l || '').trim())
+                        .filter(l => l && l !== cleanBase && l.startsWith(cleanBase))
+                )
+            ).sort((a, b) => getQuestionSortValue(a) - getQuestionSortValue(b));
+
+            if (sortedKnownSubs.length > 0 && allMarksInQuestion.length === sortedKnownSubs.length) {
+                sortedKnownSubs.forEach((lbl, idx) => {
+                    subScores[lbl] = allMarksInQuestion[idx];
+                });
+            } else if (parentTotal === 0) {
+                const bracketSum = allMarksInQuestion.reduce((acc, m) => acc + m, 0);
+                parentTotal = bracketSum <= 60 ? bracketSum : allMarksInQuestion[0];
+            }
         }
 
         return { subScores, parentTotal };

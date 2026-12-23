@@ -13,6 +13,7 @@ import { createAIMessage } from '../../../utils/messageUtils.js';
 import { isLevelOfResponseQuestion } from '../../../config/subjectProfiles.js';
 import { recoverGenericTotalMarks, getAnnotationMarkVal, applyPointBasedGuillotine } from './MarkingVerificationStage.js';
 import { pruneUnattemptedOptionalTasks } from './PipelineQuotaHelpers.js';
+import { reconcileAndValidatePaperBudgets } from '../../../domain/marking/QuestionBudgetResolver.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -295,6 +296,16 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
                 markingTasks = keptTasks;
             }
         }
+
+        const coverTotalRaw = Number(
+            (geometryResults || []).find((g) => g?.is_cover_page && Number(g?.paper_total_marks_hint) > 0)?.paper_total_marks_hint
+        );
+        reconcileAndValidatePaperBudgets({
+            markingTasks,
+            digitalPaperStructure: ctx.digitalPaperStructure,
+            coverTotalMarks: Number.isFinite(coverTotalRaw) && coverTotalRaw > 0 ? coverTotalRaw : null,
+            isScopedMarking: Boolean(markingScope),
+        });
     } catch (error) {
         console.error('❌ createMarkingTasksFromClassification failed:', error);
         throw error;

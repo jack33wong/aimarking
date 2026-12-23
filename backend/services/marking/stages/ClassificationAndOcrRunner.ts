@@ -14,6 +14,7 @@ import { OCRService } from '../../ocr/OCRService.js';
 import { extractPageClassificationText, resolvePageOcrStrategy } from '../../ocr/ScriptRoutingUtils.js';
 import { ClassificationService } from '../ClassificationService.js';
 import { ClassificationMapper, type PageMap } from '../ClassificationMapper.js';
+import { DigitalPaperStructureService } from '../DigitalPaperStructureService.js';
 import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
 import { PaperSplitterService } from '../PaperSplitterService.js';
 import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
@@ -153,12 +154,41 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             });
         }
         if (allPagesDigitalAndUnique && digitalMapperTexts.length === lightweightPages.length) {
-            preComputedDigitalPageMaps = await ClassificationMapper.mapDigitalPdfPages({
+            const coverGeo = geometryResults.find((g) => g?.is_cover_page);
+            const coverTotalRaw = Number(coverGeo?.paper_total_marks_hint);
+            const coverTotalMarks = Number.isFinite(coverTotalRaw) && coverTotalRaw > 0 ? coverTotalRaw : null;
+            const coverBoard = coverGeo?.exam_board || geometryResults.find((g) => g?.exam_board)?.exam_board;
+            const coverSeries = coverGeo?.exam_series || geometryResults.find((g) => g?.exam_series)?.exam_series;
+
+            const structure = await DigitalPaperStructureService.resolveDigitalPaperStructure({
                 pageTexts: digitalMapperTexts,
                 geometryResults,
+                board: coverBoard,
+                paperCode: geoPaperCodeHint,
+                examSeries: coverSeries,
+                coverTotalMarks,
                 tracker: usageTracker,
-                markingScopeLabel: markingScope?.type === 'questions' ? markingScope.label : undefined,
             });
+            ctx.digitalPaperStructure = structure;
+
+            if (structure?.pageQuestionLists && structure.pageQuestionLists.length === lightweightPages.length) {
+                preComputedDigitalPageMaps = ClassificationMapper.buildDigitalPageMapsFromTextResult({
+                    pagesQuestionLists: structure.pageQuestionLists,
+                    pageIndices: digitalMapperTexts.map((p) => p.pageIndex),
+                    geometryResults,
+                    pageTexts: digitalMapperTexts,
+                });
+                console.log(
+                    `⚡ [DIGITAL-STRUCTURE] Reused unified paper structure (${structure.source}, ${structure.extractedTotalMarks}/${structure.expectedTotalMarks ?? '?'}m) for page mapping — skipped duplicate Mapper LLM call!`
+                );
+            } else {
+                preComputedDigitalPageMaps = await ClassificationMapper.mapDigitalPdfPages({
+                    pageTexts: digitalMapperTexts,
+                    geometryResults,
+                    tracker: usageTracker,
+                    markingScopeLabel: markingScope?.type === 'questions' ? markingScope.label : undefined,
+                });
+            }
         }
     }
 

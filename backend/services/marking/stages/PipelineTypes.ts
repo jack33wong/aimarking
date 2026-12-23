@@ -10,6 +10,7 @@ import type { parseMarkingScope } from '../MarkingScopeUtils.js';
 import type { SubjectProfile, SubjectGate } from '../../../config/subjectProfiles.js';
 import type { DetectedPaperGroup } from '../../../utils/UserFacingError.js';
 import type { CoverExamMetadata, PaperIdentity } from '../../../domain/curriculum/index.js';
+import type { DigitalPaperStructure } from '../../../domain/marking/QuestionBudgetResolver.js';
 import { resolveExecutionPlan } from '../../../config/aiModels.js';
 
 export interface IntakePdfArtifact {
@@ -268,6 +269,7 @@ export interface PipelineExecutionContext {
     preResolvedOrchestrationResult: any;
     schemeParserPromise: Promise<any | null>;
     examinerReportParserPromise?: Promise<any | null>;
+    digitalPaperStructure?: DigitalPaperStructure | null;
 
     // Stage 3 (Scheme & Reindex) state
     markingSchemesMap: Map<string, any>;

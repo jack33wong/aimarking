@@ -5,7 +5,7 @@ import { getFirestore } from '../../config/firebase.js';
 import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
 import { QuestionDetectionService } from './questionDetectionService.js';
-import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
 import { normalizePackQuestionNumber, normalizeSourcePaperId } from './DuplicateQuestionScopeService.js';
 import {
     cleanSubjectAndQualification,
@@ -22,7 +22,8 @@ import {
     compareCanonicalQuestionKeys,
     sumSchemeMarkWeights,
     evaluateMarkSchemeProvenance,
-    buildCatalogDocId
+    buildCatalogDocId,
+    resolvePaperIdentity
 } from '../../domain/curriculum/index.js';
 import { AdminAlertService } from '../AdminAlertService.js';
 import {
@@ -61,8 +62,8 @@ function toPositiveInt(v: any): number | null {
  */
 export function flattenBlankPageQuestionsResponse(
     rawQuestions: any[]
-): Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> {
-    const flattened: Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> = [];
+): Array<{ questionNumber: string; text: string; parentText?: string; marks?: number; pageIndices?: number[] }> {
+    const flattened: Array<{ questionNumber: string; text: string; parentText?: string; marks?: number; pageIndices?: number[] }> = [];
     if (!Array.isArray(rawQuestions)) return flattened;
 
     const toMarks = (v: any): number | undefined => {
@@ -70,7 +71,19 @@ export function flattenBlankPageQuestionsResponse(
         return Number.isInteger(n) && n >= 1 && n <= 60 ? n : undefined;
     };
 
-    const visitSubQuestions = (subs: any[], prefixKey: string, inheritedParentText: string) => {
+    const toPageIndices = (v: any): number[] | undefined => {
+        if (!Array.isArray(v)) return undefined;
+        const nums = Array.from(
+            new Set(
+                v
+                    .map((x) => Number(x))
+                    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 200)
+            )
+        ).sort((a, b) => a - b);
+        return nums.length > 0 ? nums : undefined;
+    };
+
+    const visitSubQuestions = (subs: any[], prefixKey: string, inheritedParentText: string, inheritedPages?: number[]) => {
         if (!Array.isArray(subs)) return;
         for (const sq of subs) {
             if (!sq || typeof sq !== 'object') continue;
@@ -81,6 +94,7 @@ export function flattenBlankPageQuestionsResponse(
                 .replace(/([a-z])\.([a-z])/gi, '$1$2');
             const subText = String(sq.text ?? sq.question_text ?? '').trim();
             const subMarks = toMarks(sq.marks ?? sq.maxMarks);
+            const subPages = toPageIndices(sq.pageIndices ?? sq.pages) ?? inheritedPages;
             const nestedSubs = Array.isArray(sq.subQuestions)
                 ? sq.subQuestions
                 : Array.isArray(sq.sub_questions)
@@ -89,13 +103,15 @@ export function flattenBlankPageQuestionsResponse(
 
             let combinedKey = prefixKey;
             if (rawPart) {
-                const lowerRaw = rawPart.toLowerCase();
+                const normalizedRawPart = /^\d+$/.test(rawPart) ? rawPart.replace(/^0+(?=\d)/, '') : rawPart;
+                const lowerRaw = normalizedRawPart.toLowerCase();
                 const lowerPrefix = prefixKey.toLowerCase();
-                if (lowerRaw.startsWith(lowerPrefix) && (lowerRaw.length === lowerPrefix.length || /^[^0-9]/.test(lowerRaw.slice(lowerPrefix.length)))) {
-                    combinedKey = `${prefixKey}${rawPart.slice(prefixKey.length)}`;
+                if (/^\d+$/.test(prefixKey) && /^\d+$/.test(normalizedRawPart)) {
+                    combinedKey = `${prefixKey}.${normalizedRawPart}`;
+                } else if (lowerRaw === lowerPrefix) {
+                    combinedKey = prefixKey;
                 } else {
-                    const sep = /^\d/.test(rawPart) ? '.' : '';
-                    combinedKey = `${prefixKey}${sep}${rawPart}`;
+                    combinedKey = combineQuestionAndPart(prefixKey, normalizedRawPart);
                 }
             }
 
@@ -106,16 +122,18 @@ export function flattenBlankPageQuestionsResponse(
                         questionNumber: combinedKey,
                         text: subText,
                         ...(inheritedParentText ? { parentText: inheritedParentText } : {}),
-                        ...(subMarks ? { marks: subMarks } : {})
+                        ...(subMarks ? { marks: subMarks } : {}),
+                        ...(subPages ? { pageIndices: subPages } : {})
                     });
                 }
-                visitSubQuestions(nestedSubs, combinedKey, nextParentText);
+                visitSubQuestions(nestedSubs, combinedKey, nextParentText, subPages);
             } else if (rawPart && subText) {
                 flattened.push({
                     questionNumber: combinedKey,
                     text: subText,
                     ...(inheritedParentText ? { parentText: inheritedParentText } : {}),
-                    ...(subMarks ? { marks: subMarks } : {})
+                    ...(subMarks ? { marks: subMarks } : {}),
+                    ...(subPages ? { pageIndices: subPages } : {})
                 });
             }
         }
@@ -126,11 +144,13 @@ export function flattenBlankPageQuestionsResponse(
         if (!baseNum) continue;
         const parentText = String(q?.text ?? q?.question_text ?? '').trim();
         const parentMarks = toMarks(q?.marks ?? q?.maxMarks);
+        const parentPages = toPageIndices(q?.pageIndices ?? q?.pages);
         if (parentText) {
             flattened.push({
                 questionNumber: baseNum,
                 text: parentText,
-                ...(parentMarks ? { marks: parentMarks } : {})
+                ...(parentMarks ? { marks: parentMarks } : {}),
+                ...(parentPages ? { pageIndices: parentPages } : {})
             });
         }
         const subs = Array.isArray(q?.subQuestions)
@@ -138,7 +158,7 @@ export function flattenBlankPageQuestionsResponse(
             : Array.isArray(q?.sub_questions)
                 ? q.sub_questions
                 : [];
-        visitSubQuestions(subs, baseNum, parentText);
+        visitSubQuestions(subs, baseNum, parentText, parentPages);
     }
 
     return flattened;
@@ -2231,125 +2251,16 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         pageTexts: string[];
         label: string;
         tracker?: UsageTracker;
-    }): Promise<Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }>> {
+    }): Promise<Array<{ questionNumber: string; text: string; parentText?: string; marks?: number; pageIndices?: number[] }>> {
         const { pageTexts, label, tracker } = params;
         if (!Array.isArray(pageTexts) || pageTexts.length === 0) return [];
-
-        const BOILERPLATE_BLANK_REGEX = /^(?:there are no questions printed on this page|blank page|do not write on this page)/i;
-        const substantivePages = pageTexts
-            .map((raw, idx) => ({ pageIndex: idx, text: String(raw || '').trim() }))
-            .filter(({ text }) => {
-                const compact = text.replace(/\s+/g, '');
-                if (compact.length < 25) return false;
-                if (BOILERPLATE_BLANK_REGEX.test(text) && compact.length < 180) return false;
-                return true;
-            });
-
-        if (substantivePages.length === 0) return [];
-
-        // Chunk up to 12 pages or ~20k chars per text-only Lite call (~$0.002 total for a 32p paper, 0 Vision tokens)
-        const MAX_PAGES_PER_CHUNK = 12;
-        const MAX_CHARS_PER_CHUNK = 20_000;
-        const chunks: Array<typeof substantivePages> = [];
-        let current: typeof substantivePages = [];
-        let currentChars = 0;
-        for (const p of substantivePages) {
-            const pLen = p.text.length + 24;
-            if (current.length > 0 && (current.length >= MAX_PAGES_PER_CHUNK || currentChars + pLen > MAX_CHARS_PER_CHUNK)) {
-                chunks.push(current);
-                current = [];
-                currentChars = 0;
-            }
-            current.push(p);
-            currentChars += pLen;
-        }
-        if (current.length > 0) chunks.push(current);
-
-        const systemPrompt = `Role: You are an Exam Data Extraction AI.
-Extract EVERY printed exam question and sub-question with its EXACT integer mark allocation from the provided digital PDF page text into valid JSON.
-
-Return ONLY valid JSON:
-{
-  "questions": [
-    {
-      "questionNumber": "1",
-      "text": "Verbatim introductory stem ONLY (or \\"\\" if none)",
-      "marks": null,
-      "subQuestions": [
-        { "part": "1", "text": "Verbatim text for 01.1 / 1.1", "marks": 1 },
-        { "part": "2", "text": "Verbatim text for 01.2 / 1.2", "marks": 2 }
-      ]
-    }
-  ]
-}
-
-Rules:
-- Normalize leading zeros: "01.1" -> questionNumber "1", subQuestions part "1".
-- Nested letter/roman parts: Question 7 (a)(i) -> questionNumber "7", part "ai".
-- Single-part questions: set "subQuestions": [] and put integer "marks" at root.
-- Multi-part questions: set root "marks": null and put exact integer "marks" on EVERY sub-question (read "[1 mark]", "[2 marks]", "(4)", etc.).
-- Ignore cover pages, candidate instructions, blank pages, copyright notices, barcodes, and "DO NOT WRITE IN THIS AREA".
-- Include EVERY question present in this chunk verbatim.`;
-
-        const parseChunkResponse = (raw: string): any[] => {
-            const cleaned = stripJsonCodeFences(raw);
-            try {
-                const parsed = JSON.parse(cleaned);
-                return Array.isArray(parsed?.questions) ? parsed.questions : [];
-            } catch {
-                const startObj = cleaned.indexOf('{');
-                const endObj = cleaned.lastIndexOf('}');
-                if (startObj >= 0 && endObj > startObj) {
-                    const parsed = JSON.parse(cleaned.slice(startObj, endObj + 1).replace(/,\s*([}\]])/g, '$1'));
-                    return Array.isArray(parsed?.questions) ? parsed.questions : [];
-                }
-                return [];
-            }
-        };
-
-        const runChunk = async (chunk: typeof substantivePages) => {
-            const body = chunk.map((p) => `--- PAGE ${p.pageIndex + 1} ---\n${p.text}`).join('\n\n');
-            const response = await ModelProvider.callGeminiChat(
-                systemPrompt,
-                `Paper: ${label}\n\n${body}`,
-                [],
-                'lite',
-                true,
-                tracker,
-                'blankPageCatalog'
-            );
-            const rawQuestions = parseChunkResponse(response.content);
-            return flattenBlankPageQuestionsResponse(rawQuestions);
-        };
-
-        const results: Array<{ questionNumber: string; text: string; parentText?: string; marks?: number }> = [];
-        const MAX_CONCURRENCY = 2;
-        for (let i = 0; i < chunks.length; i += MAX_CONCURRENCY) {
-            const wave = chunks.slice(i, i + MAX_CONCURRENCY);
-            const waveOut = await Promise.all(wave.map((c) => runChunk(c)));
-            for (const items of waveOut) results.push(...items);
-        }
-
-        // Deduplicate by normalized question key (keep richest text + positive marks)
-        const deduped = new Map<string, { questionNumber: string; text: string; parentText?: string; marks?: number }>();
-        for (const item of results) {
-            const nk = normQuestionKey(String(item.questionNumber || ''));
-            if (!nk) continue;
-            const existing = deduped.get(nk);
-            if (!existing) {
-                deduped.set(nk, { ...item });
-            } else {
-                const mergedText = (item.text || '').length > (existing.text || '').length ? item.text : existing.text;
-                const mergedParent = (item.parentText || '').length > (existing.parentText || '').length ? item.parentText : existing.parentText;
-                deduped.set(nk, {
-                    ...existing,
-                    text: mergedText,
-                    ...(mergedParent ? { parentText: mergedParent } : {}),
-                    marks: existing.marks && existing.marks > 0 ? existing.marks : item.marks,
-                });
-            }
-        }
-        return Array.from(deduped.values());
+        const { DigitalPaperStructureService } = await import('./DigitalPaperStructureService.js');
+        return DigitalPaperStructureService.extractStructuredDigitalPaper({
+            pageTexts: pageTexts.map((text, pageIndex) => ({ pageIndex, text })),
+            label,
+            model: 'lite',
+            tracker,
+        });
     }
 
     static async extractQuestionsFromBlankPages(
@@ -2614,6 +2525,7 @@ Strict Rules:
         sourceIsDigitalPdf?: boolean;
         qpSourceIsDigitalPdf?: boolean;
         digitalQpPageTexts?: string[];
+        preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
         tracker?: UsageTracker;
     }): Promise<{ persisted: boolean; schemePersisted?: boolean; paperPersisted?: boolean; report?: CompletenessReport }> {
         const {
@@ -2629,6 +2541,7 @@ Strict Rules:
             sourceIsDigitalPdf,
             qpSourceIsDigitalPdf,
             digitalQpPageTexts,
+            preExtractedDigitalQuestions,
             tracker
         } = params;
         try {
@@ -2751,15 +2664,33 @@ Strict Rules:
             // 2. If Question Paper is official, digital, and incomplete, extract cleanly from the digital PDF text layer first
             //    (falls back to legacy Vision blank-page extraction ONLY when qpSourceIsDigitalPdf is undefined in legacy tests).
             const allowQpCatalog = qpSourceIsDigitalPdf !== false;
+            const hasPreExtractedDigital = Array.isArray(preExtractedDigitalQuestions) && preExtractedDigitalQuestions.length > 0;
             const hasDigitalQpTexts = Array.isArray(digitalQpPageTexts) && digitalQpPageTexts.length > 0;
             const legacyBlankSelection =
-                !hasDigitalQpTexts && qpSourceIsDigitalPdf === undefined && Array.isArray(blankMappedPages) && blankMappedPages.length > 0
+                !hasPreExtractedDigital && !hasDigitalQpTexts && qpSourceIsDigitalPdf === undefined && Array.isArray(blankMappedPages) && blankMappedPages.length > 0
                     ? this.selectBlankPagesCoveringMissingQuestions(parsedScheme, effectiveExtractedQuestions, blankMappedPages)
                     : null;
-            if (allowQpCatalog && !isQuestionPaperUnofficial && !paperReport.isComplete && (hasDigitalQpTexts || legacyBlankSelection?.canComplete)) {
+            if (allowQpCatalog && !isQuestionPaperUnofficial && !paperReport.isComplete && (hasPreExtractedDigital || hasDigitalQpTexts || legacyBlankSelection?.canComplete)) {
                 const alreadyInFullExamPapers = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
                 if (!alreadyInFullExamPapers) {
-                    if (hasDigitalQpTexts) {
+                    if (hasPreExtractedDigital) {
+                        console.log(`⚡ [AUTO-CATALOG] Reusing unified DigitalPaperStructure (${preExtractedDigitalQuestions!.length} extracted entries, 0 extra LLM calls) for ${label}.`);
+                        effectiveExtractedQuestions = preExtractedDigitalQuestions!.map((q) => ({
+                            questionNumber: q.questionNumber ?? null,
+                            text: q.text || '',
+                            ...(q.parentText ? { parentText: q.parentText } : {}),
+                        }));
+                        paperReport = this.assessQuestionPaperCompleteness(parsedScheme, effectiveExtractedQuestions);
+                        report = {
+                            ...schemeReport,
+                            isComplete: schemeReport.isComplete && paperReport.isComplete,
+                            reasons: [
+                                ...schemeReport.reasons.map(r => `[scheme] ${r}`),
+                                ...paperReport.reasons.map(r => `[paper] ${r}`)
+                            ],
+                            warnings: [...schemeReport.warnings, ...paperReport.warnings]
+                        };
+                    } else if (hasDigitalQpTexts) {
                         try {
                             console.log(`📚 [AUTO-CATALOG] Extracting digital QP text (${digitalQpPageTexts!.length}p, 0 Vision tokens) for ${label}...`);
                             const digitalExtracted = await this.extractQuestionsFromDigitalPdfText({
@@ -2952,6 +2883,7 @@ Strict Rules:
         attemptedQuestionPages?: BlankMappedPageForCatalog[];
         qpSourceIsDigitalPdf?: boolean;
         digitalQpPageTexts?: string[];
+        preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
         auditContext?: AutoPersistenceAuditContext;
         tracker?: UsageTracker;
     }): Promise<{ persisted: boolean; reasons?: string[]; warnings?: string[] }> {
@@ -2972,6 +2904,7 @@ Strict Rules:
             attemptedQuestionPages = [],
             qpSourceIsDigitalPdf,
             digitalQpPageTexts,
+            preExtractedDigitalQuestions,
             auditContext,
             tracker
         } = params;
@@ -3000,6 +2933,27 @@ Strict Rules:
             const label = `${board} ${paperCode} ${examSeries}`.trim();
             const qpDocId = buildCatalogDocId(board, paperCode, examSeries, 'official_paper');
 
+            const cleanRawSubject = (subject && !/^(UNSUPPORTED_SUBJECT|UNIVERSAL_BYOMS|GENERAL|UNKNOWN|N\/A)$/i.test(subject.trim()))
+                ? subject.trim()
+                : undefined;
+            const cleanRawQual = (qualification && !/^(UNKNOWN|N\/A)$/i.test(qualification.trim()))
+                ? qualification.trim()
+                : undefined;
+            const cleanRawTier = (tier && !/^(UNKNOWN|N\/A)$/i.test(tier.trim()))
+                ? tier.trim()
+                : undefined;
+            const resolvedIdentity = resolvePaperIdentity({
+                board,
+                paperCodeHints: [paperCode],
+                examSeries,
+                subject: cleanRawSubject,
+                qualification: cleanRawQual,
+                tier: cleanRawTier,
+            });
+            const resolvedSubject = resolvedIdentity.subject || 'General';
+            const resolvedQualification = resolvedIdentity.qualification || qualification || 'GCSE';
+            const resolvedTier = resolvedIdentity.tier || tier || 'N/A';
+
             // Digital-only Auto-Catalog gate: never spend Vision tokens cataloging scanned/photographed QPs
             if (qpSourceIsDigitalPdf === false) {
                 console.log(
@@ -3021,9 +2975,15 @@ Strict Rules:
             }
 
             let effectiveQuestions = extractedQuestions;
-            const useDigitalTextExtraction = Array.isArray(digitalQpPageTexts) && digitalQpPageTexts.length > 0;
+            const usePreExtractedDigital =
+                Array.isArray(preExtractedDigitalQuestions) && preExtractedDigitalQuestions.length > 0;
+            const useDigitalTextExtraction =
+                usePreExtractedDigital || (Array.isArray(digitalQpPageTexts) && digitalQpPageTexts.length > 0);
 
-            if (useDigitalTextExtraction) {
+            if (usePreExtractedDigital) {
+                console.log(`⚡ [AUTO-CATALOG QP-ONLY] Reusing unified DigitalPaperStructure (${preExtractedDigitalQuestions!.length} extracted entries, 0 extra LLM calls) for ${label}.`);
+                effectiveQuestions = preExtractedDigitalQuestions!;
+            } else if (useDigitalTextExtraction) {
                 try {
                     console.log(`📚 [AUTO-CATALOG QP-ONLY] Extracting digital QP text (${digitalQpPageTexts!.length}p, 0 Vision tokens) for ${label}...`);
                     const digitalExtracted = await this.extractQuestionsFromDigitalPdfText({
@@ -3069,7 +3029,7 @@ Strict Rules:
                 extractedQuestions: effectiveQuestions,
                 paperStatedTotal,
                 paperStatedQuestionCount,
-                subject,
+                subject: resolvedSubject,
                 paperCode,
                 coverEvidenceText: documentEvidenceText,
             });
@@ -3089,9 +3049,9 @@ Strict Rules:
                                 exam_board: board,
                                 exam_code: paperCode,
                                 exam_series: examSeries,
-                                subject: subject || 'General',
-                                qualification: qualification || 'GCSE',
-                                tier: tier || 'N/A',
+                                subject: resolvedSubject,
+                                qualification: resolvedQualification,
+                                tier: resolvedTier,
                                 total_marks: report.expectedTotalMarks || report.extractedTotalMarks,
                             },
                             extractedQuestions: effectiveQuestions,
@@ -3116,7 +3076,7 @@ Strict Rules:
             report.warnings.forEach(w => console.warn(`⚠️ [AUTO-CATALOG QP-ONLY] ${label}: ${w}`));
 
             effectiveQuestions = await this.enrichMathDiagramDescriptionsForCatalog({
-                subject,
+                subject: resolvedSubject,
                 paperCode,
                 extractedQuestions: effectiveQuestions,
                 attemptedQuestionPages,
@@ -3128,9 +3088,9 @@ Strict Rules:
                 board,
                 paperCode,
                 examSeries,
-                subject,
-                qualification,
-                tier,
+                subject: resolvedSubject,
+                qualification: resolvedQualification,
+                tier: resolvedTier,
                 extractedQuestions: effectiveQuestions,
                 questionMarksMap: report.questionMarksMap,
                 totalMarks: report.expectedTotalMarks || report.extractedTotalMarks,

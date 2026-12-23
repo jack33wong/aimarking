@@ -9,6 +9,7 @@ import { resolveSubjectProfile } from '../../../config/subjectProfiles.js';
 import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
+import { resolvePaperIdentity, extractQualTierAndPaperNumberFromGeometry } from '../../../domain/curriculum/index.js';
 import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers } from './IntakePreFlightStage.js';
 import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
@@ -165,13 +166,16 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         !userConfirmedPaper;
 
     // Orchestrate marking scheme lookup (reuse pre-resolved DB match if available, otherwise run lookup)
-    const orchestrationOpts = (shouldSkipDbDetectionForAnswerOnly || rejectedCandidatePaperIds.length > 0)
+    const orchestrationOpts = (shouldSkipDbDetectionForAnswerOnly || rejectedCandidatePaperIds.length > 0 || ctx.digitalPaperStructure)
         ? {
             ...(shouldSkipDbDetectionForAnswerOnly
                 ? { skipDbDetectionReason: 'Answer-only submission (no printed questions detected)' }
                 : {}),
             ...(rejectedCandidatePaperIds.length > 0
                 ? { excludedPaperIds: rejectedCandidatePaperIds }
+                : {}),
+            ...(ctx.digitalPaperStructure
+                ? { digitalPaperStructure: ctx.digitalPaperStructure }
                 : {})
         }
         : undefined;
@@ -399,6 +403,12 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                     sourceIsDigitalPdf: msSourceIsDigitalPdf,
                     qpSourceIsDigitalPdf,
                     digitalQpPageTexts,
+                    preExtractedDigitalQuestions:
+                        ctx.digitalPaperStructure &&
+                        ctx.digitalPaperStructure.source !== 'db_qp' &&
+                        ctx.digitalPaperStructure.questions.length > 0
+                            ? ctx.digitalPaperStructure.questions
+                            : undefined,
                     tracker: usageTracker,
                     auditContext: {
                         userId: userId || 'anonymous',
@@ -498,13 +508,26 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 : undefined;
 
             const detectedSubj = (geometryResults || []).find(g => g && !g.is_marking_scheme && g.detected_subject)?.detected_subject;
+            const geoUnsupportedSubj = (geometryResults || []).find(g => g && !g.is_marking_scheme && g.unsupported_subject_name)?.unsupported_subject_name;
+            const geoMetaFallback = extractQualTierAndPaperNumberFromGeometry(geometryResults || []);
+            const rawQpSubject = geoUnsupportedSubj || (detectedSubj && detectedSubj !== 'UNSUPPORTED_SUBJECT' ? detectedSubj : undefined);
+            const qpIdentity = resolvePaperIdentity({
+                board: qpCoverMeta.detectedBoard,
+                paperCodeHints: [qpCoverMeta.detectedPaperCode],
+                examSeries: qpCoverMeta.detectedExamSeries,
+                subject: rawQpSubject,
+                qualification: geoMetaFallback.qualification,
+                tier: geoMetaFallback.tier,
+            });
             import('../MarkingSchemeParserService.js')
                 .then(({ MarkingSchemeParserService }) => {
                     void MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
                         board: qpCoverMeta.detectedBoard,
                         paperCode: qpCoverMeta.detectedPaperCode,
                         examSeries: qpCoverMeta.detectedExamSeries,
-                        subject: detectedSubj,
+                        subject: qpIdentity.subject || rawQpSubject,
+                        qualification: qpIdentity.qualification || geoMetaFallback.qualification,
+                        tier: qpIdentity.tier || geoMetaFallback.tier,
                         hasCoverVerifiedMetadata: qpCoverMeta.hasCoverVerifiedMetadata,
                         extractedQuestions: qpQuestionsSnapshot,
                         paperStatedTotal: qpPaperStatedTotal,
@@ -515,6 +538,12 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                         attemptedQuestionPages: qpAttemptedQuestionPages,
                         qpSourceIsDigitalPdf: qpOnlySourceIsDigitalPdf,
                         digitalQpPageTexts: qpOnlyDigitalPageTexts,
+                        preExtractedDigitalQuestions:
+                            ctx.digitalPaperStructure &&
+                            ctx.digitalPaperStructure.source !== 'db_qp' &&
+                            ctx.digitalPaperStructure.questions.length > 0
+                                ? ctx.digitalPaperStructure.questions
+                                : undefined,
                         tracker: usageTracker,
                         auditContext: {
                             userId: userId || 'anonymous',

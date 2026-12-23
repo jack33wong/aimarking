@@ -291,7 +291,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 8. paper_total_marks_hint (integer | null): Total mark for the WHOLE paper ONLY if explicitly printed (usually on cover, e.g. "Total mark for this paper is 80" -> 80). Ignore per-question marks. Else null.
 9. is_cover_page (boolean): true ONLY for an official exam question paper front cover / title page that has candidate name/number boxes (or "Instructions"/"Total mark for this paper") and NO Question 1 content. MUST be false for Source Booklet, Insert, Extract Booklet, Data Booklet, or Formulae Sheet cover/title pages (set is_reference_insert: true instead).
 9b. is_reference_insert (boolean): true ONLY for standalone exam formulae sheets, data booklets, periodic tables, or reading/reference/Source Booklet inserts (including their Source Booklet/Insert cover page) with NO exam questions and NO student answers.
-10. has_handwriting (boolean): true if ANY visible student answer, essay, or working is present — including BOTH handwritten work AND cleanly typed/word-processed student essays or responses (e.g. exported Google Docs/Word paragraphs with no printed exam question header). Exclude cover page candidate name and printed exam questions/mark schemes.
+10. has_handwriting (boolean): true if ANY visible student answer, mark, essay, or working is present — including handwritten text/numbers, a single tick (✓), cross (✗), circle, underline, drawn matching line/arrow, drawn bar-chart bar, plotted graph point/line, filled-in table cell, OR cleanly typed/word-processed student essays/responses — **even when there are zero handwritten words**. Exclude cover page candidate name and printed exam questions/mark schemes.
 11. has_printed_questions (boolean): true if printed exam question text/prompts are visible; false for cover/blank pages, formulae sheets/data booklets/reference inserts, or lined-paper answers-only sheets.
 12. booklet_page_number (integer | null): Printed booklet page number (1–60) in margin/footer/barcode, else null.
 13. first_question_number (integer | null): Lowest main printed question number (1–60) visible on this page, else null.
@@ -650,7 +650,7 @@ Use ONLY these compact keys (and **OMIT** any key equal to its default to save t
 - tm: integer (paper_total_marks_hint, omit if null)
 - cov: boolean (is_cover_page, default false)
 - ins: boolean (is_reference_insert, default false)
-- hw: boolean (has_handwriting, default false)
+- hw: boolean (has_handwriting, default false; MUST be true for ANY student mark including a single tick/cross/circle/matching line/drawn bar-chart bar/plotted graph/table fill even with ZERO handwritten words)
 - pq: boolean (has_printed_questions, default false)
 - bp: integer (booklet_page_number, omit if null)
 - fq: integer (first_question_number, omit if null)
@@ -672,7 +672,7 @@ Keep all non-default booleans, numbers, layout, b, pc, es, hw, pq, bp, fq accura
                     tracker,
                     phase,
                     undefined,
-                    process.env.NODE_ENV === 'test' ? undefined : { defaultMediaResolution: 'LOW' }
+                    process.env.NODE_ENV === 'test' ? undefined : { defaultMediaResolution: 'MEDIUM' }
                 );
 
                 let content = response.content.trim();

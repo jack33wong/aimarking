@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 import { ClassificationMapper } from '../services/marking/ClassificationMapper.js';
+import { ImageGeometryService } from '../services/marking/ImageGeometryService.js';
+import { isVisionVerbatimSubject, resolveSubjectProfile } from '../config/subjectProfiles.js';
 import { ImageUtils } from '../utils/ImageUtils.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
@@ -45,6 +47,53 @@ describe('Phase 5: Cost Cut #2 & Speed (Digital-PDF Fast Mapper + Single-Pass Pr
       expect(maps[5].category).toBe('questionOnly');
       // Blank page stays metadata
       expect(maps[6].category).toBe('metadata');
+    });
+
+    test('inherits base question on sandwiched non-blank-filler [] page (Q6 p27) while keeping blank fillers and cross-question gaps as metadata', () => {
+      const maps = ClassificationMapper.buildDigitalPageMapsFromTextResult({
+        pageIndices: [13, 14, 15, 26, 27, 28, 29, 30],
+        pagesQuestionLists: [
+          ['3.7'],          // p13 Q3 end
+          [],               // p14 between Q3 & Q4 -> stays metadata
+          ['4.1'],          // p15 Q4 start
+          ['6.4', '6.5'],   // p26 Q6
+          [],               // p27 Q6.6 raster diagram -> MUST inherit Q6
+          ['6.7'],          // p28 Q6
+          [],               // p29 explicit blank filler -> stays metadata
+          ['6.8'],          // p30 Q6 (hypothetical)
+        ],
+        geometryResults: [
+          { has_handwriting: false, has_printed_questions: true },
+          { has_handwriting: false, has_printed_questions: false },
+          { has_handwriting: false, has_printed_questions: true },
+          { has_handwriting: false, has_printed_questions: true },
+          { has_handwriting: false, has_printed_questions: true },
+          { has_handwriting: false, has_printed_questions: true },
+          { has_handwriting: false, has_printed_questions: false },
+          { has_handwriting: false, has_printed_questions: true },
+        ],
+        pageTexts: [
+          { pageIndex: 13, text: '03.7 Give one reason. [1 mark]' },
+          { pageIndex: 14, text: 'There are no questions printed on this page' },
+          { pageIndex: 15, text: '04.1 Smoking [1 mark]' },
+          { pageIndex: 26, text: '06.4 Describe ... [1 mark] 06.5 Explain ... [2 marks]' },
+          { pageIndex: 27, text: '06.6 Figure 11 shows two cells. [6 marks]' },
+          { pageIndex: 28, text: '06.7 Conclusion [2 marks]' },
+          { pageIndex: 29, text: 'There are no questions printed on this page\nDO NOT WRITE ON THIS PAGE' },
+          { pageIndex: 30, text: '06.8 Extra part [1 mark]' },
+        ],
+      });
+
+      // Cross-question gap p14 stays metadata
+      expect(maps[1].category).toBe('metadata');
+      expect(maps[1].flatQuestions).toEqual([]);
+      // Sandwiched Q6 p27 inherits Q6 as questionOnly
+      expect(maps[4].category).toBe('questionOnly');
+      expect(maps[4].flatQuestions).toEqual(['6']);
+      expect(maps[4].questions).toEqual([{ questionNumber: '6' }]);
+      // Explicit blank filler p29 stays metadata even between Q6 pages
+      expect(maps[6].category).toBe('metadata');
+      expect(maps[6].flatQuestions).toEqual([]);
     });
   });
 
@@ -153,6 +202,94 @@ describe('Phase 5: Cost Cut #2 & Speed (Digital-PDF Fast Mapper + Single-Pass Pr
       expect(full.ocrImageData?.startsWith('data:image/webp;base64,')).toBe(true);
       expect(full.width).toBe(120);
       expect(full.height).toBe(160);
+    });
+  });
+
+  describe('Pre-Flight tick/bar-chart hw prompt, restored batch size 8, and MEDIUM resolution', () => {
+    test('analyzeBatch defaults to batchSize=8, omits thinking override, includes tick/bar-chart hw rule, and uses MEDIUM media resolution outside test mode', async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevBatchSize = process.env.PREFLIGHT_BATCH_SIZE;
+      process.env.NODE_ENV = 'production';
+      delete process.env.PREFLIGHT_BATCH_SIZE;
+
+      const spy = jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(
+        async (_sys, _usr, images) => {
+          const count = Array.isArray(images) ? images.length : 1;
+          return {
+            content: JSON.stringify({
+              pages: Array.from({ length: count }, (_, idx) => ({
+                s: 'US',
+                sn: 'Combined Science',
+                hw: idx === 1,
+                pq: true,
+              })),
+            }),
+            modelName: 'gemini-3.5-flash-lite',
+            usageTokens: 400,
+            inputTokens: 300,
+            outputTokens: 100,
+          } as any;
+        }
+      );
+
+      try {
+        // 10 items with restored default batchSize=8 must split into 2 calls (8 + 2)
+        const items = Array.from({ length: 10 }, (_, i) => ({
+          imageData: `data:image/jpeg;base64,IMG_${i}`,
+        }));
+        const res = await ImageGeometryService.analyzeBatch(items, 'fast');
+
+        expect(res).toHaveLength(10);
+        expect(res[1].has_handwriting).toBe(true);
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect((spy.mock.calls[0][2] as string[]).length).toBe(8);
+        expect((spy.mock.calls[1][2] as string[]).length).toBe(2);
+        const sysPrompt = String(spy.mock.calls[0][0]);
+        expect(sysPrompt).toMatch(/bar-chart|tick/i);
+        expect(spy.mock.calls[0][7]).toBeUndefined();
+        expect(spy.mock.calls[0][8]).toEqual({ defaultMediaResolution: 'MEDIUM' });
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        if (prevBatchSize === undefined) delete process.env.PREFLIGHT_BATCH_SIZE;
+        else process.env.PREFLIGHT_BATCH_SIZE = prevBatchSize;
+      }
+    });
+  });
+
+  describe('Combined Science Biology VISION_VERBATIM OCR routing (8464/B/1F)', () => {
+    test('routes AQA 8464/B/1F and Edexcel 1SC0/1B to VISION_VERBATIM while keeping Chemistry & Physics on MATHPIX_LATEX', () => {
+      expect(isVisionVerbatimSubject('Combined Science', '8464/B/1F')).toBe(true);
+      expect(isVisionVerbatimSubject('Combined Science', '1SC0/1B')).toBe(true);
+      expect(isVisionVerbatimSubject('Combined Science', '8464/C/1F')).toBe(false);
+      expect(isVisionVerbatimSubject('Combined Science', '8464/P/1H')).toBe(false);
+
+      const bioProfile = resolveSubjectProfile({
+        detectedSubject: 'UNSUPPORTED_SUBJECT',
+        subject: 'Combined Science',
+        paperCode: '8464/B/1F',
+      });
+      expect(bioProfile.ocrStrategy).toBe('VISION_VERBATIM');
+
+      const edexcelBioProfile = resolveSubjectProfile({
+        detectedSubject: 'UNSUPPORTED_SUBJECT',
+        subject: 'Combined Science',
+        paperCode: '1SC0/1B',
+      });
+      expect(edexcelBioProfile.ocrStrategy).toBe('VISION_VERBATIM');
+
+      const chemProfile = resolveSubjectProfile({
+        detectedSubject: 'UNSUPPORTED_SUBJECT',
+        subject: 'Combined Science',
+        paperCode: '8464/C/1F',
+      });
+      expect(chemProfile.ocrStrategy).toBe('MATHPIX_LATEX');
+
+      const physProfile = resolveSubjectProfile({
+        detectedSubject: 'UNSUPPORTED_SUBJECT',
+        subject: 'Combined Science',
+        paperCode: '8464/P/1H',
+      });
+      expect(physProfile.ocrStrategy).toBe('MATHPIX_LATEX');
     });
   });
 });

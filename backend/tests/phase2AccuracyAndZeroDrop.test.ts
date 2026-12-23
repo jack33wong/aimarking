@@ -307,6 +307,108 @@ describe('Phase 2: Accuracy & Zero-Drop', () => {
       expect(scores['4.1']).toBeUndefined();
       expect(tasks[0].markingScheme.totalMarks).toBe(10);
     });
+
+    test('extractPrintedMarksFromPageTexts parses AQA spaced (0 2 . 1) and split-line (02 / 1) headers without bleeding into Q3', () => {
+      const pageTextByPageIndex = new Map<number, string>([
+        [
+          5,
+          [
+            '02',
+            '1  Describe photosynthesis.',
+            '[2 marks]',
+            '02   .   2  Name the green pigment.',
+            '[1 mark]',
+            '0 2 . 3  Complete Table 1.',
+            '[2 marks]',
+          ].join('\n'),
+        ],
+        [
+          6,
+          [
+            '0 2 . 4  Calculate the mean.',
+            '[2 marks]',
+            '02',
+            '. 5  Explain the trend.',
+            '[2 marks]',
+            '0 2 . 6  Suggest one improvement.',
+            '[2 marks]',
+          ].join('\n'),
+        ],
+        [
+          7,
+          [
+            '0 2 . 7  Give one control variable.',
+            '[1 mark]',
+            '0 2 . 8  Complete Figure 5 bar chart.',
+            '[4 marks]',
+            '0 2 . 9  Which colour of light should be used?',
+            '[1 mark]',
+            '0 3 . 1  Next question should not bleed in.',
+            '[5 marks]',
+          ].join('\n'),
+        ],
+      ]);
+
+      const recovered = MarkingTaskFactory.extractPrintedMarksFromPageTexts({
+        baseQNum: '2',
+        pageIndices: [5, 6, 7],
+        pageTextByIndex: pageTextByPageIndex,
+        subLabels: ['2.1', '2.2', '2.3', '2.4', '2.5', '2.6', '2.7', '2.8', '2.9'],
+      });
+
+      expect(recovered.subScores).toEqual({
+        '2.1': 2,
+        '2.2': 1,
+        '2.3': 2,
+        '2.4': 2,
+        '2.5': 2,
+        '2.6': 2,
+        '2.7': 1,
+        '2.8': 4,
+        '2.9': 1,
+      });
+      expect(recovered.subScores['3.1']).toBeUndefined();
+      const sum = Object.values(recovered.subScores).reduce((a, b) => a + b, 0);
+      expect(sum).toBe(17);
+    });
+
+    test('extractPrintedMarksFromPageTexts falls back to 1-to-1 ordered mapping or sum of brackets when headers are absent', () => {
+      const noHeaderTexts = new Map<number, string>([
+        [
+          5,
+          [
+            'First question prompt [2 marks]',
+            'Second prompt [1 mark]',
+            'Third prompt [2 marks]',
+            'Fourth prompt [2 marks]',
+            'Fifth prompt [2 marks]',
+            'Sixth prompt [2 marks]',
+            'Seventh prompt [1 mark]',
+            'Bar chart prompt [4 marks]',
+            'Colour prompt [1 mark]',
+          ].join('\n'),
+        ],
+      ]);
+
+      const mapped = MarkingTaskFactory.extractPrintedMarksFromPageTexts({
+        baseQNum: '2',
+        pageIndices: [5],
+        pageTextByIndex: noHeaderTexts,
+        subLabels: ['2.1', '2.2', '2.3', '2.4', '2.5', '2.6', '2.7', '2.8', '2.9'],
+      });
+      expect(mapped.subScores['2.8']).toBe(4);
+      expect(mapped.subScores['2.9']).toBe(1);
+      expect(Object.values(mapped.subScores).reduce((a, b) => a + b, 0)).toBe(17);
+
+      const summed = MarkingTaskFactory.extractPrintedMarksFromPageTexts({
+        baseQNum: '2',
+        pageIndices: [5],
+        pageTextByIndex: noHeaderTexts,
+        subLabels: ['2.1', '2.2'],
+      });
+      expect(Object.keys(summed.subScores)).toHaveLength(0);
+      expect(summed.parentTotal).toBe(17);
+    });
   });
 
   describe('questionDetectionService cross-tier / cross-component hard-block', () => {
@@ -339,6 +441,26 @@ describe('Phase 2: Accuracy & Zero-Drop', () => {
       const matched = qds.filterPapersByHint(withFoundation, 'AQA 8464/B/1F June 2022');
       expect(matched).toHaveLength(1);
       expect(matched[0].id).toBe('paper-bio-1f');
+    });
+  });
+
+  describe('ClassificationService cache key incorporates pageMaps categories', () => {
+    test('produces distinct cache keys when pageMaps categories change (questionOnly vs questionAnswer) for identical images', () => {
+      const images = [{ imageData: 'data:image/jpeg;base64,SAME_IMAGE_BYTES', pageIndex: 10 }];
+      const computeKey = (ClassificationService as any).computeImagesCacheKey.bind(ClassificationService);
+
+      const keyBlank = computeKey(images, 'fast', false, [
+        { pageIndex: 10, category: 'questionOnly', questions: [{ questionNumber: '2', subQuestions: ['8', '9'] }] },
+      ]);
+      const keyAttempted = computeKey(images, 'fast', false, [
+        { pageIndex: 10, category: 'questionAnswer', questions: [{ questionNumber: '2', subQuestions: ['8', '9'] }] },
+      ]);
+      const keyBlankAgain = computeKey(images, 'fast', false, [
+        { pageIndex: 10, category: 'questionOnly', questions: [{ questionNumber: '2', subQuestions: ['8', '9'] }] },
+      ]);
+
+      expect(keyBlank).not.toBe(keyAttempted);
+      expect(keyBlank).toBe(keyBlankAgain);
     });
   });
 });

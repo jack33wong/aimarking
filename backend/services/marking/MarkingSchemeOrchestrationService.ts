@@ -25,6 +25,11 @@ import {
   parseExamPaperHintCanonical,
   type CoverExamMetadata
 } from '../../domain/curriculum/index.js';
+import {
+  resolveGenericGroupBudget,
+  lookupCanonicalSubQuestionMark,
+  type DigitalPaperStructure
+} from '../../domain/marking/QuestionBudgetResolver.js';
 
 export type { CoverExamMetadata };
 
@@ -156,7 +161,11 @@ export class MarkingSchemeOrchestrationService {
     subjectProfile?: SubjectProfile,
     subjectGate?: SubjectGate | null,
     coverMeta?: CoverExamMetadata,
-    orchestrationOptions?: { skipDbDetectionReason?: string; excludedPaperIds?: string[] }
+    orchestrationOptions?: {
+      skipDbDetectionReason?: string;
+      excludedPaperIds?: string[];
+      digitalPaperStructure?: DigitalPaperStructure | null;
+    }
   ): Promise<MarkingSchemeOrchestrationResult> {
     const markingSchemesMap: Map<string, any> = new Map();
     const excludedPaperIds = orchestrationOptions?.excludedPaperIds || [];
@@ -1058,6 +1067,55 @@ export class MarkingSchemeOrchestrationService {
           };
           item.detectionResult.found = false;
         }
+      } else if (!item.detectionResult.match.markingScheme) {
+        // Standalone cataloged Question Paper match (hasMarkingScheme: false in fullExamPapers):
+        // Preserve official paper identity, question text, and DB marks, and synthesize a Generic Rubric scheme
+        // so downstream CASE A runs cleanly without crashing on undefined markingScheme.
+        const match = item.detectionResult.match;
+        const qNum = match.questionNumber || item.question.questionNumber || '1';
+        const detectedMarks =
+          Number(match.marks) ||
+          this.smartEstimateMaxMarks(match.databaseQuestionText || item.question.text) ||
+          0;
+        const effectiveProfile = (paperWideResolvedProfile && paperWideResolvedProfile.key !== 'MATHS')
+          ? paperWideResolvedProfile
+          : resolveSubjectProfile({
+              paperCode: match.paperCode || examPaperHint || undefined,
+              subject: match.subject,
+              rawTextHint: match.databaseQuestionText || item.question.text
+            });
+
+        if (effectiveProfile.paradigm === 'LEVEL_OF_RESPONSE') {
+          const universalEnglishGuidance = buildUniversalEnglishRubricFallback({
+            subjectKey: effectiveProfile.key,
+            questionNumber: qNum,
+            questionText: match.databaseQuestionText || item.question.text,
+            paperCode: match.paperCode || effectiveHintCode,
+            board: match.board || inferredHintBoard,
+            qualification: match.qualification || inferredHintQualification,
+            totalMarks: detectedMarks
+          });
+          match.markingScheme = {
+            questionMarks: { marks: [], subQuestionMarks: { [qNum]: [] } },
+            generalMarkingGuidance: universalEnglishGuidance
+          };
+        } else {
+          const sequentialRubric = this.generateSequentialRubric(detectedMarks);
+          match.markingScheme = {
+            questionMarks: { marks: sequentialRubric, subQuestionMarks: { [qNum]: sequentialRubric } },
+            generalMarkingGuidance: GENERIC_EXAMINER_INSTRUCTION
+          };
+        }
+        match.isGeneric = true;
+        if (!match.marks && detectedMarks > 0) {
+          match.marks = detectedMarks;
+          match.parentQuestionMarks = detectedMarks;
+        }
+        if (process.env.LOG_QUESTION_DETECTION === 'true') {
+          console.log(
+            `\n🟡 [QP-ONLY DB MATCH] Q${qNum}: Matched "${match.paperTitle || match.paperCode}" (${detectedMarks}m) without official MS — synthesized Generic Rubric.`
+          );
+        }
       }
     }
 
@@ -1089,61 +1147,45 @@ export class MarkingSchemeOrchestrationService {
       if (masterMatch?.isGeneric || paperCode === 'Generic Question') {
         const questionNumbers: string[] = [];
         const subQMarksMap: any = {};
-        const subQMaxScores: any = {};
-        const subQTextsMap: Record<string, string> = {};
-        let groupTotalMarks = 0;
-        let hasMissingSubBudget = false;
+        const groupBudgetItems: Array<{
+          rawQNum: string;
+          questionText?: string;
+          itemMatch?: any;
+          estimatedTextMarks?: number;
+        }> = [];
 
         group.forEach(item => {
           const rawQNum = String(item.question.questionNumber || item.actualQuestionNumber || '').trim().replace(/^0+(?=\d)/, '');
           if (!rawQNum) return;
           const itemMatch = item.detectionResult?.match;
-          const itemMarks = Number(itemMatch?.marks) || this.smartEstimateMaxMarks(item.question.text) || 0;
-          const itemSchemeMarks = itemMatch?.markingScheme?.questionMarks?.marks || parentScheme.marks;
+          const itemSchemeMarks = itemMatch?.markingScheme?.questionMarks?.marks || parentScheme?.marks || [];
 
           if (!questionNumbers.includes(rawQNum)) {
             questionNumbers.push(rawQNum);
           }
           subQMarksMap[rawQNum] = itemSchemeMarks;
-          // CRITICAL: Never set subQMaxScores[rawQNum] = 0!
-          // A value of 0 tells the downstream Guillotine in AnnotationLinker that the max allowed score is 0!
-          if (itemMarks > 0) {
-            subQMaxScores[rawQNum] = itemMarks;
-          }
-
-          if (rawQNum !== baseQuestionNumber || group.length === 1) {
-            if (itemMarks <= 0) {
-              hasMissingSubBudget = true;
-            }
-            groupTotalMarks += itemMarks;
-          }
-          if (rawQNum !== baseQuestionNumber && item.question.text) {
-            const relPart = rawQNum.startsWith(baseQuestionNumber)
-              ? rawQNum.slice(baseQuestionNumber.length).replace(/^\./, '')
-              : rawQNum;
-            if (relPart) subQTextsMap[relPart] = item.question.text.trim();
-          }
+          groupBudgetItems.push({
+            rawQNum,
+            questionText: item.question.text,
+            itemMatch,
+            estimatedTextMarks: this.smartEstimateMaxMarks(item.question.text) || 0,
+          });
         });
 
-        if (groupTotalMarks === 0 && masterMatch.marks && !hasMissingSubBudget) {
-          groupTotalMarks = Number(masterMatch.marks) || 0;
-        }
+        const budget = resolveGenericGroupBudget({
+          baseQuestionNumber,
+          groupItems: groupBudgetItems,
+          masterMatch,
+          digitalPaperStructure: orchestrationOptions?.digitalPaperStructure,
+        });
 
-        const hasIncompleteSubQuestionBudgets = hasMissingSubBudget;
-        if (hasIncompleteSubQuestionBudgets) {
-          // Do not cap at a partial sub-question sum (e.g. 4 when 2ii and 2iii have unknown budgets)
-          // Also clear partial/misaligned subQuestionMaxScores so the prompt & guillotine don't cap individual sub-questions
-          groupTotalMarks = 0;
-          Object.keys(subQMaxScores).forEach(k => delete subQMaxScores[k]);
-        }
-
-        const rawAns = parentScheme.answer || '';
+        const rawAns = parentScheme?.answer || '';
         const subAns = rawAns.includes('\n') ? rawAns.split('\n') : [rawAns];
 
         markingSchemesMap.set(uniqueKey, {
-          questionMarks: { marks: parentScheme.marks, subQuestionMarks: subQMarksMap },
-          totalMarks: groupTotalMarks,
-          parentQuestionMarks: groupTotalMarks,
+          questionMarks: { marks: parentScheme?.marks || [], subQuestionMarks: subQMarksMap },
+          totalMarks: budget.totalMarks,
+          parentQuestionMarks: budget.totalMarks,
           questionNumber: baseQuestionNumber,
           subject: masterMatch.subject || undefined,
           questionDetection: group[0].detectionResult,
@@ -1151,10 +1193,10 @@ export class MarkingSchemeOrchestrationService {
           subQuestionNumbers: questionNumbers.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })),
           subQuestionAnswers: subAns,
           isGeneric: true,
-          hasIncompleteSubQuestionBudgets,
-          subQuestionMaxScores: subQMaxScores,
-          subQuestionTexts: Object.keys(subQTextsMap).length > 0 ? subQTextsMap : undefined,
-          generalMarkingGuidance: masterMatch.markingScheme.generalMarkingGuidance,
+          hasIncompleteSubQuestionBudgets: budget.hasIncompleteSubQuestionBudgets,
+          subQuestionMaxScores: budget.subQuestionMaxScores,
+          subQuestionTexts: Object.keys(budget.subQuestionTexts).length > 0 ? budget.subQuestionTexts : undefined,
+          generalMarkingGuidance: masterMatch.markingScheme?.generalMarkingGuidance,
           sourceImageIndex: groupSourceImageIndex
         });
         continue;
@@ -1240,17 +1282,9 @@ export class MarkingSchemeOrchestrationService {
           }
 
           const strippedKey = key.replace(/^0+/, '');
-          const partLabel = strippedKey.replace(/^\d+/, '');
-          const dotStrippedPart = partLabel.replace(/^\./, '');
-          const normalizedPartLabel = normalizeSubQuestionPart(dotStrippedPart);
-
           let dbScore =
-            masterMatch.subQuestionMaxScores?.[key] ??
-            masterMatch.subQuestionMaxScores?.[rawKey] ??
-            masterMatch.subQuestionMaxScores?.[strippedKey] ??
-            masterMatch.subQuestionMaxScores?.[partLabel] ??
-            masterMatch.subQuestionMaxScores?.[dotStrippedPart] ??
-            masterMatch.subQuestionMaxScores?.[normalizedPartLabel] ??
+            lookupCanonicalSubQuestionMark(effectiveBaseForScheme, key, masterMatch.subQuestionMaxScores) ??
+            lookupCanonicalSubQuestionMark(effectiveBaseForScheme, rawKey, masterMatch.subQuestionMaxScores) ??
             (typeof qObj?.totalMarks === 'number' ? qObj.totalMarks : undefined) ??
             (typeof qObj?.maxMarks === 'number' ? qObj.maxMarks : undefined);
 
@@ -1379,7 +1413,7 @@ export class MarkingSchemeOrchestrationService {
       }
 
       if (Object.keys(subQuestionMarksMap).length === 0) {
-        subQuestionMarksMap[masterMatch.questionNumber] = parentScheme.marks || parentScheme;
+        subQuestionMarksMap[masterMatch.questionNumber] = parentScheme?.marks || parentScheme || [];
         subQuestionNumbers.push(masterMatch.questionNumber);
 
         // 🔧 SIMPLE QUESTION FIX: Manually inject the max score for this flat question
@@ -1403,8 +1437,8 @@ export class MarkingSchemeOrchestrationService {
           subQuestionGuidanceMap: subQuestionGuidanceMap,
           guidance: parentScheme?.guidance || masterMatch.markingScheme?.guidance
         },
-        totalMarks: trimmedTotalMarks !== null ? trimmedTotalMarks : (masterMatch.marks || parentScheme.totalMarks || (typeof parentScheme.marks === 'number' ? parentScheme.marks : 0) || 0),
-        parentQuestionMarks: trimmedTotalMarks !== null ? trimmedTotalMarks : (masterMatch.parentQuestionMarks || masterMatch.marks || parentScheme.totalMarks || (typeof parentScheme.marks === 'number' ? parentScheme.marks : 0) || 0),
+        totalMarks: trimmedTotalMarks !== null ? trimmedTotalMarks : (masterMatch.marks || parentScheme?.totalMarks || (typeof parentScheme?.marks === 'number' ? parentScheme.marks : 0) || 0),
+        parentQuestionMarks: trimmedTotalMarks !== null ? trimmedTotalMarks : (masterMatch.parentQuestionMarks || masterMatch.marks || parentScheme?.totalMarks || (typeof parentScheme?.marks === 'number' ? parentScheme.marks : 0) || 0),
         questionNumber: baseQuestionNumber,
         subject: masterMatch.subject || masterMatch.markingScheme?.examDetails?.subject || undefined,
         examDetails: masterMatch.markingScheme?.examDetails || undefined,
@@ -1429,7 +1463,7 @@ export class MarkingSchemeOrchestrationService {
         subQuestionMetadata: subQuestionMetadataMap,
         subQuestionGuidanceMap: subQuestionGuidanceMap,
         guidance: parentScheme?.guidance || masterMatch.markingScheme?.guidance,
-        isGeneric: false, generalMarkingGuidance: masterMatch.markingScheme.generalMarkingGuidance, sourceImageIndex: groupSourceImageIndex,
+        isGeneric: false, generalMarkingGuidance: masterMatch.markingScheme?.generalMarkingGuidance, sourceImageIndex: groupSourceImageIndex,
         scoringType: parentScheme?.scoringType,
         levels: parentScheme?.levels || parentScheme?.levelDescriptors,
         indicativeStandard: parentScheme?.indicativeStandard,

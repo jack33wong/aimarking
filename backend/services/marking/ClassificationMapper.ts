@@ -545,8 +545,9 @@ export class ClassificationMapper {
             has_handwriting?: boolean;
             has_printed_questions?: boolean;
         } | null | undefined>;
+        pageTexts?: Array<{ pageIndex: number; text: string }>;
     }): PageMap[] {
-        const { pagesQuestionLists, pageIndices, geometryResults } = params;
+        const { pagesQuestionLists, pageIndices, geometryResults, pageTexts } = params;
         const cleanQStr = (s: string) => String(s || '').trim().replace(/^0+(?=\d)/, '');
         const isSentinelQ = (s: string) => {
             const lower = s.trim().toLowerCase();
@@ -603,6 +604,64 @@ export class ClassificationMapper {
                 flatQuestions,
             };
         });
+
+        // Sandwiched same-question page inheritance:
+        // If a non-blank-filler page mapped to [] sits between two pages sharing the same base question
+        // (e.g. Q6 p26 -> Q6.6 raster-diagram p27 -> Q6 p28), inherit that base question instead of dropping it as metadata.
+        const BLANK_FILLER_REGEX = /there\s+are\s+no\s+questions\s+printed|blank\s+page|do\s+not\s+write\s+on\s+this\s+page/i;
+        const getBaseNums = (m: PageMap): Set<string> => {
+            const set = new Set<string>();
+            for (const q of m.questions) {
+                const base = cleanQStr(q.questionNumber).match(/^(\d+)/)?.[1];
+                if (base) set.add(base);
+            }
+            return set;
+        };
+
+        for (let i = 1; i < maps.length - 1; i++) {
+            const curr = maps[i];
+            const geo = geometryResults[i];
+            if (curr.category !== 'metadata' || curr.flatQuestions.length > 0) continue;
+            if (geo?.is_cover_page || geo?.is_reference_insert) continue;
+
+            const rawPageText = String(pageTexts?.[i]?.text || '').trim();
+            if (rawPageText && BLANK_FILLER_REGEX.test(rawPageText) && rawPageText.replace(/\s+/g, '').length < 180) {
+                continue;
+            }
+
+            let prevIdx = -1;
+            for (let p = i - 1; p >= 0; p--) {
+                if (geometryResults[p]?.is_cover_page || geometryResults[p]?.is_reference_insert) break;
+                if (maps[p].flatQuestions.length > 0) {
+                    prevIdx = p;
+                    break;
+                }
+            }
+            let nextIdx = -1;
+            for (let n = i + 1; n < maps.length; n++) {
+                if (geometryResults[n]?.is_cover_page || geometryResults[n]?.is_reference_insert) break;
+                if (maps[n].flatQuestions.length > 0) {
+                    nextIdx = n;
+                    break;
+                }
+            }
+            if (prevIdx < 0 || nextIdx < 0) continue;
+
+            const prevBases = getBaseNums(maps[prevIdx]);
+            const nextBases = getBaseNums(maps[nextIdx]);
+            let sharedBase: string | undefined;
+            for (const b of prevBases) {
+                if (nextBases.has(b)) {
+                    sharedBase = b;
+                    break;
+                }
+            }
+            if (sharedBase) {
+                curr.questions = [{ questionNumber: sharedBase }];
+                curr.flatQuestions = [sharedBase];
+                curr.category = geo?.has_handwriting === true ? 'questionAnswer' : 'questionOnly';
+            }
+        }
 
         // Base-question handwriting continuity promotion:
         // If ANY page belonging to base question Q has handwriting, promote ALL pages of Q to `questionAnswer`.
@@ -722,6 +781,7 @@ Rules:
                 pagesQuestionLists,
                 pageIndices: pageTexts.map((p) => p.pageIndex),
                 geometryResults,
+                pageTexts,
             });
 
             const durationSec = ((Date.now() - startTime) / 1000).toFixed(2);

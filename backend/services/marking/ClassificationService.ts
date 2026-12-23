@@ -125,13 +125,34 @@ export class ClassificationService {
     images: Array<{ imageData: string; pageIndex?: number }>,
     modelKey: string,
     isVerbatimProse: boolean,
-    hasPageMaps: boolean,
+    pageMaps?: Array<{ pageIndex: number; questions?: any[]; category?: string }>,
     scopeLabel: string = '',
     allowDuplicateQuestionScoping: boolean = false,
     inkExclusionKey: string = ''
   ): string {
+    const pageMapsSig =
+      Array.isArray(pageMaps) && pageMaps.length > 0
+        ? crypto
+            .createHash('sha256')
+            .update(
+              pageMaps
+                .map((p) => {
+                  const qs = (Array.isArray(p.questions) ? p.questions : [])
+                    .map((q: any) =>
+                      typeof q === 'string'
+                        ? q
+                        : `${q?.questionNumber || ''}(${Array.isArray(q?.subQuestions) ? q.subQuestions.join(',') : ''})`
+                    )
+                    .join(';');
+                  return `${p.pageIndex}:${p.category || ''}:${qs}`;
+                })
+                .join(',')
+            )
+            .digest('hex')
+            .slice(0, 16)
+        : 'none';
     const hash = crypto.createHash('sha256');
-    hash.update(`cls_v2:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${hasPageMaps}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}${inkExclusionKey ? `:inkExcl=${inkExclusionKey}` : ''}:`);
+    hash.update(`cls_v3:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${pageMapsSig}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}${inkExclusionKey ? `:inkExcl=${inkExclusionKey}` : ''}:`);
     for (let i = 0; i < images.length; i++) {
       const img = images[i]?.imageData || '';
       hash.update(`${i}:${img.length}:`);
@@ -192,7 +213,7 @@ export class ClassificationService {
 
     // 1. Check fast in-memory retry cache, then 2. Firestore persistent SHA-256 cache (72h TTL)
     const validatedModelForCache = validateModel(model);
-    const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, Boolean(pageMaps), markingScope?.label || '', allowDuplicateQuestionScoping, inkExclusionKey);
+    const cacheKey = this.computeImagesCacheKey(images, String(validatedModelForCache), isVerbatimProse, pageMaps, markingScope?.label || '', allowDuplicateQuestionScoping, inkExclusionKey);
     const memCacheKey = namespaceMemoryKey(cacheKey);
     const firestoreCollection = resolveCacheCollection(this.FIRESTORE_CACHE_COLLECTION);
 
