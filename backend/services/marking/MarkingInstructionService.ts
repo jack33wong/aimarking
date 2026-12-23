@@ -1067,6 +1067,12 @@ export class MarkingInstructionService {
         contextInsertSection ? `\n### SOURCE / DATA INSERT\n${contextInsertSection}` : ''
       ].filter(Boolean).join('\n');
 
+      const rawUniversalEr = anyScheme?.examinerReport || examInfo?.examinerReport;
+      const formattedUniversalEr = MarkingPromptService.formatExaminerReport(rawUniversalEr);
+      const cappedUniversalEr = formattedUniversalEr.length > 900
+        ? `${formattedUniversalEr.slice(0, 897).trimEnd()}...`
+        : formattedUniversalEr;
+
       userPrompt = universalPrompt.user(
         currentQNum,
         schemeText,
@@ -1075,7 +1081,8 @@ export class MarkingInstructionService {
         finalUniversalQuestionText,
         filteredSubQuestionPageMap as any,
         formattedGeneralGuidance,
-        effectiveSubjectName
+        effectiveSubjectName,
+        cappedUniversalEr
       );
     } else if (hasMarkingScheme && normalizedScheme) {
       const prompt = AI_PROMPTS.markingInstructions.withMarkingScheme;
@@ -1084,6 +1091,14 @@ export class MarkingInstructionService {
       schemeText = this.formatMarkingSchemeForPrompt(normalizedScheme, {
         subjectFamily: 'QUANTITATIVE'
       });
+      const rawMathsEr = anyScheme?.examinerReport || examInfo?.examinerReport;
+      const formattedMathsEr = MarkingPromptService.formatExaminerReport(rawMathsEr);
+      if (formattedMathsEr) {
+        const cappedMathsEr = formattedMathsEr.length > 700
+          ? `${formattedMathsEr.slice(0, 697).trimEnd()}...`
+          : formattedMathsEr;
+        schemeText += `\n\n## CHIEF EXAMINER REPORT INSIGHTS\n${cappedMathsEr}`;
+      }
 
       liveQuestion = this.extractLiveQuestion(sanitizedBlocks, baseQNum);
 

@@ -48,7 +48,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
         isUserSelectedPageChunk, pagesEjected, preUploadedOriginalFilesPromise, allPagesOcrData,
         pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, sseThumbnailCache,
-        isExplicitMarkSchemePdfFile, deferredSchemePdfFiles,
+        isExplicitMarkSchemePdfFile, deferredSchemePdfFiles, deferredExaminerReportPdfFiles,
         hasUploadedMarkingScheme, bypassDuplicateQuestionGuard
     } = ctx;
     // --- Stage 2: Parallel OCR/Classify (Common for Multi-Page PDF & Multi-Image) ---
@@ -1905,6 +1905,30 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     // the rejection is still rethrown when awaited below.
     schemeParserPromise.catch(() => {});
 
+    // 📘 [EXAMINER-REPORT PARSER]: Runs concurrently via lightweight digital-text lite LLM (~$0.004, 0 image rasterization).
+    // Strictly separate from deferredSchemePdfFiles so Mark Scheme JSON is never polluted.
+    const examinerReportParserPromise: Promise<any | null> = (async () => {
+        if (!Array.isArray(deferredExaminerReportPdfFiles) || deferredExaminerReportPdfFiles.length === 0) return null;
+        try {
+            const { ExaminerReportParserService } = await import('../ExaminerReportParserService.js');
+            const erFile = deferredExaminerReportPdfFiles[0];
+            return await ExaminerReportParserService.parseDigitalPdfExaminerReport({
+                pdfBuffer: erFile.buffer,
+                fallbackExamDetails: {
+                    board: coverMeta?.examBoard || undefined,
+                    paperCode: coverMeta?.paperCode || geoPaperCodeHint || undefined,
+                    exam_series: coverMeta?.examSeries || undefined,
+                },
+                usageTracker,
+                originalFileName: erFile.originalname,
+            });
+        } catch (err) {
+            console.warn('⚠️ [EXAMINER-REPORT] Concurrent parse skipped:', err instanceof Error ? err.message : String(err));
+            return null;
+        }
+    })();
+    examinerReportParserPromise.catch(() => {});
+
     progressCallback(createProgressData(3, `Running Precision OCR on ${pagesToOcr.size} pages...`, MULTI_IMAGE_STEPS));
     const logOcrComplete = logStep(
         'OCR Processing',
@@ -2024,7 +2048,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         allClassificationResults, subjectGate, questionOnlyPages, questionOnlyClassificationResults,
         allQuestions, hasAnyStudentWork, hasMixedContent, classificationResult, globalQuestionText,
         isQuestionMode, isMixedContent, validatedCustomHint, effectiveExamPaperHint, coverMeta, individualQuestions,
-        hasGeometryUnofficialFlag, preResolvedOrchestrationResult, schemeParserPromise
+        hasGeometryUnofficialFlag, preResolvedOrchestrationResult, schemeParserPromise, examinerReportParserPromise
     });
     return {};
 }

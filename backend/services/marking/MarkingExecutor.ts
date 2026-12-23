@@ -2277,10 +2277,16 @@ Grade every independent exam question listed in the user prompt in one pass.
           ? promptBlocks.map((b: any) => `[${b.id}]: "${String(b.text || '').replace(/\n/g, ' ')}"`).join('\n')
           : 'No raw OCR blocks available.';
 
+        const rawBatchEr = (normScheme as any)?.examinerReport || (t.markingScheme as any)?.examinerReport;
+        const formattedBatchEr = rawBatchEr ? MarkingPromptService.formatExaminerReport(rawBatchEr) : '';
+        const batchErSection = formattedBatchEr
+          ? `\n## EXAMINER REPORT NOTES\n${formattedBatchEr.length > 600 ? `${formattedBatchEr.slice(0, 597).trimEnd()}...` : formattedBatchEr}\n`
+          : '';
+
         taskSections.push(
           `# MARKING TASK: Question ${qNum} (${attachedPageDesc}; keep this question's p0_/p1_ IDs)\n` +
           `## QUESTION TEXT\n${structuredQText.trim() || 'See attached question page'}\n\n` +
-          `## MARKING SCHEME\n${schemeStr}\n\n` +
+          `## MARKING SCHEME\n${schemeStr}\n${batchErSection}\n` +
           `## STUDENT WORK\n${promptStudentWork || 'No student work provided'}\n\n` +
           `## RAW OCR BLOCKS\n${ocrBlockLines}`
         );

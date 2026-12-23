@@ -238,6 +238,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     };
     let hasNonSchemeStudentFiles = files.some(f => !isExplicitMarkSchemePdfFile(f) && !isExaminerReportPdfFile(f));
     const deferredSchemePdfFiles: Express.Multer.File[] = [];
+    const deferredExaminerReportPdfFiles: Express.Multer.File[] = [];
 
     // 🛡️ [SESSION-CONTEXT AUTO-MERGE FOR MARK SCHEME FOLLOW-UP]:
     // If the student uploaded ONLY a Mark Scheme PDF via the bottom chat bar in an existing session
@@ -362,6 +363,9 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         interceptedSchemeImages = preFlightBucket.interceptedSchemeImages || [];
         if (Array.isArray(preFlightBucket.deferredSchemePdfFiles)) {
             deferredSchemePdfFiles.push(...preFlightBucket.deferredSchemePdfFiles);
+        }
+        if (Array.isArray(preFlightBucket.deferredExaminerReportPdfFiles)) {
+            deferredExaminerReportPdfFiles.push(...preFlightBucket.deferredExaminerReportPdfFiles);
         }
         pagesEjected = interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0;
     } else {
@@ -696,7 +700,8 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
 
             const pdfConversionPromises = files.map(async (file, index) => {
                 if (hasNonSchemeStudentFiles && isExaminerReportPdfFile(file)) {
-                    console.log(`⏭️  [EXAMINER-REPORT-SKIP] Excluding Examiner Report PDF "${file.originalname}" from Mark Scheme parser and student rasterization.`);
+                    deferredExaminerReportPdfFiles.push(file);
+                    console.log(`⏭️  [DEFERRED-ER-PDF] Holding Examiner Report PDF "${file.originalname}" off Stage 1 rasterization for lightweight digital-text parsing & auto-catalog.`);
                     return { index, pdfPages: [] };
                 }
                 if (hasNonSchemeStudentFiles && isExplicitMarkSchemePdfFile(file)) {
@@ -1014,7 +1019,8 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             const filePlan = preRasterPlan.plans[index];
             if (file.mimetype === 'application/pdf') {
                 if (hasNonSchemeStudentFiles && isExaminerReportPdfFile(file)) {
-                    console.log(`⏭️  [EXAMINER-REPORT-SKIP] Excluding Examiner Report PDF "${file.originalname}" from Mark Scheme parser and student rasterization.`);
+                    deferredExaminerReportPdfFiles.push(file);
+                    console.log(`⏭️  [DEFERRED-ER-PDF] Holding Examiner Report PDF "${file.originalname}" off Stage 1 rasterization for lightweight digital-text parsing & auto-catalog.`);
                     return [];
                 }
                 if (hasNonSchemeStudentFiles && isExplicitMarkSchemePdfFile(file)) {
@@ -1627,7 +1633,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
         isUserSelectedPageChunk, pagesEjected, freeTierPartialMarkingInfo, preUploadedOriginalFilesPromise, allPagesOcrData, markingTasks,
         pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, sseThumbnailCache,
-        isExplicitMarkSchemePdfFile, deferredSchemePdfFiles, deferVisionUntilAfterPageGate, runVisionOrientationOnPages,
+        isExplicitMarkSchemePdfFile, deferredSchemePdfFiles, deferredExaminerReportPdfFiles, deferVisionUntilAfterPageGate, runVisionOrientationOnPages,
         logGeometryComplete, newStandardizedPages, newLightweightPages, newGeometryResults,
         disableDuplicateQuestionScoping, lastRejectionReason, isPageLandscape, documentLayoutPolicy, isMajoritySpreadBatch
     });

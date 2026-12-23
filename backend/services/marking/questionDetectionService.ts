@@ -236,12 +236,22 @@ export class QuestionDetectionService {
     QuestionDetectionService.stemIndex.clear();
   }
 
+  public static invalidateExaminerReportsCache(): void {
+    QuestionDetectionService.cachedExaminerReports = null;
+    QuestionDetectionService.lastExaminerReportsCacheTime = 0;
+    QuestionDetectionService.examinerReportsFetchPromise = null;
+  }
+
   public async getMarkingSchemesList(): Promise<any[]> {
     return this.getAllMarkingSchemes();
   }
 
   public async getExamPapersList(): Promise<any[]> {
     return this.getAllExamPapers();
+  }
+
+  public async getExaminerReportsList(): Promise<any[]> {
+    return this.getAllExaminerReports();
   }
 
   public async detectQuestion(
@@ -1112,10 +1122,12 @@ export class QuestionDetectionService {
         const mainQ = questions[qNum] || questions[baseNum];
 
         // Find matching external Examiner Report document if available (generic across all months/sittings)
+        const normPaperCode = (s: string) => String(s || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+        const targetPaperCodeNorm = normPaperCode(examDetails.paperCode);
         const matchingExternalReport = examinerReports.find((rep: any) => {
           const repDetails = rep.examDetails || rep.metadata || {};
-          const repCode = String(repDetails.paperCode || repDetails.exam_code || '').trim();
-          if (repCode !== examDetails.paperCode) return false;
+          const repCode = normPaperCode(repDetails.paperCode || repDetails.exam_code || '');
+          if (!repCode || repCode !== targetPaperCodeNorm) return false;
           const repSeries = String(repDetails.exam_series || repDetails.date || '').toLowerCase();
           const repYear = repSeries.match(/\d{4}/)?.[0];
           if (year2 && repYear && year2 !== repYear) return false;
@@ -1123,12 +1135,20 @@ export class QuestionDetectionService {
           return true;
         });
         const externalQReport = matchingExternalReport?.questions?.[qNum] || matchingExternalReport?.questions?.[baseNum];
+        const resolvedExaminerReport =
+          mainQ?.examinerReport ||
+          externalQReport ||
+          markingScheme.examinerReport?.[qNum] ||
+          markingScheme.examinerReport?.[baseNum] ||
+          (markingScheme.examinerReport && typeof markingScheme.examinerReport === 'object' && !Array.isArray(markingScheme.examinerReport)
+            ? undefined
+            : markingScheme.examinerReport);
 
         const enrichedMainQ = mainQ && typeof mainQ === 'object' && !Array.isArray(mainQ)
           ? {
               ...mainQ,
               sourceExtracts: mainQ.sourceExtracts || markingScheme.sourceExtracts,
-              examinerReport: mainQ.examinerReport || externalQReport || markingScheme.examinerReport?.[qNum] || markingScheme.examinerReport
+              ...(resolvedExaminerReport ? { examinerReport: resolvedExaminerReport } : {})
             }
           : mainQ;
 
@@ -1147,7 +1167,8 @@ export class QuestionDetectionService {
                 marks: [],
                 subQuestionMarks: Object.fromEntries(
                   subKeys.map(k => [k, questions[k]])
-                )
+                ),
+                ...(resolvedExaminerReport ? { examinerReport: resolvedExaminerReport } : {})
               };
             } else {
               questionMarks = enrichedMainQ || questions[subKeys[0]];

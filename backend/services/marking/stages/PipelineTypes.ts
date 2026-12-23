@@ -174,6 +174,7 @@ export interface PipelineExecutionContext {
     sseThumbnailCache: Map<number, string>;
     isExplicitMarkSchemePdfFile: (f: Express.Multer.File) => boolean;
     deferredSchemePdfFiles: Express.Multer.File[];
+    deferredExaminerReportPdfFiles: Express.Multer.File[];
     deferVisionUntilAfterPageGate: boolean;
     runVisionOrientationOnPages: (targetPages: StandardizedPage[]) => Promise<void>;
     logGeometryComplete: () => void;
@@ -215,6 +216,7 @@ export interface PipelineExecutionContext {
     hasGeometryUnofficialFlag: boolean;
     preResolvedOrchestrationResult: any;
     schemeParserPromise: Promise<any | null>;
+    examinerReportParserPromise?: Promise<any | null>;
 
     // Stage 3 (Scheme & Reindex) state
     markingSchemesMap: Map<string, any>;

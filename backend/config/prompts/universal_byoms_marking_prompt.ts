@@ -77,7 +77,8 @@ export const UNIVERSAL_BYOMS_MARKING_USER_PROMPT = (
     questionText: string,
     pageMap?: Record<string, number>,
     generalGuidance?: string,
-    subjectName: string = 'General Subject'
+    subjectName: string = 'General Subject',
+    examinerReportText?: string
 ) => `
 # MARKING TASK: QUESTION ${qNum} (${subjectName})
 
@@ -87,7 +88,7 @@ ${questionText}
 ${generalGuidance ? `${generalGuidance}\n` : ''}
 ## MARKING SCHEME
 ${schemeText}
-
+${examinerReportText && examinerReportText.trim() ? `\n## CHIEF EXAMINER REPORT INSIGHTS (APPLY STRICTLY)\n${examinerReportText.trim()}\n` : ''}
 ${formatPageMapForPrompt(pageMap)}## STUDENT WORK (CLEAN STEPS)
 ${studentWork}
 

@@ -19,11 +19,11 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         userId, subject, level, examBoard, paper, year,
         inputMarkingScheme, userConfirmedPaper, preInspectDbCandidate, inputMarkingSchemeCameFromDb,
         isPdf, isMultiplePdfs, standardizedPages, geometryResults, interceptedSchemeImages,
-        allPagesOcrData, pageDimensionsMap, deferredSchemePdfFiles,
+        allPagesOcrData, pageDimensionsMap, deferredSchemePdfFiles, deferredExaminerReportPdfFiles,
         geoSubjectVote, geoPaperCodeHint, uploadedFileNames, subjectProfile, markingScope,
         allClassificationResults, subjectGate, allQuestions, classificationResult, globalQuestionText,
         validatedCustomHint, effectiveExamPaperHint, coverMeta, individualQuestions,
-        hasGeometryUnofficialFlag, preResolvedOrchestrationResult, schemeParserPromise
+        hasGeometryUnofficialFlag, preResolvedOrchestrationResult, schemeParserPromise, examinerReportParserPromise
     } = ctx;
     // ========================= START: ADD QUESTION DETECTION STAGE =========================
     progressCallback(createProgressData(4, 'Detecting questions and fetching schemes...', MULTI_IMAGE_STEPS));
@@ -527,6 +527,70 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 }
             }
         }
+    }
+
+    // 📘 [EXAMINER-REPORT RESOLUTION & AUTO-CATALOG]:
+    // Works across ALL subjects (English, Psychology, Economics, History, Geography, Sciences, Maths, etc.).
+    // Uses freshly parsed uploaded Examiner Report PDF if present; otherwise checks Firestore `examinerReports/` ($0.00).
+    try {
+        const { ExaminerReportParserService } = await import('../ExaminerReportParserService.js');
+        let activeExaminerReport = examinerReportParserPromise ? await examinerReportParserPromise : null;
+        const fallbackBoard = (schemeForPersistence as any)?.examDetails?.board || firstMatch?.board || coverMeta?.examBoard;
+        const fallbackCode = (schemeForPersistence as any)?.examDetails?.paperCode || firstMatch?.paperCode || coverMeta?.paperCode || geoPaperCodeHint;
+        const fallbackSeries = (schemeForPersistence as any)?.examDetails?.exam_series || firstMatch?.examSeries || coverMeta?.examSeries;
+
+        if (activeExaminerReport?.examDetails) {
+            const d = activeExaminerReport.examDetails;
+            const isUnknown = (v?: string) => !v || /^(unknown|n\/a|none)$/i.test(String(v).trim());
+            if (isUnknown(d.board) && fallbackBoard) d.board = String(fallbackBoard);
+            if (isUnknown(d.paperCode) && fallbackCode) d.paperCode = String(fallbackCode).toUpperCase();
+            if (isUnknown(d.exam_series) && fallbackSeries) d.exam_series = String(fallbackSeries);
+            if (isUnknown(d.subject) && (schemeForPersistence as any)?.examDetails?.subject) {
+                d.subject = String((schemeForPersistence as any).examDetails.subject);
+            }
+        } else if (fallbackCode) {
+            activeExaminerReport = await ExaminerReportParserService.findCatalogedExaminerReport(
+                fallbackBoard,
+                fallbackCode,
+                fallbackSeries
+            );
+        }
+
+        if (activeExaminerReport && markingSchemesMap && markingSchemesMap.size > 0) {
+            let attachedCount = 0;
+            for (const [mapKey, schemeEntry] of markingSchemesMap.entries()) {
+                if (!schemeEntry || typeof schemeEntry !== 'object' || schemeEntry.examinerReport) continue;
+                const qNum = String(schemeEntry.questionNumber || String(mapKey).split('_')[0] || '');
+                const insight = ExaminerReportParserService.lookupQuestionInsight(activeExaminerReport, qNum);
+                if (insight) {
+                    schemeEntry.examinerReport = insight;
+                    if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object' && !schemeEntry.questionMarks.examinerReport) {
+                        schemeEntry.questionMarks.examinerReport = insight;
+                    }
+                    attachedCount++;
+                }
+            }
+            if (attachedCount > 0) {
+                console.log(
+                    `📘 [EXAMINER-REPORT] Attached insights to ${attachedCount} question(s) (${activeExaminerReport.examDetails?.paperCode || fallbackCode || 'paper'}, source=${activeExaminerReport._fromDbCache ? 'db_cache' : 'uploaded_pdf'}).`
+                );
+            }
+        }
+
+        if (
+            activeExaminerReport &&
+            !activeExaminerReport._fromDbCache &&
+            !schemeRejectedByAlignmentGuard &&
+            !schemeSeriesConflictsWithCover
+        ) {
+            void ExaminerReportParserService.persistOfficialExaminerReportIfEligible(activeExaminerReport, {
+                userId: userId || 'anonymous',
+                sessionId: options.sessionId || submissionId,
+                sourceFileName: deferredExaminerReportPdfFiles?.[0]?.originalname
+            });
+        }
+    } catch (erErr) {
+        console.warn('⚠️ [EXAMINER-REPORT] Non-fatal resolution/attach error:', erErr instanceof Error ? erErr.message : String(erErr));
     }
 
     // 📊 [LOGGING] Print Detection Statistics BEFORE re-indexing starts
