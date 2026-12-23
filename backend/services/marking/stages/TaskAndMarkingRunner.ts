@@ -605,13 +605,21 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             const liveQueueIndices = queue
                 .map((t, idx) => (!precomputedMcqResponses.has(String(t.questionNumber)) ? idx : -1))
                 .filter(idx => idx >= 0);
+            const liveOfficialIndices = liveQueueIndices.filter(idx => !Boolean(queue[idx]?.markingScheme?.isGeneric));
+            const liveGenericIndices = liveQueueIndices.filter(idx => Boolean(queue[idx]?.markingScheme?.isGeneric));
+            const warmupGroupIndices =
+                liveOfficialIndices.length >= 2
+                    ? liveOfficialIndices
+                    : liveGenericIndices.length >= 2
+                        ? liveGenericIndices
+                        : [];
             if (
                 process.env.DISABLE_MARKING_CACHE_WARMUP !== 'true' &&
                 supportsImplicitPrefixCache &&
-                liveQueueIndices.length >= 2 &&
+                warmupGroupIndices.length >= 2 &&
                 !((MarkingInstructionService.executeMarking as any)?._isMockFunction || (MarkingInstructionService.executeMarking as any)?.mock)
             ) {
-                const [warmupTask] = queue.splice(liveQueueIndices[0], 1);
+                const [warmupTask] = queue.splice(warmupGroupIndices[0], 1);
                 if (warmupTask) {
                     console.log(`🔥 [CACHE-WARMUP] Priming implicit prefix cache with Q${warmupTask.questionNumber} before fanning out ${queue.length} remaining task(s)...`);
                     await runSingleMarkingTask(warmupTask);

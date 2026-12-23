@@ -3,7 +3,7 @@ import type { MarkingTask } from '../../../types/index.js';
 import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import sharp from 'sharp';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
-import { ImageGeometryService, isRecognizedAcademicSubject, type GeometryAnalysisResult } from '../ImageGeometryService.js';
+import { ImageGeometryService, isRecognizedAcademicSubject, type GeometryAnalysisResult, type PdfDocumentRoleResult } from '../ImageGeometryService.js';
 import { resolveDocumentLayoutPolicy, formatUnsupportedLayoutMessage, hasOneNotePrintoutSignature, resolvePageLimits, type UserConfirmedPaperPayload } from '../PreFlightRules.js';
 import { PreInspectService } from '../PreInspectService.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
@@ -194,33 +194,49 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     let earlyPrunedPdfMarkingScope: ReturnType<typeof parseMarkingScope> = null;
     let resolvedLlmMarkingScope: ReturnType<typeof parseMarkingScope> = null;
     const sseThumbnailCache = new Map<number, string>();
-    const MARK_SCHEME_FILENAME_REGEX = /(^|[-_\s.])(rms|ms|mark[-_\s]?scheme|marking[-_\s]?scheme)([-_\s.]|$)/i;
-    // Zero-API-cost PDF page 1-2 text peek via Ghostscript (~15-40ms in parallel)
-    // Classifies digital mark schemes by actual PDF content rather than filename alone.
+    // LLM-first PDF document role classification (replaces brittle filename & header keyword regexes).
+    // Reuses Pre-Inspect cached geometry or SHA-256 cache first ($0 extra); falls back to lite LLM text/vision.
     const pdfHeaderPeekMap = new Map<Express.Multer.File, Awaited<ReturnType<typeof PdfProcessingService.peekPdfMarkSchemeMetadata>>>();
+    const pdfRoleMap = new Map<Express.Multer.File, PdfDocumentRoleResult>();
+    const classifyAndStorePdfRole = async (f: Express.Multer.File) => {
+        const hash = crypto.createHash('sha256').update(f.buffer).digest('hex');
+        const preInspectCachedGeos = PreInspectService.getCachedFileGeometriesByHash(hash, userId || undefined);
+        const roleRes = await ImageGeometryService.classifyPdfDocumentRole({
+            pdfBuffer: f.buffer,
+            originalName: f.originalname,
+            usageTracker,
+            preInspectCachedGeos,
+            phase: 'preFlight'
+        });
+        pdfRoleMap.set(f, roleRes);
+        (f as any)._documentRole = roleRes.document_role;
+        pdfHeaderPeekMap.set(f, {
+            headerText: roleRes.headerText,
+            hasTextLayer: roleRes.hasTextLayer,
+            isDigitalMarkScheme: roleRes.isDigitalMarkScheme,
+            isStudentPaper: roleRes.isStudentPaper,
+            isExaminerReport: roleRes.isExaminerReport
+        });
+        if (roleRes.headerText) {
+            (f as any)._pdfHeaderText = roleRes.headerText;
+        }
+    };
     if (!preFlightBucket && Array.isArray(files) && files.length > 0) {
         await Promise.all(
             files
                 .filter(f => f?.mimetype === 'application/pdf' && f?.buffer)
-                .map(async (f) => {
-                    const peek = await PdfProcessingService.peekPdfMarkSchemeMetadata(f.buffer);
-                    pdfHeaderPeekMap.set(f, peek);
-                    if (peek.headerText) {
-                        (f as any)._pdfHeaderText = peek.headerText;
-                    }
-                })
+                .map(classifyAndStorePdfRole)
         );
     }
     const isExplicitMarkSchemePdfFile = (f: Express.Multer.File) => {
         if (f?.mimetype !== 'application/pdf') return false;
-        const peek = pdfHeaderPeekMap.get(f);
-        if (peek?.hasTextLayer) {
-            return peek.isDigitalMarkScheme;
-        }
-        // Scanned PDF with no text layer: fall back to filename pattern
-        return MARK_SCHEME_FILENAME_REGEX.test((f.originalname || '').replace(/\.pdf$/i, ''));
+        return pdfRoleMap.get(f)?.document_role === 'mark_scheme';
     };
-    let hasNonSchemeStudentFiles = files.some(f => !isExplicitMarkSchemePdfFile(f));
+    const isExaminerReportPdfFile = (f: Express.Multer.File) => {
+        if (f?.mimetype !== 'application/pdf') return false;
+        return pdfRoleMap.get(f)?.document_role === 'examiner_report';
+    };
+    let hasNonSchemeStudentFiles = files.some(f => !isExplicitMarkSchemePdfFile(f) && !isExaminerReportPdfFile(f));
     const deferredSchemePdfFiles: Express.Multer.File[] = [];
 
     // 🛡️ [SESSION-CONTEXT AUTO-MERGE FOR MARK SCHEME FOLLOW-UP]:
@@ -290,17 +306,14 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                     }
 
                     if (recoveredFiles.length > 0) {
-                        // Peek recovered PDFs so isExplicitMarkSchemePdfFile knows they are student papers
+                        // Classify recovered PDFs via LLM/cache so isExplicitMarkSchemePdfFile knows they are student papers
                         await Promise.all(
                             recoveredFiles
                                 .filter(f => f.mimetype === 'application/pdf' && f.buffer)
-                                .map(async (f) => {
-                                    const peek = await PdfProcessingService.peekPdfMarkSchemeMetadata(f.buffer);
-                                    pdfHeaderPeekMap.set(f, peek);
-                                })
+                                .map(classifyAndStorePdfRole)
                         );
                         files.unshift(...recoveredFiles);
-                        hasNonSchemeStudentFiles = files.some(f => !isExplicitMarkSchemePdfFile(f));
+                        hasNonSchemeStudentFiles = files.some(f => !isExplicitMarkSchemePdfFile(f) && !isExaminerReportPdfFile(f));
                         console.log(`🔗 [SESSION-MERGE] Automatically paired ${recoveredFiles.length} previously uploaded student file(s) from session ${options.sessionId} with the newly uploaded Mark Scheme!`);
                     }
                 }
@@ -667,7 +680,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             const expectedMultiPdfThumbnailCount = Math.min(
                 25,
                 files.reduce((sum, file, idx) => {
-                    if (hasNonSchemeStudentFiles && isExplicitMarkSchemePdfFile(file)) return sum;
+                    if (hasNonSchemeStudentFiles && (isExplicitMarkSchemePdfFile(file) || isExaminerReportPdfFile(file))) return sum;
                     const plan = preRasterPlan.plans[idx];
                     const pages = preRasterPlan.hasValidSelectedRawPages
                         ? (plan?.selectedLocalPageIndices?.length ?? 0)
@@ -682,6 +695,10 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             stepTimings['pdf_conversion'] = { start: Date.now() };
 
             const pdfConversionPromises = files.map(async (file, index) => {
+                if (hasNonSchemeStudentFiles && isExaminerReportPdfFile(file)) {
+                    console.log(`⏭️  [EXAMINER-REPORT-SKIP] Excluding Examiner Report PDF "${file.originalname}" from Mark Scheme parser and student rasterization.`);
+                    return { index, pdfPages: [] };
+                }
                 if (hasNonSchemeStudentFiles && isExplicitMarkSchemePdfFile(file)) {
                     deferredSchemePdfFiles.push(file);
                     console.log(`⏭️  [DEFERRED-MS-PDF] Holding Mark Scheme PDF "${file.originalname}" off Stage 1 rasterization until DB pre-check.`);
@@ -996,6 +1013,10 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         const mixedConversionPromises = files.map(async (file, index): Promise<StandardizedPage[]> => {
             const filePlan = preRasterPlan.plans[index];
             if (file.mimetype === 'application/pdf') {
+                if (hasNonSchemeStudentFiles && isExaminerReportPdfFile(file)) {
+                    console.log(`⏭️  [EXAMINER-REPORT-SKIP] Excluding Examiner Report PDF "${file.originalname}" from Mark Scheme parser and student rasterization.`);
+                    return [];
+                }
                 if (hasNonSchemeStudentFiles && isExplicitMarkSchemePdfFile(file)) {
                     deferredSchemePdfFiles.push(file);
                     console.log(`⏭️  [DEFERRED-MS-PDF] Holding Mark Scheme PDF "${file.originalname}" off Stage 1 rasterization until DB pre-check.`);
@@ -1205,12 +1226,9 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             const srcIdx = (p as any)._sourceIndex;
             const srcFile = typeof srcIdx === 'number' ? files[srcIdx] : undefined;
             if (srcFile) {
-                const peek = pdfHeaderPeekMap.get(srcFile);
-                if (peek?.hasTextLayer) {
-                    return peek.isDigitalMarkScheme;
-                }
+                return pdfRoleMap.get(srcFile)?.document_role === 'mark_scheme';
             }
-            return MARK_SCHEME_FILENAME_REGEX.test(name.replace(/\.pdf$/i, ''));
+            return false;
         };
 
         const orientationTargets = targetPages.filter(

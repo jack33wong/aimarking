@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { PDFDocument } from 'pdf-lib';
-import { ImageGeometryService, type GeometryAnalysisResult } from './ImageGeometryService.js';
+import { ImageGeometryService, type GeometryAnalysisResult, type PdfDocumentRole } from './ImageGeometryService.js';
 import { PdfProcessingService } from '../pdf/PdfProcessingService.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
 import { UsageTracker } from '../../utils/UsageTracker.js';
@@ -57,6 +57,7 @@ export type PreInspectFileRole =
   | 'student_paper'
   | 'question_paper'
   | 'mark_scheme'
+  | 'examiner_report'
   | 'cover_only'
   | 'reference_only'
   | 'non_academic'
@@ -144,6 +145,7 @@ interface CachedPreInspectFileEntry {
   geometryByPageIndex: Map<number, GeometryAnalysisResult>;
   asymmetricCanvasByPageIndex?: Map<number, boolean>;
   pageDimensionsByPageIndex?: Map<number, { width?: number; height?: number }>;
+  documentRole?: PdfDocumentRole;
   expiresAt: number;
 }
 
@@ -450,21 +452,51 @@ export class PreInspectService {
         let pageCount = preScannedPageCounts[fileIdx] || 1;
         let sampledPages: number[] = [];
         let pdfStructuralError: string | undefined;
+        let detectedPdfRole: PdfDocumentRole | undefined;
 
         if (isPdf) {
-          // ⚡ Zero-LLM-cost digital Mark Scheme PDF peek (pages 1–2 via Ghostscript in ~15ms):
-          // If the PDF has a digital text layer proving it is an official Mark Scheme, sample ONLY Page 0 (1 page instead of 3)
-          // to extract the paper code/board, cutting Mark Scheme PDF pre-inspect LLM calls by 67%!
+          // ⚡ LLM-first PDF document role classification (replaces brittle keyword/filename regexes).
+          // Born-digital PDFs send pages 1-2 text to gemini-3.5-flash-lite (~$0.0003); scanned PDFs fall back to page-0 vision.
           let isVerifiedDigitalMarkScheme = false;
+          let isExaminerReportPdf = false;
+          let pdfRoleRes: Awaited<ReturnType<typeof ImageGeometryService.classifyPdfDocumentRole>> | null = null;
           try {
-            const peek = await PdfProcessingService.peekPdfMarkSchemeMetadata(file.buffer);
-            if (peek?.hasTextLayer && peek.isDigitalMarkScheme) {
+            pdfRoleRes = await ImageGeometryService.classifyPdfDocumentRole({
+              pdfBuffer: file.buffer,
+              originalName: file.originalname,
+              usageTracker,
+              phase: 'preInspect',
+            });
+            detectedPdfRole = pdfRoleRes.document_role;
+            if (pdfRoleRes.document_role === 'examiner_report') {
+              isExaminerReportPdf = true;
+            } else if (pdfRoleRes.document_role === 'mark_scheme' && pdfRoleRes.hasTextLayer && pdfRoleRes.source !== 'llm_vision') {
               isVerifiedDigitalMarkScheme = true;
             }
           } catch {
             // Non-fatal: fall back to standard strategic page sampling
           }
 
+          if (isExaminerReportPdf && pdfRoleRes) {
+            sampledPages = [0];
+            console.log(
+              `📄 [PRE-INSPECT] PDF "${file.originalname}" (${pageCount} page(s), Examiner Report detected) -> skipping rasterization`
+            );
+            geometryByPageIndex.set(0, {
+              is_acceptable_quality: true,
+              needs_rotation: 0,
+              is_two_page_spread: false,
+              is_marking_scheme: false,
+              document_role: 'examiner_report',
+              is_supported_doc: true,
+              exam_board: pdfRoleRes.board,
+              paper_code_hint: pdfRoleRes.paperCode,
+              exam_series: pdfRoleRes.examSeries,
+              unsupported_subject_name: pdfRoleRes.subject,
+              visual_observations: 'Examiner report PDF (excluded from marking)',
+            });
+            pageDimensionsByPageIndex.set(0, {});
+          } else {
           const clientMeta = sampledPdfMeta[fileIdx];
           const isClientSampled = Boolean(clientMeta && clientMeta.sampledPageIndices.length > 0);
           sampledPages = isVerifiedDigitalMarkScheme
@@ -501,7 +533,8 @@ export class PreInspectService {
                   usageTracker,
                   'preInspect'
                 );
-                if (isVerifiedDigitalMarkScheme) {
+                if (isVerifiedDigitalMarkScheme && pdfRoleRes?.source === 'llm_text') {
+                  geo.document_role = 'mark_scheme';
                   geo.is_marking_scheme = true;
                 }
                 if (!geo._analysisFailed) {
@@ -521,6 +554,7 @@ export class PreInspectService {
             } else {
               console.warn(`⚠️ [PRE-INSPECT] PDF rasterization failed for "${file.originalname}": ${pdfErr?.message || pdfErr}`);
             }
+          }
           }
         } else if (shouldInspectImageAtIndex[fileIdx] && file.buffer && file.buffer.length > 1) {
           sampledPages = [0];
@@ -600,6 +634,7 @@ export class PreInspectService {
           geometryByPageIndex,
           asymmetricCanvasByPageIndex,
           pageDimensionsByPageIndex,
+          ...(detectedPdfRole ? { documentRole: detectedPdfRole } : {}),
           expiresAt: Date.now() + CACHE_TTL_MS,
         };
         if (geometryByPageIndex.size > 0) {
@@ -686,6 +721,24 @@ export class PreInspectService {
       },
       durationMs,
     };
+  }
+
+  /**
+   * Look up previously pre-inspected file geometry by SHA-256 (0 LLM calls on Submit).
+   */
+  public static getCachedFileGeometriesByHash(
+    sha256: string,
+    userId?: string
+  ): GeometryAnalysisResult[] | undefined {
+    if (!sha256) return undefined;
+    this.sweepExpiredCache();
+    const now = Date.now();
+    const directKey = userId ? `${userId}:${sha256}` : undefined;
+    const directEntry = directKey ? this.fileCache.get(directKey) : undefined;
+    if (directEntry && directEntry.expiresAt > now && directEntry.geometryByPageIndex.size > 0) {
+      return Array.from(directEntry.geometryByPageIndex.values()).filter((g) => g && !g._analysisFailed);
+    }
+    return undefined;
   }
 
   /**
@@ -856,7 +909,8 @@ export class PreInspectService {
     const subject = pickDominantSubjectLabel(geos, paperCode);
     const examSeries = geos.map((g) => g.exam_series).find(Boolean);
 
-    const schemeCount = geos.filter((g) => g.is_marking_scheme).length;
+    const schemeCount = geos.filter((g) => g.is_marking_scheme || g.document_role === 'mark_scheme').length;
+    const examinerReportCount = geos.filter((g) => g.document_role === 'examiner_report').length;
     const nonAcademicCount = geos.filter((g) => g.detected_subject === 'NON_ACADEMIC').length;
     const unreadableCount = geos.filter((g) => g.is_acceptable_quality === false).length;
     const coverCount = geos.filter((g) => g.is_cover_page).length;
@@ -882,7 +936,9 @@ export class PreInspectService {
       );
 
     let role: PreInspectFileRole = 'question_paper';
-    if (schemeCount > 0 && schemeCount >= Math.ceil(geos.length / 2)) {
+    if (examinerReportCount > 0 && schemeCount === 0) {
+      role = 'examiner_report';
+    } else if (schemeCount > 0 && schemeCount >= Math.ceil(geos.length / 2)) {
       role = 'mark_scheme';
     } else if (unreadableCount === geos.length) {
       role = 'unreadable';
@@ -971,8 +1027,9 @@ export class PreInspectService {
     }
 
     const schemeFiles = perFileRoles.filter((f) => f.role === 'mark_scheme');
-    const nonSchemeFiles = perFileRoles.filter((f) => f.role !== 'mark_scheme');
-    const hasUploadedMarkScheme = schemeFiles.length > 0 || allGeometries.some((g) => g.is_marking_scheme);
+    const examinerReportFiles = perFileRoles.filter((f) => f.role === 'examiner_report');
+    const nonSchemeFiles = perFileRoles.filter((f) => f.role !== 'mark_scheme' && f.role !== 'examiner_report');
+    const hasUploadedMarkScheme = schemeFiles.length > 0 || allGeometries.some((g) => g.is_marking_scheme && g.document_role !== 'examiner_report');
     const attachedMarkSchemeFileName = schemeFiles[0]?.fileName;
     let hasMarkScheme = hasUploadedMarkScheme;
     let hasCatalogedOfficialScheme = false;
@@ -982,7 +1039,7 @@ export class PreInspectService {
       nonSchemeFiles.find((f) => f.examSeries)?.examSeries ||
       perFileRoles.find((f) => f.examSeries)?.examSeries ||
       allGeometries.map((g) => g.exam_series).find(Boolean);
-    const nonSchemeGeos = allGeometries.filter((g) => !g.is_marking_scheme);
+    const nonSchemeGeos = allGeometries.filter((g) => !g.is_marking_scheme && g.document_role !== 'examiner_report');
 
     let paperCode = pickBestPaperCode([
       ...nonSchemeFiles.map((f) => f.paperCode),
@@ -1028,6 +1085,30 @@ export class PreInspectService {
           requiresMarkScheme: false,
           hasHandwriting: false,
           bannerTitle: `${msLabel ? `${msLabel} · ` : ''}Mark scheme only — attach student paper`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'attach-paper', label: 'Attach student paper to mark', action: 'attach_file' },
+          ],
+        },
+      };
+    }
+
+    // 1b. Examiner report only (no student paper or mark scheme)
+    if (!hasMarkScheme && nonSchemeFiles.length === 0 && examinerReportFiles.length > 0) {
+      const erLabel = [displayBoard(examBoard), paperCode, subject].filter(Boolean).join(' · ');
+      return {
+        decision: {
+          overallStatus: 'action_needed',
+          docType: 'reference_only',
+          isWarning: true,
+          examBoard,
+          subject,
+          paperCode,
+          markSchemeSource: 'none',
+          hasMarkScheme: false,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          bannerTitle: `${erLabel ? `${erLabel} · ` : ''}Examiner report only — attach student paper to mark`,
           bannerMessage: '',
           suggestions: [
             { id: 'attach-paper', label: 'Attach student paper to mark', action: 'attach_file' },

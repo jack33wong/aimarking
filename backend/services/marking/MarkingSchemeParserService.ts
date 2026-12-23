@@ -191,13 +191,16 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
         }
     }
 
-    const isUnofficialOrPractice = validChunks.some(c => {
+    const isUnofficialOrPractice = validChunks.some((c, idx) => {
         const d = c?.examDetails;
         if (!d) return false;
         if (d.isOfficial === false || d.isPractice === true || d.isMock === true) return true;
         if (d.isUnofficialOrPractice === true) {
             const disclaimer = String(d.sourceDisclaimer || d.disclaimer || '').trim();
             if (disclaimer && isArchiveHostWatermarkOnly(disclaimer)) return false;
+            // Only let cover/header chunk (idx === 0) or chunks with explicit non-archive disclaimer
+            // taint a whitelisted official paper; ignore stray empty-disclaimer flags on interior chunks.
+            if (idx > 0 && !disclaimer) return false;
             return true;
         }
         return false;
@@ -1760,6 +1763,23 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             const parsedObj = this.canonicalizeParsedScheme(rawParsedObj);
             assertNoDuplicateQuestionsInMarkScheme(parsedObj, auditContext?.sourceFileName);
 
+            // Deterministic paperTotalMarks fallback: scan cover + last 3 pages for explicit total-mark statements
+            if (parsedObj?.examDetails && (!parsedObj.examDetails.paperTotalMarks || Number(parsedObj.examDetails.paperTotalMarks) <= 0)) {
+                const candidatePages = [
+                    ...pages.slice(0, 2),
+                    ...pages.slice(Math.max(2, pages.length - 3))
+                ].join('\n');
+                const totalMatch = candidatePages.match(
+                    /\b(?:total\s+(?:marks?\s+)?for\s+(?:this\s+)?paper|maximum\s+mark(?:s)?|total\s+for\s+paper|paper\s+total)\s*[:=\-]?\s*(\d{2,3})\b/i
+                );
+                if (totalMatch) {
+                    const extractedTotal = parseInt(totalMatch[1], 10);
+                    if (Number.isInteger(extractedTotal) && extractedTotal >= 15 && extractedTotal <= 300) {
+                        parsedObj.examDetails.paperTotalMarks = extractedTotal;
+                    }
+                }
+            }
+
             const qCount = parsedObj?.questions ? Object.keys(parsedObj.questions).length : 0;
             if (qCount === 0 || (pages.length >= 6 && qCount < 2)) {
                 console.warn(
@@ -2628,12 +2648,48 @@ Strict Rules:
                     paperPersisted = true;
                 }
             } else {
-                const reasonSummary = paperReport.reasons.length > 0 ? paperReport.reasons.join('; ') : 'question paper incomplete';
-                console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label} (${schemeReport.baseQuestionCount} questions / ${schemeReport.schemeTotalMarks} marks); skipped fullExamPapers (${reasonSummary}).`);
+                const schemeScores = CatalogCompletenessValidator.collectSchemeScores(parsedScheme);
+                const schemeBaseSet = new Set(Array.from(schemeScores.keys()).map(k => getBaseQuestionNumber(k) || k));
+                const matchedNonEmptyBases = new Set<string>();
+                for (const q of effectiveExtractedQuestions || []) {
+                    const nk = normQuestionKey(String(q?.questionNumber || ''));
+                    if (!nk) continue;
+                    const base = getBaseQuestionNumber(nk) || nk;
+                    if (!schemeBaseSet.has(base)) continue;
+                    if (String(q?.text || '').trim().length >= 12) {
+                        matchedNonEmptyBases.add(base);
+                    }
+                }
+
+                const paperBlockedByCurated = isMathOrEnglish
+                    ? await this.examPaperExistsInDatabase(board, paperCode, examSeries)
+                    : false;
+
+                if (matchedNonEmptyBases.size >= 3 && !paperBlockedByCurated) {
+                    effectiveExtractedQuestions = await this.enrichMathDiagramDescriptionsForCatalog({
+                        subject: parsedScheme.examDetails?.subject,
+                        paperCode,
+                        extractedQuestions: effectiveExtractedQuestions,
+                        attemptedQuestionPages,
+                        label,
+                    });
+                    const paperCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: report };
+                    await this.saveOfficialExamPaperQuestionsToDatabase(
+                        parsedScheme,
+                        effectiveExtractedQuestions,
+                        paperCtx,
+                        { allowPartialMerge: true }
+                    );
+                    paperPersisted = true;
+                    console.log(`✅ [AUTO-CATALOG RESULT] ${label}: MS=${schemePersisted ? 'saved' : 'kept'}, QP=partial-merged (${matchedNonEmptyBases.size}/${schemeReport.baseQuestionCount} Qs).`);
+                } else {
+                    const reasonSummary = paperReport.reasons.length > 0 ? paperReport.reasons.join('; ') : 'question paper incomplete';
+                    console.log(`📚 [AUTO-CATALOG RESULT] ${label}: MS=${schemePersisted ? 'saved' : 'kept'}, QP=skipped (${paperBlockedByCurated ? 'curated Maths/English preserved' : reasonSummary}).`);
+                }
             }
 
-            if (schemePersisted && paperPersisted) {
-                console.log(`✅ [AUTO-CATALOG] Completeness verified for ${label}: ${report.baseQuestionCount} questions / ${report.subQuestionCount} sub-questions / ${report.schemeTotalMarks} marks (matches ${report.expectedTotalSource?.replace('_', ' ')} total).`);
+            if (schemePersisted && paperPersisted && paperReport.isComplete) {
+                console.log(`✅ [AUTO-CATALOG RESULT] ${label}: MS=saved, QP=saved (${report.baseQuestionCount} questions / ${report.subQuestionCount} sub-questions / ${report.schemeTotalMarks} marks, matches ${report.expectedTotalSource?.replace('_', ' ')} total).`);
             }
 
             return {
@@ -2809,13 +2865,15 @@ Strict Rules:
     static async saveOfficialExamPaperQuestionsToDatabase(
         parsedScheme: any,
         extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>,
-        auditContext?: AutoPersistenceAuditContext
+        auditContext?: AutoPersistenceAuditContext,
+        opts?: { allowPartialMerge?: boolean }
     ): Promise<void> {
         return ExamCatalogRepository.saveOfficialExamPaperQuestionsToDatabase(
             parsedScheme,
             extractedQuestions,
             (s) => this.isOfficialPastPaperScheme(s),
-            auditContext
+            auditContext,
+            opts
         );
     }
 

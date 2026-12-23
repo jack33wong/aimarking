@@ -209,7 +209,7 @@ export class ModelProvider {
     forceJsonResponse: boolean = false,
     tracker?: any,
     phase: ModelPhase = 'other',
-    thinkingLevelOverride?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
+    thinkingLevelOverride?: 'NONE' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
     callOptions?: { forceThinkingLevel?: boolean }
   ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
@@ -352,7 +352,7 @@ export class ModelProvider {
     forceJsonResponse: boolean = true,
     tracker?: any,
     phase: ModelPhase = 'other',
-    thinkingLevelOverride?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
+    thinkingLevelOverride?: 'NONE' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
     callOptions?: {
       maxOutputTokensOverride?: number;
       forceThinkingLevel?: boolean;

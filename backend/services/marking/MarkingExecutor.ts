@@ -1861,7 +1861,14 @@ export function shouldUseMinimalMarkingThinking(tasks: MarkingTask[], model: Mod
     const printedMarks = extractPrintedTotalMarksFromQuestionText(fullQText) || 0;
     const rawTotalMarks = Math.max(Number(rawScheme?.totalMarks || 0), Number(rawScheme?.questionMarks?.totalMarks || 0));
     const effectiveBudget = Math.max(Number(norm.totalMarks || 0), rawTotalMarks, printedMarks);
-    if (effectiveBudget <= 0 || effectiveBudget > 4) return false;
+    if (effectiveBudget <= 0 || effectiveBudget > 8) return false;
+    if (effectiveBudget > 4) {
+      const subScores = Object.values(norm.subQuestionMaxScores || {})
+        .map(v => Number(v))
+        .filter(v => Number.isFinite(v) && v > 0);
+      const allSubPartsSmall = subScores.length >= 2 && subScores.every(v => v <= 4);
+      if (!allSubPartsSmall) return false;
+    }
 
     const hasDrawing =
       String(task.classificationStudentWork || '').includes('[DRAWING]') ||

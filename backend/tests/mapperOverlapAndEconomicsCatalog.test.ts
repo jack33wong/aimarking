@@ -183,7 +183,7 @@ test('MarkingInstructionService.generateFromOCR retries once with maxOutputToken
     );
 
     assert.equal(calls.length, 2, 'Expected exactly 1 dynamic retry after MAX_TOKENS truncation');
-    assert.equal(calls[0].thinkingOverride, 'MEDIUM');
+    assert.equal(calls[0].thinkingOverride, 'LOW');
     assert.equal(calls[0].callOptions, undefined);
     assert.equal(calls[1].thinkingOverride, 'LOW');
     assert.deepEqual(calls[1].callOptions, { maxOutputTokensOverride: 32768, forceThinkingLevel: true });

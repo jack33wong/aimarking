@@ -22,6 +22,7 @@ export interface PdfHeaderPeekResult {
   hasTextLayer: boolean;
   isDigitalMarkScheme: boolean;
   isStudentPaper: boolean;
+  isExaminerReport?: boolean;
 }
 
 // Disable libvips internal operation cache in Cloud Run so native C++ memory is freed immediately after each page
@@ -196,14 +197,17 @@ export class PdfProcessingService {
         headerText: normalized,
         hasTextLayer: false,
         isDigitalMarkScheme: false,
-        isStudentPaper: false
+        isStudentPaper: false,
+        isExaminerReport: false
       };
     }
 
     const strongMarkSchemeHeaderRegex =
       /\b(mark\s+scheme|marking\s+scheme|general\s+marking\s+guidance|general\s+marking\s+principles|guidance\s+on\s+applying\s+the\s+mark\s+scheme)\b/i;
     const secondaryMarkSchemeRegex =
-      /\b(marking\s+guidance|marking\s+instructions|examiners?\s+should\s+apply|principal\s+examiner|allow\s+follow\s+through|method\s+marks?\s*\(\s*m\s*\)|accuracy\s+marks?\s*\(\s*a\s*\))\b/i;
+      /\b(marking\s+guidance|marking\s+instructions|examiners?\s+should\s+apply|allow\s+follow\s+through|method\s+marks?\s*\(\s*m\s*\)|accuracy\s+marks?\s*\(\s*a\s*\))\b/i;
+    const examinerReportVetoRegex =
+      /\b(examiners?['’]?\s*report|principal\s+examiner(?:'s|\s+feedback|\s+report)|report\s+on\s+the\s+examination|candidate\s+performance\s+report)\b/i;
     const studentPaperVetoRegex =
       /\b(candidate\s+surname|other\s+names|centre\s+number|candidate\s+number|write\s+your\s+answers\s+in\s+the\s+spaces\s+provided|do\s+not\s+write\s+outside\s+the\s+box|answer\s+all\s+questions|turn\s+over\s+for\s+the\s+next\s+question|you\s+must\s+have\s*:\s*ruler|time\s+allowed\s*:)\b/i;
 
@@ -211,14 +215,16 @@ export class PdfProcessingService {
     const hasSecondaryMs = secondaryMarkSchemeRegex.test(normalized);
     const hasStudentVeto = studentPaperVetoRegex.test(normalized);
 
-    const isStudentPaper = hasStudentVeto && !hasStrongMs;
-    const isDigitalMarkScheme = (hasStrongMs || hasSecondaryMs) && !isStudentPaper;
+    const isExaminerReport = examinerReportVetoRegex.test(normalized) && !hasStrongMs;
+    const isStudentPaper = hasStudentVeto && !hasStrongMs && !isExaminerReport;
+    const isDigitalMarkScheme = (hasStrongMs || hasSecondaryMs) && !isStudentPaper && !isExaminerReport;
 
     return {
       headerText: normalized,
       hasTextLayer: true,
       isDigitalMarkScheme,
-      isStudentPaper
+      isStudentPaper,
+      isExaminerReport
     };
   }
 

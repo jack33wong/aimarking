@@ -217,6 +217,14 @@ export class MarkingPromptAdapter {
                 (!isCorpusSubstring && normStudent.length > 0 && fuzzyOverlapRatio >= 0.4);
 
             if (!matchesStudentWork) {
+                // Drop pure exam-booklet margin boilerplate, blank cross-out boxes (uppercase X only), and barcode footers
+                if (
+                    /^(?:DO\s+NOT\s+WRITE\s+IN\s+THIS\s+(?:AREA|MARGIN)|DO|NOT|WRITE|IN|THIS|AREA|MARGIN|LEAVE\s+BLANK|TURN\s+OVER)(?:\s+X+)?$/i.test(rawText) ||
+                    /^X+(?:\s+X+)*$/.test(rawText) ||
+                    /^P\s*\d[\d\s]{3,7}[A-Z]{1,3}[\d\s]{3,8}$/i.test(rawText)
+                ) {
+                    continue;
+                }
                 // Never drop a block solely because Mathpix set isPrinted=true;
                 // only omit printed lines that actually duplicate ## QUESTION TEXT.
                 if (isCorpusSubstring || (explicitlyPrinted && wordOverlapRatio >= 0.80) || wordOverlapRatio >= 0.88) {

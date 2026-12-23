@@ -76,7 +76,9 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     const distinctUnsupportedSubjects = extractDistinctUnsupportedSubjects(unsupportedPageResults);
 
     // 📚 [PRE-INSPECT V2 & AUTO-CATALOGED OFFICIAL SCHEME LOOKUP] (shared DRY rule via PreFlightRules.ts):
-    const studentPdfCount = files.filter(f => f?.mimetype === 'application/pdf' && !isExplicitMarkSchemePdfFile(f)).length;
+    const studentPdfCount = files.filter(
+        f => f?.mimetype === 'application/pdf' && !isExplicitMarkSchemePdfFile(f) && (f as any)._documentRole !== 'examiner_report'
+    ).length;
     const nonSchemePaperCodes = findDistinctFullPaperCodes(
         geometryResults.filter(g => g && !g.is_marking_scheme).map(g => g?.paper_code_hint)
     );

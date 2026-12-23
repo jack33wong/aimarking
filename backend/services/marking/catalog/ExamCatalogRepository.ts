@@ -401,7 +401,8 @@ export class ExamCatalogRepository {
           sourceFileName: auditContext?.sourceFileName || null,
           ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
           extractionModel: process.env.AI_MODEL_FAST || 'gemini-helium',
-          completenessVerified: auditContext?.completeness?.isComplete === true,
+          completenessVerified: Boolean(auditContext?.completeness?.isComplete),
+          isPartialCatalog: !auditContext?.completeness?.isComplete,
           completeness: auditContext?.completeness
             ? {
                 schemeTotalMarks: auditContext.completeness.schemeTotalMarks,
@@ -432,7 +433,8 @@ export class ExamCatalogRepository {
     parsedScheme: any,
     extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string }>,
     isOfficialValidator: (scheme: any) => boolean,
-    auditContext?: AutoPersistenceAuditContext
+    auditContext?: AutoPersistenceAuditContext,
+    opts?: { allowPartialMerge?: boolean }
   ): Promise<void> {
     if (isEvalReadOnlyCatalog()) {
       console.log('🛡️ [EVAL-READONLY] Skipped production catalog write to fullExamPapers.');
@@ -550,11 +552,30 @@ export class ExamCatalogRepository {
         };
       }
 
-      const questionsArray = Object.values(questionsMap).sort((a: any, b: any) =>
+      let questionsArray = Object.values(questionsMap).sort((a: any, b: any) =>
         compareCanonicalQuestionKeys(String(a.question_number), String(b.question_number))
       );
-      const totalSubQuestions = questionsArray.reduce((s: number, q: any) => s + (q.sub_questions?.length || 0), 0);
-      const reconciledTotal = questionsArray.reduce((s: number, q: any) => s + (Number(q.marks) || 0), 0);
+      const allowPartialMerge = Boolean(opts?.allowPartialMerge);
+      if (allowPartialMerge) {
+        questionsArray = questionsArray.filter((q: any) => {
+          const hasParentText = Boolean(String(q?.question_text || '').trim());
+          const hasSubText = (q?.sub_questions || []).some((sq: any) => Boolean(String(sq?.question_text || '').trim()));
+          return hasParentText || hasSubText;
+        });
+      }
+      let totalSubQuestions = questionsArray.reduce((s: number, q: any) => s + (q.sub_questions?.length || 0), 0);
+      let reconciledTotal = questionsArray.reduce((s: number, q: any) => s + (Number(q.marks) || 0), 0);
+
+      const countNonEmptyContent = (qs: any[]): number => {
+        let count = 0;
+        for (const q of qs || []) {
+          if (String(q?.question_text || '').trim()) count++;
+          for (const sq of q?.sub_questions || []) {
+            if (String(sq?.question_text || '').trim()) count++;
+          }
+        }
+        return count;
+      };
 
       const existingSnap = await db.collection('fullExamPapers').doc(docId).get();
       if (existingSnap.exists) {
@@ -567,7 +588,55 @@ export class ExamCatalogRepository {
           : Object.values(existingData?.questions || {});
         const existingSubCount = existingQuestions.reduce((s: number, q: any) => s + (q?.sub_questions?.length || 0), 0);
         const existingVersion = Number(existingData?.autoPersistVersion || 0);
-        if (
+
+        if (allowPartialMerge) {
+          const prevNonEmpty = countNonEmptyContent(existingQuestions);
+          const mergedByBase = new Map<string, any>();
+          for (const eq of existingQuestions) {
+            const bn = String(eq?.question_number || '').trim();
+            if (bn) mergedByBase.set(bn, JSON.parse(JSON.stringify(eq)));
+          }
+          for (const nq of questionsArray) {
+            const bn = String(nq?.question_number || '').trim();
+            if (!bn) continue;
+            const prev = mergedByBase.get(bn);
+            if (!prev) {
+              mergedByBase.set(bn, nq);
+              continue;
+            }
+            if (!String(prev.question_text || '').trim() && String(nq.question_text || '').trim()) {
+              prev.question_text = nq.question_text;
+            }
+            if (!prev.marks && nq.marks) prev.marks = nq.marks;
+            const prevSubs: any[] = Array.isArray(prev.sub_questions) ? prev.sub_questions : [];
+            const prevSubByPart = new Map(prevSubs.map((s: any) => [String(s?.question_part || ''), s]));
+            for (const nsq of nq.sub_questions || []) {
+              const part = String(nsq?.question_part || '');
+              const existingSub = prevSubByPart.get(part);
+              if (!existingSub) {
+                prevSubs.push(nsq);
+                prevSubByPart.set(part, nsq);
+              } else if ((!String(existingSub.question_text || '').trim() || existingSub.text_missing) && String(nsq.question_text || '').trim()) {
+                existingSub.question_text = nsq.question_text;
+                delete existingSub.text_missing;
+                if (!existingSub.marks && nsq.marks) existingSub.marks = nsq.marks;
+              }
+            }
+            prev.sub_questions = prevSubs.sort((a: any, b: any) =>
+              compareCanonicalQuestionKeys(`${bn}${a.question_part}`, `${bn}${b.question_part}`)
+            );
+          }
+          const mergedArr = Array.from(mergedByBase.values()).sort((a: any, b: any) =>
+            compareCanonicalQuestionKeys(String(a.question_number), String(b.question_number))
+          );
+          const nextNonEmpty = countNonEmptyContent(mergedArr);
+          if (!isUpgradingQpOnly && nextNonEmpty <= prevNonEmpty) {
+            return;
+          }
+          questionsArray = mergedArr;
+          totalSubQuestions = questionsArray.reduce((s: number, q: any) => s + (q.sub_questions?.length || 0), 0);
+          reconciledTotal = questionsArray.reduce((s: number, q: any) => s + (Number(q.marks) || 0), 0);
+        } else if (
           !isUpgradingQpOnly &&
           existingVersion >= AUTO_PERSIST_SCHEMA_VERSION &&
           existingQuestions.length >= questionsArray.length &&
@@ -626,7 +695,8 @@ export class ExamCatalogRepository {
           triggeredBySessionId: auditContext?.sessionId || null,
           sourceFileName: auditContext?.sourceFileName || null,
           extractionModel: process.env.AI_MODEL_FAST || 'gemini-helium',
-          completenessVerified: auditContext?.completeness?.isComplete === true,
+          completenessVerified: Boolean(auditContext?.completeness?.isComplete),
+          isPartialCatalog: !auditContext?.completeness?.isComplete,
           completeness: auditContext?.completeness
             ? {
                 schemeTotalMarks: auditContext.completeness.schemeTotalMarks,

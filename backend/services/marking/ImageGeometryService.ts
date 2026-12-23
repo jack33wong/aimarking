@@ -1,8 +1,27 @@
+import crypto from 'crypto';
 import { ModelProvider, type ModelPhase } from '../../utils/ModelProvider.js';
 import { ModelType } from '../../types/index.js';
 import { cleanSubjectAndQualification, sanitizeUnofficialPaperFlag } from './MarkingHelpers.js';
 
 export type PageLayoutType = '1x1' | '1x2' | '2x1' | '2x2' | 'unsupported_canvas';
+
+export type PdfDocumentRole = 'student_paper' | 'mark_scheme' | 'examiner_report' | 'source_insert' | 'non_academic';
+
+export interface PdfDocumentRoleResult {
+    document_role: PdfDocumentRole;
+    hasTextLayer: boolean;
+    headerText: string;
+    isDigitalMarkScheme: boolean;
+    isStudentPaper: boolean;
+    isExaminerReport: boolean;
+    board?: string;
+    paperCode?: string;
+    examSeries?: string;
+    subject?: string;
+    paperTotalMarks?: number | null;
+    isUnofficial?: boolean;
+    source: 'preinspect_cache' | 'sha256_cache' | 'llm_text' | 'llm_vision' | 'test_fallback';
+}
 
 export interface GeometryAnalysisResult {
     is_acceptable_quality: boolean;
@@ -14,6 +33,7 @@ export interface GeometryAnalysisResult {
     /** Short reason when page_layout === 'unsupported_canvas'. */
     unsupported_layout_reason?: string;
     is_marking_scheme: boolean;
+    document_role?: PdfDocumentRole;
     is_supported_doc?: boolean;
     visual_observations?: string;
     evidence_text_snippet?: string;
@@ -141,6 +161,7 @@ interface RawGeometryAnalysisResult {
     page_layout?: string;
     unsupported_layout_reason?: string;
     is_marking_scheme: boolean;
+    document_role?: PdfDocumentRole;
     is_supported_doc: boolean;
     evidence_text_snippet: string;
     detected_subject?: 'MATHS' | 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE' | 'UNSUPPORTED_SUBJECT' | 'NON_ACADEMIC';
@@ -245,6 +266,12 @@ Analyze the image and return ONLY valid JSON matching the schema below.
    - exam question/answer booklets (lined answer spaces, "DO NOT WRITE IN THIS AREA", "Question X continued", "Leave blank", "(Total for Question X is Y marks)", or Pearson/AQA/OCR barcode footers)
    - **teacher-marked / graded student scripts** where red/green/black handwritten marks (e.g. M1, A1, B1, ticks, or scores) are written alongside student handwriting
    - 2-page photographed exam booklet spreads, exam cover pages ("For Examiner's Use" tally grids), and active exam pages with maps, diagrams, reading inserts (Source A/B), or question numbers.
+4b. document_role ("student_paper" | "mark_scheme" | "examiner_report" | "source_insert" | "non_academic"):
+   - "examiner_report": Principal Examiner's Report, Examiners' Report, Principal Examiner Feedback, or candidate performance/grade-boundary commentary booklet that discusses how candidates performed rather than awarding mark-by-mark rubric tables. ALWAYS set \`is_marking_scheme: false\` when \`document_role\` is "examiner_report".
+   - "mark_scheme": Official/teacher mark scheme, rubric table, or point-by-point marking guidance.
+   - "source_insert": Standalone Source/Extract Booklet, formula sheet, data booklet, or periodic table.
+   - "non_academic": Unrelated non-educational document.
+   - "student_paper": Exam question paper, answer booklet, worksheet, or student script.
 5. Subject Classification (\`is_supported_doc\`, \`detected_subject\`, \`unsupported_subject_name\`):
    - **BUILT-IN SUBJECTS (set \`is_supported_doc: true\`, \`unsupported_subject_name: ""\`)**:
      * \`"MATHS"\`: Mathematics, Further Maths, Pure Maths, Statistics, Numeracy, and **Applied Maths: Mechanics** (inclined planes, blocks/particles connected by light inextensible strings over smooth pegs/pulleys, forces, friction, tension, moments, projectiles, kinematics/suvat, momentum/impulse, GPE/KE work-energy calculations, vectors, graphs, geometry) at GCSE/IGCSE/A-Level/IAL/school level.
@@ -274,7 +301,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 17. evidence_text_snippet (string): First 15 verbatim words of printed question text whenever \`has_printed_questions\` is true and \`is_cover_page\` is false (used for multi-year past-paper matching across ALL subjects); if \`is_supported_doc\` is false and no printed questions exist, return the first 15 visible words; otherwise return "".
 
 # Output Schema
-{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
+{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
     }
 
     private static normalizeRawGeometryResult(
@@ -369,7 +396,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
             rawIsTwoPageSpread: Boolean(parsed.is_two_page_spread),
             isPhysicallyLandscape
         });
-        const resolvedIsMarkingScheme = sanitizeIsMarkingScheme({
+        let resolvedIsMarkingScheme = sanitizeIsMarkingScheme({
             rawIsMarkingScheme: Boolean(parsed.is_marking_scheme),
             isTwoPageSpread: resolvedIsTwoPageSpread,
             hasHandwriting: Boolean(parsed.has_handwriting),
@@ -377,6 +404,20 @@ Analyze the image and return ONLY valid JSON matching the schema below.
             visualObservations: parsed.visual_observations,
             evidenceTextSnippet: parsed.evidence_text_snippet
         });
+        const validDocRoles: PdfDocumentRole[] = ['student_paper', 'mark_scheme', 'examiner_report', 'source_insert', 'non_academic'];
+        const rawDocRole = String(parsed.document_role || '').trim().toLowerCase() as PdfDocumentRole;
+        const resolvedDocumentRole: PdfDocumentRole = validDocRoles.includes(rawDocRole)
+            ? rawDocRole
+            : resolvedIsMarkingScheme
+                ? 'mark_scheme'
+                : parsed.is_reference_insert
+                    ? 'source_insert'
+                    : isNonAcademicContent
+                        ? 'non_academic'
+                        : 'student_paper';
+        if (resolvedDocumentRole === 'examiner_report') {
+            resolvedIsMarkingScheme = false;
+        }
 
         return {
             is_acceptable_quality: Boolean(parsed.is_acceptable_quality),
@@ -389,6 +430,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                     ? String(parsed.unsupported_layout_reason).trim()
                     : undefined,
             is_marking_scheme: resolvedIsMarkingScheme,
+            document_role: resolvedDocumentRole,
             is_supported_doc: isSupportedDoc,
             visual_observations: parsed.visual_observations ? String(parsed.visual_observations).trim() : undefined,
             evidence_text_snippet: parsed.evidence_text_snippet || undefined,
@@ -490,7 +532,8 @@ Analyze the image and return ONLY valid JSON matching the schema below.
             const batchSystemPrompt = `${basePrompt}\n\n# Multi-Page Batch Mode (${chunk.length} Images)
 You are given ${chunk.length} page images in exact sequential order (Image 1 to Image ${chunk.length}).
 Evaluate EACH image independently according to ALL Field Rules above and return ONLY valid JSON with a top-level "pages" array containing EXACTLY ${chunk.length} objects in the exact same order:
-{"pages":[<Page1Object>, <Page2Object>, ...]}`;
+{"pages":[<Page1Object>, <Page2Object>, ...]}
+CONCISENESS (BATCH MODE): For normal acceptable-quality interior pages (not cover page, not rejected, not unofficial, and not the first 2 pages of the batch), return "" for "visual_observations" and "" for "evidence_text_snippet" unless "is_supported_doc" is false and no printed questions exist. Keep all boolean, numeric, layout, board, paper_code_hint, and exam_series fields accurate on every page.`;
             const batchUserPrompt = `Analyze all ${chunk.length} attached page images in order (Image 1 through Image ${chunk.length}) and return {"pages":[...]} with exactly ${chunk.length} entries.`;
 
             try {
@@ -567,6 +610,264 @@ Evaluate EACH image independently according to ALL Field Rules above and return 
         await Promise.all(workers);
 
         return results;
+    }
+
+    private static pdfRoleCache = new Map<string, { result: PdfDocumentRoleResult; expiresAt: number }>();
+    private static readonly PDF_ROLE_CACHE_TTL_MS = 15 * 60 * 1000;
+    private static readonly PDF_ROLE_CACHE_MAX_ENTRIES = 500;
+
+    static clearPdfRoleCacheForTesting(): void {
+        this.pdfRoleCache.clear();
+    }
+
+    static seedPdfRoleCache(sha256: string, result: PdfDocumentRoleResult): void {
+        if (!sha256) return;
+        this.pdfRoleCache.set(sha256, { result, expiresAt: Date.now() + this.PDF_ROLE_CACHE_TTL_MS });
+    }
+
+    private static setPdfRoleCache(sha256: string, result: PdfDocumentRoleResult): void {
+        const now = Date.now();
+        if (this.pdfRoleCache.size >= this.PDF_ROLE_CACHE_MAX_ENTRIES) {
+            for (const [k, v] of this.pdfRoleCache.entries()) {
+                if (v.expiresAt <= now) this.pdfRoleCache.delete(k);
+            }
+            if (this.pdfRoleCache.size >= this.PDF_ROLE_CACHE_MAX_ENTRIES) {
+                const oldest = this.pdfRoleCache.keys().next().value;
+                if (oldest) this.pdfRoleCache.delete(oldest);
+            }
+        }
+        this.pdfRoleCache.set(sha256, { result, expiresAt: now + this.PDF_ROLE_CACHE_TTL_MS });
+    }
+
+    /**
+     * LLM-first PDF document role classifier (replaces fragile filename/header keyword regexes).
+     * - Checks SHA-256 cache and Pre-Inspect cached geometry first ($0 extra).
+     * - On born-digital PDFs, sends pages 1-2 extracted text (~600 in / ~60 out tokens) to `gemini-3.5-flash-lite`.
+     * - On scanned PDFs, renders page 0 at 96 DPI and classifies via `ImageGeometryService.analyze`.
+     */
+    static async classifyPdfDocumentRole(params: {
+        pdfBuffer: Buffer;
+        originalName?: string;
+        headerText?: string;
+        usageTracker?: any;
+        preInspectCachedGeos?: GeometryAnalysisResult[];
+        phase?: ModelPhase;
+    }): Promise<PdfDocumentRoleResult> {
+        const { pdfBuffer, originalName, usageTracker, preInspectCachedGeos, phase = 'preFlight' } = params;
+        const { PdfProcessingService } = await import('../pdf/PdfProcessingService.js');
+        const sha256 = pdfBuffer && pdfBuffer.length > 0
+            ? crypto.createHash('sha256').update(pdfBuffer).digest('hex')
+            : '';
+
+        if (sha256) {
+            const cached = this.pdfRoleCache.get(sha256);
+            if (cached && cached.expiresAt > Date.now()) {
+                return { ...cached.result, source: 'sha256_cache' };
+            }
+        }
+
+        const validCachedGeos = (preInspectCachedGeos || []).filter(g => g && !g._analysisFailed);
+        if (validCachedGeos.length > 0) {
+            const headerText = params.headerText ?? await PdfProcessingService.peekPdfHeaderText(pdfBuffer, 2).catch(() => '');
+            const hasExaminerReport = validCachedGeos.some(g => g.document_role === 'examiner_report');
+            const schemeCount = validCachedGeos.filter(g => g.document_role === 'mark_scheme' || g.is_marking_scheme).length;
+            const nonAcademicCount = validCachedGeos.filter(g => g.document_role === 'non_academic' || g.detected_subject === 'NON_ACADEMIC').length;
+            const insertCount = validCachedGeos.filter(g => g.document_role === 'source_insert' || g.is_reference_insert).length;
+            let role: PdfDocumentRole = 'student_paper';
+            if (hasExaminerReport) {
+                role = 'examiner_report';
+            } else if (schemeCount > 0 && schemeCount >= Math.ceil(validCachedGeos.length / 2)) {
+                role = 'mark_scheme';
+            } else if (insertCount === validCachedGeos.length) {
+                role = 'source_insert';
+            } else if (nonAcademicCount === validCachedGeos.length) {
+                role = 'non_academic';
+            }
+            const firstWith = <K extends keyof GeometryAnalysisResult>(k: K) => validCachedGeos.find(g => g[k] != null && String(g[k]).trim() !== '')?.[k];
+            const res: PdfDocumentRoleResult = {
+                document_role: role,
+                hasTextLayer: headerText.trim().length >= 30,
+                headerText,
+                isDigitalMarkScheme: role === 'mark_scheme' && headerText.trim().length >= 30,
+                isStudentPaper: role === 'student_paper',
+                isExaminerReport: role === 'examiner_report',
+                board: firstWith('exam_board') as string | undefined,
+                paperCode: firstWith('paper_code_hint') as string | undefined,
+                examSeries: firstWith('exam_series') as string | undefined,
+                subject: firstWith('unsupported_subject_name') as string | undefined,
+                paperTotalMarks: (firstWith('paper_total_marks_hint') as number | undefined) ?? null,
+                isUnofficial: validCachedGeos.some(g => g.is_unofficial_or_practice_paper === true),
+                source: 'preinspect_cache'
+            };
+            if (sha256) this.setPdfRoleCache(sha256, res);
+            return res;
+        }
+
+        const isCallTextMocked = Boolean((ModelProvider.callGeminiText as any)?._isMockFunction || (ModelProvider.callGeminiText as any)?.mock);
+        const isAnalyzeMocked = Boolean((this.analyze as any)?._isMockFunction || (this.analyze as any)?.mock);
+
+        // Offline unit-test fallback: avoid live LLM calls when tests haven't mocked ModelProvider/analyze
+        if (
+            process.env.NODE_ENV === 'test' &&
+            process.env.FORCE_LLM_PDF_ROLE_CLASSIFIER !== 'true' &&
+            !isCallTextMocked &&
+            !isAnalyzeMocked
+        ) {
+            const peek = await PdfProcessingService.peekPdfMarkSchemeMetadata(pdfBuffer);
+            const role: PdfDocumentRole = peek.isExaminerReport
+                ? 'examiner_report'
+                : peek.isDigitalMarkScheme
+                    ? 'mark_scheme'
+                    : 'student_paper';
+            return {
+                document_role: role,
+                hasTextLayer: peek.hasTextLayer,
+                headerText: peek.headerText,
+                isDigitalMarkScheme: role === 'mark_scheme' && peek.hasTextLayer,
+                isStudentPaper: role === 'student_paper',
+                isExaminerReport: role === 'examiner_report',
+                source: 'test_fallback'
+            };
+        }
+
+        const headerText = params.headerText ?? await PdfProcessingService.peekPdfHeaderText(pdfBuffer, 2).catch(() => '');
+        const hasTextLayer = headerText.trim().length >= 40;
+
+        if (hasTextLayer) {
+            const roleSystemPrompt = `Classify this exam PDF from its page 1-2 extracted text and return ONLY valid JSON:
+{"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","board":"","paper_code":"","exam_series":"","subject":"","paper_total_marks":null,"is_unofficial":false}
+
+Rules:
+- "mark_scheme": official/teacher mark scheme, rubric table, or point-by-point marking guidance (M1/A1/B1/AO1-AO3, Level 1-4 descriptors).
+- "examiner_report": Principal Examiner's Report / Examiners' Report / Principal Examiner Feedback reviewing candidate performance, common mistakes, and sample responses (NOT a mark scheme).
+- "student_paper": exam question paper, candidate answer booklet, worksheet, or student script.
+- "source_insert": standalone source/extract booklet, formula sheet, data booklet, or periodic table.
+- "non_academic": unrelated non-educational document.
+Extract "board" (e.g. "Pearson Edexcel","AQA","OCR","CIE","WJEC","Eduqas"), "paper_code" (e.g. "WPS03/01","1MA1/1H"), "exam_series" (e.g. "January 2017"), "subject", and "paper_total_marks" (integer or null) if printed. Never guess from copyright lines.`;
+
+            try {
+                const resp = await ModelProvider.callGeminiText(
+                    roleSystemPrompt,
+                    headerText.slice(0, 3000),
+                    'lite',
+                    true,
+                    usageTracker,
+                    phase,
+                    'NONE',
+                    { forceThinkingLevel: true }
+                );
+                let content = String(resp?.content || '').trim();
+                if (content.startsWith('```json')) {
+                    content = content.replace(/```json/g, '').replace(/```/g, '').trim();
+                } else if (content.startsWith('```')) {
+                    content = content.replace(/```/g, '').trim();
+                }
+                const jsonStr = content.match(/\{[\s\S]*\}/)?.[0] || content;
+                const parsed = JSON.parse(jsonStr);
+                const validRoles: PdfDocumentRole[] = ['student_paper', 'mark_scheme', 'examiner_report', 'source_insert', 'non_academic'];
+                const rawRole = String(parsed?.document_role || '').trim().toLowerCase() as PdfDocumentRole;
+                const role: PdfDocumentRole = validRoles.includes(rawRole) ? rawRole : 'student_paper';
+                const totalNum = Number(parsed?.paper_total_marks);
+                const res: PdfDocumentRoleResult = {
+                    document_role: role,
+                    hasTextLayer: true,
+                    headerText,
+                    isDigitalMarkScheme: role === 'mark_scheme',
+                    isStudentPaper: role === 'student_paper',
+                    isExaminerReport: role === 'examiner_report',
+                    board: String(parsed?.board || '').trim() || undefined,
+                    paperCode: String(parsed?.paper_code || '').trim() || undefined,
+                    examSeries: String(parsed?.exam_series || '').trim() || undefined,
+                    subject: String(parsed?.subject || '').trim() || undefined,
+                    paperTotalMarks: Number.isInteger(totalNum) && totalNum >= 10 && totalNum <= 400 ? totalNum : null,
+                    isUnofficial: Boolean(parsed?.is_unofficial),
+                    source: 'llm_text'
+                };
+                console.log(
+                    `🧭 [PDF-ROLE-LLM] "${originalName || 'document.pdf'}" -> role=${res.document_role} | board=${res.board || '-'} | code=${res.paperCode || '-'} | series=${res.examSeries || '-'}`
+                );
+                if (sha256) this.setPdfRoleCache(sha256, res);
+                return res;
+            } catch (err) {
+                console.warn(
+                    `⚠️ [PDF-ROLE-LLM] Text role parse failed for "${originalName || 'document.pdf'}", falling back to deterministic header check:`,
+                    err instanceof Error ? err.message : String(err)
+                );
+                const fallback = PdfProcessingService.detectMarkSchemeFromHeaderText(headerText);
+                const role: PdfDocumentRole = fallback.isExaminerReport
+                    ? 'examiner_report'
+                    : fallback.isDigitalMarkScheme
+                        ? 'mark_scheme'
+                        : 'student_paper';
+                const res: PdfDocumentRoleResult = {
+                    document_role: role,
+                    hasTextLayer: fallback.hasTextLayer,
+                    headerText: fallback.headerText,
+                    isDigitalMarkScheme: role === 'mark_scheme',
+                    isStudentPaper: role === 'student_paper',
+                    isExaminerReport: role === 'examiner_report',
+                    source: 'test_fallback'
+                };
+                return res;
+            }
+        }
+
+        // Scanned PDF path (no digital text layer): render ONLY page 0 at 96 DPI and run Vision geometry
+        try {
+            const { ImageUtils } = await import('../../utils/ImageUtils.js');
+            const rendered = await PdfProcessingService.convertPdfToImages(pdfBuffer, {
+                density: 96,
+                selectedPageIndices: [0]
+            });
+            const p0 = rendered?.[0];
+            if (p0?.imageData) {
+                const lightImg = p0.imageData.length > 260_000
+                    ? await ImageUtils.createLightweightCopy(p0.imageData, 768)
+                    : p0.imageData;
+                const geo = await this.analyze(lightImg, p0.width, p0.height, 'fast', usageTracker, phase);
+                const role: PdfDocumentRole = geo.document_role
+                    ? geo.document_role
+                    : geo.is_marking_scheme
+                        ? 'mark_scheme'
+                        : geo.is_reference_insert
+                            ? 'source_insert'
+                            : geo.detected_subject === 'NON_ACADEMIC'
+                                ? 'non_academic'
+                                : 'student_paper';
+                const res: PdfDocumentRoleResult = {
+                    document_role: role,
+                    hasTextLayer: false,
+                    headerText,
+                    isDigitalMarkScheme: false,
+                    isStudentPaper: role === 'student_paper',
+                    isExaminerReport: role === 'examiner_report',
+                    board: geo.exam_board,
+                    paperCode: geo.paper_code_hint,
+                    examSeries: geo.exam_series,
+                    subject: geo.unsupported_subject_name,
+                    paperTotalMarks: geo.paper_total_marks_hint ?? null,
+                    isUnofficial: Boolean(geo.is_unofficial_or_practice_paper),
+                    source: 'llm_vision'
+                };
+                if (sha256 && !geo._analysisFailed) this.setPdfRoleCache(sha256, res);
+                return res;
+            }
+        } catch (visionErr) {
+            console.warn(
+                `⚠️ [PDF-ROLE-LLM] Vision page-0 role fallback failed for "${originalName || 'document.pdf'}":`,
+                visionErr instanceof Error ? visionErr.message : String(visionErr)
+            );
+        }
+
+        return {
+            document_role: 'student_paper',
+            hasTextLayer: false,
+            headerText,
+            isDigitalMarkScheme: false,
+            isStudentPaper: true,
+            isExaminerReport: false,
+            source: 'llm_vision'
+        };
     }
 
     /**
