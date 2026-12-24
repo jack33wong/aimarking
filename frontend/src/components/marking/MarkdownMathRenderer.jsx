@@ -472,6 +472,21 @@ export default function MarkdownMathRenderer({
             const { index, isFirst, ...domProps } = props;
             return <ul {...domProps}>{children}</ul>;
           },
+          a: ({ node, href, children, ...props }) => {
+            const safeHref = typeof href === 'string' && /^(https?:\/\/|mailto:|\/)/i.test(href) ? href : '#';
+            const isExternal = /^https?:\/\//i.test(safeHref);
+            const { index, isFirst, ...domProps } = props;
+            return (
+              <a
+                href={safeHref}
+                className="markdown-link"
+                {...(isExternal ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                {...domProps}
+              >
+                {children}
+              </a>
+            );
+          },
         }}
       >
         {finalProcessedText}

@@ -22,6 +22,7 @@ export interface IntakePdfArtifact {
     totalChars: number;
     nonEmptyPageCount: number;
     isDigitalTextRich: boolean;
+    hasDigitalTextLayer: boolean;
     hasCorruptedGlyphs: boolean;
 }
 
@@ -41,13 +42,13 @@ export function buildIntakePdfArtifact(params: {
     const hasCorruptedGlyphs = Boolean(params.extracted?.hasCorruptedGlyphs);
     const nonEmptyPageCount = pages.filter((p) => String(p || '').replace(/\s+/g, '').length >= 40).length;
     const avgCharsPerPage = pageCount > 0 ? totalChars / pageCount : 0;
-    const isDigitalTextRich = Boolean(
+    const hasDigitalTextLayer = Boolean(
         params.extracted &&
-        !hasCorruptedGlyphs &&
         pageCount > 0 &&
         ((nonEmptyPageCount / pageCount) >= 0.5 || avgCharsPerPage >= 80) &&
         totalChars >= 120
     );
+    const isDigitalTextRich = hasDigitalTextLayer && !hasCorruptedGlyphs;
 
     return {
         fileIndex: params.fileIndex,
@@ -58,8 +59,18 @@ export function buildIntakePdfArtifact(params: {
         totalChars,
         nonEmptyPageCount,
         isDigitalTextRich,
+        hasDigitalTextLayer,
         hasCorruptedGlyphs,
     };
+}
+
+/**
+ * True when an uploaded PDF is genuinely born-digital (has a text layer across the document),
+ * even if specialized math-symbol fonts triggered `hasCorruptedGlyphs` during `pdftotext` extraction.
+ * Used to gate Mark Scheme Auto-Catalog after Vision parsing has already extracted a clean scheme.
+ */
+export function isDigitalPdfForAutoCatalog(artifact?: IntakePdfArtifact | null): boolean {
+    return Boolean(artifact && (artifact.hasDigitalTextLayer || artifact.isDigitalTextRich));
 }
 
 export interface FreeTierPartialMarkingInfo {

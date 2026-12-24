@@ -13,7 +13,7 @@ import {
 } from '../services/marking/stages/IntakePreFlightStage.js';
 import { parseExamPaperHint } from '../services/marking/MarkingSchemeOrchestrationService.js';
 import { normalizeFullPaperCode as preFlightNormalizeFullPaperCode } from '../services/marking/PreFlightRules.js';
-import { buildIntakePdfArtifact } from '../services/marking/stages/PipelineTypes.js';
+import { buildIntakePdfArtifact, isDigitalPdfForAutoCatalog } from '../services/marking/stages/PipelineTypes.js';
 import { PreInspectService } from '../services/marking/PreInspectService.js';
 
 describe('Phase 1 Foundation: PaperIdentity, IntakePdfArtifact & Pre-Inspect SHA-256 Reuse', () => {
@@ -165,7 +165,7 @@ describe('Phase 1 Foundation: PaperIdentity, IntakePdfArtifact & Pre-Inspect SHA
   });
 
   describe('buildIntakePdfArtifact digital vs scanned detection', () => {
-    test('classifies born-digital 32-page QP as isDigitalTextRich=true', () => {
+    test('classifies born-digital 32-page QP as isDigitalTextRich=true and hasDigitalTextLayer=true', () => {
       const samplePage = '01.1 Which part of the digestive system produces hydrochloric acid? Tick one box. [1 mark]';
       const pages = Array.from({ length: 32 }, (_, i) =>
         i === 0 ? 'AQA GCSE Combined Science: Trilogy 8464/B/1F Biology Paper 1F June 2022' : samplePage
@@ -178,12 +178,13 @@ describe('Phase 1 Foundation: PaperIdentity, IntakePdfArtifact & Pre-Inspect SHA
         extracted: { pages, totalChars, hasCorruptedGlyphs: false },
       });
       expect(art.isDigitalTextRich).toBe(true);
+      expect(art.hasDigitalTextLayer).toBe(true);
       expect(art.pageCount).toBe(32);
       expect(art.nonEmptyPageCount).toBe(32);
       expect(art.hasCorruptedGlyphs).toBe(false);
     });
 
-    test('classifies scanned image-only PDF as isDigitalTextRich=false', () => {
+    test('classifies scanned image-only PDF as isDigitalTextRich=false and hasDigitalTextLayer=false', () => {
       const pages = Array.from({ length: 32 }, () => '');
       const art = buildIntakePdfArtifact({
         fileIndex: 0,
@@ -192,10 +193,11 @@ describe('Phase 1 Foundation: PaperIdentity, IntakePdfArtifact & Pre-Inspect SHA
         extracted: { pages, totalChars: 0, hasCorruptedGlyphs: false },
       });
       expect(art.isDigitalTextRich).toBe(false);
+      expect(art.hasDigitalTextLayer).toBe(false);
       expect(art.nonEmptyPageCount).toBe(0);
     });
 
-    test('classifies corrupted CMap glyph PDF as isDigitalTextRich=false', () => {
+    test('classifies corrupted CMap glyph PDF as isDigitalTextRich=false but hasDigitalTextLayer=true', () => {
       const samplePage = '01.1 Which part of the digestive system produces \uFFFD? [1 mark]';
       const pages = Array.from({ length: 8 }, () => samplePage);
       const totalChars = pages.reduce((sum, p) => sum + p.replace(/\s+/g, '').length, 0);
@@ -206,6 +208,7 @@ describe('Phase 1 Foundation: PaperIdentity, IntakePdfArtifact & Pre-Inspect SHA
         extracted: { pages, totalChars, hasCorruptedGlyphs: true },
       });
       expect(art.isDigitalTextRich).toBe(false);
+      expect(art.hasDigitalTextLayer).toBe(true);
       expect(art.hasCorruptedGlyphs).toBe(true);
     });
 
@@ -217,8 +220,35 @@ describe('Phase 1 Foundation: PaperIdentity, IntakePdfArtifact & Pre-Inspect SHA
         extracted: null,
       });
       expect(art.isDigitalTextRich).toBe(false);
+      expect(art.hasDigitalTextLayer).toBe(false);
       expect(art.pageCount).toBe(0);
       expect(art.pageTexts).toEqual([]);
+    });
+
+    test('allows auto-catalog for born-digital Maths MS with math-symbol corrupted glyphs while rejecting scanned CamScanner PDF (sub-1798106623524-tw38xo)', () => {
+      const msPage = 'Question 1 Scheme Marks AOs 1.1b \uFFFD\uFFFD dx = 17 ln 3 - 4 M1 A1 '.repeat(18);
+      const msPages = Array.from({ length: 32 }, () => msPage);
+      const msTotalChars = msPages.reduce((sum, p) => sum + p.replace(/\s+/g, '').length, 0);
+      const msArt = buildIntakePdfArtifact({
+        fileIndex: 1,
+        originalName: 'IAL_MATHS_2025_MayJune_P4A_MS (1).pdf',
+        sha256: 'ms-wma14',
+        extracted: { pages: msPages, totalChars: msTotalChars, hasCorruptedGlyphs: true },
+      });
+      expect(msArt.isDigitalTextRich).toBe(false);
+      expect(msArt.hasDigitalTextLayer).toBe(true);
+      expect(isDigitalPdfForAutoCatalog(msArt)).toBe(true);
+
+      const qpPages = Array.from({ length: 19 }, () => 'CamScanner');
+      const qpArt = buildIntakePdfArtifact({
+        fileIndex: 0,
+        originalName: 'CamScanner 12-19-2026 08.44 (1).pdf',
+        sha256: 'qp-camscanner',
+        extracted: { pages: qpPages, totalChars: 190, hasCorruptedGlyphs: false },
+      });
+      expect(qpArt.isDigitalTextRich).toBe(false);
+      expect(qpArt.hasDigitalTextLayer).toBe(false);
+      expect(isDigitalPdfForAutoCatalog(qpArt)).toBe(false);
     });
   });
 

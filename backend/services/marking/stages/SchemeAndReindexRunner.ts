@@ -12,7 +12,7 @@ import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js'
 import { resolvePaperIdentity, extractQualTierAndPaperNumberFromGeometry } from '../../../domain/curriculum/index.js';
 import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers } from './IntakePreFlightStage.js';
 import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
-import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
@@ -377,8 +377,9 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             }
             return undefined;
         };
-        const msArtifact = resolveArtifactForFile(deferredSchemePdfFiles[0]);
-        const msSourceIsDigitalPdf = Boolean(deferredSchemePdfFiles.length > 0 && msArtifact?.isDigitalTextRich);
+        const msSourceIsDigitalPdf = deferredSchemePdfFiles.some((f) =>
+            isDigitalPdfForAutoCatalog(resolveArtifactForFile(f))
+        );
         const qpFile = (files || []).find(
             (f: Express.Multer.File) =>
                 f?.mimetype === 'application/pdf' &&

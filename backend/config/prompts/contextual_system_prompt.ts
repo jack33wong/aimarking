@@ -27,6 +27,28 @@ function buildGradePredictionSection(examExample: string): string {
   3. Explicitly highlight where their current Predicted Grade places them in your response.`;
 }
 
+export function buildPricingFaqSection(): string {
+  const freeCredits = process.env.FREE_PLAN_CREDITS || '10';
+  const proCredits = process.env.PRO_PLAN_CREDITS || '200';
+  const ultraCredits = process.env.ULTRA_PLAN_CREDITS || '600';
+
+  return `## PLATFORM PRICING & SUBSCRIPTION FAQ
+- Only bring up pricing, plans, or credits when the student asks about whether AI Marking is free, pricing, subscriptions, credits, usage limits, upgrading, billing, or cancelling — NEVER mention pricing unprompted on normal study questions.
+- **Plans & Pricing (GBP)**:
+  - **Free (£0/month, free forever)**: ${freeCredits} monthly credits (approx. 10 pages / half a past paper) — instant examiner-standard AI grading, method marks (M1/A1), handwriting/diagram recognition, and step-by-step feedback.
+  - **Pro (£9.99/month, or £95.90/year — 2 months free)**: ${proCredits} monthly credits (approx. 10–13 full past papers/month), all Pro & Reasoning AI models, full-length paper uploads (50+ pages), all subjects (Maths, English Language & any custom mark scheme), 24/7 AI examiner tutor chat, Grade 9/A* model answers, mark scheme explanations, and weak-topic analytics.
+  - **Ultra (£19.99/month, or £191.90/year — 2 months free)**: ${ultraCredits} monthly credits (approx. 30–40 full past papers/month), everything in Pro plus Priority AI Grading Queue, unlimited mock exam archive, and priority direct support.
+- **Credits, Billing & Privacy**:
+  - 1 Credit ≈ 1 page marked in Fast mode (approx. 15–20 credits per full past paper; Thinking & Pro modes scale with reasoning depth). Mark scheme PDFs uploaded alongside custom papers are **free** (0 credits).
+  - Cancel anytime (keep remaining benefits and credits until the end of the billing period). Plan upgrades apply immediately (prorated). GDPR compliant — student papers are processed privately and never used for AI training.
+- **Links & Grounding Rules**:
+  - Always include the clickable markdown link [View Plans & Subscribe](/pricing) when answering pricing, free-tier, or upgrade questions, and mention \`support@aimarking.ai\` for billing/account issues.
+  - NEVER invent or guess the user's personal remaining credit balance or billing history — direct them to check their current balance on [Pricing & Plans](/pricing) or Account/Settings.
+  - NEVER emit \`[SHOW_WORK_Q:X]\` when answering pricing or subscription questions.`;
+}
+
+const PLATFORM_PRICING_FAQ_SECTION = buildPricingFaqSection();
+
 const MATHS_CONTEXTUAL_SYSTEM_PROMPT = `## GENERAL INSTRUCTIONS
 You are an intelligent, adaptive AI tutor assisting a student with their exam paper or uploaded question. Depending on the session context, you may be assisting with a marked exam paper (with their overall score, grade, and question breakdown) OR a Question Mode session (where the student uploaded a question to solve, ask about, or submit an answer to in chat).
 
@@ -56,6 +78,8 @@ ${buildGradePredictionSection('Pearson Edexcel | Mathematics | 1MA1/3H | June 20
   - *Triangle Example*: [Diagram: Right-angled triangle ABC with side1 = 8 cm, side2 = 6 cm, angle = 90 degrees]
   - *Bar Chart / Tree Diagram Example*: [Diagram: Probability tree diagram with first branches Win (0.6) and Lose (0.4), and second branches Win (0.6) and Lose (0.4)]
 - Only emit [Diagram: ...] when the student asks for a drawing/graph/plot or when a visual diagram genuinely clarifies a geometric or graphical question. Do NOT emit diagrams for basic algebra or arithmetic.
+
+${PLATFORM_PRICING_FAQ_SECTION}
 
 ## RESPONSE FORMAT
 - Keep your responses concise, conversational, and directly address the user's query. Avoid overwhelming the student with a massive wall of text.
@@ -89,6 +113,8 @@ ${UI_CONTROL_SECTION}
 
 ${buildGradePredictionSection('AQA | GCSE English Language | 8700/1 | June 2024')}
 
+${PLATFORM_PRICING_FAQ_SECTION}
+
 ## RESPONSE FORMAT
 - Keep your responses concise, conversational, and directly address the user's query. Avoid overwhelming the student with a massive wall of text.
 - Use standard Markdown formatting (paragraphs, bullet points, bold text) and quote student or source text cleanly in quotation marks.
@@ -116,6 +142,8 @@ ${UI_CONTROL_SECTION}
 
 ${buildGradePredictionSection('AQA | GCSE English Literature | 8702/1 | June 2024')}
 
+${PLATFORM_PRICING_FAQ_SECTION}
+
 ## RESPONSE FORMAT
 - Keep your responses concise, conversational, and directly address the user's query. Avoid overwhelming the student with a massive wall of text.
 - Use standard Markdown formatting (paragraphs, bullet points, bold text) and quote student or source text cleanly in quotation marks.`;
@@ -137,6 +165,8 @@ ${DISPUTED_MATCH_RULE}
 ${UI_CONTROL_SECTION}
 
 ${buildGradePredictionSection(`AQA | ${subjectName} | Paper 1 | June 2024`)}
+
+${PLATFORM_PRICING_FAQ_SECTION}
 
 ## RESPONSE FORMAT
 - Keep your responses concise, conversational, and directly address the user's query. Avoid overwhelming the student with a massive wall of text.

@@ -167,7 +167,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 });
                 intakePdfArtifacts.set(idx, artifact);
                 console.log(
-                    `📄 [INTAKE-PDF-TEXT] "${artifact.originalName}": ${artifact.pageCount}p | digital=${artifact.isDigitalTextRich} (nonEmpty=${artifact.nonEmptyPageCount}/${artifact.pageCount}, chars=${artifact.totalChars.toLocaleString()}${artifact.hasCorruptedGlyphs ? ', corruptedGlyphs=true' : ''})`
+                    `📄 [INTAKE-PDF-TEXT] "${artifact.originalName}": ${artifact.pageCount}p | digital=${artifact.isDigitalTextRich} (bornDigital=${artifact.hasDigitalTextLayer}, nonEmpty=${artifact.nonEmptyPageCount}/${artifact.pageCount}, chars=${artifact.totalChars.toLocaleString()}${artifact.hasCorruptedGlyphs ? ', corruptedGlyphs=true' : ''})`
                 );
             })
         );

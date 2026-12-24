@@ -74,6 +74,29 @@ describe('Subject-aware follow-up chat prompts and Question Mode subject resolut
       expect(bioPrompt).toContain('[1 mark]');
       expect(bioPrompt).not.toContain('[M1], [A1], [B1]');
     });
+
+    it('includes the platform pricing FAQ and /pricing link across all 4 subject prompts', () => {
+      const prompts = [
+        buildContextualSystemPrompt('MATHS'),
+        getPrompt('marking.contextual.system', SUBJECT_PROFILES.ENGLISH_LANGUAGE),
+        getPrompt('marking.contextual.system', SUBJECT_PROFILES.ENGLISH_LITERATURE),
+        getPrompt('marking.contextual.system', {
+          ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+          displayName: 'Biology'
+        })
+      ];
+
+      for (const prompt of prompts) {
+        expect(prompt).toContain('PLATFORM PRICING & SUBSCRIPTION FAQ');
+        expect(prompt).toContain('£0/month');
+        expect(prompt).toContain('£9.99/month');
+        expect(prompt).toContain('£19.99/month');
+        expect(prompt).toContain('[View Plans & Subscribe](/pricing)');
+        expect(prompt).toContain('support@aimarking.ai');
+        expect(prompt).toContain('NEVER mention pricing unprompted');
+        expect(prompt).toContain("NEVER invent or guess the user's personal remaining credit balance");
+      }
+    });
   });
 
   describe('ChatContextBuilder.buildQuestionModeContext & resolveSubjectProfile', () => {

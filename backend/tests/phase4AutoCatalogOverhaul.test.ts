@@ -6,6 +6,7 @@ import { AdminAlertService } from '../services/AdminAlertService.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { buildCatalogDocId } from '../domain/curriculum/index.js';
+import { buildIntakePdfArtifact, isDigitalPdfForAutoCatalog } from '../services/marking/stages/PipelineTypes.js';
 
 describe('Phase 4: Auto-Catalog Overhaul (Digital-Only + Recoverable JSON)', () => {
   const prevAdminEmail = process.env.ADMIN_ALERT_EMAIL;
@@ -122,6 +123,67 @@ describe('Phase 4: Auto-Catalog Overhaul (Digital-Only + Recoverable JSON)', () 
 
       expect(res.schemePersisted).toBe(true);
       expect(res.paperPersisted).toBe(false);
+      expect(blankVisionSpy).not.toHaveBeenCalled();
+      expect(saveQpSpy).not.toHaveBeenCalled();
+    });
+
+    test('persists born-digital Maths MS with corrupted math-symbol glyphs while skipping scanned CamScanner QP (WMA14/01A Summer 2025)', async () => {
+      const saveMsSpy = jest
+        .spyOn(MarkingSchemeParserService, 'saveOfficialSchemeToDatabase')
+        .mockResolvedValue('official_pearson_edexcel_wma14_01a_summer_2025');
+      jest.spyOn(MarkingSchemeParserService, 'schemeExistsInDatabase').mockResolvedValue(false);
+      const blankVisionSpy = jest.spyOn(MarkingSchemeParserService, 'extractQuestionsFromBlankPages');
+      const saveQpSpy = jest.spyOn(MarkingSchemeParserService, 'saveOfficialExamPaperQuestionsToDatabase');
+
+      const msPage = 'Pearson Edexcel International A Level Pure Mathematics P4 WMA14/01A Scheme Marks \uFFFD '.repeat(16);
+      const msPages = Array.from({ length: 32 }, () => msPage);
+      const msTotalChars = msPages.reduce((sum, p) => sum + p.replace(/\s+/g, '').length, 0);
+      const msArt = buildIntakePdfArtifact({
+        fileIndex: 1,
+        originalName: 'IAL_MATHS_2025_MayJune_P4A_MS (1).pdf',
+        sha256: 'ms-wma14-01a',
+        extracted: { pages: msPages, totalChars: msTotalChars, hasCorruptedGlyphs: true },
+      });
+      const qpArt = buildIntakePdfArtifact({
+        fileIndex: 0,
+        originalName: 'CamScanner 12-19-2026 08.44 (1).pdf',
+        sha256: 'qp-camscanner-19p',
+        extracted: { pages: Array.from({ length: 19 }, () => 'CamScanner'), totalChars: 190, hasCorruptedGlyphs: false },
+      });
+
+      const res = await MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+        parsedScheme: {
+          examDetails: {
+            board: 'Pearson Edexcel',
+            paperCode: 'WMA14/01A',
+            exam_series: 'Summer 2025',
+            subject: 'Mathematics',
+            totalMarks: 9,
+          },
+          questions: {
+            '1': { marks: [{ mark: 'M1', value: 3, answer: '17 ln 3 - 4' }] },
+            '2': { marks: [{ mark: 'A1', value: 3, answer: '5/48' }] },
+            '3': { marks: [{ mark: 'A1', value: 3, answer: 'y^2 = ln((x^2-17)/8)' }] },
+          },
+          subQuestionMaxScores: { '1': 3, '2': 3, '3': 3 },
+        },
+        extractedQuestions: [
+          { questionNumber: '1', text: 'Q1 text' },
+          { questionNumber: '2', text: 'Q2 text' },
+          { questionNumber: '3', text: 'Q3 text' },
+        ],
+        paperStatedTotal: 9,
+        hasSeparateOfficialSchemeUpload: true,
+        sourceIsDigitalPdf: isDigitalPdfForAutoCatalog(msArt),
+        qpSourceIsDigitalPdf: Boolean(qpArt.isDigitalTextRich),
+      });
+
+      expect(msArt.isDigitalTextRich).toBe(false);
+      expect(isDigitalPdfForAutoCatalog(msArt)).toBe(true);
+      expect(qpArt.isDigitalTextRich).toBe(false);
+      expect(res.schemePersisted).toBe(true);
+      expect(res.paperPersisted).toBe(false);
+      expect(saveMsSpy).toHaveBeenCalledTimes(1);
       expect(blankVisionSpy).not.toHaveBeenCalled();
       expect(saveQpSpy).not.toHaveBeenCalled();
     });
