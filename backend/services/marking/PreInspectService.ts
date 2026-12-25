@@ -542,40 +542,65 @@ export class PreInspectService {
           );
 
           try {
-            const renderedPages = await PdfProcessingService.convertPdfToImages(file.buffer, {
-              density: 96,
-              selectedPageIndices: localIndicesToRender,
-            });
-
-            const preparedPages = await Promise.all(
-              renderedPages.map(async (page, idx) => {
-                const rawPageIdx = sampledPages[idx] ?? page.pageIndex ?? idx;
-                const lightImg = page.imageData.length > 260_000
-                  ? await ImageUtils.createLightweightCopy(page.imageData, 768)
-                  : page.imageData;
-                return { page, rawPageIdx, lightImg };
-              })
-            );
-            const batchedGeos = await ImageGeometryService.analyzeBatch(
-              preparedPages.map((p) => ({ imageData: p.lightImg, width: p.page.width, height: p.page.height })),
-              'lite',
-              usageTracker,
-              'preInspect'
-            );
-            preparedPages.forEach(({ page, rawPageIdx, lightImg }, idx) => {
-              const geo = batchedGeos[idx];
-              if (geo) {
-                if (isVerifiedDigitalMarkScheme && pdfRoleRes?.source === 'llm_text') {
-                  geo.document_role = 'mark_scheme';
-                  geo.is_marking_scheme = true;
-                }
-                if (!geo._analysisFailed) {
-                  geometryByPageIndex.set(rawPageIdx, geo);
-                }
+            const pagePairs = sampledPages.map((rawPageIdx, idx) => ({
+              rawPageIdx,
+              localIdx: localIndicesToRender[idx] ?? rawPageIdx,
+            }));
+            let remainingPairs = pagePairs;
+            if (
+              pdfRoleRes?.page0Geometry &&
+              !pdfRoleRes.page0Geometry._analysisFailed &&
+              pagePairs.some((p) => p.rawPageIdx === 0)
+            ) {
+              const p0Geo: GeometryAnalysisResult = { ...pdfRoleRes.page0Geometry };
+              if (isVerifiedDigitalMarkScheme && pdfRoleRes?.source === 'llm_text') {
+                p0Geo.document_role = 'mark_scheme';
+                p0Geo.is_marking_scheme = true;
               }
-              sampledImagesByPageIndex.set(rawPageIdx, lightImg);
-              pageDimensionsByPageIndex.set(rawPageIdx, { width: page.width, height: page.height });
-            });
+              geometryByPageIndex.set(0, p0Geo);
+              if (pdfRoleRes.page0LightImage) {
+                sampledImagesByPageIndex.set(0, pdfRoleRes.page0LightImage);
+              }
+              pageDimensionsByPageIndex.set(0, pdfRoleRes.page0Dimensions || {});
+              remainingPairs = pagePairs.filter((p) => p.rawPageIdx !== 0);
+            }
+
+            if (remainingPairs.length > 0) {
+              const renderedPages = await PdfProcessingService.convertPdfToImages(file.buffer, {
+                density: 96,
+                selectedPageIndices: remainingPairs.map((p) => p.localIdx),
+              });
+
+              const preparedPages = await Promise.all(
+                renderedPages.map(async (page, idx) => {
+                  const rawPageIdx = remainingPairs[idx]?.rawPageIdx ?? page.pageIndex ?? idx;
+                  const lightImg = page.imageData.length > 260_000
+                    ? await ImageUtils.createLightweightCopy(page.imageData, 768)
+                    : page.imageData;
+                  return { page, rawPageIdx, lightImg };
+                })
+              );
+              const batchedGeos = await ImageGeometryService.analyzeBatch(
+                preparedPages.map((p) => ({ imageData: p.lightImg, width: p.page.width, height: p.page.height })),
+                'lite',
+                usageTracker,
+                'preInspect'
+              );
+              preparedPages.forEach(({ page, rawPageIdx, lightImg }, idx) => {
+                const geo = batchedGeos[idx];
+                if (geo) {
+                  if (isVerifiedDigitalMarkScheme && pdfRoleRes?.source === 'llm_text') {
+                    geo.document_role = 'mark_scheme';
+                    geo.is_marking_scheme = true;
+                  }
+                  if (!geo._analysisFailed) {
+                    geometryByPageIndex.set(rawPageIdx, geo);
+                  }
+                }
+                sampledImagesByPageIndex.set(rawPageIdx, lightImg);
+                pageDimensionsByPageIndex.set(rawPageIdx, { width: page.width, height: page.height });
+              });
+            }
           } catch (pdfErr: any) {
             if (pdfErr instanceof UserFacingError) {
               pdfStructuralError = pdfErr.code === 'PDF_UNREADABLE'

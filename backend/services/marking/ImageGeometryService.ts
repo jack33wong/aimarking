@@ -20,6 +20,9 @@ export interface PdfDocumentRoleResult {
     subject?: string;
     paperTotalMarks?: number | null;
     isUnofficial?: boolean;
+    page0Geometry?: GeometryAnalysisResult;
+    page0LightImage?: string;
+    page0Dimensions?: { width?: number; height?: number };
     source: 'preinspect_cache' | 'sha256_cache' | 'llm_text' | 'llm_vision' | 'test_fallback';
 }
 
@@ -962,7 +965,7 @@ Extract "board" (e.g. "Pearson Edexcel","AQA","OCR","CIE","WJEC","Eduqas"), "pap
                 const lightImg = p0.imageData.length > 260_000
                     ? await ImageUtils.createLightweightCopy(p0.imageData, 768)
                     : p0.imageData;
-                const geo = await this.analyze(lightImg, p0.width, p0.height, 'fast', usageTracker, phase);
+                const geo = await this.analyze(lightImg, p0.width, p0.height, 'lite', usageTracker, phase);
                 const role: PdfDocumentRole = geo.document_role
                     ? geo.document_role
                     : geo.is_marking_scheme
@@ -985,6 +988,13 @@ Extract "board" (e.g. "Pearson Edexcel","AQA","OCR","CIE","WJEC","Eduqas"), "pap
                     subject: geo.unsupported_subject_name,
                     paperTotalMarks: geo.paper_total_marks_hint ?? null,
                     isUnofficial: Boolean(geo.is_unofficial_or_practice_paper),
+                    ...(!geo._analysisFailed
+                        ? {
+                            page0Geometry: geo,
+                            page0LightImage: lightImg,
+                            page0Dimensions: { width: p0.width, height: p0.height }
+                        }
+                        : {}),
                     source: 'llm_vision'
                 };
                 if (sha256 && !geo._analysisFailed) this.setPdfRoleCache(sha256, res);

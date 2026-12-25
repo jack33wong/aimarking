@@ -865,7 +865,8 @@ export async function resolveUploadInstructionIntent(params: {
       `   - If they ask to mark specific questions or skip/exclude an ENTIRE question (e.g. "mark Q1 to Q4", "skip all of question 5"), set "scopeMode": "SPECIFIC_QUESTIONS" and populate "includeQuestions" or "excludeQuestions".\n` +
       `   - If they ask to mark specific pages (e.g. "mark pages 1-8"), set "scopeMode": "SPECIFIC_PAGES" and populate "includePages".\n` +
       `   - Otherwise set "scopeMode": "FULL_PAPER".\n` +
-      `4. When "action" is "PAUSE_FOR_CHECK", write a warm, concise "checkReply" in Markdown that directly answers their question using the provided Document Pre-Flight Facts (confirming the exact number of pages with readable handwriting, the detected subject/paper code, that marking is paused with 0 credits used, and inviting them to click the button below when ready).`;
+      `4. When "action" is "PAUSE_FOR_CHECK", write a warm, concise "checkReply" in Markdown that directly answers their question using the provided Document Pre-Flight Facts (confirming the exact number of pages with readable handwriting, the detected subject/paper code, that marking is paused with 0 credits used, and inviting them to click the button below when ready).\n` +
+      `5. Set "strictness", "detailLevel", and "responseLanguage" to null unless the student EXPLICITLY requests them. Do NOT infer "detailed" from generic marking requests like "please correct this", "mark this", or "give me the final mark". Set "responseLanguage" to null when the student simply writes in English without explicitly requesting a specific output language (only set "responseLanguage" if the student explicitly asks to respond in a named language or writes their instruction in a non-English language).`;
 
     const userPrompt =
       `Student Instruction: "${trimmed}"\n\n` +
@@ -965,6 +966,13 @@ export async function resolveUploadInstructionIntent(params: {
     const mergedFocusAreas = Array.from(
       new Set([...(deterministicProfile.focusAreas || []), ...llmFocusAreas])
     ).slice(0, 8);
+    const llmLangRaw = typeof parsed?.responseLanguage === 'string' && parsed.responseLanguage.trim()
+      ? parsed.responseLanguage.trim()
+      : undefined;
+    const llmLang =
+      llmLangRaw && /^english$/i.test(llmLangRaw) && !/\benglish\b/i.test(trimmed)
+        ? undefined
+        : llmLangRaw;
     const mergedProfile: UserInstructionProfile = {
       ...(deterministicProfile.strictness || validStrictness(parsed?.strictness)
         ? { strictness: deterministicProfile.strictness || validStrictness(parsed?.strictness) }
@@ -972,8 +980,8 @@ export async function resolveUploadInstructionIntent(params: {
       ...(deterministicProfile.detailLevel || validDetailLevel(parsed?.detailLevel)
         ? { detailLevel: deterministicProfile.detailLevel || validDetailLevel(parsed?.detailLevel) }
         : {}),
-      ...(deterministicProfile.responseLanguage || (typeof parsed?.responseLanguage === 'string' && parsed.responseLanguage.trim())
-        ? { responseLanguage: deterministicProfile.responseLanguage || parsed.responseLanguage.trim() }
+      ...(deterministicProfile.responseLanguage || llmLang
+        ? { responseLanguage: deterministicProfile.responseLanguage || llmLang }
         : {}),
       ...(deterministicProfile.ignoreTeacherMarkings || parsed?.ignoreTeacherMarkings === true
         ? { ignoreTeacherMarkings: true }

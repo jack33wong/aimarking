@@ -635,8 +635,32 @@ export function logAnnotationSummary(allQuestionResults: QuestionResult[], marki
           }
         }
 
-        // Calc awarded (detect sequential CIE ordinal labels like M1 + M2 or compensatory C1 + A2 on a 2-mark budget)
-        const subAwarded = countAwardedMarksFromAnnotationTexts(subs.get(key)!, subTotal > 0 ? subTotal : undefined);
+        // Calc awarded (prefer composite LoR subQuestionRubrics score, else count annotation mark strings)
+        const normKeyForRubric = ZoneUtils.normalizeLabel(key).replace(/^0+(?=\d)/, '');
+        const subRubrics = (result as any).subQuestionRubrics || (result as any).subRubrics;
+        let matchedRubric: any = null;
+        if (subRubrics && typeof subRubrics === 'object') {
+          if (subRubrics[key]) {
+            matchedRubric = subRubrics[key];
+          } else {
+            for (const [rk, rv] of Object.entries(subRubrics)) {
+              const rNorm = ZoneUtils.normalizeLabel(rk).replace(/^0+(?=\d)/, '');
+              if (rNorm === normKeyForRubric || rNorm === `${result.questionNumber}${normKeyForRubric}`) {
+                matchedRubric = rv;
+                break;
+              }
+            }
+          }
+        }
+        let subAwarded: number;
+        if (matchedRubric && typeof matchedRubric.awardedMarks === 'number') {
+          subAwarded = matchedRubric.awardedMarks;
+          if (subTotal <= 0 && typeof matchedRubric.maxMarks === 'number' && matchedRubric.maxMarks > 0) {
+            subTotal = matchedRubric.maxMarks;
+          }
+        } else {
+          subAwarded = countAwardedMarksFromAnnotationTexts(subs.get(key)!, subTotal > 0 ? subTotal : undefined);
+        }
         const subScoreStr = subTotal > 0 ? `${subAwarded}/${subTotal}` : `${subAwarded}`;
 
         // Calculate Sub Status

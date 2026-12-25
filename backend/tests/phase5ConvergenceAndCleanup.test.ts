@@ -19,6 +19,11 @@ import { isPdfMagicBuffer, repairMimeFromMagicBytes } from '../services/marking/
 import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
 import { resolveSubjectProfile } from '../config/subjectProfiles.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
+import { PDFDocument } from 'pdf-lib';
+import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
+import { ModelProvider } from '../utils/ModelProvider.js';
+import { resolveUploadInstructionIntent } from '../services/marking/MarkingScopeUtils.js';
+import { logAnnotationSummary } from '../services/marking/MarkingHelpers.js';
 
 describe('Phase 5: RemarkPipelineService & PreInspectService Convergence + Dead-File Cleanup', () => {
   afterEach(() => {
@@ -421,6 +426,180 @@ describe('Phase 5: RemarkPipelineService & PreInspectService Convergence + Dead-
       expect(analyzeSpy.mock.calls[0][3]).toBe('lite');
       expect(analyzeSpy.mock.calls[0][5]).toBe('preInspect');
       expect(res.overallStatus).toBe('ready');
+    });
+  });
+
+  describe('Production log audit follow-up fixes', () => {
+    it('suppresses redundant responseLanguage="English" and includes Rule 5 in resolveUploadInstructionIntent', async () => {
+      const textSpy = jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+        content: JSON.stringify({
+          action: 'MARK_NOW',
+          containsTypedAnswer: false,
+          scopeMode: 'FULL_PAPER',
+          includePages: [],
+          includeQuestions: [],
+          excludeQuestions: [],
+          strictness: null,
+          detailLevel: null,
+          responseLanguage: 'English',
+          ignoreTeacherMarkings: false,
+          focusAreas: [],
+          hasPastedRubric: false,
+        }),
+        usageTokens: 100,
+        inputTokens: 80,
+        outputTokens: 20,
+      } as any);
+
+      const res = await resolveUploadInstructionIntent({
+        customText: 'Please correct this and give me the final mark',
+        geometrySummary: {
+          fileNames: ['Zeyad Mock 5.pdf'],
+          totalPages: 25,
+          acceptableQualityPageCount: 25,
+          handwrittenPageCount: 24,
+          handwrittenOneBasedPages: [2, 3],
+          detectedSubjectName: 'Biology',
+          hasUploadedMarkingScheme: true,
+          requiresExternalMarkingScheme: false,
+        },
+      });
+
+      expect(textSpy).toHaveBeenCalledTimes(1);
+      const sentSystemPrompt = textSpy.mock.calls[0][0] as string;
+      expect(sentSystemPrompt).toContain('Do NOT infer "detailed" from generic marking requests');
+      expect(sentSystemPrompt).toContain('Set "responseLanguage" to null when the student simply writes in English');
+      expect(res.profile?.responseLanguage).toBeUndefined();
+      expect(res.profile?.detailLevel).toBeUndefined();
+    });
+
+    it('reuses page0Geometry from classifyPdfDocumentRole and skips re-rasterizing page 0 on scanned PDFs', async () => {
+      jest.spyOn(QuestionDetectionService, 'getInstance').mockReturnValue({
+        getMarkingSchemesList: jest.fn(async () => []),
+        getExamPapersList: jest.fn(async () => []),
+        detectQuestion: jest.fn(async () => ({ found: false })),
+      } as any);
+
+      const pdfDoc = await PDFDocument.create();
+      for (let i = 0; i < 25; i++) pdfDoc.addPage([595, 842]);
+      const pdfBytes = Buffer.from(await pdfDoc.save());
+      const mockPdfFile = {
+        fieldname: 'files',
+        originalname: 'scanned-mock.pdf',
+        encoding: '7bit',
+        mimetype: 'application/pdf',
+        buffer: pdfBytes,
+        size: pdfBytes.length,
+      } as Express.Multer.File;
+
+      jest.spyOn(ImageGeometryService, 'classifyPdfDocumentRole').mockResolvedValue({
+        document_role: 'student_paper',
+        hasTextLayer: false,
+        headerText: '',
+        isDigitalMarkScheme: false,
+        isStudentPaper: true,
+        isExaminerReport: false,
+        source: 'llm_vision',
+        page0Geometry: {
+          is_acceptable_quality: true,
+          needs_rotation: 0,
+          is_two_page_spread: false,
+          is_marking_scheme: false,
+          is_supported_doc: true,
+          is_cover_page: true,
+          has_handwriting: true,
+          detected_subject: 'UNSUPPORTED_SUBJECT',
+          unsupported_subject_name: 'Biology',
+        },
+        page0LightImage: 'data:image/jpeg;base64,AA==',
+        page0Dimensions: { width: 595, height: 842 },
+      });
+
+      const convertSpy = jest.spyOn(PdfProcessingService, 'convertPdfToImages').mockImplementation(
+        async (_buf, opts) =>
+          (opts?.selectedPageIndices || []).map((idx) => ({
+            pageIndex: idx,
+            originalPageIndex: idx,
+            imageData: 'data:image/jpeg;base64,AA==',
+            width: 595,
+            height: 842,
+          })) as any
+      );
+      const batchSpy = jest.spyOn(ImageGeometryService, 'analyzeBatch').mockResolvedValue([
+        {
+          is_acceptable_quality: true,
+          needs_rotation: 0,
+          is_two_page_spread: false,
+          is_marking_scheme: false,
+          is_supported_doc: true,
+          has_handwriting: true,
+          has_printed_questions: true,
+          detected_subject: 'UNSUPPORTED_SUBJECT',
+          unsupported_subject_name: 'Biology',
+        },
+        {
+          is_acceptable_quality: true,
+          needs_rotation: 0,
+          is_two_page_spread: false,
+          is_marking_scheme: false,
+          is_supported_doc: true,
+          has_handwriting: true,
+          has_printed_questions: true,
+          detected_subject: 'UNSUPPORTED_SUBJECT',
+          unsupported_subject_name: 'Biology',
+        },
+      ]);
+
+      await PreInspectService.inspectFiles({
+        files: [mockPdfFile],
+        userId: 'u-p0-reuse',
+        digestSessionId: 'pi-p0-reuse',
+        usageTracker: new UsageTracker(),
+      });
+
+      expect(convertSpy).toHaveBeenCalledTimes(1);
+      expect(convertSpy.mock.calls[0][1]?.selectedPageIndices).toEqual([2, 12]);
+      expect(batchSpy).toHaveBeenCalledTimes(1);
+      expect(batchSpy.mock.calls[0][0]).toHaveLength(2);
+    });
+
+    it('prints composite LoR subQuestionRubrics scores (4/6, 6/6) instead of 0 in logAnnotationSummary', () => {
+      const logLines: string[] = [];
+      jest.spyOn(console, 'log').mockImplementation((...args: any[]) => {
+        logLines.push(args.join(' '));
+      });
+
+      logAnnotationSummary(
+        [
+          {
+            questionNumber: '5',
+            score: { awardedMarks: 8, totalMarks: 11, scoreText: '8/11' },
+            annotations: [
+              { action: 'tick', text: '+1', subQuestion: '5ai' },
+              { action: 'tick', text: '+1', subQuestion: '5ai' },
+              { action: 'partial', text: 'L2 (4/6)', subQuestion: '5b' },
+            ],
+            subQuestionRubrics: {
+              '5b': { awardedLevel: 2, levelLabel: 'Level 2', awardedMarks: 4, maxMarks: 6 },
+            },
+          } as any,
+          {
+            questionNumber: '8',
+            score: { awardedMarks: 12, totalMarks: 14, scoreText: '12/14' },
+            annotations: [
+              { action: 'tick', text: 'L3 [6/6]', subQuestion: '8aii' },
+            ],
+            subQuestionRubrics: {
+              '8aii': { awardedLevel: 3, levelLabel: 'Level 3', awardedMarks: 6, maxMarks: 6 },
+            },
+          } as any,
+        ],
+        []
+      );
+
+      const output = logLines.join('\n');
+      expect(output).toContain('4/6');
+      expect(output).toContain('6/6');
     });
   });
 });
