@@ -93,20 +93,46 @@ export function extractPageClassificationText(
   return chunks.join(' ');
 }
 
+const SYMBOLIC_LATEX_FOR_MATHPIX_REGEX =
+  /\\(?:frac|dfrac|tfrac|int|oint|sqrt|sum|prod|lim|begin\{(?:pmatrix|bmatrix|vmatrix|matrix|cases|aligned)\}|overrightarrow|binom)\b/;
+
 /**
- * Resolves the effective OCR strategy for a single page without mutating
- * subjectProfile. Only switches away from Mathpix when the page's extracted
- * text clearly contains a Mathpix-unsupported script.
+ * Returns true when classification text contains symbolic LaTeX notation (fractions, integrals,
+ * radicals, summations, matrices, aligned equations) that benefits from upgrading a
+ * `VISION_VERBATIM` page to `MATHPIX_LATEX`.
+ */
+export function hasSymbolicLatexRequiringMathpix(text: string | null | undefined): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return SYMBOLIC_LATEX_FOR_MATHPIX_REGEX.test(text);
+}
+
+/**
+ * Resolves the effective OCR strategy for a single page without mutating subjectProfile:
+ * - Always switches away from Mathpix when the page contains a Mathpix-unsupported Unicode script.
+ * - Upgrades a `VISION_VERBATIM` page to `MATHPIX_LATEX` ONLY when Pre-Flight flagged
+ *   `pageNeedsLatexOcr === true` AND classification text confirms symbolic LaTeX equations.
  */
 export function resolvePageOcrStrategy(
   defaultStrategy: 'MATHPIX_LATEX' | 'VISION_VERBATIM',
-  pageClassificationText: string | null | undefined
-): { strategy: 'MATHPIX_LATEX' | 'VISION_VERBATIM'; routedForUnsupportedScript: boolean } {
-  if (defaultStrategy === 'VISION_VERBATIM') {
-    return { strategy: 'VISION_VERBATIM', routedForUnsupportedScript: false };
-  }
+  pageClassificationText: string | null | undefined,
+  pageNeedsLatexOcr?: boolean
+): {
+  strategy: 'MATHPIX_LATEX' | 'VISION_VERBATIM';
+  routedForUnsupportedScript: boolean;
+  upgradedToMathpixForEquations?: boolean;
+} {
   if (hasMathpixUnsupportedScript(pageClassificationText)) {
     return { strategy: 'VISION_VERBATIM', routedForUnsupportedScript: true };
+  }
+  if (defaultStrategy === 'VISION_VERBATIM') {
+    if (pageNeedsLatexOcr === true && hasSymbolicLatexRequiringMathpix(pageClassificationText)) {
+      return {
+        strategy: 'MATHPIX_LATEX',
+        routedForUnsupportedScript: false,
+        upgradedToMathpixForEquations: true
+      };
+    }
+    return { strategy: 'VISION_VERBATIM', routedForUnsupportedScript: false };
   }
   return { strategy: defaultStrategy, routedForUnsupportedScript: false };
 }

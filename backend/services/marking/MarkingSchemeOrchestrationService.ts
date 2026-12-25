@@ -45,9 +45,20 @@ const GENERIC_EXAMINER_INSTRUCTION = `
    - Use B1, B2, B3... for Independent statements/reasons.
    - Use M0/A0/B0 ONLY to explicitly flag incorrect steps.
 3. SCORING LIMITS:
-   - If a specific max mark is detected (e.g. [3]), try to align with it.
-   - HOWEVER, if the student shows valid work exceeding that limit, AWARD THE MARKS.
-   - Do not cap the score artificially. Prioritize correct mathematics.
+   - Strictly respect the printed [MAX SCORE] / allocated marks for each question and sub-question.
+   - Do NOT award marks exceeding the printed maximum for a question or sub-question.
+`;
+
+const UNIVERSAL_GENERIC_EXAMINER_INSTRUCTION = `
+⚠️ NO OFFICIAL MARKING SCHEME AVAILABLE (UNIVERSAL SUBJECT GENERIC MODE).
+1. You are the CHIEF EXAMINER for this subject. Determine clear, syllabus-appropriate marking criteria directly from the question text.
+2. GRADING STRATEGY:
+   - Award +1 point-based marks for each distinct valid marking point, definition, explanation, code/logic step, calculation step, or evidence-backed argument.
+   - Do NOT use Maths-only codes (M1/A1/B1) unless the question is genuinely a mathematical calculation; use "+1" / "1 mark" point codes (or "0" / "Incorrect" / "Missing" to flag gaps).
+   - Give concise, constructive feedback anchored to the student's actual phrasing.
+3. SCORING LIMITS:
+   - Strictly respect the printed [MAX SCORE] / allocated marks for each question and sub-question.
+   - Do NOT award marks exceeding the printed maximum for a question or sub-question.
 `;
 
 export interface DetectionStatistics {
@@ -97,25 +108,50 @@ export function parseExamPaperHint(examPaperHint?: string): { paperCode?: string
 
 export class MarkingSchemeOrchestrationService {
 
-  // [HELPER] Smart Estimate from Text (Supports Edexcel "(3 marks)", AQA "[3 marks]", and WJEC/OCR "[3]" / "[ 3 ]")
+  // [HELPER] Smart Estimate from Text (Supports Edexcel "(3 marks)" / "(5)", AQA "[3 marks]", WJEC/OCR/CIE "[3]", and US "(5 pts)"/"[4 points]")
   private static smartEstimateMaxMarks(text: string): number {
     if (!text) return 0;
-    const patterns = [
-      /\(\s*Total\s*for\s*Question\s*\d+\s*is\s*(\d+)\s*marks?\s*\)/i,
-      /\(\s*Total\s*(\d+)\s*marks?\s*\)/i,
-      /\[\s*(\d+)\s*marks?\s*\]/i,
-      /Total\s*:?\s*(\d+)\s*marks?/i,
-      /\(\s*(\d+)\s*marks?\s*\)/i,
-      /\[\s*(\d{1,2})\s*\]\s*$/m // Matches trailing [3] or [ 2 ] on WJEC/OCR/CIE questions
+    const patterns: Array<{ re: RegExp; min: number; max: number }> = [
+      { re: /\(\s*Total\s*for\s*Question\s*\d+\s*(?:is|=)\s*(\d+)\s*(?:marks?|pts?|points?)\s*\)/i, min: 1, max: 100 },
+      { re: /\(\s*Total\s*:?\s*(\d+)\s*(?:marks?|pts?|points?)\s*\)/i, min: 1, max: 100 },
+      { re: /\[\s*Total\s*:?\s*(\d+)\s*(?:marks?|pts?|points?)?\s*\]/i, min: 1, max: 100 },
+      { re: /\[\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\]/i, min: 1, max: 100 },
+      { re: /Total\s*:?\s*(\d{1,3})\s*(?:marks?|pts?|points?)/i, min: 1, max: 100 },
+      { re: /\(\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\)/i, min: 1, max: 100 },
+      { re: /\[\s*(\d{1,2})\s*\]\s*$/m, min: 1, max: 40 },
+      { re: /(?:^|[\s.,;:!?])\(\s*(\d{1,2})\s*\)\s*$/m, min: 1, max: 30 }
     ];
-    for (const pattern of patterns) {
-      const match = text.match(pattern);
+    for (const { re, min, max } of patterns) {
+      const match = text.match(re);
       if (match && match[1]) {
         const marks = parseInt(match[1], 10);
-        if (!isNaN(marks) && marks > 0 && marks <= 50) return marks;
+        if (!isNaN(marks) && marks >= min && marks <= max) return marks;
       }
     }
     return 0;
+  }
+
+  // [HELPER] Generate Universal Non-Maths Point-Based Rubric (+1 placeholders instead of M1..M10/A1..A10/B1..B10)
+  private static generateUniversalGenericRubric(detectedMax: number): any[] {
+    const count = detectedMax > 0 ? Math.min(detectedMax, 40) : 6;
+    const rubric = [];
+    for (let i = 1; i <= count; i++) {
+      rubric.push({
+        mark: `+1`,
+        value: 1,
+        guidance: `Point ${i}: Valid subject-accurate marking point directly answering the question.`,
+        comments: 'Valid marking point',
+        notes: `Point ${i}`,
+        details: 'Credit-worthy point'
+      });
+    }
+    rubric.push({
+      mark: '0',
+      value: 0,
+      guidance: 'Incorrect, irrelevant, or missing key marking point.',
+      comments: 'Mark not awarded'
+    });
+    return rubric;
   }
 
   // [HELPER] Generate Sequential Rubric
@@ -1033,11 +1069,17 @@ export class MarkingSchemeOrchestrationService {
           };
           item.detectionResult.found = false;
         } else {
-          const sequentialRubric = this.generateSequentialRubric(detectedMarks);
+          const isUniversalGeneric = effectiveProfile.key === 'UNIVERSAL_BYOMS';
+          const sequentialRubric = isUniversalGeneric
+            ? this.generateUniversalGenericRubric(detectedMarks)
+            : this.generateSequentialRubric(detectedMarks);
+          const genericGuidance = isUniversalGeneric
+            ? UNIVERSAL_GENERIC_EXAMINER_INSTRUCTION
+            : GENERIC_EXAMINER_INSTRUCTION;
           const subQMarks = { [qNum]: sequentialRubric };
 
           if (process.env.LOG_QUESTION_DETECTION === 'true') {
-            console.log(`\n🔴 [GENERIC MODE ACTIVATED] Q${qNum}: No match found, creating fallback scheme with ${detectedMarks} marks`);
+            console.log(`\n🔴 [GENERIC MODE ACTIVATED${isUniversalGeneric ? ' - UNIVERSAL' : ''}] Q${qNum}: No match found, creating fallback scheme with ${detectedMarks} marks`);
           }
 
           const fallbackSubject =
@@ -1063,7 +1105,7 @@ export class MarkingSchemeOrchestrationService {
             marks: detectedMarks,
             parentQuestionMarks: detectedMarks,
             isGeneric: true,
-            markingScheme: { questionMarks: { marks: sequentialRubric, subQuestionMarks: subQMarks }, generalMarkingGuidance: GENERIC_EXAMINER_INSTRUCTION }
+            markingScheme: { questionMarks: { marks: sequentialRubric, subQuestionMarks: subQMarks }, generalMarkingGuidance: genericGuidance }
           };
           item.detectionResult.found = false;
         }
@@ -1100,10 +1142,15 @@ export class MarkingSchemeOrchestrationService {
             generalMarkingGuidance: universalEnglishGuidance
           };
         } else {
-          const sequentialRubric = this.generateSequentialRubric(detectedMarks);
+          const isUniversalGeneric = effectiveProfile.key === 'UNIVERSAL_BYOMS';
+          const sequentialRubric = isUniversalGeneric
+            ? this.generateUniversalGenericRubric(detectedMarks)
+            : this.generateSequentialRubric(detectedMarks);
           match.markingScheme = {
             questionMarks: { marks: sequentialRubric, subQuestionMarks: { [qNum]: sequentialRubric } },
-            generalMarkingGuidance: GENERIC_EXAMINER_INSTRUCTION
+            generalMarkingGuidance: isUniversalGeneric
+              ? UNIVERSAL_GENERIC_EXAMINER_INSTRUCTION
+              : GENERIC_EXAMINER_INSTRUCTION
           };
         }
         match.isGeneric = true;

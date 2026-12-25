@@ -2329,6 +2329,20 @@ Grade every independent exam question listed in the user prompt in one pass.
       console.log(
         `⚡ [POINT-BATCH] Grading ${batchTasks.length} point-based Qs [${batchTasks.map(t => `Q${t.questionNumber}`).join(', ')}] in 1 call across ${batchImages.length} image(s) (res=${imageMediaResolutions.join(',')}${useMinimalThinking ? ', thinking=MINIMAL' : ''})...`
       );
+      if (process.env.LOG_AI_MARKING_USER_PROMPT === 'true' || process.env.LOG_AI_MARKING_SYSTEM_PROMPT === 'true') {
+        console.log('\n🚀 [PROMPT-ALIGNMENT] FINAL AI BATCH PROMPT SENT TO MODEL:');
+        console.log('==================================================================');
+        if (process.env.LOG_AI_MARKING_SYSTEM_PROMPT === 'true') {
+          console.log('SYSTEM PROMPT:\n', batchSystemPrompt);
+          if (process.env.LOG_AI_MARKING_USER_PROMPT === 'true') {
+            console.log('------------------------------------------------------------------');
+          }
+        }
+        if (process.env.LOG_AI_MARKING_USER_PROMPT === 'true') {
+          console.log('USER PROMPT:\n', batchUserPrompt);
+        }
+        console.log('==================================================================\n');
+      }
 
       const aiResp = await ModelProvider.callGeminiChat(
         batchSystemPrompt,

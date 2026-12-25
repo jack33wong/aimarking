@@ -1,5 +1,5 @@
 import { MarkingInstructionService } from '../MarkingInstructionService.js';
-import { verifyCandidatePaperAgainstExtractedQuestions } from '../PreFlightRules.js';
+import { verifyCandidatePaperAgainstExtractedQuestions, lookupCatalogedOfficialSchemeIfEligible } from '../PreFlightRules.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
 import { resolveDuplicateMarkSchemeMapping } from '../DuplicateQuestionScopeService.js';
 import type { StandardizedPage } from '../../../types/markingRouter.js';
@@ -190,6 +190,61 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         coverMeta,
         orchestrationOpts
     );
+
+    // ♻️ [HALF-CATALOGED-SCHEME-RESCUE]: If fullExamPapers/ returned 0 official matches across ANY subject
+    // (including Maths/English where SubjectGateAndSplittingRunner previously skipped markingSchemes/ lookup),
+    // try hydrating from a cataloged official scheme in markingSchemes/ and re-run orchestration.
+    // The SCHEME-VERIFY-GUARD immediately below will audit alignment before trusting it.
+    const hasOfficialMatchAfterOrchestration = Array.from(orchestrationResult.markingSchemesMap?.values() || []).some(
+        (s: any) => s && !s.isGeneric
+    );
+    if (
+        !hasOfficialMatchAfterOrchestration &&
+        !preResolvedOrchestrationResult &&
+        !hasPhysicalUserUploadedScheme &&
+        !inputMarkingScheme &&
+        !shouldSkipDbDetectionForAnswerOnly &&
+        individualQuestions.length > 0
+    ) {
+        let rescuedScheme: any | null = null;
+        if (
+            preInspectDbCandidate?.scheme &&
+            !rejectedCandidatePaperIds.includes(String((preInspectDbCandidate.paper as any)?.id || ''))
+        ) {
+            rescuedScheme = preInspectDbCandidate.scheme;
+        } else {
+            const rescueLookup = await lookupCatalogedOfficialSchemeIfEligible({
+                geometryResults,
+                unsupportedPages: [],
+                distinctUnsupportedSubjects: [],
+                customText: options.customText,
+                fileNames: uploadedFileNames,
+                allowAllSubjects: true,
+            });
+            if (rescueLookup.catalogedScheme && !rescueLookup.skippedUnofficial) {
+                rescuedScheme = rescueLookup.catalogedScheme;
+            }
+        }
+
+        if (rescuedScheme) {
+            console.log(
+                `♻️ [HALF-CATALOGED-SCHEME-RESCUE] Hydrated official marking scheme from markingSchemes/ ("${rescuedScheme?.examDetails?.paperCode || 'unknown'}") after 0 fullExamPapers/ matches. Running orchestration + alignment verification.`
+            );
+            inputMarkingScheme = rescuedScheme;
+            inputMarkingSchemeCameFromDb = true;
+            orchestrationResult = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+                individualQuestions,
+                classificationResult,
+                effectiveExamPaperHint,
+                inputMarkingScheme,
+                subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
+                subjectProfile,
+                subjectGate,
+                coverMeta,
+                orchestrationOpts
+            );
+        }
+    }
 
     // 🛡️ [SCHEME-VERIFY-GUARD]: Final LLM Question-to-Scheme Alignment Verifier.
     // Audits up to 4 representative questions against the resolved official marking scheme via

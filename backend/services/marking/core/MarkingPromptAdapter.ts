@@ -143,9 +143,25 @@ export class MarkingPromptAdapter {
                         (normCorpus.includes(normStripped) ||
                             strippedWords.filter(w => normCorpus.includes(w)).length / strippedWords.length >= 0.6));
 
-                // Keep ultra-short tokens (e.g. "(1)") verbatim alongside the QT tag;
-                // compress long printed sentences ONLY when already present in ## QUESTION TEXT
+                const hasDerivationOperator = /=|\\(?:frac|dfrac|int|sqrt|sum|lim|sin|cos|tan|ln|log|cdot|times)\b/.test(stripped);
+                const stripLatexCmdsForMatch = (s: string) =>
+                    normAlphaNum(
+                        String(s || '').replace(/\\(?:frac|dfrac|tfrac|left|right|cdot|times)\b/g, ' ')
+                    );
+                const normStrippedMath = stripLatexCmdsForMatch(stripped);
+                const normStudentMath = stripLatexCmdsForMatch(studentWorkText);
+                const exactStudentSubstring =
+                    (normStudent.length > 0 && normStripped.length >= 3 && normStudent.includes(normStripped)) ||
+                    (normStudentMath.length > 0 && normStrippedMath.length >= 3 && normStudentMath.includes(normStrippedMath));
+                const isPurePrintedPrompt =
+                    /^(?:show\s+that|prove\s+that|find|calculate|solve|hence|write\s+down|state|explain|describe|give\s+a\s+reason|evaluate|determine|express|simplify|sketch|draw|factorise|expand|differentiate|integrate)\b/i.test(stripped) ||
+                    /^\(Total\s+for\s+Question|\(\d+\s*marks?\)\s*$|\[\d+\s*marks?\]\s*$/i.test(stripped);
+
+                // Keep ultra-short tokens (e.g. "(1)") OR student-matching derivation lines verbatim alongside
+                // the QT tag; compress long printed sentences ONLY when already present in ## QUESTION TEXT.
                 if (stripped.length > 0 && stripped.length <= 12) {
+                    out.push({ ...b, text: `${stripped} [QT${qTag}]` });
+                } else if (hasDerivationOperator && exactStudentSubstring && !isPurePrintedPrompt) {
                     out.push({ ...b, text: `${stripped} [QT${qTag}]` });
                 } else if (coveredByCorpus) {
                     const markBadge = extractTrailingMarkBadge(rawText);

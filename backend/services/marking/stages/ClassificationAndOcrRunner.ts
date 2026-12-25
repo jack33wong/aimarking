@@ -2028,12 +2028,20 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 }
 
                 const pageClassText = extractPageClassificationText(allClassificationResults, page.pageIndex);
-                const { strategy: effectiveOcrStrategy, routedForUnsupportedScript } = resolvePageOcrStrategy(
+                const pageNeedsLatexOcr = Boolean(geometryResults[page.pageIndex]?.needs_latex_ocr);
+                const {
+                    strategy: effectiveOcrStrategy,
+                    routedForUnsupportedScript,
+                    upgradedToMathpixForEquations
+                } = resolvePageOcrStrategy(
                     subjectProfile.ocrStrategy,
-                    pageClassText
+                    pageClassText,
+                    pageNeedsLatexOcr
                 );
                 if (routedForUnsupportedScript) {
                     console.log(`🌐 [OCR-SCRIPT-ROUTE] Page ${page.pageIndex}: Detected Mathpix-unsupported script -> routing OCR to VISION_VERBATIM (Google Vision)`);
+                } else if (upgradedToMathpixForEquations) {
+                    console.log(`∑ [OCR-EQUATION-UPGRADE] Page ${page.pageIndex}: Pre-Flight flagged needs_latex_ocr + symbolic LaTeX detected -> upgrading OCR to MATHPIX_LATEX`);
                 }
 
                 const canReuseCachedVision =

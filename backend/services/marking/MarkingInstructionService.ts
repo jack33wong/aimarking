@@ -1147,8 +1147,10 @@ export class MarkingInstructionService {
     const logUserPrompt = process.env.LOG_AI_MARKING_USER_PROMPT === 'true';
     const logSystemPrompt = process.env.LOG_AI_MARKING_SYSTEM_PROMPT === 'true';
     const logResponse = process.env.LOG_AI_MARKING_RESPONSE === 'true';
+    const hasPrecomputedBatchResponse =
+      typeof precomputedRawAiResponse === 'string' && precomputedRawAiResponse.trim().startsWith('{');
 
-    if (logUserPrompt || logSystemPrompt) {
+    if ((logUserPrompt || logSystemPrompt) && !hasPrecomputedBatchResponse) {
       console.log('\n🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:');
       console.log('==================================================================');
       if (logSystemPrompt) {

@@ -22,10 +22,16 @@ const ARTWORK_ID_REGEX = /^[PS]\d{5}A\d*$/i;
 const MONTH_YEAR_TOKEN_REGEX = /^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}$/i;
 
 const WJEC_FULL_CODE_REGEX = /\b([A-Z0-9]\d{3}[A-Z]\d{2}-\d)\b/i;
+const IB_DIPLOMA_CODE_REGEX =
+  /(?<![A-Z0-9])([MN]\d{2}[\/\-_][1-6][\/\-_][A-Z]{3,6}(?:[\/\-_][A-Z0-9]{2,4}){2,4})(?![A-Z0-9])/i;
+const FOUR_SEGMENT_CODE_REGEX =
+  /(?<![A-Z0-9])((?=[0-9A-Z]*\d)[0-9A-Z]{2,6}[\/\-_][0-9A-Z]{1,4}[\/\-_][0-9A-Z]{1,3}[\/\-_][0-9A-Z]{1,3})(?![A-Z0-9])/gi;
 const THREE_SEGMENT_CODE_REGEX =
   /(?<![A-Z0-9])((?=[0-9A-Z]*\d)[0-9A-Z]{3,6}[\/\-_][0-9A-Z]{1,3}[\/\-_][0-9A-Z]{1,3})(?![A-Z0-9])/gi;
 const TWO_SEGMENT_CODE_REGEX =
   /(?<![A-Z0-9])((?=[0-9A-Z]*\d)[0-9A-Z]{3,6}[\/\-_][0-9A-Z]{1,4})(?![A-Z0-9])/gi;
+const COURSE_CODE_TOKEN_REGEX = /^[A-Z]{2,6}\d{3,5}[A-Z]?$/i;
+const NON_COURSE_CODE_PREFIX_REGEX = /^(?:PAGE|FIG|FIGURE|PART|ITEM|ROOM|YEAR|CODE|LINE|MARK|TOTAL)\d+[A-Z]?$/i;
 
 const EXAM_SERIES_HINT_REGEX =
   /(?:19|20)\d{2}|\b(?:may|june?|nov(?:ember)?|oct(?:ober)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|dec(?:ember)?|summer|winter|spring|autumn|specimen)\b/i;
@@ -79,6 +85,28 @@ export function normalizeFullPaperCode(raw?: string | null): string | undefined 
   const wjec = collapsed.match(WJEC_FULL_CODE_REGEX);
   if (wjec) return wjec[1].toUpperCase();
 
+  // 1b. IB Diploma Programme full component code (e.g. M25/4/BIOLO/SPM/ENG/TZ1/XX)
+  // Note: AQA footer "IB/M/Jun22/8464/B/1F" does NOT start with [MN]\d{2} and still extracts "8464/B/1F".
+  const ibMatch = collapsed.match(IB_DIPLOMA_CODE_REGEX);
+  if (ibMatch) return normalizeSlashesAndCase(ibMatch[1]);
+
+  // 1c. 4-segment official code (e.g. CBSE 041/30/1/1 or multi-part international codes)
+  FOUR_SEGMENT_CODE_REGEX.lastIndex = 0;
+  let m4: RegExpExecArray | null;
+  while ((m4 = FOUR_SEGMENT_CODE_REGEX.exec(collapsed)) !== null) {
+    const candidate = m4[1];
+    const parts = candidate.split(/[\/\-_]/);
+    if (
+      parts.length === 4 &&
+      !isInvalidLeadingSegment(parts[0]) &&
+      !isDateLikeYearSegment(parts[2]) &&
+      !isDateLikeYearSegment(parts[3])
+    ) {
+      return normalizeSlashesAndCase(candidate);
+    }
+    FOUR_SEGMENT_CODE_REGEX.lastIndex = m4.index + 1;
+  }
+
   // 2. 3-segment official code (e.g. 8464/B/1F, 8464/C/2H, H432/01/02)
   // Slide lastIndex by +1 on rejected matches so footers like "IB/M/Jun22/8464/B/1F"
   // skip "JUN22/8464/B" and still capture "8464/B/1F".
@@ -121,11 +149,14 @@ export function extractPaperCodeFromText(raw?: string | null): string | undefine
   const full = normalizeFullPaperCode(trimmed);
   if (full) return full;
 
-  // 2. Scan delimited tokens for a recognized bare syllabus code
+  // 2. Scan delimited tokens for a recognized bare syllabus code or university course code (e.g. COMP2011, CS101)
   const tokens = trimmed.split(/[\s,;|()\[\]]+/).filter(Boolean);
   for (const token of tokens) {
     if (isInvalidLeadingSegment(token)) continue;
     if (inferExamBoardFromCode(token)) {
+      return token.toUpperCase();
+    }
+    if (COURSE_CODE_TOKEN_REGEX.test(token) && !NON_COURSE_CODE_PREFIX_REGEX.test(token)) {
       return token.toUpperCase();
     }
   }

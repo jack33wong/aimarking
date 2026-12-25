@@ -452,18 +452,21 @@ export async function runFastDbPreCheck(params: {
     });
 
   if (!skipStudentPaperDbLookup) {
+  let skipRemainingFullPaperLookup = false;
   if (hasCoverVerifiedMetadata && detectedBoard && detectedPaperCode && detectedExamSeries && hasFourDigitYear) {
     const existsInDb = await paperExistsInDatabaseFn(detectedBoard, detectedPaperCode, detectedExamSeries);
     if (!existsInDb) {
       console.log(
-        `⚡ [FAST-DB-PRECHECK] Paper ${detectedBoard} ${detectedPaperCode} (${detectedExamSeries}) not found in DB. Fast-failing pre-check to rasterize/parse uploaded mark scheme!`
+        `⚡ [FAST-DB-PRECHECK] Paper ${detectedBoard} ${detectedPaperCode} (${detectedExamSeries}) not found in fullExamPapers/. Checking half-cataloged markingSchemes/ before parsing uploaded mark scheme...`
       );
-      return null;
+      skipRemainingFullPaperLookup = true;
     }
   }
 
-  let dbPreCheck: FastDbPreCheckLookupResult;
-  if (!hasCoverVerifiedMetadata && individualQuestions.length > 3) {
+  let dbPreCheck: FastDbPreCheckLookupResult | null = null;
+  if (skipRemainingFullPaperLookup) {
+    // Fall through to Half-Cataloged markingSchemes/ rescue below.
+  } else if (!hasCoverVerifiedMetadata && individualQuestions.length > 3) {
     const probeQuestions = individualQuestions.slice(0, 3).map((q) => ({ ...q }));
     const probeResult = await orchestrateLookupFn(
       probeQuestions,
@@ -478,49 +481,49 @@ export async function runFastDbPreCheck(params: {
     );
     if (probeMatches.length === 0) {
       console.log(
-        `⚡ [FAST-DB-PRECHECK] 0/${probeQuestions.length} sample questions matched in DB (Hint="${effectiveExamPaperHint || 'none'}"). Aborting pre-check and proceeding directly to uploaded mark scheme!`
+        `⚡ [FAST-DB-PRECHECK] 0/${probeQuestions.length} sample questions matched in fullExamPapers/ (Hint="${effectiveExamPaperHint || 'none'}"). Checking half-cataloged markingSchemes/ before parsing uploaded mark scheme...`
       );
-      return null;
-    }
-
-    const remainingQuestions = individualQuestions.slice(3).map((q) => ({ ...q }));
-    const remainingResult = await orchestrateLookupFn(
-      remainingQuestions,
-      classificationResult,
-      effectiveExamPaperHint,
-      undefined,
-      isVisionVerbatim,
-      subjectProfile
-    );
-    const mergedMap = new Map<string, any>(probeResult.markingSchemesMap);
-    for (const [k, v] of remainingResult.markingSchemesMap.entries()) {
-      if (mergedMap.has(k)) {
-        mergedMap.set(k, mergeMarkingSchemeEntries(mergedMap.get(k), v));
-      } else {
-        mergedMap.set(k, v);
+      skipRemainingFullPaperLookup = true;
+    } else {
+      const remainingQuestions = individualQuestions.slice(3).map((q) => ({ ...q }));
+      const remainingResult = await orchestrateLookupFn(
+        remainingQuestions,
+        classificationResult,
+        effectiveExamPaperHint,
+        undefined,
+        isVisionVerbatim,
+        subjectProfile
+      );
+      const mergedMap = new Map<string, any>(probeResult.markingSchemesMap);
+      for (const [k, v] of remainingResult.markingSchemesMap.entries()) {
+        if (mergedMap.has(k)) {
+          mergedMap.set(k, mergeMarkingSchemeEntries(mergedMap.get(k), v));
+        } else {
+          mergedMap.set(k, v);
+        }
       }
+      const mergedDetectionResults =
+        probeResult.detectionResults || remainingResult.detectionResults
+          ? [...(probeResult.detectionResults || []), ...(remainingResult.detectionResults || [])]
+          : undefined;
+      const mergedDetectionStats = mergeDetectionStats(probeResult.detectionStats, remainingResult.detectionStats);
+      const mergedUpdatedClassificationResult = mergeUpdatedClassificationResult(
+        probeResult.updatedClassificationResult,
+        remainingResult.updatedClassificationResult,
+        classificationResult,
+        individualQuestions.length
+      );
+      dbPreCheck = {
+        ...probeResult,
+        ...remainingResult,
+        markingSchemesMap: mergedMap,
+        ...(mergedDetectionResults !== undefined ? { detectionResults: mergedDetectionResults } : {}),
+        ...(mergedDetectionStats !== undefined ? { detectionStats: mergedDetectionStats } : {}),
+        ...(mergedUpdatedClassificationResult !== undefined
+          ? { updatedClassificationResult: mergedUpdatedClassificationResult }
+          : {}),
+      };
     }
-    const mergedDetectionResults =
-      probeResult.detectionResults || remainingResult.detectionResults
-        ? [...(probeResult.detectionResults || []), ...(remainingResult.detectionResults || [])]
-        : undefined;
-    const mergedDetectionStats = mergeDetectionStats(probeResult.detectionStats, remainingResult.detectionStats);
-    const mergedUpdatedClassificationResult = mergeUpdatedClassificationResult(
-      probeResult.updatedClassificationResult,
-      remainingResult.updatedClassificationResult,
-      classificationResult,
-      individualQuestions.length
-    );
-    dbPreCheck = {
-      ...probeResult,
-      ...remainingResult,
-      markingSchemesMap: mergedMap,
-      ...(mergedDetectionResults !== undefined ? { detectionResults: mergedDetectionResults } : {}),
-      ...(mergedDetectionStats !== undefined ? { detectionStats: mergedDetectionStats } : {}),
-      ...(mergedUpdatedClassificationResult !== undefined
-        ? { updatedClassificationResult: mergedUpdatedClassificationResult }
-        : {}),
-    };
   } else {
     dbPreCheck = await orchestrateLookupFn(
       individualQuestions.map((q) => ({ ...q })),
@@ -532,6 +535,7 @@ export async function runFastDbPreCheck(params: {
     );
   }
 
+  if (dbPreCheck) {
   const totalGroups = dbPreCheck.markingSchemesMap.size;
   const matchedDbSchemes = Array.from(dbPreCheck.markingSchemesMap.values()).filter(
     (s: any) => !s?.isGeneric && s?.questionDetection?.found && s?.questionDetection?.match?.markingScheme
@@ -576,6 +580,7 @@ export async function runFastDbPreCheck(params: {
     }
   }
   }
+  }
 
   // Half-cataloged official scheme rescue: if `markingSchemes/` already holds this official scheme
   // (e.g. from an earlier separate lined-paper upload) while `fullExamPapers/` does not yet have the QP,
@@ -590,22 +595,29 @@ export async function runFastDbPreCheck(params: {
     attachedSchemeMeta.examSeries &&
     /\b20\d{2}\b/.test(attachedSchemeMeta.examSeries)
   );
+  const hasPartialAttachedMsFallback = Boolean(
+    !attachedSchemeMeta?.hasUnofficialIndicator &&
+    attachedSchemeMeta?.board &&
+    attachedSchemeMeta?.paperCode &&
+    attachedSchemeMeta?.examSeries &&
+    /\b20\d{2}\b/.test(attachedSchemeMeta.examSeries)
+  );
   const rescueBoard =
     hasCoverVerifiedMetadata && detectedBoard
       ? detectedBoard
-      : hasVerifiedAttachedMsMetadata
+      : hasVerifiedAttachedMsMetadata || hasPartialAttachedMsFallback
       ? attachedSchemeMeta!.board!
       : '';
   const rescuePaperCode =
     hasCoverVerifiedMetadata && detectedPaperCode
       ? detectedPaperCode
-      : hasVerifiedAttachedMsMetadata
+      : hasVerifiedAttachedMsMetadata || hasPartialAttachedMsFallback
       ? attachedSchemeMeta!.paperCode!
       : '';
   const rescueExamSeries =
     hasCoverVerifiedMetadata && detectedExamSeries && hasFourDigitYear
       ? detectedExamSeries
-      : hasVerifiedAttachedMsMetadata
+      : hasVerifiedAttachedMsMetadata || hasPartialAttachedMsFallback
       ? attachedSchemeMeta!.examSeries!
       : '';
 

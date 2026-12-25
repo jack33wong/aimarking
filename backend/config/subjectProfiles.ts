@@ -5,6 +5,8 @@
  * with zero regressions on existing Maths workflows.
  */
 
+import { inferSubjectFromCode } from '../domain/curriculum/index.js';
+
 export type SubjectKey = 'MATHS' | 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE' | 'UNIVERSAL_BYOMS';
 
 export type GradingParadigm = 'POINT_BASED' | 'LEVEL_OF_RESPONSE';
@@ -166,7 +168,7 @@ export const SUBJECT_PROFILES: Record<SubjectKey, SubjectProfile> = {
     key: 'UNIVERSAL_BYOMS',
     displayName: 'Universal Subject (Custom Mark Scheme)',
     paradigm: 'POINT_BASED',
-    ocrStrategy: 'MATHPIX_LATEX',
+    ocrStrategy: 'VISION_VERBATIM',
     assessmentObjectives: ['AO1', 'AO2', 'AO3'],
     radarAxes: [
       'AO1 Knowledge & Recall',
@@ -192,14 +194,23 @@ export interface SubjectResolutionHints {
 }
 
 /**
- * Returns true for prose-heavy / non-LaTeX subjects that should use Google Cloud Vision
- * (`VISION_VERBATIM`) instead of Mathpix (`MATHPIX_LATEX`).
- * Maths, Physics, Chemistry, and generic/ambiguous Combined Science remain strictly on Mathpix for LaTeX equations.
- * Combined Science Biology components (e.g. AQA 8464/B/1F, Edexcel 1SC0/1B) use Vision Verbatim.
+ * Inverted zero-Mathpix default OCR strategy helper.
+ * Returns `true` (`VISION_VERBATIM`, Google Cloud Vision, $0 Mathpix) for all prose/essay/code/humanities
+ * and unlisted subjects worldwide, while keeping quantitative/symbolic STEM subjects strictly on `MATHPIX_LATEX`.
+ * Combined Science Biology components (e.g. AQA 8464/B/1F, Edexcel 1SC0/1B) use `VISION_VERBATIM`.
  */
+const EQUATION_STEM_REGEX =
+  /\b(math|maths|mathematics|further\s+maths?|pure\s+maths?|additional\s+maths?|statistics|mechanics|calculus|precalculus|physics|astrophysics|chemistry|biochemistry|chemical\s+engineering|combined\s+science|trilogy|synergy|engineering|electronics)\b/i;
+
+const PLACEHOLDER_OR_FILENAME_SUBJECT_REGEX =
+  /^(?:general|unknown|custom|other|none|n\/a|non[- ]?academic|universal\s+subject.*)$/i;
+
 export function isVisionVerbatimSubject(label: string, context?: string): boolean {
-  const full = [label || '', context || ''].filter(Boolean).join(' ').trim();
+  const cleanLabel = (label || '').trim();
+  const full = [cleanLabel, context || ''].filter(Boolean).join(' ').trim();
   if (!full) return false;
+
+  // Combined Science Biology components (e.g. AQA 8464/B/1F, Edexcel 1SC0/1B) are prose-heavy -> Vision Verbatim
   if (
     /\b8464\s*[\/\-_]\s*b\b/i.test(full) ||
     /\b1sc0\s*[\/\-_]\s*[12]b\b/i.test(full) ||
@@ -207,67 +218,126 @@ export function isVisionVerbatimSubject(label: string, context?: string): boolea
   ) {
     return true;
   }
-  if (/\b(math|mathematics|further\s+maths|statistics|physics|chemistry|combined\s+science|trilogy|synergy)\b/i.test(full)) {
+
+  // Quantitative / symbolic STEM subjects remain on Mathpix LaTeX by default
+  if (EQUATION_STEM_REGEX.test(full)) {
     return false;
   }
-  return /\b(religious|religion|theology|philosophy|ethics|history|sociology|politics|law|classics|classical|drama|media\s+studies|film|art\s+history|biology|computer\s+science|computing|ict|geography|economics|business|psychology|citizenship|physical\s+education|food\s+preparation)\b/i.test(full);
+
+  // Inverted worldwide default: any non-placeholder, non-filename academic subject label defaults to VISION_VERBATIM
+  const looksLikeFilename = /\.(?:pdf|png|jpe?g|webp|heic|docx?)$/i.test(cleanLabel);
+  if (
+    cleanLabel &&
+    !looksLikeFilename &&
+    !PLACEHOLDER_OR_FILENAME_SUBJECT_REGEX.test(cleanLabel) &&
+    /\p{L}{2,}/u.test(cleanLabel)
+  ) {
+    return true;
+  }
+
+  // When label is empty, try inferring subject from exam code in context first (legacy/no-LLM fallback)
+  if (!cleanLabel && context) {
+    const inferred = inferSubjectFromCode(context);
+    if (inferred) {
+      return isVisionVerbatimSubject(inferred);
+    }
+    return /\b(religious|religion|theology|philosophy|ethics|history|sociology|politics|law|classics|classical|drama|media\s+studies|film|art\s+history|biology|computer\s+science|computing|ict|geography|economics|business|psychology|citizenship|physical\s+education|food\s+preparation)\b/i.test(context);
+  }
+
+  return false;
 }
 
 /**
- * Deterministically resolves the SubjectProfile as early as possible in the pipeline
- * (before Stage 3 OCR runs, and refined after Question Detection).
- * Always defaults safely to SUBJECT_PROFILES.MATHS if no English or Universal BYOMS signal is present.
+ * LLM-first SubjectProfile resolver for worldwide exams.
+ * Order of precedence:
+ *   1. Explicit LLM-detected English Literature / English Language (or custom label naming them)
+ *   2. Any explicit non-Maths LLM academic subject -> UNIVERSAL_BYOMS (never overridden by Maths code regexes)
+ *   3. Explicit LLM-detected Maths
+ *   4. Fallback ONLY when LLM subject is empty -> inferSubjectFromCode(paperCode/fileNames), then text patterns
+ *   5. Safe default -> SUBJECT_PROFILES.MATHS only when zero non-Maths signal exists
  */
 export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): SubjectProfile {
+  const explicitKey = (hints.detectedSubject || '').trim().toUpperCase();
+  const customLabel = (hints.subject || '').trim();
+  const isValidCustomLabel = Boolean(
+    customLabel && !PLACEHOLDER_OR_FILENAME_SUBJECT_REGEX.test(customLabel)
+  );
+  const labelAndContext = [customLabel, hints.paperCode || '', hints.paperTitle || '', hints.customText || '']
+    .filter(Boolean)
+    .join(' ');
+
+  // 1. Explicit LLM English Literature / English Language
+  if (explicitKey === 'ENGLISH_LITERATURE') return SUBJECT_PROFILES.ENGLISH_LITERATURE;
+  if (explicitKey === 'ENGLISH_LANGUAGE') return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
+
+  // 2. Explicit non-Maths academic label from LLM (handles UNIVERSAL_BYOMS / UNSUPPORTED_SUBJECT or explicit subject name)
+  if (
+    explicitKey === 'UNIVERSAL_BYOMS' ||
+    explicitKey === 'UNSUPPORTED_SUBJECT' ||
+    (explicitKey !== 'MATHS' &&
+      explicitKey !== 'MATHEMATICS' &&
+      isValidCustomLabel &&
+      !/^(mathematics|maths)$/i.test(customLabel))
+  ) {
+    if (/english\s+literature|literature\s+in\s+english/i.test(labelAndContext)) {
+      return SUBJECT_PROFILES.ENGLISH_LITERATURE;
+    }
+    if (/english\s+language/i.test(labelAndContext) && (explicitKey === 'UNIVERSAL_BYOMS' || explicitKey === 'UNSUPPORTED_SUBJECT')) {
+      return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
+    }
+    if (isValidCustomLabel && /^(mathematics|maths|further\s+maths?|pure\s+maths?|statistics)$/i.test(customLabel)) {
+      return SUBJECT_PROFILES.MATHS;
+    }
+    if (isValidCustomLabel) {
+      return {
+        ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+        displayName: customLabel,
+        ocrStrategy: isVisionVerbatimSubject(customLabel, labelAndContext) ? 'VISION_VERBATIM' : 'MATHPIX_LATEX'
+      };
+    }
+    if (/\b(8702|1et0|4et1|j352|c720)\b/i.test(labelAndContext)) {
+      return SUBJECT_PROFILES.ENGLISH_LITERATURE;
+    }
+    return {
+      ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+      ocrStrategy: isVisionVerbatimSubject('', labelAndContext) ? 'VISION_VERBATIM' : 'MATHPIX_LATEX'
+    };
+  }
+
+  // 3. Explicit LLM Maths
+  if (explicitKey === 'MATHS' || explicitKey === 'MATHEMATICS') return SUBJECT_PROFILES.MATHS;
+
+  // 4. Fallback ONLY when LLM did not provide an explicit subject:
+  //    Try inferSubjectFromCode on paperCode (then fileNames if paperCode is absent)
   const MATHS_CODE_REGEX = /(?:^|[^a-z0-9])(1MA1|8300|9MA0|8MA0|J560|H240|H230|7357|7356|9709|0580|0606|4MA1|4MB1|WMA1[1-4]|WMA0[1-3]|WME0[1-3]|WST0[1-3]|WFM0[1-3]|WDM11|WDM01)(?:[^a-z0-9]|$)/i;
   const EXPLICIT_NON_MATHS_CODE_REGEX = /(?:^|[^a-z0-9])(8700|8702|1EN0|1ET0|4EA1|4EB1|4ET1|0500|0522|0990|J351|J352|C700|C720|8461|8462|8463|8464|1BI0|1CH0|1PH0|1SC0|4BI1|4CH1|4PH1)(?:[^a-z0-9]|$)/i;
 
-  // 1. Content-verified paper code / title takes highest precedence over filenames
   const contentCodeSource = [hints.paperCode || '', hints.paperTitle || ''].filter(Boolean).join(' ');
-  if (contentCodeSource && MATHS_CODE_REGEX.test(contentCodeSource)) {
-    return SUBJECT_PROFILES.MATHS;
+  if (contentCodeSource) {
+    const inferredFromContent = inferSubjectFromCode(contentCodeSource);
+    if (inferredFromContent) {
+      if (/english\s+literature/i.test(inferredFromContent)) return SUBJECT_PROFILES.ENGLISH_LITERATURE;
+      if (/english\s+language/i.test(inferredFromContent)) return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
+      if (/\b(math|maths|mathematics|further\s+maths?|pure\s+maths?|statistics|mechanics)\b/i.test(inferredFromContent)) {
+        return SUBJECT_PROFILES.MATHS;
+      }
+      return {
+        ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+        displayName: inferredFromContent,
+        ocrStrategy: isVisionVerbatimSubject(inferredFromContent, contentCodeSource) ? 'VISION_VERBATIM' : 'MATHPIX_LATEX'
+      };
+    }
+    if (MATHS_CODE_REGEX.test(contentCodeSource)) {
+      return SUBJECT_PROFILES.MATHS;
+    }
   }
 
-  // Only allow filename Maths paper-code override when visual content has NOT identified a non-Maths paper code
   const hasExplicitNonMathsContentCode = Boolean(contentCodeSource && EXPLICIT_NON_MATHS_CODE_REGEX.test(contentCodeSource));
   if (!hasExplicitNonMathsContentCode) {
     const fileNameCodeSource = (hints.fileNames || []).filter(Boolean).join(' ');
     if (fileNameCodeSource && MATHS_CODE_REGEX.test(fileNameCodeSource)) {
       return SUBJECT_PROFILES.MATHS;
     }
-  }
-
-  const explicitKey = (hints.detectedSubject || '').trim().toUpperCase();
-  if (explicitKey === 'ENGLISH_LANGUAGE') return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
-  if (explicitKey === 'ENGLISH_LITERATURE') return SUBJECT_PROFILES.ENGLISH_LITERATURE;
-  if (explicitKey === 'MATHS' || explicitKey === 'MATHEMATICS') return SUBJECT_PROFILES.MATHS;
-  if (explicitKey === 'UNIVERSAL_BYOMS' || explicitKey === 'UNSUPPORTED_SUBJECT') {
-    const customLabel = (hints.subject || '').trim();
-    const isValidCustomLabel =
-      customLabel &&
-      !/^(mathematics|maths|general|unknown|custom)$/i.test(customLabel);
-    const labelAndContext = [customLabel, hints.paperCode || '', hints.paperTitle || '', hints.customText || '']
-      .filter(Boolean)
-      .join(' ');
-    // English Literature is flagged as UNSUPPORTED_SUBJECT by pre-flight (no official DB mark schemes),
-    // but MUST route to SUBJECT_PROFILES.ENGLISH_LITERATURE (LEVEL_OF_RESPONSE + VISION_VERBATIM)
-    // so handwritten prose uses Cloud Vision OCR and consecutive essay pages merge into a single task.
-    if (
-      /english\s+literature|literature\s+in\s+english/i.test(labelAndContext) ||
-      /\b(8702|1et0|4et1|j352|c720)\b/i.test(labelAndContext)
-    ) {
-      return SUBJECT_PROFILES.ENGLISH_LITERATURE;
-    }
-    if (isValidCustomLabel) {
-      return {
-        ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
-        displayName: customLabel,
-        ...(isVisionVerbatimSubject(customLabel, labelAndContext) ? { ocrStrategy: 'VISION_VERBATIM' as const } : {})
-      };
-    }
-    return isVisionVerbatimSubject('', labelAndContext)
-      ? { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, ocrStrategy: 'VISION_VERBATIM' as const }
-      : SUBJECT_PROFILES.UNIVERSAL_BYOMS;
   }
 
   const combined = [
@@ -286,7 +356,7 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     return SUBJECT_PROFILES.MATHS;
   }
 
-  // 1. Check explicit UK GCSE / IGCSE English Literature paper codes & titles (AQA 8702, Edexcel 1ET0 / 4ET1, OCR J352, Eduqas C720)
+  // 4a. Check UK GCSE / IGCSE English Literature paper codes & titles
   if (
     /\b(8702|1et0|4et1|j352|c720)\b/i.test(combined) ||
     /english\s+literature/i.test(combined) ||
@@ -295,7 +365,7 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     return SUBJECT_PROFILES.ENGLISH_LITERATURE;
   }
 
-  // 2. Check explicit & generic UK GCSE / IGCSE English Language paper codes, titles, and task prompts
+  // 4b. Check UK GCSE / IGCSE English Language paper codes, titles, and task prompts
   if (
     /\b(8700|1en0|4ea1|4eb1|0500|0522|0990|j351|c700)\b/i.test(combined) ||
     /english\s+language/i.test(combined) ||
@@ -313,22 +383,17 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
   }
 
-  // 3. Check explicit non-Maths, non-English-Language subjects (Sciences, Humanities, Computer Science, Social Sciences, Business)
+  // 4c. Check explicit non-Maths, non-English-Language subjects
   const subjectText = `${hints.subject || ''} ${hints.paperTitle || ''} ${hints.paperCode || ''}`.toLowerCase();
   if (
     !/\b(math|mathematics|further\s+maths|statistics)\b/i.test(subjectText) &&
     /\b(biology|chemistry|physics|combined\s+science|trilogy|synergy|geography|history|computer\s+science|business|economics|religious\s+studies|psychology|sociology|citizenship|media\s+studies|physical\s+education|design\s+and\s+technology|food\s+preparation|engineering|accounting)\b/i.test(combined)
   ) {
-    const customLabel = (hints.subject || '').trim();
-    const isValidCustomLabel =
-      customLabel &&
-      !/^(mathematics|maths|general|unknown|custom)$/i.test(customLabel);
-    const visionStrategyOverride = isVisionVerbatimSubject(customLabel || combined, combined)
-      ? { ocrStrategy: 'VISION_VERBATIM' as const }
-      : {};
-    return isValidCustomLabel
-      ? { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, displayName: customLabel, ...visionStrategyOverride }
-      : { ...SUBJECT_PROFILES.UNIVERSAL_BYOMS, ...visionStrategyOverride };
+    return {
+      ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+      ...(isValidCustomLabel && !/^(mathematics|maths)$/i.test(customLabel) ? { displayName: customLabel } : {}),
+      ocrStrategy: isVisionVerbatimSubject(customLabel || combined, combined) ? 'VISION_VERBATIM' : 'MATHPIX_LATEX'
+    };
   }
 
   return SUBJECT_PROFILES.MATHS;
@@ -351,6 +416,8 @@ export interface SubjectGate {
   /** Explicit votes for the winning subject. */
   topVotes: number;
   reason: string;
+  /** Optional LLM-detected subject label for non-gateable worldwide subjects. */
+  detectedSubjectName?: string;
 }
 
 const PAPER_MATHS_CODE_REGEX = /(?:^|[^a-z0-9])(1MA1|8300|9MA0|8MA0|9FM0|8FM0|J560|H240|H230|H245|H640|Y5\d{2}|7357|7356|7367|7366|9709|9231|0580|0606|4MA1|4MB1|4PM1|WMA1[1-4]|WMA0[1-3]|WME0[1-3]|WST0[1-3]|WFM0[1-3]|WDM11|WDM01)(?:[^a-z0-9]|$)/i;

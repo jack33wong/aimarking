@@ -54,6 +54,8 @@ export interface GeometryAnalysisResult {
     has_handwriting?: boolean;
     /** True if printed exam question text/prompts are visible on this page (false for lined-paper answers-only sheets with just Q numbers & student essays/answers). */
     has_printed_questions?: boolean;
+    /** True ONLY when this page visibly contains multi-line symbolic math requiring LaTeX OCR (fractions, integrals, radicals, summations, matrices, aligned algebra). */
+    needs_latex_ocr?: boolean;
     /** Printed booklet page number if visible (e.g. "Page 2 of 24" -> 2). */
     booklet_page_number?: number;
     /** Lowest main printed question number visible on this page (e.g. 1, 2, 20). */
@@ -130,7 +132,11 @@ export function isMathsMechanicsFalsePositivePhysics(raw: {
 
 export function isRecognizedAcademicSubject(subjectName?: string): boolean {
     if (!subjectName || typeof subjectName !== 'string') return false;
-    const clean = subjectName.trim().toLowerCase().replace(/^gcse\s+|^igcse\s+|^a-?level\s+|^as-?level\s+|^ib\s+|^btec\s+/i, '').trim();
+    const clean = subjectName
+        .trim()
+        .toLowerCase()
+        .replace(/^(?:gcse|igcse|a-?level|as-?level|ib|ap|btec|ial|o-?level|national\s+5)\s+/i, '')
+        .trim();
     if (clean.length < 2 || clean.length > 80) return false;
     if (NON_ACADEMIC_LABEL_REGEX.test(clean)) {
         return false;
@@ -145,9 +151,9 @@ export function isRecognizedAcademicSubject(subjectName?: string): boolean {
             return true;
         }
     }
-    // Accept other genuine academic discipline names (e.g. "Astrophysics", "Macroeconomics", "Microbiology")
-    // as long as they look like a concise subject label (1-5 alphabetic words) and are not non-academic labels.
-    if (/^[a-z][a-z\s&:,/'()-]{1,48}$/i.test(clean) && clean.split(/\s+/).length <= 5) {
+    // Accept worldwide academic discipline names (including Unicode scripts & longer course titles like
+    // "AP Environmental Science" or "IB Diploma Programme Biology SL") while keeping non-academic rejections intact.
+    if (/^[\p{L}][\p{L}\p{N}\s&:,./'()\-+®]{1,78}$/u.test(clean) && clean.split(/\s+/).length <= 10) {
         return true;
     }
     return false;
@@ -175,6 +181,7 @@ interface RawGeometryAnalysisResult {
     is_reference_insert?: boolean;
     has_handwriting?: boolean;
     has_printed_questions?: boolean;
+    needs_latex_ocr?: boolean;
     booklet_page_number?: number | string | null;
     first_question_number?: number | string | null;
     is_unofficial_or_practice_paper?: boolean;
@@ -292,6 +299,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 9. is_cover_page (boolean): true ONLY for an official exam question paper front cover / title page that has candidate name/number boxes (or "Instructions"/"Total mark for this paper") and NO Question 1 content. MUST be false for Source Booklet, Insert, Extract Booklet, Data Booklet, or Formulae Sheet cover/title pages (set is_reference_insert: true instead).
 9b. is_reference_insert (boolean): true ONLY for standalone exam formulae sheets, data booklets, periodic tables, or reading/reference/Source Booklet inserts (including their Source Booklet/Insert cover page) with NO exam questions and NO student answers.
 10. has_handwriting (boolean): true if ANY visible student answer, mark, essay, or working is present — including handwritten text/numbers, a single tick (✓), cross (✗), circle, underline, drawn matching line/arrow, drawn bar-chart bar, plotted graph point/line, filled-in table cell, OR cleanly typed/word-processed student essays/responses — **even when there are zero handwritten words**. Exclude cover page candidate name and printed exam questions/mark schemes.
+10b. needs_latex_ocr (boolean): true ONLY if the page visibly contains symbolic mathematical equations or derivations requiring LaTeX OCR (stacked fractions, integrals, square roots, summations, matrices, aligned algebra, chemical stoichiometry/reaction equations). Return false for prose, essays, bullet points, definitions, code, tables of words, or simple single-number arithmetic.
 11. has_printed_questions (boolean): true if printed exam question text/prompts are visible; false for cover/blank pages, formulae sheets/data booklets/reference inserts, or lined-paper answers-only sheets.
 12. booklet_page_number (integer | null): Printed booklet page number (1–60) in margin/footer/barcode, else null.
 13. first_question_number (integer | null): Lowest main printed question number (1–60) visible on this page, else null.
@@ -301,7 +309,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 17. evidence_text_snippet (string): First 15 verbatim words of printed question text whenever \`has_printed_questions\` is true and \`is_cover_page\` is false (used for multi-year past-paper matching across ALL subjects); if \`is_supported_doc\` is false and no printed questions exist, return the first 15 visible words; otherwise return "".
 
 # Output Schema
-{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
+{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"needs_latex_ocr":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
     }
 
     /**
@@ -386,6 +394,8 @@ Analyze the image and return ONLY valid JSON matching the schema below.
             has_handwriting: raw.has_handwriting !== undefined ? Boolean(raw.has_handwriting) : Boolean(raw.hw),
             has_printed_questions:
                 raw.has_printed_questions !== undefined ? Boolean(raw.has_printed_questions) : Boolean(raw.pq),
+            needs_latex_ocr:
+                raw.needs_latex_ocr !== undefined ? Boolean(raw.needs_latex_ocr) : Boolean(raw.eq),
             booklet_page_number:
                 raw.booklet_page_number !== undefined ? raw.booklet_page_number : (raw.bp ?? null),
             first_question_number:
@@ -549,6 +559,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
             is_reference_insert: Boolean(parsed.is_reference_insert),
             has_handwriting: Boolean(parsed.has_handwriting),
             has_printed_questions: parsed.has_printed_questions === undefined ? undefined : Boolean(parsed.has_printed_questions),
+            needs_latex_ocr: parsed.needs_latex_ocr === undefined ? undefined : Boolean(parsed.needs_latex_ocr),
             booklet_page_number: (() => {
                 const n = Number(parsed.booklet_page_number);
                 return Number.isInteger(n) && n >= 1 && n <= 100 ? n : undefined;
@@ -652,6 +663,7 @@ Use ONLY these compact keys (and **OMIT** any key equal to its default to save t
 - ins: boolean (is_reference_insert, default false)
 - hw: boolean (has_handwriting, default false; MUST be true for ANY student mark including a single tick/cross/circle/matching line/drawn bar-chart bar/plotted graph/table fill even with ZERO handwritten words)
 - pq: boolean (has_printed_questions, default false)
+- eq: boolean (needs_latex_ocr, default false; true ONLY for symbolic math/stoichiometry requiring LaTeX OCR)
 - bp: integer (booklet_page_number, omit if null)
 - fq: integer (first_question_number, omit if null)
 - un: boolean (is_unofficial_or_practice_paper, default false)

@@ -486,6 +486,32 @@ export class PreInspectService {
               visual_observations: 'Examiner report PDF (excluded from marking)',
             });
             pageDimensionsByPageIndex.set(0, {});
+          } else if (
+            isVerifiedDigitalMarkScheme &&
+            pdfRoleRes?.source === 'llm_text' &&
+            pdfRoleRes.board &&
+            pdfRoleRes.paperCode
+          ) {
+            sampledPages = [0];
+            console.log(
+              `⚡ [PRE-INSPECT] PDF "${file.originalname}" (${pageCount} page(s), digital Mark Scheme already identified via text LLM: ${pdfRoleRes.board} ${pdfRoleRes.paperCode}) -> skipping 96-DPI rasterization & Vision call`
+            );
+            geometryByPageIndex.set(0, {
+              is_acceptable_quality: true,
+              needs_rotation: 0,
+              is_two_page_spread: false,
+              is_marking_scheme: true,
+              document_role: 'mark_scheme',
+              is_supported_doc: true,
+              exam_board: pdfRoleRes.board,
+              paper_code_hint: pdfRoleRes.paperCode,
+              exam_series: pdfRoleRes.examSeries,
+              unsupported_subject_name: pdfRoleRes.subject,
+              paper_total_marks_hint: pdfRoleRes.paperTotalMarks ?? undefined,
+              is_unofficial_or_practice_paper: pdfRoleRes.isUnofficial,
+              visual_observations: 'Digital mark scheme PDF (identified via text LLM)',
+            });
+            pageDimensionsByPageIndex.set(0, {});
           } else {
           const clientMeta = sampledPdfMeta[fileIdx];
           const isClientSampled = Boolean(clientMeta && clientMeta.sampledPageIndices.length > 0);

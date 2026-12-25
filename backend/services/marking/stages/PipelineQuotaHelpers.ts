@@ -779,15 +779,45 @@ export function buildFreeTierPartialMarkingMarkdown(info: FreeTierPartialMarking
 const OPTIONAL_CHOICE_DIRECTIVE_RE =
     /\b(?:answer\s+one\s+question|choose\s+one\s+question|indicate\s+which\s+question\s+you\s+are\s+answering)\b|(?:^|[\n\r])\s*(?:EITHER|OR)\b|\*\*\[\d+\]\*\*:\s*(?:EITHER|OR)\b/i;
 
-const PRINTED_QUESTION_MARKS_RE =
-    /\(Total\s+for\s+Question\s+\d+\s*=\s*(\d+)\s*marks?\)|\[(\d+)\s*marks?\]|\((\d+)\s*marks?\)/i;
+const PRINTED_TOTAL_LINE_MARKS_RE =
+    /\(\s*Total\s+for\s+Question\s+\d+\s*(?:is|=)\s*(\d+)\s*(?:marks?|pts?|points?)\s*\)|\[\s*Total\s*:?\s*(\d+)\s*(?:marks?|pts?|points?)?\s*\]|\(\s*Total\s*:?\s*(\d+)\s*(?:marks?|pts?|points?)\s*\)/i;
+const PRINTED_LABELED_MARKS_RE =
+    /\[\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\]|\(\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\)/i;
+const PRINTED_TRAILING_BRACKET_MARKS_RE = /\[\s*(\d{1,2})\s*\]\s*$/m;
+const PRINTED_TRAILING_PAREN_MARKS_RE = /(?:^|[\s.,;:!?])\(\s*(\d{1,2})\s*\)\s*$/m;
 
 export function extractPrintedTotalMarksFromQuestionText(questionText?: string): number {
     if (!questionText) return 0;
-    const match = questionText.match(PRINTED_QUESTION_MARKS_RE);
-    if (!match) return 0;
-    const val = Number(match[1] || match[2] || match[3] || 0);
-    return Number.isFinite(val) && val > 0 && val <= 100 ? val : 0;
+
+    // 1. Explicit total line (e.g. "(Total for Question 4 is 6 marks)", "[Total: 8 marks]")
+    const totalMatch = questionText.match(PRINTED_TOTAL_LINE_MARKS_RE);
+    if (totalMatch) {
+        const val = Number(totalMatch[1] || totalMatch[2] || totalMatch[3] || 0);
+        if (Number.isFinite(val) && val > 0 && val <= 100) return val;
+    }
+
+    // 2. Explicit labeled mark tag (e.g. "[3 marks]", "(5 pts)", "[4 points]")
+    const labeledMatch = questionText.match(PRINTED_LABELED_MARKS_RE);
+    if (labeledMatch) {
+        const val = Number(labeledMatch[1] || labeledMatch[2] || 0);
+        if (Number.isFinite(val) && val > 0 && val <= 100) return val;
+    }
+
+    // 3. Trailing bracketed mark count (e.g. CIE/OCR/WJEC "[3]", 1..40)
+    const bracketMatch = questionText.match(PRINTED_TRAILING_BRACKET_MARKS_RE);
+    if (bracketMatch) {
+        const val = Number(bracketMatch[1] || 0);
+        if (Number.isFinite(val) && val >= 1 && val <= 40) return val;
+    }
+
+    // 4. Trailing parenthesized mark count preceded by whitespace/punctuation (e.g. Edexcel "(5)", never "f(2)", 1..30)
+    const parenMatch = questionText.match(PRINTED_TRAILING_PAREN_MARKS_RE);
+    if (parenMatch) {
+        const val = Number(parenMatch[1] || 0);
+        if (Number.isFinite(val) && val >= 1 && val <= 30) return val;
+    }
+
+    return 0;
 }
 
 export function isMarkingTaskUnattempted(task: MarkingTask): boolean {
