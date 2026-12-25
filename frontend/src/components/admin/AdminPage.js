@@ -726,7 +726,7 @@ function AdminPage() {
     const sid = sessionRow.id;
     if (sessionActionLoading[sid]) return;
     const confirmed = window.confirm(
-      `Re-mark session "${sessionRow.title}" (${sid}) using General Rubric?\n\n` +
+      `Re-mark session "${sessionRow.title}" (${sid}) using General Marking Scheme?\n\n` +
       `This will:\n` +
       `• Keep only the original user upload + the latest marked AI result (replacing any old retries or previous re-marks)\n` +
       `• Deduct 0 credits from the user\n\n` +
@@ -4264,9 +4264,9 @@ function AdminPage() {
                                                             const qTotalMarks = Number(q.totalMarks || q.maxMarks || (typeof q.marks === 'number' ? q.marks : 0)) || Number(displayData?.subQuestionMaxScores?.[q.number] || displayData?.subQuestionMaxScores?.[q.questionNumber]) || sumMarkCodeWeights(robustEnsureArray(q.marks)) || robustEnsureArray(q.marks).length;
                                                             const aos = Array.isArray(q.assessmentObjectives) ? q.assessmentObjectives : [];
                                                             const fallbackSummary = q.scoringType === 'DUAL_AO_LOR'
-                                                              ? `Dual-AO Level-of-Response Rubric (${aos.join(' + ') || 'AO5 + AO6'}, ${qTotalMarks} marks)`
+                                                              ? `Dual-AO Level-of-Response Marking Scheme (${aos.join(' + ') || 'AO5 + AO6'}, ${qTotalMarks} marks)`
                                                               : q.scoringType === 'SINGLE_AO_LOR' || Array.isArray(q.levels)
-                                                                ? `Level-of-Response Rubric (${aos.join(', ') || 'Levels 1–4'}, ${qTotalMarks} marks)`
+                                                                ? `Level-of-Response Marking Scheme (${aos.join(', ') || 'Levels 1–4'}, ${qTotalMarks} marks)`
                                                                 : q.scoringType === 'POINT_BASED'
                                                                   ? `Point-Based Retrieval (${aos.join(', ') || 'AO1'}, ${qTotalMarks} marks)`
                                                                   : 'No answer provided';
@@ -4324,7 +4324,7 @@ function AdminPage() {
                                                                   color: '#92400e',
                                                                   fontSize: '0.82rem'
                                                                 }}>
-                                                                  <strong>⚠️ Rubric Infringement Rule:</strong> {q.rubricInfringementNote}
+                                                                  <strong>⚠️ Marking Scheme Infringement Rule:</strong> {q.rubricInfringementNote}
                                                                 </div>
                                                               )}
 
@@ -6264,7 +6264,7 @@ function AdminPage() {
                           <button
                             type="button"
                             disabled={Boolean(busyAction) || !s.hasRecoverableFiles}
-                            title={s.hasRecoverableFiles ? 'Clean up duplicate retries and run General Rubric marking into this session (0 credits)' : 'No original uploaded file URL found in this session'}
+                            title={s.hasRecoverableFiles ? 'Clean up duplicate retries and run General Marking Scheme marking into this session (0 credits)' : 'No original uploaded file URL found in this session'}
                             onClick={() => handleAdminRemarkSession(s)}
                             style={{
                               padding: '6px 11px',

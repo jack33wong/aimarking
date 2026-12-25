@@ -1694,9 +1694,9 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
           <span
             className="banana-lead-source"
             style={{ color: '#fbbf24' }}
-            title={`Not in uploaded scheme (graded with AI rubric): ${resolvedSource.uncoveredQuestions!.map(q => `Q${q}`).join(', ')}`}
+            title={`Not in uploaded scheme (graded with AI marking scheme): ${resolvedSource.uncoveredQuestions!.map(q => `Q${q}`).join(', ')}`}
           >
-            {resolvedSource.uncoveredQuestions!.map(q => `Q${q}`).join(', ')}: AI rubric
+            {resolvedSource.uncoveredQuestions!.map(q => `Q${q}`).join(', ')}: AI marking scheme
           </span>
         )}
       </div>
@@ -1776,7 +1776,7 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
           )}
           {Array.isArray(resolvedSource.uncoveredQuestions) && resolvedSource.uncoveredQuestions.length > 0 && (
             <span style={{ color: '#fbbf24' }}>
-              Note: {resolvedSource.uncoveredQuestions.map(q => `Q${q}`).join(', ')} not in uploaded scheme (graded with AI rubric)
+              Note: {resolvedSource.uncoveredQuestions.map(q => `Q${q}`).join(', ')} not in uploaded scheme (graded with AI marking scheme)
             </span>
           )}
         </div>

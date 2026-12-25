@@ -66,7 +66,7 @@ export function buildQuestionOnlyUserPrompt(
 Question Data (may include lead-in context and sub-questions):
 ${message}
 
-Marking Criteria / Level-of-Response Rubric:
+Marking Criteria / Level-of-Response Marking Scheme:
 ${markingScheme}
 
 ### PEDAGOGICAL & ACCURACY RULES (CRITICAL)
@@ -81,7 +81,7 @@ ${markingScheme}
    - If the question is a Writing task (e.g. article, speech, letter, description, story) OR a Literature essay on a known set text OR the reading extract/quotes are provided (either in text OR in attached source/passage page images): write the complete full-mark exemplar immediately using exact quotes/paraphrases from the provided passage. NEVER output placeholders or claim the insert is missing when passage images are attached.
    - ONLY if the question is an unseen Reading extract analysis question AND no extract/quotes AND no attached passage images are provided: do NOT fabricate quotes; provide a Level 4 Annotated Exemplar Blueprint with "[Insert 2-4 word quote]" placeholders and a brief note explaining that the separate Reading Insert was not uploaded.
 5. **Point-Based & Board-Specific Alignment (When Applicable)**:
-   - If the rubric or question uses point-based marking (e.g. SQA National 5 / Higher RUAE, "make N key points in your own words", "one example of word choice and one example of sentence structure", "provide a link"), match the exact number of points/examples requested (1 mark per distinct own-words point without direct lifting; 1 mark reference + 1 mark analytical comment) and use concise point badges like <span class="marking-code">[1: brief point/skill]</span> instead of GCSE Writing AO5/AO6 badges.
+   - If the marking scheme or question uses point-based marking (e.g. SQA National 5 / Higher RUAE, "make N key points in your own words", "one example of word choice and one example of sentence structure", "provide a link"), match the exact number of points/examples requested (1 mark per distinct own-words point without direct lifting; 1 mark reference + 1 mark analytical comment) and use concise point badges like <span class="marking-code">[1: brief point/skill]</span> instead of GCSE Writing AO5/AO6 badges.
 
 ### FORMATTING RULES (STRICT ADHERENCE REQUIRED)
 You MUST output valid RAW HTML using the following structure. Do NOT output Markdown headers (###) or markdown bold (**text**).

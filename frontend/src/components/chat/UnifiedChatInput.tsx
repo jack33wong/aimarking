@@ -3528,7 +3528,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                                 : isMarkingSchemeMode
                                   ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
                                   : (imageFile || imageFiles.length > 0)
-                                    ? "Optional: add instructions (e.g. 'Mark strictly', 'Only Q1–Q5', 'Ignore teacher notes') or paste a rubric..."
+                                    ? "Optional: add instructions (e.g. 'Mark strictly', 'Only Q1–Q5', 'Ignore teacher notes') or paste a marking scheme..."
                                     : "Drop a paper or enter a code..."
                   }
                   disabled={isProcessing}

@@ -48,6 +48,7 @@ RULES:
 1. EVERY SINGLE question ID from "DISTILLED QUESTION RESULTS" / "REQUIRED QUESTION IDS" MUST appear EXACTLY ONCE in "questionTopics" — including ALL full-mark, partial-mark, and 0-mark/unattempted questions. NEVER omit full-mark questions.
 2. Every "axis" in "questionTopics" MUST exactly match one of the strings in "radarAxes".
 3. Keep "headline" crisp, encouraging, and complete (8-14 words, no trailing ellipsis).
+4. TERMINOLOGY: Always say "marking scheme" in user-facing text — NEVER use the word "rubric".
 4. Use clear, student-friendly GCSE/A-Level classroom language (e.g. "Comparing both sources", "Analysing tone and contrast"). NEVER use obscure academic or rhetorical jargon like "peroration" or "bathos".
 5. Do NOT output "mastered" or "focusNext" arrays (the UI displays per-page filter pills directly on the marked pages filmstrip).
 6. HANDWRITING FEEDBACK: Only populate "handwritingTip" and "handwritingIssues" when "HANDWRITING OCR SIGNALS" appears in the prompt.

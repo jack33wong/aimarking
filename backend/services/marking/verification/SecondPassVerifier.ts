@@ -121,11 +121,11 @@ export class SecondPassVerifier {
         { profile: input.userInstructionProfile }
       );
       const userInstructionRule = userInstructionBlock
-        ? `\n3b. Respect all MANDATORY USER INSTRUCTIONS (e.g. strict marking, focus areas, ignoring teacher ink, custom rubric criteria) when moderating; do NOT undo strictness or user-requested criteria.`
+        ? `\n3b. Respect all MANDATORY USER INSTRUCTIONS (e.g. strict marking, focus areas, ignoring teacher ink, custom marking scheme criteria) when moderating; do NOT undo strictness or user-requested criteria.`
         : '';
 
       const systemPrompt = `You are the SENIOR MODERATOR conducting a rapid Second-Pass Mark Verification.
-Audit whether the First-Pass Examiner's awarded score is strictly justified by the rubric/mark scheme and the student's verbatim response.
+Audit whether the First-Pass Examiner's awarded score is strictly justified by the marking scheme and the student's verbatim response. Always say "marking scheme" — never use the word "rubric".
 Rules:
 1. Confirm the first-pass mark ("confirmed": true) UNLESS there is a clear band inflation/deflation error, AO/SPaG arithmetic mismatch, or missed valid point.
 2. For Level-of-Response essays, check: (a) register/audience sustainment, (b) depth vs generic assertions, (c) SPaG accuracy if separately weighted. Never shift by more than 1 band unless clearly off-topic.${ceilingAuditRule}

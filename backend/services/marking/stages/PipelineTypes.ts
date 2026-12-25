@@ -96,7 +96,7 @@ export const MULTI_IMAGE_STEPS = [
 export const REMARK_STEPS = [
     'Loading cached student work...',
     'Fetching official mark scheme...',
-    'Re-marking with official rubric...',
+    'Re-marking with official marking scheme...',
     'Updating grade boundaries & annotations...'
 ];
 

@@ -456,7 +456,7 @@ export class RemarkPipelineService {
         }
 
         // 3. Run Fast Marking & Output Generation (marking -> generating_output)
-        progressCallback(createProgressData(2, 'Re-marking with official rubric...', REMARK_STEPS));
+        progressCallback(createProgressData(2, 'Re-marking with official marking scheme...', REMARK_STEPS));
 
         const pageDimensionsMap = new Map<number, { width: number; height: number }>();
         standardizedPages.forEach(p => {

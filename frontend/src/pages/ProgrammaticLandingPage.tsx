@@ -88,7 +88,7 @@ const EXAM_PRESETS: Record<string, ExamPreset> = {
             'Turn any difficult O Level question into a clean, step-by-step model solution showing the exact working steps examiners expect.',
         tutorQuestion: 'How can I secure full marks on this 4024 Paper 2 question?',
         tutorAnswer:
-            'Show the intermediate substitution step explicitly for the M1 method mark, and give your final answer to 3 significant figures as required by the rubric.',
+            'Show the intermediate substitution step explicitly for the M1 method mark, and give your final answer to 3 significant figures as required by the marking scheme.',
         tutorTitle: 'Your 24/7 Personal O Level Tutor',
         tutorBody:
             'Ask follow-up questions on any step you missed, get clearer explanations of tricky syllabus topics, and track your progress across series.',
@@ -193,7 +193,7 @@ const EXAM_PRESETS: Record<string, ExamPreset> = {
         badgeOverlay: 'AP® FRQ Scoring Guideline Check',
         feature1Title: 'Graded Against Official College Board Scoring Guidelines',
         feature1Body:
-            'AP® FRQ rubrics award discrete points for setup, justification, units, and graphs. Scan your handwritten FRQ booklet with the official scoring guideline PDF to see every point earned or missed.',
+            'AP® FRQ marking schemes award discrete points for setup, justification, units, and graphs. Scan your handwritten FRQ booklet with the official scoring guideline PDF to see every point earned or missed.',
         feature2Title: 'Score-5 Model FRQ Responses',
         feature2Body:
             'Generate concise, full-credit AP® FRQ exemplars that hit every College Board justification requirement without wasting exam time.',
@@ -366,7 +366,7 @@ const ProgrammaticLandingPage: React.FC = () => {
                         </h2>
                         <p className="aqa-section-body">
                             {preset?.feature1Body ||
-                                `Our AI reads your handwritten ${resolvedQual} ${resolvedSubject} working step-by-step against official ${resolvedBoard} mark schemes to find every method, accuracy, and rubric mark you deserve.`}
+                                `Our AI reads your handwritten ${resolvedQual} ${resolvedSubject} working step-by-step against official ${resolvedBoard} mark schemes to find every method, accuracy, and marking scheme mark you deserve.`}
                         </p>
                     </div>
                 </div>

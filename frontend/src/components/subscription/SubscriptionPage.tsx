@@ -339,7 +339,7 @@ const SubscriptionPage: React.FC = () => {
         },
         {
           icon: <Award size={16} />,
-          text: 'Step-by-step method marks (M1/A1) & rubric feedback'
+          text: 'Step-by-step method marks (M1/A1) & marking scheme feedback'
         },
         {
           icon: <RotateCcw size={16} />,

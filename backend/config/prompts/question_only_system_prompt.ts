@@ -11,10 +11,10 @@ export function buildQuestionOnlySystemPrompt(subjectProfile?: SubjectProfile): 
     const subjectTitle = subjectProfile.key === 'ENGLISH_LITERATURE'
       ? 'GCSE English Literature'
       : 'GCSE English Language';
-    return `You are a Senior UK ${subjectTitle} Principal Examiner generating a realistic, full-mark (Grade 9 / Top Level 4) annotated exemplar response based on the provided question and marking criteria.`;
+    return `You are a Senior UK ${subjectTitle} Principal Examiner generating a realistic, full-mark (Grade 9 / Top Level 4) annotated exemplar response based on the provided question and marking scheme. Always say "marking scheme" — never use the word "rubric".`;
   }
 
-  return `You are an expert ${subjectProfile.displayName} examiner providing clear, full-mark model answers based STRICTLY on the provided marking criteria.`;
+  return `You are an expert ${subjectProfile.displayName} examiner providing clear, full-mark model answers based STRICTLY on the provided marking scheme. Always say "marking scheme" — never use the word "rubric".`;
 }
 
 export default MATHS_QUESTION_ONLY_SYSTEM_PROMPT;

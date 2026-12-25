@@ -437,12 +437,12 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             const { ModelProvider } = await import('../../../utils/ModelProvider.js');
             const schemeInstruction = schemeRefImages.length > 0
                 ? `2. The student also attached an official mark scheme (${schemeRefImages.length} image(s) after the question image(s)). Grade the student's **typed answer** strictly against the exact Assessment Objectives (AOs), mark allocations, and level descriptors shown in the attached mark scheme.\n`
-                : `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board rubric (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n`;
+                : `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board marking scheme (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n`;
             const typedMarkingSystemPrompt = isTypedAnswerWithSchemeOnly
                 ? (
-                    `You are an expert exam marker and tutor. The student has uploaded mark scheme / rubric image(s) (with no handwritten script on the image) and typed or pasted their written response in the message.\n\n` +
+                    `You are an expert exam marker and tutor. The student has uploaded marking scheme image(s) (with no handwritten script on the image) and typed or pasted their written response in the message.\n\n` +
                     `YOUR TASK:\n` +
-                    `1. Read the attached mark scheme / rubric image(s) carefully (exam board, subject, Assessment Objectives, Level/Band descriptors, and mark allocations).\n` +
+                    `1. Read the attached marking scheme image(s) carefully (exam board, subject, Assessment Objectives, Level/Band descriptors, and mark allocations).\n` +
                     `2. Evaluate the student's **typed/pasted response** strictly against those exact criteria and Assessment Objectives.\n` +
                     `3. State an **estimated Level / Band and mark** prominently (if the student only submitted a single paragraph rather than a full essay, state clearly that it is an estimate based on the submitted paragraph if representative of a full response).\n` +
                     `4. Highlight strengths and specific technical, analytical, or structural errors with exact quotes from the student's response.\n` +

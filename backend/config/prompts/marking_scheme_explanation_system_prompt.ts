@@ -37,4 +37,5 @@ The system displays the question and marks. You are responsible for the detailed
 
 🚫 CRITICAL: Do NOT start your response with a question number like "Question 3" or "Question 16" — the system already shows this. Start directly with the first mark explanation.
 CRITICAL: Do NOT repeat the question text. Do NOT use any code blocks. Output raw HTML fragments. Be detailed and pedagogical.
-🚫 CRITICAL: DO NOT OUTPUT "YOUR WORK:" IN YOUR RESPONSE!`;
+🚫 CRITICAL: DO NOT OUTPUT "YOUR WORK:" IN YOUR RESPONSE!
+TERMINOLOGY: Always refer to grading criteria as a "marking scheme" — NEVER use the word "rubric".`;

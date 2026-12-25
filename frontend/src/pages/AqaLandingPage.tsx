@@ -129,7 +129,7 @@ export const AqaLandingPage: React.FC = () => {
                         </h2>
                         <p className="aqa-section-body">
                             {isEnglishRoute
-                                ? 'AQA 8700 examiners reward perceptive language analysis (AO2), structural shifts, and critical evaluation (AO4). Our AI grades your handwritten essays against official Levels of Response rubrics, showing you exactly how to push from Level 3 to Level 4.'
+                                ? 'AQA 8700 examiners reward perceptive language analysis (AO2), structural shifts, and critical evaluation (AO4). Our AI grades your handwritten essays against official Levels of Response marking schemes, showing you exactly how to push from Level 3 to Level 4.'
                                 : 'AQA Maths examiners reward clear method steps (M1) even when your final answer slips. Our AI reads your handwritten working step-by-step to find every hidden mark you deserve, showing you exactly how to boost your grade.'}
                         </p>
                     </div>

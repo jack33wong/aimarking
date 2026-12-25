@@ -125,25 +125,25 @@ export const EdexcelLandingPage: React.FC = () => {
                     </div>
                     <div className="edexcel-feature-text">
                         <h2 className="edexcel-section-title">
-                            {isEnglishRoute ? 'Master the Edexcel 1EN0 Rubrics' : 'Master the Edexcel Maths Mark Scheme'}
+                            {isEnglishRoute ? 'Master the Edexcel 1EN0 Marking Schemes' : 'Master the Edexcel Maths Mark Scheme'}
                         </h2>
                         <p className="edexcel-section-body">
                             {isEnglishRoute
-                                ? 'Edexcel 1EN0 exams reward detailed language/structure analysis, critical evaluation, and comparative non-fiction synthesis. Our AI grades your handwritten essays against official Levels of Response rubrics so you know exactly how to reach Level 4.'
+                                ? 'Edexcel 1EN0 exams reward detailed language/structure analysis, critical evaluation, and comparative non-fiction synthesis. Our AI grades your handwritten essays against official Levels of Response marking schemes so you know exactly how to reach Level 4.'
                                 : 'Edexcel Maths exams are known for challenging multi-step problems. Our AI verifies your entire logical path, ensuring you pick up every M1 method mark and follow-through mark traditional schemes make hard to understand.'}
                         </p>
                         <ul className="edexcel-strategy-list">
                             {isEnglishRoute ? (
                                 <>
                                     <li>AO1–AO6 Assessment Objective Breakdown</li>
-                                    <li>Levels of Response (LoR) Rubric Grading</li>
+                                    <li>Levels of Response (LoR) Marking Scheme Grading</li>
                                     <li>Examiner-Style Essay Feedback</li>
                                 </>
                             ) : (
                                 <>
                                     <li>Instant Step-by-Step Verification</li>
                                     <li>Precise Follow-through Marking</li>
-                                    <li>Examiner-Style Feedback &amp; Rubrics</li>
+                                    <li>Examiner-Style Feedback &amp; Marking Schemes</li>
                                 </>
                             )}
                         </ul>

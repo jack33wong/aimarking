@@ -223,7 +223,7 @@ export const LandingPage: React.FC = () => {
                         <span className="spatial-badge">Dual-Engine Spatial & Text Understanding</span>
                         <h2 className="spatial-title">From Complex Geometry to Multi-Page Essays</h2>
                         <p className="spatial-description">
-                            AI Marking pairs vision-based spatial geometry for intricate handwritten equations, angles, and graphs with advanced multi-page LoR (Levels of Response) rubrics to grade English Language analysis, synthesis, and creative writing.
+                            AI Marking pairs vision-based spatial geometry for intricate handwritten equations, angles, and graphs with advanced multi-page LoR (Levels of Response) marking schemes to grade English Language analysis, synthesis, and creative writing.
                             <br /><br />
                             <strong>Beyond marking: Use Question Mode for examiner-perfect model answers and Context Chat for personalized feedback on every step.</strong>
                         </p>

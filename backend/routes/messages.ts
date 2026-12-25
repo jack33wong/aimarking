@@ -600,7 +600,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
                   attachedImagesSection =
                     `\n## Attached Session Images (Visual Context)\n` +
                     `The student's uploaded image(s) (${namesList}) ARE attached directly to this message as visual input.\n` +
-                    `- Inspect them directly for exact exam board, subject, mark scheme/rubric bands, Assessment Objectives (AOs), mark allocations, or question prompts.\n` +
+                    `- Inspect them directly for exact exam board, subject, marking scheme bands, Assessment Objectives (AOs), mark allocations, or question prompts.\n` +
                     `- NEVER claim you cannot see the uploaded images or ask the student to re-type/re-paste text visible in them.\n` +
                     `- If the student pasted an essay, paragraph, or answer in chat (now or earlier in this session) and asked for a mark/grade/feedback, evaluate it immediately against the criteria visible in the attached image(s) and give an estimated Level/Band and mark (clearly noting if it is only a single paragraph rather than a full essay).\n`;
                 }

@@ -104,7 +104,7 @@ const FeaturesPage: React.FC = () => {
     const faqData = [
         {
             q: "How is this different from other AI tools?",
-            a: "Unlike general AI, AI Marking is specifically built for GCSE & A-Level Maths, GCSE English Language, and official mark-scheme grading. It understands mathematical method steps, multi-page Levels of Response (LoR) essay rubrics, and any custom mark scheme you upload."
+            a: "Unlike general AI, AI Marking is specifically built for GCSE & A-Level Maths, GCSE English Language, and official mark-scheme grading. It understands mathematical method steps, multi-page Levels of Response (LoR) essay marking schemes, and any custom marking scheme you upload."
         },
         {
             q: "What exam boards do you support?",

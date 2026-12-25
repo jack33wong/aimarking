@@ -2077,7 +2077,7 @@ export const MarkingPageProvider = ({
         allSteps: [
           'Loading cached student work...',
           'Fetching official mark scheme...',
-          'Re-marking with official rubric...',
+          'Re-marking with official marking scheme...',
           'Updating grade boundaries & annotations...'
         ],
         currentStepIndex: 0,
@@ -2199,7 +2199,7 @@ export const MarkingPageProvider = ({
           currentStepDescription: 'Validating & parsing uploaded marking scheme...',
           allSteps: [
             'Validating uploaded marking scheme...',
-            'Extracting rubric criteria...',
+            'Extracting marking scheme criteria...',
             'Re-marking cached student work...',
             'Updating annotations & summary...'
           ],

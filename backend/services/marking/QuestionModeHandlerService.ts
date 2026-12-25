@@ -487,7 +487,7 @@ export class QuestionModeHandlerService {
             qmInstructionLines.push(`- Write your explanation in ${userInstructionProfile.responseLanguage} (keep mathematical notation and mark codes intact).`);
           }
           if (userInstructionProfile?.customRubricText) {
-            qmInstructionLines.push(`- Follow the user-provided rubric criteria:\n${userInstructionProfile.customRubricText.slice(0, 1200)}`);
+            qmInstructionLines.push(`- Follow the user-provided marking scheme criteria:\n${userInstructionProfile.customRubricText.slice(0, 1200)}`);
           }
         }
         const effectiveInstructionBlock = qmInstructionLines.length > 0
@@ -512,7 +512,7 @@ ${effectiveInstructionBlock}`;
             /^(?:X824|X724|C824)\b/i.test(String(coverMeta?.paperCode || examPaperHint || ''))
           );
         const noSchemeInstruction = isPointBasedEnglishRubric
-          ? `No official marking scheme available. Follow the point-based marking rubric above (e.g. 1 mark per distinct own-words point, or 1 mark textual reference + 1 mark analytical comment) and match the exact number of points/examples requested in the question stem. Use concise point badges like <span class="marking-code">[1: brief point/skill]</span> — NEVER use Maths codes ([M1], [A1], [B1]) or GCSE AO5/AO6 writing codes on reading questions.`
+          ? `No official marking scheme available. Follow the point-based marking scheme above (e.g. 1 mark per distinct own-words point, or 1 mark textual reference + 1 mark analytical comment) and match the exact number of points/examples requested in the question stem. Use concise point badges like <span class="marking-code">[1: brief point/skill]</span> — NEVER use Maths codes ([M1], [A1], [B1]) or GCSE AO5/AO6 writing codes on reading questions.`
           : resolvedProfile.paradigm === 'LEVEL_OF_RESPONSE'
             ? 'No official marking scheme available. Write a full-mark (Level 4 / Grade 9) exemplar response following GCSE English Assessment Objectives (e.g. [AO2 L4], [AO5 L4], [AO6 L4]) — NEVER use Maths codes ([M1], [A1], [B1]).'
             : resolvedProfile.key === 'UNIVERSAL_BYOMS'

@@ -1899,7 +1899,7 @@ export class SessionManagementService {
       const rubric = (qr as any).rubricEvaluation;
       // Keep only compact level stamp in masterSummary input (skip duplicate coaching prose to trim input tokens)
       const rubricInfo = rubric
-        ? ` [Rubric: ${rubric.rubricStamp || `L${rubric.awardedLevel || 0}`}]`
+        ? ` [Level: ${rubric.rubricStamp || `L${rubric.awardedLevel || 0}`}]`
         : '';
       const feedback = qr.annotations
         ?.filter((a: any) => a.reasoning && a.reasoning.trim() !== '')
@@ -1936,7 +1936,7 @@ export class SessionManagementService {
       const safeRequest = trimmedCustomText.replace(/\s+/g, ' ').slice(0, 400);
       promptData += `STUDENT REQUEST / GOAL: "${safeRequest}"\n(Directly address this goal in your summary — e.g. if they mention upcoming mocks/exams or wanting to see weaknesses, prioritize their highest-impact mark-loss areas and urgent revision priorities.)\n`;
       if (resolvedMarkingSource.type === 'general' && /\bmark(?:ing)?\s*scheme\b/i.test(safeRequest)) {
-        promptData += `MARKING SCHEME NOTE: No official mark scheme was found in the database for this paper, so marking used standard exam-board rubric criteria. Briefly and transparently note this so the student knows.\n`;
+        promptData += `MARKING SCHEME NOTE: No official mark scheme was found in the database for this paper, so marking used standard exam-board marking scheme criteria. Briefly and transparently note this so the student knows.\n`;
       }
     }
     const canEstimateExamBoundaries = !hasDbBoundaries && Boolean(examInfo) && !examInfo?.isModified && preTotalMarks > 0;

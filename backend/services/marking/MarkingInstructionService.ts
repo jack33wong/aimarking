@@ -565,7 +565,7 @@ export class MarkingInstructionService {
     let baseText = MarkingPromptService.formatMarkingSchemeForPrompt(scheme, options);
 
     if (anyScheme?.levels || anyScheme?.indicativeStandard || anyScheme?.aoContentBullets || anyScheme?.dualAoBreakdown) {
-      let lorSection = `\n### LEVEL-OF-RESPONSE RUBRIC (Total Marks: ${scheme.totalMarks || 0})\n`;
+      let lorSection = `\n### LEVEL-OF-RESPONSE MARKING SCHEME (Total Marks: ${scheme.totalMarks || 0})\n`;
       if (anyScheme.scoringType) {
         lorSection += `- **Scoring Mode**: ${anyScheme.scoringType}\n`;
       }
@@ -1135,7 +1135,7 @@ export class MarkingInstructionService {
     // Inject Mandatory User Instructions prominently near the top of the user prompt with explicit precedence
     const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText, studentInstructionOpts);
     if (studentInstructionBlock) {
-      systemPrompt += `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme / official marking scheme criteria\n2. \`MANDATORY USER INSTRUCTIONS\` section (strictness, focus areas, language, detail level, ignoring teacher ink, custom rubric)\n3. Standard exam-board accuracy guardrails and JSON output schema`;
+      systemPrompt += `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme / official marking scheme criteria\n2. \`MANDATORY USER INSTRUCTIONS\` section (strictness, focus areas, language, detail level, ignoring teacher ink, custom marking scheme)\n3. Standard exam-board accuracy guardrails and JSON output schema`;
       userPrompt = `${studentInstructionBlock.trim()}\n\n${userPrompt}`;
     }
 

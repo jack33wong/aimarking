@@ -175,7 +175,7 @@ export class MarkingPromptService {
         if (profile?.strictness === 'strict') {
             lines.push(`- **Strictness: STRICT** — Do NOT give benefit of the doubt on incomplete steps, missing units, non-standard forms, or imprecise reasoning; apply exact exam-board rigour.`);
         } else if (profile?.strictness === 'lenient') {
-            lines.push(`- **Strictness: ENCOURAGING / LENIENT** — Credit valid mathematical/conceptual intent fairly where allowed by the rubric, with supportive feedback.`);
+            lines.push(`- **Strictness: ENCOURAGING / LENIENT** — Credit valid mathematical/conceptual intent fairly where allowed by the marking scheme, with supportive feedback.`);
         }
         if (profile?.ignoreTeacherMarkings) {
             lines.push(`- **Ignore Existing Teacher Markings** — Completely disregard any handwritten teacher ticks, crosses, red/green ink, scores, or margin notes on the page; grade only the student's own work.`);
@@ -194,7 +194,7 @@ export class MarkingPromptService {
             lines.push(`- **Detail Level: HINTS ONLY** — Guide with targeted hints rather than revealing full worked solutions.`);
         }
         if (profile?.customRubricText) {
-            lines.push(`- **User-Provided Rubric Criteria (treat as primary grading criteria)**:\n  ${profile.customRubricText.slice(0, 1500)}`);
+            lines.push(`- **User-Provided Marking Scheme Criteria (treat as primary grading criteria)**:\n  ${profile.customRubricText.slice(0, 1500)}`);
         }
         if (extractedBudgets.length > 0) {
             lines.push(
@@ -202,7 +202,7 @@ export class MarkingPromptService {
             );
         }
         lines.push(
-            `- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom rubric criteria) while obeying the \`[MAX SCORE]\` budget and JSON output schema.`
+            `- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the \`[MAX SCORE]\` budget and JSON output schema.`
         );
         lines.push(
             `- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.`
@@ -468,7 +468,7 @@ ${genericHeader}
 > 2. **RESPECT BUDGETS & MATCH TICK COUNT**: Do not exceed \`[MAX SCORE]\` (or printed \`[ X marks ]\`). If a part is worth N marks and earns full marks, emit N one-mark ticks (e.g. M1, M1, A1) across working lines.
 > 3. **FINAL-LINE CROSS & CONCISE REASONING**: Anchor a single \`B0\`/\`A0\` cross on the final line of that part (do NOT emit multiple crosses like \`M0\` + \`A0\` on the same sub-question). Keep \`reasoning\` ≤ 8 words (≤ 55 chars), without leading \`[subQ]\` prefixes or duplicating \`; ans: <value>\` if already stated.
 > 4. **SOLVE INDEPENDENTLY FIRST (NO CONFIRMATION BIAS)**: For MCQs, inspect and compare every visual feature of ALL options (A–D) directly on the image (e.g. exact arrow lengths, directions, and top-vs-bottom symmetry) against every physical/factual constraint in the question stem before checking the student's choice. For matching-line or labelled diagrams, trace each handwritten line/bracket/arrow pixel-by-pixel from its exact starting box/point to its exact ending box/point (and verify which diagram depicts which phenomenon) before judging it wrong.
-> 5. **VERIFY FINAL UNITS & SHOW-THAT RIGOUR**: Never silently auto-correct the student's written units or final expression. On "Show that" questions, verify that the student shows the unrounded intermediate value to at least 1 extra significant figure before rounding to the given target (note if omitted); if the student writes an incorrect unit (e.g. \`m s⁻¹\` instead of \`m s⁻²\`), note the unit slip explicitly in \`reasoning\` (and withhold \`A1\` only if the rubric penalizes wrong units).
+> 5. **VERIFY FINAL UNITS & SHOW-THAT RIGOUR**: Never silently auto-correct the student's written units or final expression. On "Show that" questions, verify that the student shows the unrounded intermediate value to at least 1 extra significant figure before rounding to the given target (note if omitted); if the student writes an incorrect unit (e.g. \`m s⁻¹\` instead of \`m s⁻²\`), note the unit slip explicitly in \`reasoning\` (and withhold \`A1\` only if the marking scheme penalizes wrong units).
 ${subQBreakdown}`;
         }
 

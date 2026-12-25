@@ -8,7 +8,7 @@ interface HeroAnimationProps {
 const SCANNER_DESCRIPTION: Record<'all' | 'maths' | 'english', string> = {
     all: "Don't waste time taking 20 separate photos. Use our fast batch-scanner to upload your whole mock paper at once. Our AI accurately reads handwritten equations, multi-page essays, crossed-out working, and any subject paper with its mark scheme.",
     maths: "Don't waste time taking 20 separate photos. Use our fast batch-scanner to upload your whole mock paper at once. Our AI perfectly reads messy pencil marks, crossed-out working, and complex fractions to find your method marks.",
-    english: "Don't waste time taking 20 separate photos. Use our fast batch-scanner to upload your whole multi-page essay at once. Our AI accurately reads handwritten paragraphs, crossed-out edits, and margin notes to grade against official LoR rubrics."
+    english: "Don't waste time taking 20 separate photos. Use our fast batch-scanner to upload your whole multi-page essay at once. Our AI accurately reads handwritten paragraphs, crossed-out edits, and margin notes to grade against official LoR marking schemes."
 };
 
 export const HeroAnimation: React.FC<HeroAnimationProps> = ({ subject = 'all' }) => {

@@ -630,9 +630,9 @@ export class ChatContextBuilder {
                         ? `Official Exam Board Mark Scheme${ms.label ? ` (${ms.label})` : ''}`
                         : ms.type === 'modified'
                             ? `Modified Paper / Official Reference${ms.label ? ` (${ms.label})` : ''}`
-                            : 'General AI Rubric (no official mark scheme attached)';
+                            : 'General AI Marking Scheme (no official marking scheme attached)';
                 const uncoveredNote = Array.isArray(ms.uncoveredQuestions) && ms.uncoveredQuestions.length > 0
-                    ? ` [Note: ${ms.uncoveredQuestions.map(q => `Q${q}`).join(', ')} not in uploaded scheme — graded with General AI Rubric]`
+                    ? ` [Note: ${ms.uncoveredQuestions.map(q => `Q${q}`).join(', ')} not in uploaded scheme — graded with General AI Marking Scheme]`
                     : '';
                 prompt += `** Marking Basis **: ${msDesc}${uncoveredNote}\n`;
             }
@@ -692,7 +692,7 @@ export class ChatContextBuilder {
                     : firstGeneric.scheme.slice(startIdx)
                 ).trim();
                 if (sharedGenericRubricBlock) {
-                    prompt += `*(Marked with General AI Rubric — no official mark scheme attached.)*\n\n`;
+                    prompt += `*(Marked with General AI Marking Scheme — no official marking scheme attached.)*\n\n`;
                 }
             }
         }
@@ -813,8 +813,8 @@ export class ChatContextBuilder {
                 // Show Level-of-Response Rubric Evaluation & 3-Part Coaching Block if present
                 if (q.rubricEvaluation) {
                     const r = q.rubricEvaluation;
-                    prompt += `\n** Level-of-Response Rubric Evaluation **:\n`;
-                    if (r.rubricStamp) prompt += `- Rubric Stamp: ${r.rubricStamp}\n`;
+                    prompt += `\n** Level-of-Response Marking Scheme Evaluation **:\n`;
+                    if (r.rubricStamp) prompt += `- Level Stamp: ${r.rubricStamp}\n`;
                     if (Array.isArray(r.aoBreakdown) && r.aoBreakdown.length > 0) {
                         for (const ao of r.aoBreakdown) {
                             prompt += `- ${ao.ao} (${ao.skill || ''}): Level ${ao.level} (${ao.levelLabel || ''}) — ${ao.awardedMarks}/${ao.maxMarks} marks\n`;
@@ -1058,7 +1058,7 @@ export class ChatContextBuilder {
                     if (inspection.subject) headerParts.push(`Subject: ${inspection.subject}`);
                     if (inspection.paperCode) headerParts.push(`Paper: ${inspection.paperCode}`);
                     if (inspection.examSeries) headerParts.push(`Series: ${inspection.examSeries}`);
-                    headerParts.push(`Contains Mark Scheme/Rubric: ${inspection.hasMarkScheme ? 'Yes' : 'No'}`);
+                    headerParts.push(`Contains Marking Scheme: ${inspection.hasMarkScheme ? 'Yes' : 'No'}`);
                     const metaLines: string[] = [`  * Extracted File Metadata: ${headerParts.join(' | ')}`];
 
                     if (Array.isArray(inspection.items)) {

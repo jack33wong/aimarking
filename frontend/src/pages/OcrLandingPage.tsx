@@ -127,11 +127,11 @@ export const OcrLandingPage: React.FC = () => {
                     </div>
                     <div className="ocr-feature-text">
                         <h2 className="ocr-section-title">
-                            {isEnglishRoute ? 'OCR English Rubrics & Synthesis' : 'OCR Maths Examiner Logic'}
+                            {isEnglishRoute ? 'OCR English Marking Schemes & Synthesis' : 'OCR Maths Examiner Logic'}
                         </h2>
                         <p className="ocr-section-body">
                             {isEnglishRoute
-                                ? 'OCR J351 tests perceptive analysis and comparison across contrasting 19th & 21st-century texts. Our AI grades your handwritten essays against official Levels of Response rubrics, ensuring you get credit for every analytical synthesis and evaluative point.'
+                                ? 'OCR J351 tests perceptive analysis and comparison across contrasting 19th & 21st-century texts. Our AI grades your handwritten essays against official Levels of Response marking schemes, ensuring you get credit for every analytical synthesis and evaluative point.'
                                 : 'OCR J560 papers test multi-step problem solving and mathematical reasoning. Our AI reads your handwritten working step-by-step to recognize OCR-specific marking patterns, ensuring you get every valid method and special-case mark.'}
                         </p>
                     </div>
