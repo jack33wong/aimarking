@@ -399,7 +399,8 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
         precomputedPerformanceSummaryPromise,
         ctx.freeTierPartialMarkingInfo,
         ctx.resolvedMarkingSource,
-        ctx.userInstructionProfile
+        ctx.userInstructionProfile,
+        ctx.parsedUserUploadedScheme
     );
 
     // Construct unified finalOutput that works for both authenticated and unauthenticated users
@@ -455,80 +456,6 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
 
     // --- Performance Summary ---
     const totalProcessingTime = Date.now() - startTime;
-
-    // Gather all blocks (OCR + Classification) for the transparency report
-    const allOcrBlocks = allPagesOcrData.flatMap(page => {
-        let ocrIdx = 0;
-        const blocks: any[] = [];
-
-        // 1. Mathpix/Vision Blocks
-        if (page.ocrData?.mathBlocks) {
-            page.ocrData.mathBlocks.forEach((b: any) => {
-                // GLOBAL RESCUE ID: p{PageIndex}_ocr_{Index}
-                const globalRescueId = `p${page.pageIndex}_ocr_${ocrIdx++}`;
-
-                // Use globalBlockId if it exists (highly preferred), otherwise use our new global format.
-                // We do NOT use the old "block_..." format anymore to avoid collision ambiguity.
-                blocks.push({ ...b, id: b.globalBlockId || globalRescueId });
-            });
-        }
-        if (page.ocrData?.blocks) {
-            page.ocrData.blocks.forEach((b: any) => {
-                const globalRescueId = `p${page.pageIndex}_ocr_${ocrIdx++}`;
-                blocks.push({ ...b, id: b.globalBlockId || globalRescueId });
-            });
-        }
-
-        // 2. Classification Blocks (CRITICAL: These are the citations AI usually makes)
-        if (page.classificationResult?.questions) {
-
-            // Reset or continue an index? Ideally continue if we want global uniqueness, but per-page reset with standard IDs is safer if AI resets.
-            // However, AI cites "line_1", "line_13" globally?
-            // Let's assume global sequential for the page context.
-            let logLineIdx = 1;
-
-            // Recursive helper to gather lines from any depth
-            const gatherLines = (node: any, parentBaseQNum: string) => {
-                // 1. Gather lines from current node
-                if (node.studentWorkLines) {
-                    node.studentWorkLines.forEach((l: any) => {
-                        // AUTO-SYNTHESIZE ID if missing
-                        const isSynthesized = !l.id && !l.lineId;
-
-                        // GLOBAL ID: p{Page}_q{Question}_line_{Index}
-                        // We now have parentBaseQNum passed down!
-                        const pIdx = l.pageIndex ?? node.pageIndex ?? page.pageIndex;
-                        const synthesizedId = `p${pIdx}_q${parentBaseQNum}_line_${logLineIdx++}`;
-
-                        // If l.id exists, it MIGHT be the new global ID we just set in MarkingExecutor, 
-                        // OR it might be a weak "line_1" from an old pass.
-                        // We check if it matches the global pattern.
-                        let validId = l.id || l.lineId;
-
-                        // If ID is missing or "weak" (just line_X), synthesize a robust one
-                        if (!validId || validId.startsWith('line_')) {
-                            validId = synthesizedId;
-                        }
-                        blocks.push({ text: l.text, id: validId, metadata: { isSynthesized } });
-                    });
-                }
-                // 2. Recurse into subQuestions
-                if (node.subQuestions && Array.isArray(node.subQuestions)) {
-                    node.subQuestions.forEach((child: any) => gatherLines(child, parentBaseQNum));
-                }
-            };
-
-            // Start traversal for each top-level question
-            page.classificationResult.questions.forEach((q: any) => {
-                const baseQNum = q.questionNumber ? q.questionNumber.toString().replace(/\D/g, '') : '0';
-                gatherLines(q, baseQNum);
-            });
-        } else {
-            console.warn(`⚠️ [LOG-DEBUG] No classificationResult for page ${page.pageIndex} in allPagesOcrData`);
-        }
-        return blocks;
-    });
-
 
     logAnnotationSummary(allQuestionResults, markingTasks);
     logPerformanceSummary(stepTimings, totalProcessingTime, actualModel, 'unified');

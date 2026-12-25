@@ -260,33 +260,40 @@ describe('Phase 5: LLM PDF role classification, Examiner Report exclusion, Auto-
     expect(texts).not.toContain('P 5 2 192 RA 03 3 6');
   });
 
-  it('shouldUseMinimalMarkingThinking allows 6-8m multi-part KEYWORD_POINT tasks (<=4m each) and blocks LoR/drawing/large parts', () => {
+  it('shouldUseMinimalMarkingThinking reserves MINIMAL strictly for <=2m official-MS tasks and blocks 3m+/LoR/drawing', () => {
     const mkTask = (overrides: Record<string, any>) => ({
       questionNumber: '2',
-      questionText: 'Answer all parts.',
+      questionText: 'Answer briefly.',
       classificationStudentWork: 'Some student answer',
       markingScheme: {
         isGeneric: false,
         subject: 'Psychology',
-        totalMarks: 6,
+        totalMarks: 2,
         questionMarks: { marks: [] },
-        subQuestionMaxScores: { '2a': 2, '2b': 1, '2c': 1, '2d': 2 },
+        subQuestionMaxScores: { '2': 2 },
         ...(overrides.markingScheme || {})
       },
       ...(overrides.classificationStudentWork ? { classificationStudentWork: overrides.classificationStudentWork } : {})
     }) as any;
 
     expect(shouldUseMinimalMarkingThinking([mkTask({})], 'gemini-helium')).toBe(true);
+    // 6-8m multi-part questions now receive full LOW reasoning instead of MINIMAL
+    expect(
+      shouldUseMinimalMarkingThinking(
+        [mkTask({ markingScheme: { isGeneric: false, subject: 'Psychology', totalMarks: 6, questionMarks: { marks: [] }, subQuestionMaxScores: { '2a': 2, '2b': 1, '2c': 1, '2d': 2 } } })],
+        'gemini-helium'
+      )
+    ).toBe(false);
     expect(
       shouldUseMinimalMarkingThinking(
         [mkTask({ markingScheme: { isGeneric: false, subject: 'Psychology', totalMarks: 8, questionMarks: { marks: [] }, subQuestionMaxScores: { '12a': 1, '12b': 1, '12c': 2, '12d': 4 } } })],
         'gemini-helium'
       )
-    ).toBe(true);
-    // 6m with a 5m sub-question -> false
+    ).toBe(false);
+    // 2m with drawing -> false
     expect(
       shouldUseMinimalMarkingThinking(
-        [mkTask({ markingScheme: { isGeneric: false, subject: 'Psychology', totalMarks: 6, questionMarks: { marks: [] }, subQuestionMaxScores: { '2a': 1, '2b': 5 } } })],
+        [mkTask({ classificationStudentWork: '[DRAWING]' })],
         'gemini-helium'
       )
     ).toBe(false);
@@ -294,13 +301,6 @@ describe('Phase 5: LLM PDF role classification, Examiner Report exclusion, Auto-
     expect(
       shouldUseMinimalMarkingThinking(
         [mkTask({ markingScheme: { isGeneric: false, subject: 'Psychology', totalMarks: 8, questionMarks: { marks: [] }, levels: [{ level: 1, markRange: '1-2', descriptor: 'Basic' }] } })],
-        'gemini-helium'
-      )
-    ).toBe(false);
-    // 6m with drawing -> false
-    expect(
-      shouldUseMinimalMarkingThinking(
-        [mkTask({ classificationStudentWork: '[DRAWING]' })],
         'gemini-helium'
       )
     ).toBe(false);

@@ -24,6 +24,8 @@ export interface PaperBucket {
     geometryResults: GeometryAnalysisResult[];
     interceptedSchemeImages: string[];
     deferredSchemePdfFiles: Express.Multer.File[];
+    deferredExaminerReportPdfFiles?: Express.Multer.File[];
+    bucketFiles?: Express.Multer.File[];
 }
 
 export interface SinglePaperCoreSubResult {
@@ -876,6 +878,7 @@ export class PaperSplitterService {
         geometryResults: GeometryAnalysisResult[];
         interceptedSchemeImages: Array<string | InterceptedSchemeImageMeta>;
         deferredSchemePdfFiles: Express.Multer.File[];
+        deferredExaminerReportPdfFiles?: Express.Multer.File[];
         files: Express.Multer.File[];
     }): PaperBucket[] {
         const {
@@ -883,7 +886,8 @@ export class PaperSplitterService {
             lightweightPages,
             geometryResults,
             interceptedSchemeImages,
-            deferredSchemePdfFiles
+            deferredSchemePdfFiles,
+            deferredExaminerReportPdfFiles = []
         } = params;
 
         const normalizedSchemes: InterceptedSchemeImageMeta[] = (interceptedSchemeImages || []).map(item =>
@@ -898,7 +902,9 @@ export class PaperSplitterService {
                 lightweightPages,
                 geometryResults,
                 interceptedSchemeImages: normalizedSchemes.map(s => s.imageData),
-                deferredSchemePdfFiles
+                deferredSchemePdfFiles,
+                deferredExaminerReportPdfFiles,
+                bucketFiles: params.files
             }];
         }
 
@@ -980,7 +986,9 @@ export class PaperSplitterService {
                 lightweightPages,
                 geometryResults: alignedGeo,
                 interceptedSchemeImages: normalizedSchemes.map(s => s.imageData),
-                deferredSchemePdfFiles
+                deferredSchemePdfFiles,
+                deferredExaminerReportPdfFiles,
+                bucketFiles: params.files
             }];
         }
 
@@ -1110,7 +1118,8 @@ export class PaperSplitterService {
                     lightweightPages: entry.light.map((p, i) => ({ ...p, pageIndex: i })),
                     geometryResults: entry.geo,
                     interceptedSchemeImages: [] as string[],
-                    deferredSchemePdfFiles: [] as Express.Multer.File[]
+                    deferredSchemePdfFiles: [] as Express.Multer.File[],
+                    deferredExaminerReportPdfFiles: [] as Express.Multer.File[]
                 } as PaperBucket
             };
         });
@@ -1292,10 +1301,54 @@ export class PaperSplitterService {
             }
         }
 
+        // Soft-pair any deferred Examiner Report PDFs to matching buckets (never throws)
+        deferredExaminerReportPdfFiles.forEach((erFile) => {
+            const name = erFile?.originalname || '';
+            const pdfHeaderText = typeof (erFile as any)?._pdfHeaderText === 'string' ? (erFile as any)._pdfHeaderText : '';
+            const erCode =
+                (pdfHeaderText ? (extractPaperCodeFromFilename(pdfHeaderText) || normalizePaperCode(pdfHeaderText)) : '') ||
+                extractPaperCodeFromFilename(name) ||
+                normalizePaperCode(name);
+            const erToken =
+                extractPaperToken(erCode) ||
+                (pdfHeaderText ? extractPaperToken(pdfHeaderText) : '') ||
+                extractPaperToken(name);
+            const erSubject =
+                (pdfHeaderText ? extractSubjectHintFromFilename(pdfHeaderText) : '') ||
+                extractSubjectHintFromFilename(name);
+            const matched = matchSchemeToUniqueBucket(erCode, erToken, erSubject);
+            if (matched) {
+                matched.bucket.deferredExaminerReportPdfFiles = matched.bucket.deferredExaminerReportPdfFiles || [];
+                matched.bucket.deferredExaminerReportPdfFiles.push(erFile);
+            }
+        });
+
+        // Build isolated per-bucket `bucketFiles` and remap `_sourceIndex`/`_fileIndex` to 0 when studentFile exists
+        builtBuckets.forEach((b) => {
+            const studentFile = Array.isArray(params.files) ? params.files[b.sourceIndex] : undefined;
+            if (studentFile) {
+                b.bucket.bucketFiles = [
+                    studentFile,
+                    ...b.bucket.deferredSchemePdfFiles,
+                    ...(b.bucket.deferredExaminerReportPdfFiles || [])
+                ];
+                b.bucket.standardizedPages = b.bucket.standardizedPages.map((p) => ({
+                    ...p,
+                    _sourceIndex: 0,
+                    _fileIndex: 0
+                } as StandardizedPage));
+                b.bucket.lightweightPages = b.bucket.lightweightPages.map((p) => ({
+                    ...p,
+                    _sourceIndex: 0,
+                    _fileIndex: 0
+                } as StandardizedPage));
+            }
+        });
+
         const result = builtBuckets.map(b => b.bucket);
         console.log(
             `📚 [PAPER-SPLITTER] Split ${standardizedPages.length} pages into ${result.length} deterministic PDF bucket(s): ` +
-            result.map((b, idx) => `P${idx + 1}(${b.paperLabel}, ${b.standardizedPages.length}p, ms=${b.deferredSchemePdfFiles.length})`).join(', ')
+            result.map((b, idx) => `P${idx + 1}(${b.paperLabel}, ${b.standardizedPages.length}p, ms=${b.deferredSchemePdfFiles.length}, er=${b.deferredExaminerReportPdfFiles?.length || 0})`).join(', ')
         );
         return result;
     }

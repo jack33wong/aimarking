@@ -16,6 +16,9 @@ import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
 import { computeGeoSubjectVote } from './IntakePreFlightStage.js';
 import { MULTI_IMAGE_STEPS, getRealModelName, getRealApiName, formatMarkSchemeRequiredMessage, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { refineMarkingPolicyWithIntent } from './PolicyCompiler.js';
+import { emitEarlyExit } from './PipelineExitService.js';
+import { MarkingPromptService } from '../MarkingPromptService.js';
 import { assertNoEarlyMultiCoverPdf, buildDetectedPaperGroupsHelper, buildFreePageLimitExceededMessage, buildOverdraftLimitExceededMessage } from './PipelineQuotaHelpers.js';
 
 export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -281,7 +284,13 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             resolvedLlmMarkingScope = intentResult.scope;
             console.log(`🧠 [INTENT-SCOPE] Resolved marking scope from instruction: ${intentResult.scope.label} (type=${intentResult.scope.type})`);
         }
-        if (intentResult.profile) {
+        if (ctx.markingPolicy) {
+            ctx.markingPolicy = refineMarkingPolicyWithIntent(ctx.markingPolicy, {
+                scope: intentResult.scope,
+                profile: intentResult.profile
+            });
+            ctx.userInstructionProfile = ctx.markingPolicy.profile;
+        } else if (intentResult.profile) {
             ctx.userInstructionProfile = intentResult.profile;
         }
 
@@ -289,112 +298,38 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             console.log(`⏸️ [PRE-CHECK PAUSE] User instruction requested pre-marking check (${intentResult.checkType || 'HANDWRITING_READABILITY'}). Pausing before OCR/Marking with 0 credits charged.`);
             progressCallback(createProgressData(2, 'Handwriting & file check complete.', MULTI_IMAGE_STEPS));
 
-            const uploadResult = await SessionManagementService.uploadOriginalFiles(
-                files,
-                userId || 'anonymous',
-                submissionId,
-                !!userId,
-                pdfContext
-            );
-            const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
-                files,
-                isPdf,
-                isMultiplePdfs || isMixedUpload,
-                pdfContext
-            );
-            const userMessage = SessionManagementService.createUserMessageForDatabase(
-                {
-                    content: options.customText,
-                    files,
-                    isPdf,
-                    isMultiplePdfs: isMultiplePdfs || isMixedUpload,
-                    sessionId: options.sessionId || submissionId,
-                    model: actualModel,
-                    pdfContext
-                },
-                structuredImageDataArray,
-                structuredPdfContexts,
-                uploadResult.originalImageLinks
-            );
-
-            const aiMessage: any = createAIMessage({
-                content: intentResult.checkReply,
-                messageId: req.body?.aiMessageId
-            });
-            aiMessage.isPreCheckPause = true;
-            aiMessage.detectedSubjectName = detectedSubjLabel;
-            aiMessage.hasDetectedHandwriting = handwrittenPages.length > 0;
-            aiMessage.handwrittenPageCount = handwrittenPages.length;
-            aiMessage.uploadedPageCount = geoIntentSummary.totalPages;
-            if (detectedCodeHint) {
-                aiMessage.paperCodeHint = detectedCodeHint;
-            }
-            if (requiresExternalMs) {
-                aiMessage.requiresMarkingScheme = true;
-            } else {
-                aiMessage.canStartMarkingFromPreCheck = true;
-            }
             const preCheckInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
                 geometryResults,
                 standardizedPages,
                 interceptedSchemeMeta,
                 files
             });
-            if (preCheckInspection) {
-                aiMessage.uploadedFileInspection = preCheckInspection;
-            }
-
-            const markingContext: MarkingSessionContext = {
-                req,
-                submissionId,
-                startTime,
-                userMessage,
-                aiMessage,
-                questionDetection: options.markingScheme,
+            ctx.actualModel = actualModel;
+            ctx.totalLLMTokens = totalLLMTokens;
+            return await emitEarlyExit({
+                ctx,
+                mode: 'Question',
+                aiContent: intentResult.checkReply,
+                userContent: options.customText,
                 globalQuestionText: options.customText || (files && files[0] ? files[0].originalname : 'File Check'),
-                mode: 'Question',
-                allQuestionResults: [],
-                files,
-                usageTokens: usageTracker.getTotalTokens(),
-                apiRequests: usageTracker.getTotalRequests(),
-                model: actualModel,
+                warning: 'CONTENT_REJECTED',
                 mathpixCallCount: 0,
-                totalCost: usageTracker.calculateCost(actualModel).total,
-                detectionResults: []
-            };
-
-            const sessionResult = await SessionManagementService.persistMarkingSession(markingContext);
-            const finalOutput = {
-                success: true,
-                submissionId,
-                mode: 'Question',
-                sessionId: sessionResult.sessionId,
-                sessionTitle: sessionResult.sessionTitle,
-                unifiedSession: sessionResult.unifiedSession,
-                aiMessage,
-                requiresMarkingScheme: requiresExternalMs,
-                canStartMarkingFromPreCheck: !requiresExternalMs,
-                annotatedOutput: [],
-                results: [],
-                warning: 'CONTENT_REJECTED', // Exempts from credit deduction in MarkingController
-                processingStats: {
-                    totalLLMTokens: usageTracker.getTotalTokens(),
-                    mathpixCalls: 0
+                includePdfContextFlat: true,
+                aiMessageFields: {
+                    isPreCheckPause: true,
+                    detectedSubjectName: detectedSubjLabel,
+                    hasDetectedHandwriting: handwrittenPages.length > 0,
+                    handwrittenPageCount: handwrittenPages.length,
+                    uploadedPageCount: geoIntentSummary.totalPages,
+                    ...(detectedCodeHint ? { paperCodeHint: detectedCodeHint } : {}),
+                    ...(requiresExternalMs ? { requiresMarkingScheme: true } : { canStartMarkingFromPreCheck: true }),
+                    ...(preCheckInspection ? { uploadedFileInspection: preCheckInspection } : {})
                 },
-                ...(pdfContext && {
-                    originalFileType: pdfContext.originalFileType,
-                    originalPdfLink: pdfContext.originalPdfLink,
-                    originalPdfDataUrl: pdfContext.originalPdfDataUrl,
-                    originalFileName: pdfContext.originalFileName,
-                    ...(pdfContext.pdfContexts && {
-                        pdfContexts: pdfContext.pdfContexts
-                    })
-                })
-            };
-
-            progressCallback({ type: 'complete', result: finalOutput });
-            ctx.actualModel = actualModel; ctx.totalLLMTokens = totalLLMTokens;
-            return { earlyReturn: finalOutput };
+                extraOutputFields: {
+                    requiresMarkingScheme: requiresExternalMs,
+                    canStartMarkingFromPreCheck: !requiresExternalMs
+                }
+            });
         }
 
         // 📝 [TYPED ANSWER + PRINTED QUESTION OR MARK SCHEME IMAGE]:
@@ -438,7 +373,10 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             const schemeInstruction = schemeRefImages.length > 0
                 ? `2. The student also attached an official mark scheme (${schemeRefImages.length} image(s) after the question image(s)). Grade the student's **typed answer** strictly against the exact Assessment Objectives (AOs), mark allocations, and level descriptors shown in the attached mark scheme.\n`
                 : `2. Grade the student's **typed answer** fairly and accurately using the appropriate qualification / exam board marking scheme (e.g. SQA National 5, GCSE, IGCSE, A-Level) and any mark allocation stated by the student or shown on the paper (e.g. /6).\n`;
-            const typedMarkingSystemPrompt = isTypedAnswerWithSchemeOnly
+            const typedInstructionPolicyBlock = MarkingPromptService.formatStudentInstruction(effectiveIntentCustomText, {
+                profile: ctx.userInstructionProfile || ctx.markingPolicy?.profile || null
+            });
+            const typedMarkingSystemPrompt = (isTypedAnswerWithSchemeOnly
                 ? (
                     `You are an expert exam marker and tutor. The student has uploaded marking scheme image(s) (with no handwritten script on the image) and typed or pasted their written response in the message.\n\n` +
                     `YOUR TASK:\n` +
@@ -458,7 +396,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                     `4. State the **final score** prominently (e.g. **Score: 3 / 6**), acknowledging if the student intentionally only wrote partial points.\n` +
                     `5. Give concise, actionable advice and concrete examples of additional valid points needed to reach full marks.\n` +
                     `6. Format your response in clean, scannable Markdown. Do NOT ask the student about handwriting readability or complain that the uploaded image has no handwriting.`
-                );
+                )) + typedInstructionPolicyBlock;
 
             const subjectContextLine = [
                 detectedBoardHint ? `Exam Board: ${detectedBoardHint}` : '',
@@ -860,7 +798,9 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                                     uploadedSchemeFiles,
                                     model,
                                     userId: userId || undefined,
-                                    aiMessageId: req.body?.aiMessageId
+                                    aiMessageId: req.body?.aiMessageId,
+                                    customText: options.customText,
+                                    explicitMarkSchemeUpload: true
                                 },
                                 progressCallback,
                                 usageTracker
@@ -1090,6 +1030,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         geometryResults,
         interceptedSchemeImages: interceptedSchemeMeta.length > 0 ? interceptedSchemeMeta : interceptedSchemeImages,
         deferredSchemePdfFiles,
+        deferredExaminerReportPdfFiles: ctx.deferredExaminerReportPdfFiles,
         files
     });
 
@@ -1376,14 +1317,18 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                     if (evt?.type === 'complete') return; // Suppress premature complete from child runs
                     progressCallback(evt);
                 };
+                const childFiles = bucket.bucketFiles && bucket.bucketFiles.length > 0 ? bucket.bucketFiles : files;
                 return ctx.executeSubPipeline(
                     req,
-                    files,
+                    childFiles,
                     submissionId,
                     {
                         ...options,
                         _preFlightPaperBucket: {
                             ...bucket,
+                            parentMarkingPolicy: ctx.markingPolicy,
+                            parentUserInstructionProfile: ctx.userInstructionProfile,
+                            parentResolvedLlmMarkingScope: resolvedLlmMarkingScope,
                             skipPersistenceAndComplete: true
                         }
                     } as any,
@@ -1422,7 +1367,11 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             usageTracker.getMathpixPages(),
             aggregated.allPagesOcrData,
             preUploadedOriginalFilesPromise,
-            aggregated.precomputedPerformanceSummaryPromise
+            aggregated.precomputedPerformanceSummaryPromise,
+            ctx.freeTierPartialMarkingInfo,
+            ctx.resolvedMarkingSource,
+            ctx.userInstructionProfile,
+            ctx.parsedUserUploadedScheme
         );
 
         const finalOutput = {

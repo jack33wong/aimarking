@@ -10,11 +10,13 @@ import { executeMarkingForQuestion, createMarkingTasksFromClassification, precom
 import { rescueOrphanTopLineSpillover } from '../PageSpilloverUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
-import { isLevelOfResponseQuestion } from '../../../config/subjectProfiles.js';
+import { isLevelOfResponseQuestion, type SubjectProfile } from '../../../config/subjectProfiles.js';
+import type UsageTracker from '../../../utils/UsageTracker.js';
 import { recoverGenericTotalMarks, getAnnotationMarkVal, applyPointBasedGuillotine } from './MarkingVerificationStage.js';
 import { pruneUnattemptedOptionalTasks } from './PipelineQuotaHelpers.js';
 import { reconcileAndValidatePaperBudgets } from '../../../domain/marking/QuestionBudgetResolver.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { emitEarlyExit } from './PipelineExitService.js';
 
 export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
@@ -326,81 +328,45 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             console.log(`📡 [EARLY EXIT] Generating fallback sessionId from submissionId: ${submissionId}`);
             finalSessionId = submissionId;
 
-            // Persist an empty marking session so it shows in Library
             try {
-                const uploadResult = await SessionManagementService.uploadOriginalFiles(
-                    files,
-                    userId || 'anonymous',
-                    submissionId,
-                    !!userId,
-                    pdfContext
-                );
-                const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
-                    files,
-                    isPdf,
-                    isMultiplePdfs || isMixedUpload,
-                    pdfContext
-                );
-                const userMessage = SessionManagementService.createUserMessageForDatabase(
-                    {
-                        content: options.customText || 'Uploaded document for marking',
-                        files,
-                        isPdf,
-                        isMultiplePdfs: isMultiplePdfs || isMixedUpload,
-                        sessionId: options.sessionId || submissionId,
-                        model: actualModel,
-                        pdfContext
-                    },
-                    structuredImageDataArray,
-                    structuredPdfContexts,
-                    uploadResult.originalImageLinks
-                );
-                const aiMessage: any = createAIMessage({
-                    content: hasDetectedQuestions
-                        ? 'No student work was detected on the uploaded pages.'
-                        : `No academic questions or student work were detected in the uploaded ${isPdf ? 'PDF' : 'image'}. Please upload an exam question paper or student homework.`,
-                    messageId: req.body?.aiMessageId
-                });
                 const earlyExitInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
                     geometryResults,
                     standardizedPages,
                     interceptedSchemeMeta: ctx.interceptedSchemeMeta,
                     files
                 });
-                if (earlyExitInspection) {
-                    aiMessage.uploadedFileInspection = earlyExitInspection;
-                    if (earlyExitInspection.subject) {
-                        aiMessage.detectedSubjectName = earlyExitInspection.subject;
-                    }
-                    if (earlyExitInspection.paperCode) {
-                        aiMessage.paperCodeHint = earlyExitInspection.paperCode;
-                    }
-                }
-                fallbackAiMessage = aiMessage;
-
-                const markingContext: MarkingSessionContext = {
-                    req,
-                    submissionId,
-                    startTime,
-                    userMessage,
-                    aiMessage,
-                    questionDetection: options.markingScheme,
-                    globalQuestionText: options.customText || '',
+                ctx.actualModel = actualModel;
+                ctx.totalLLMTokens = totalLLMTokens;
+                ctx.markingTasks = markingTasks;
+                const exitOutcome = await emitEarlyExit({
+                    ctx,
                     mode: 'Marking',
-                    allQuestionResults: [],
-                    files,
-                    usageTokens: totalLLMTokens,
-                    apiRequests: usageTracker.getTotalRequests(),
-                    model: actualModel,
-                    mathpixCallCount: usageTracker.getMathpixPages(),
-                    totalCost: usageTracker.calculateCost(actualModel).total,
-                    detectionResults: detectionResults
-                };
-
-                const sessionResult = await SessionManagementService.persistMarkingSession(markingContext);
-                finalSessionId = sessionResult.sessionId;
-                finalUnifiedSession = sessionResult.unifiedSession;
-                console.log(`✅ [EARLY EXIT] Persisted empty marking session: ${finalSessionId}`);
+                    userContent: options.customText || 'Uploaded document for marking',
+                    globalQuestionText: options.customText || '',
+                    aiContent: hasDetectedQuestions
+                        ? 'No student work was detected on the uploaded pages.'
+                        : `No academic questions or student work were detected in the uploaded ${isPdf ? 'PDF' : 'image'}. Please upload an exam question paper or student homework.`,
+                    detectionResults,
+                    aiMessageFields: {
+                        ...(earlyExitInspection ? { uploadedFileInspection: earlyExitInspection } : {}),
+                        ...(earlyExitInspection?.subject ? { detectedSubjectName: earlyExitInspection.subject } : {}),
+                        ...(earlyExitInspection?.paperCode ? { paperCodeHint: earlyExitInspection.paperCode } : {})
+                    },
+                    extraOutputFields: {
+                        mode: isQuestionMode ? 'Question' : 'Marking',
+                        ...(pdfContext ? { pdfContext } : {})
+                    }
+                });
+                if (exitOutcome.earlyReturn) {
+                    exitOutcome.earlyReturn.sessionTitle =
+                        exitOutcome.earlyReturn.unifiedSession?.title || (hasDetectedQuestions ? 'Marking Session' : 'Rejected Upload');
+                    exitOutcome.earlyReturn.processingStats = {
+                        totalLLMTokens,
+                        mathpixCalls: usageTracker.getMathpixPages()
+                    };
+                }
+                console.log(`✅ [EARLY EXIT] Persisted empty marking session: ${exitOutcome.earlyReturn?.sessionId}`);
+                return exitOutcome;
             } catch (persistError) {
                 console.error('❌ [EARLY EXIT] Failed to persist empty session:', persistError);
             }
@@ -467,10 +433,6 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
         'AI Marking',
         actualModel,
         async () => {
-            const { PROCESSING_CONSTANTS } = await import('../../../config/constants.js');
-            // Implement Worker Pool for Marking (Concurrency Limit: Global)
-            // This prevents "thundering herd" on the API and network saturation
-            const MARKING_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
             const studentInstructionOpts = {
                 isMultiPaperDeferred: Boolean(
                     ctx.freeTierPartialMarkingInfo?.skippedPaperGroups?.some(g => !g.isPageChunk)
@@ -478,228 +440,19 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
                 markedFileName: ctx.standardizedPages?.[0]?.originalFileName,
                 profile: ctx.userInstructionProfile || null
             };
-            const mcqPrecomputed = await precomputeObjectiveMcqBatches(
-                tasksWithSchemes,
-                actualModel as ModelType,
+            return executeMarkingTasksBatch({
+                tasks: tasksWithSchemes,
+                submissionId,
+                actualModel: actualModel as ModelType,
+                allPagesOcrData,
                 usageTracker,
-                options.customText,
+                progressCallback,
+                subjectProfile,
+                customText: options.customText,
                 studentInstructionOpts
-            );
-            const precomputedMcqResponses = await precomputePointBasedBatches(
-                tasksWithSchemes,
-                actualModel as ModelType,
-                usageTracker,
-                options.customText,
-                mcqPrecomputed,
-                studentInstructionOpts
-            );
-            const results: QuestionResult[] = [];
-            const queue = [...tasksWithSchemes];
-
-            const runSingleMarkingTask = async (task: any): Promise<void> => {
-                const mockRes = {
-                    write: (data: string) => {
-                        if (data.startsWith('data: ')) {
-                            try {
-                                const jsonStr = data.substring(6);
-                                const parsed = JSON.parse(jsonStr);
-                                progressCallback(parsed);
-                            } catch (e) { }
-                        }
-                    }
-                } as any;
-
-                const precomputedRaw = precomputedMcqResponses.get(String(task.questionNumber));
-                try {
-                    const result = await executeMarkingForQuestion(
-                        task,
-                        mockRes,
-                        submissionId,
-                        actualModel as ModelType,
-                        allPagesOcrData,
-                        usageTracker,
-                        options.customText,
-                        precomputedRaw,
-                        studentInstructionOpts
-                    );
-
-                    // [GUILLOTINE] Hard-Coded Post-Processing for Point-Based Questions
-                    const hasCompositeSubRubrics = Boolean(
-                        (result as any).subQuestionRubrics &&
-                        typeof (result as any).subQuestionRubrics === 'object' &&
-                        Object.keys((result as any).subQuestionRubrics).length > 0
-                    );
-                    const isLoRResult = isLevelOfResponseQuestion(
-                        task.markingScheme,
-                        subjectProfile,
-                        (result as any).rubricEvaluation
-                    ) || hasCompositeSubRubrics;
-                    if (!isLoRResult && task.markingScheme && result.annotations && result.score) {
-                        const isGenericScheme = Boolean(task.markingScheme?.isGeneric);
-                        const hasIncompleteBudgets = Boolean(
-                            isGenericScheme && (
-                                !task.markingScheme?.totalMarks ||
-                                task.markingScheme.totalMarks <= 0 ||
-                                (task.markingScheme as any)?.hasIncompleteSubQuestionBudgets ||
-                                (result.score?.totalMarks && result.score.totalMarks > (task.markingScheme.totalMarks || 0))
-                            )
-                        );
-                        const aiReportedTotalMarks = Number((result as any)?.meta?.question_total_marks || result.score?.totalMarks || 0);
-                        const aiReportedAwardedMarks = Number(result.score?.awardedMarks || 0);
-                        const anyAnnotations = result.annotations as any[];
-                        const subQuestionBudgets = task.markingScheme.subQuestionMaxScores || {};
-                        const totalBudget = (hasIncompleteBudgets && aiReportedTotalMarks > 0)
-                            ? aiReportedTotalMarks
-                            : (result.score.totalMarks || task.markingScheme.totalMarks || 0);
-
-                        const {
-                            finalizedAnnotations
-                        } = applyPointBasedGuillotine({
-                            annotations: anyAnnotations,
-                            questionNumber: String(task.questionNumber || ''),
-                            subQuestionBudgets,
-                            totalBudget,
-                            isGenericScheme,
-                            hasIncompleteBudgets
-                        });
-
-                        result.annotations = finalizedAnnotations;
-
-                        const newAwarded = finalizedAnnotations.reduce((sum: number, a: any) => {
-                            return sum + getAnnotationMarkVal(a);
-                        }, 0);
-
-                        result.score.awardedMarks = newAwarded;
-
-                        recoverGenericTotalMarks({
-                            task,
-                            result,
-                            finalizedAnnotations,
-                            newAwarded,
-                            aiStatedTotalMarks: aiReportedTotalMarks,
-                            isGenericScheme,
-                            hasIncompleteBudgets,
-                            aiReportedTotalMarks,
-                            aiReportedAwardedMarks
-                        });
-
-                        result.score.scoreText = `${result.score.awardedMarks}/${result.score.totalMarks}`;
-
-                        if (finalizedAnnotations.length < anyAnnotations.length && result.feedback) {
-                            result.feedback += ` (Note: ${anyAnnotations.length - finalizedAnnotations.length} excess marks removed to fit budget)`;
-                        }
-                    }
-
-                    if (!result.studentWork) {
-                        result.studentWork = task.classificationStudentWork || task.formattedOcrText || '';
-                    }
-                    if (!result.classificationBlocks && task.classificationBlocks) {
-                        result.classificationBlocks = task.classificationBlocks;
-                    }
-                    if (task.questionText && !result.questionText) {
-                        result.questionText = task.questionText;
-                    }
-                    if (task.databaseQuestionText && !result.databaseQuestionText) {
-                        result.databaseQuestionText = task.databaseQuestionText;
-                    }
-
-                    results.push(result);
-                } catch (error: any) {
-                    console.error(`❌ Worker failed for Q${task.questionNumber}:`, error);
-                    if (error?.message && error.message.includes('MANUAL_REVIEW_REQUIRED_TOO_DENSE')) {
-                        console.log(`[DEBUG] Catching Dense Error for Q${task.questionNumber}. task.sourcePages = ${JSON.stringify(task.sourcePages)}`);
-                        results.push({
-                            questionNumber: task.questionNumber,
-                            pageIndex: task.sourcePages?.[0] ?? 0,
-                            sourceImageIndices: task.sourcePages || [],
-                            annotations: [],
-                            score: { totalMarks: task.markingScheme?.marks || 0, awardedMarks: 0 },
-                            isError: true,
-                            errorMessage: 'Too Dense'
-                        } as any);
-                    }
-                }
-            };
-
-            // 🔥 WAVE-1 IMPLICIT PREFIX CACHE WARMUP:
-            // Gemini Helium / Hydrogen use automatic implicit prefix caching. Firing all N marking calls
-            // within the same millisecond results in 0% cache hits on the repeated static system prompt.
-            // Running 1 live call first primes the shared prefix cache so calls #2..N get 95% off cached input!
-            const modelLower = String(actualModel || '').toLowerCase();
-            const supportsImplicitPrefixCache =
-                subjectProfile.key !== 'MATHS' && (
-                    modelLower.includes('gemini-helium') ||
-                    modelLower.includes('gemini-4-hydrogen') ||
-                    modelLower === 'fast' ||
-                    modelLower === 'thinking'
-                );
-            const liveQueueIndices = queue
-                .map((t, idx) => (!precomputedMcqResponses.has(String(t.questionNumber)) ? idx : -1))
-                .filter(idx => idx >= 0);
-            const liveOfficialIndices = liveQueueIndices.filter(idx => !Boolean(queue[idx]?.markingScheme?.isGeneric));
-            const liveGenericIndices = liveQueueIndices.filter(idx => Boolean(queue[idx]?.markingScheme?.isGeneric));
-            const warmupGroupIndices =
-                liveOfficialIndices.length >= 2
-                    ? liveOfficialIndices
-                    : liveGenericIndices.length >= 2
-                        ? liveGenericIndices
-                        : [];
-            if (
-                process.env.DISABLE_MARKING_CACHE_WARMUP !== 'true' &&
-                supportsImplicitPrefixCache &&
-                warmupGroupIndices.length >= 2 &&
-                !((MarkingInstructionService.executeMarking as any)?._isMockFunction || (MarkingInstructionService.executeMarking as any)?.mock)
-            ) {
-                const [warmupTask] = queue.splice(warmupGroupIndices[0], 1);
-                if (warmupTask) {
-                    console.log(`🔥 [CACHE-WARMUP] Priming implicit prefix cache with Q${warmupTask.questionNumber} before fanning out ${queue.length} remaining task(s)...`);
-                    await runSingleMarkingTask(warmupTask);
-                }
-            }
-
-            let activeWorkers = 0;
-
-            return new Promise<QuestionResult[]>((resolve) => {
-                const processNext = () => {
-                    if (queue.length === 0 && activeWorkers === 0) {
-                        resolve(results);
-                        return;
-                    }
-
-                    while (activeWorkers < MARKING_CONCURRENCY && queue.length > 0) {
-                        const task = queue.shift();
-                        if (task) {
-                            activeWorkers++;
-                            runSingleMarkingTask(task).finally(() => {
-                                activeWorkers--;
-                                processNext();
-                            });
-                        }
-                    }
-                };
-
-                processNext();
             });
         }
     );
-
-    // FIX: Sort results by question number to ensure consistent order (e.g., Q12 before Q13)
-    // The worker pool completes tasks in random order, so we must sort explicitly.
-    allQuestionResults.sort((a, b) => {
-        const qA = String(a.questionNumber);
-        const qB = String(b.questionNumber);
-
-        // Extract numeric parts for comparison
-        const numA = parseFloat(qA.replace(/[^\d.]/g, ''));
-        const numB = parseFloat(qB.replace(/[^\d.]/g, ''));
-
-        if (!isNaN(numA) && !isNaN(numB) && numA !== numB) {
-            return numA - numB;
-        }
-
-        // Fallback to alphanumeric
-        return qA.localeCompare(qB, undefined, { numeric: true, sensitivity: 'base' });
-    });
 
     // Aggregate usage stats from marking results
     if (allQuestionResults) {
@@ -722,4 +475,281 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
         actualModel, totalLLMTokens, markingTasks, allQuestionResults, classificationResult, allClassificationResults
     });
     return {};
+}
+
+/**
+ * Shared Stage 7 batch marking executor & single-authority score reconciliation.
+ * Reused by both the main marking pipeline and `RemarkPipelineService`.
+ */
+export async function executeMarkingTasksBatch(params: {
+    tasks: MarkingTask[];
+    submissionId: string;
+    actualModel: ModelType;
+    allPagesOcrData: any[];
+    usageTracker: UsageTracker;
+    progressCallback: (data: any) => void;
+    subjectProfile: SubjectProfile;
+    customText?: string;
+    studentInstructionOpts?: {
+        isMultiPaperDeferred?: boolean;
+        markedFileName?: string;
+        profile?: any;
+    };
+}): Promise<QuestionResult[]> {
+    const {
+        tasks: tasksWithSchemes,
+        submissionId,
+        actualModel,
+        allPagesOcrData,
+        usageTracker,
+        progressCallback,
+        subjectProfile,
+        customText,
+        studentInstructionOpts
+    } = params;
+
+    const { PROCESSING_CONSTANTS } = await import('../../../config/constants.js');
+    // Implement Worker Pool for Marking (Concurrency Limit: Global)
+    // This prevents "thundering herd" on the API and network saturation
+    const MARKING_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
+    const mcqPrecomputed = await precomputeObjectiveMcqBatches(
+        tasksWithSchemes,
+        actualModel as ModelType,
+        usageTracker,
+        customText,
+        studentInstructionOpts
+    );
+    const precomputedMcqResponses = await precomputePointBasedBatches(
+        tasksWithSchemes,
+        actualModel as ModelType,
+        usageTracker,
+        customText,
+        mcqPrecomputed,
+        studentInstructionOpts
+    );
+    const results: QuestionResult[] = [];
+    const queue = [...tasksWithSchemes];
+
+    const runSingleMarkingTask = async (task: any): Promise<void> => {
+        const mockRes = {
+            write: (data: string) => {
+                if (data.startsWith('data: ')) {
+                    try {
+                        const jsonStr = data.substring(6);
+                        const parsed = JSON.parse(jsonStr);
+                        progressCallback(parsed);
+                    } catch (e) { }
+                }
+            }
+        } as any;
+
+        const precomputedRaw = precomputedMcqResponses.get(String(task.questionNumber));
+        try {
+            const result = await executeMarkingForQuestion(
+                task,
+                mockRes,
+                submissionId,
+                actualModel as ModelType,
+                allPagesOcrData,
+                usageTracker,
+                customText,
+                precomputedRaw,
+                studentInstructionOpts
+            );
+
+            // [GUILLOTINE] Hard-Coded Post-Processing for Point-Based Questions
+            const hasCompositeSubRubrics = Boolean(
+                (result as any).subQuestionRubrics &&
+                typeof (result as any).subQuestionRubrics === 'object' &&
+                Object.keys((result as any).subQuestionRubrics).length > 0
+            );
+            const isLoRResult = isLevelOfResponseQuestion(
+                task.markingScheme,
+                subjectProfile,
+                (result as any).rubricEvaluation
+            ) || hasCompositeSubRubrics;
+            if (!isLoRResult && task.markingScheme && result.annotations && result.score) {
+                const isGenericScheme = Boolean(task.markingScheme?.isGeneric);
+                const hasIncompleteBudgets = Boolean(
+                    isGenericScheme && (
+                        !task.markingScheme?.totalMarks ||
+                        task.markingScheme.totalMarks <= 0 ||
+                        (task.markingScheme as any)?.hasIncompleteSubQuestionBudgets ||
+                        (result.score?.totalMarks && result.score.totalMarks > (task.markingScheme.totalMarks || 0))
+                    )
+                );
+                const aiReportedTotalMarks = Number((result as any)?.meta?.question_total_marks || result.score?.totalMarks || 0);
+                const aiReportedAwardedMarks = Number(result.score?.awardedMarks || 0);
+                const anyAnnotations = result.annotations as any[];
+                const subQuestionBudgets = task.markingScheme.subQuestionMaxScores || {};
+                const totalBudget = (hasIncompleteBudgets && aiReportedTotalMarks > 0)
+                    ? aiReportedTotalMarks
+                    : (result.score.totalMarks || task.markingScheme.totalMarks || 0);
+
+                if ((result as any)._scoreReconciledByAuditor === true) {
+                    // Single Score-Reconciliation Authority: ScoreAuditor + SecondPassVerifier already ran.
+                    // Never re-guillotine or re-sum raw mark values (which wipes SecondPass adjustments & ordinal marks).
+                    recoverGenericTotalMarks({
+                        task,
+                        result,
+                        finalizedAnnotations: anyAnnotations,
+                        newAwarded: Number(result.score.awardedMarks || 0),
+                        aiStatedTotalMarks: aiReportedTotalMarks,
+                        isGenericScheme,
+                        hasIncompleteBudgets,
+                        aiReportedTotalMarks,
+                        aiReportedAwardedMarks
+                    });
+                    result.score.scoreText = `${result.score.awardedMarks}/${result.score.totalMarks}`;
+                } else {
+                    const {
+                        finalizedAnnotations,
+                        reconciledAwardedMarks
+                    } = applyPointBasedGuillotine({
+                        annotations: anyAnnotations,
+                        questionNumber: String(task.questionNumber || ''),
+                        subQuestionBudgets,
+                        totalBudget,
+                        isGenericScheme,
+                        hasIncompleteBudgets
+                    });
+
+                    result.annotations = finalizedAnnotations;
+
+                    const newAwarded = typeof reconciledAwardedMarks === 'number'
+                        ? reconciledAwardedMarks
+                        : finalizedAnnotations.reduce((sum: number, a: any) => sum + getAnnotationMarkVal(a), 0);
+
+                    result.score.awardedMarks = newAwarded;
+
+                    recoverGenericTotalMarks({
+                        task,
+                        result,
+                        finalizedAnnotations,
+                        newAwarded,
+                        aiStatedTotalMarks: aiReportedTotalMarks,
+                        isGenericScheme,
+                        hasIncompleteBudgets,
+                        aiReportedTotalMarks,
+                        aiReportedAwardedMarks
+                    });
+
+                    result.score.scoreText = `${result.score.awardedMarks}/${result.score.totalMarks}`;
+
+                    if (finalizedAnnotations.length < anyAnnotations.length && result.feedback) {
+                        result.feedback += ` (Note: ${anyAnnotations.length - finalizedAnnotations.length} excess marks removed to fit budget)`;
+                    }
+                }
+            }
+
+            if (!result.studentWork) {
+                result.studentWork = task.classificationStudentWork || task.formattedOcrText || '';
+            }
+            if (!result.classificationBlocks && task.classificationBlocks) {
+                result.classificationBlocks = task.classificationBlocks;
+            }
+            if (task.questionText && !result.questionText) {
+                result.questionText = task.questionText;
+            }
+            if (task.databaseQuestionText && !result.databaseQuestionText) {
+                result.databaseQuestionText = task.databaseQuestionText;
+            }
+
+            results.push(result);
+        } catch (error: any) {
+            console.error(`❌ Worker failed for Q${task.questionNumber}:`, error);
+            if (error?.message && error.message.includes('MANUAL_REVIEW_REQUIRED_TOO_DENSE')) {
+                console.log(`[DEBUG] Catching Dense Error for Q${task.questionNumber}. task.sourcePages = ${JSON.stringify(task.sourcePages)}`);
+                results.push({
+                    questionNumber: task.questionNumber,
+                    pageIndex: task.sourcePages?.[0] ?? 0,
+                    sourceImageIndices: task.sourcePages || [],
+                    annotations: [],
+                    score: { totalMarks: task.markingScheme?.marks || 0, awardedMarks: 0 },
+                    isError: true,
+                    errorMessage: 'Too Dense'
+                } as any);
+            }
+        }
+    };
+
+    // 🔥 WAVE-1 IMPLICIT PREFIX CACHE WARMUP:
+    // Gemini Helium / Hydrogen use automatic implicit prefix caching. Firing all N marking calls
+    // within the same millisecond results in 0% cache hits on the repeated static system prompt.
+    // Running 1 live call first primes the shared prefix cache so calls #2..N get 95% off cached input!
+    const modelLower = String(actualModel || '').toLowerCase();
+    const supportsImplicitPrefixCache =
+        subjectProfile.key !== 'MATHS' && (
+            modelLower.includes('gemini-helium') ||
+            modelLower.includes('gemini-4-hydrogen') ||
+            modelLower === 'fast' ||
+            modelLower === 'thinking'
+        );
+    const liveQueueIndices = queue
+        .map((t, idx) => (!precomputedMcqResponses.has(String(t.questionNumber)) ? idx : -1))
+        .filter(idx => idx >= 0);
+    const liveOfficialIndices = liveQueueIndices.filter(idx => !Boolean(queue[idx]?.markingScheme?.isGeneric));
+    const liveGenericIndices = liveQueueIndices.filter(idx => Boolean(queue[idx]?.markingScheme?.isGeneric));
+    const warmupGroupIndices =
+        liveOfficialIndices.length >= 2
+            ? liveOfficialIndices
+            : liveGenericIndices.length >= 2
+                ? liveGenericIndices
+                : [];
+    if (
+        process.env.DISABLE_MARKING_CACHE_WARMUP !== 'true' &&
+        supportsImplicitPrefixCache &&
+        warmupGroupIndices.length >= 2 &&
+        !((MarkingInstructionService.executeMarking as any)?._isMockFunction || (MarkingInstructionService.executeMarking as any)?.mock)
+    ) {
+        const [warmupTask] = queue.splice(warmupGroupIndices[0], 1);
+        if (warmupTask) {
+            console.log(`🔥 [CACHE-WARMUP] Priming implicit prefix cache with Q${warmupTask.questionNumber} before fanning out ${queue.length} remaining task(s)...`);
+            await runSingleMarkingTask(warmupTask);
+        }
+    }
+
+    let activeWorkers = 0;
+
+    await new Promise<void>((resolve) => {
+        const processNext = () => {
+            if (queue.length === 0 && activeWorkers === 0) {
+                resolve();
+                return;
+            }
+
+            while (activeWorkers < MARKING_CONCURRENCY && queue.length > 0) {
+                const task = queue.shift();
+                if (task) {
+                    activeWorkers++;
+                    runSingleMarkingTask(task).finally(() => {
+                        activeWorkers--;
+                        processNext();
+                    });
+                }
+            }
+        };
+
+        processNext();
+    });
+
+    // FIX: Sort results by question number to ensure consistent order (e.g., Q12 before Q13)
+    // The worker pool completes tasks in random order, so we must sort explicitly.
+    results.sort((a, b) => {
+        const qA = String(a.questionNumber);
+        const qB = String(b.questionNumber);
+
+        // Extract numeric parts for comparison
+        const numA = parseFloat(qA.replace(/[^\d.]/g, ''));
+        const numB = parseFloat(qB.replace(/[^\d.]/g, ''));
+
+        if (!isNaN(numA) && !isNaN(numB) && numA !== numB) {
+            return numA - numB;
+        }
+
+        // Fallback to alphanumeric
+        return qA.localeCompare(qB, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
+    return results;
 }

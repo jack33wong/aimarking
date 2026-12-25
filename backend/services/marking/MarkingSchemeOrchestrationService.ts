@@ -425,12 +425,8 @@ export class MarkingSchemeOrchestrationService {
         examPaperHint && /general\s+rubric|no\s+official\s+marking\s+scheme|generic\s+mode/i.test(examPaperHint)
       );
 
-      if (isExplicitGenericRubricMode) {
-        groupDetectionResult = {
-          found: false,
-          message: 'Explicit Generic Rubric Mode requested by user'
-        };
-      } else if (hasCustomSchemeQuestions) {
+      // Physical user-uploaded marking schemes ALWAYS take precedence over generic-rubric hint wording.
+      if (hasCustomSchemeQuestions) {
         const allQKeys = Object.keys(inputMarkingScheme.questions);
         const msHasScopedKeys = allQKeys.some((key) => Boolean(extractQuestionScopePrefix(key)));
         const unscopedBaseNum = stripQuestionScopePrefix(baseNum) || getBaseQuestionNumber(baseNum) || baseNum;
@@ -529,6 +525,11 @@ export class MarkingSchemeOrchestrationService {
           }
         };
         }
+      } else if (isExplicitGenericRubricMode) {
+        groupDetectionResult = {
+          found: false,
+          message: 'Explicit Generic Rubric Mode requested by user'
+        };
       } else {
         // Normal Database Path
         if (skipDbDetectionReason) {

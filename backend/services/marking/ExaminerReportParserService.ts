@@ -4,7 +4,7 @@ import { ModelProvider } from '../../utils/ModelProvider.js';
 import type UsageTracker from '../../utils/UsageTracker.js';
 import { isEvalColdCache, isEvalReadOnlyCatalog } from '../../utils/EvalEnvironment.js';
 import { getBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
-import { normQuestionKey, canonicalizeExamSeries } from '../../domain/curriculum/index.js';
+import { normQuestionKey, canonicalizeExamSeries, normalizeExamBoardName, normalizeFullPaperCode } from '../../domain/curriculum/index.js';
 import { isWhitelistedOfficialExamBoard, hasUnofficialPaperIndicators, cleanSubjectAndQualification } from './MarkingHelpers.js';
 import { QuestionDetectionService } from './questionDetectionService.js';
 import { isStrictSeriesMatch } from './catalog/ExamCatalogRepository.js';
@@ -355,10 +355,12 @@ export class ExaminerReportParserService {
       const db = getFirestore();
       if (!db) return null;
 
+      const normBoard = normalizeExamBoardName(board) || board;
+      const normCode = normalizeFullPaperCode(paperCode) || paperCode;
       const canonicalSitting = canonicalizeExamSeries(examSeries);
       const displaySeries = canonicalSitting.displaySeries || examSeries;
       const seriesSlug = slug(canonicalSitting.canonicalSittingKey || displaySeries);
-      const docId = `official_examiner_report_${slug(board)}_${slug(paperCode)}_${seriesSlug}`;
+      const docId = `official_examiner_report_${slug(normBoard)}_${slug(normCode)}_${seriesSlug}`;
 
       const existingSnap = await db.collection('examinerReports').doc(docId).get();
       if (existingSnap.exists) {

@@ -63,7 +63,8 @@ export class MarkingPersistenceService {
             fileName?: string;
             uncoveredQuestions?: string[];
         },
-        userInstructionProfile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null
+        userInstructionProfile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null,
+        parsedCustomScheme?: any
     ): Promise<{ unifiedSession: any }> {
         let dbUserMessage: any = null;
         let dbAiMessage: any = null;
@@ -382,6 +383,7 @@ export class MarkingPersistenceService {
                                 scope: userInstructionProfile.scope ? { type: userInstructionProfile.scope.type, label: userInstructionProfile.scope.label } : null
                             } } : {}),
                             ...(resolvedMarkingSource ? { markingSource: resolvedMarkingSource } : {}),
+                            ...(parsedCustomScheme ? { parsedCustomScheme } : {}),
                             classificationResult,
                             allClassificationResults,
                             allPagesOcrData: allPagesOcrData.map((p: any) => ({
@@ -495,5 +497,87 @@ export class MarkingPersistenceService {
         }
 
         return { unifiedSession };
+    }
+}
+
+/**
+ * Shared Stage 8 pipeline cache updater for re-marking.
+ * Handles both inline Firestore docs (< 800 KB) and offloaded Cloud Storage `cacheStorageUrl` docs,
+ * preserving large `parsedCustomScheme` payloads across subsequent re-marks.
+ */
+export async function updatePipelineCacheAfterRemark(params: {
+    db: FirebaseFirestore.Firestore | any;
+    sessionId: string;
+    userId?: string;
+    customText?: string;
+    userInstructionProfile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null;
+    markingSource?: any;
+    parsedCustomScheme?: any;
+}): Promise<void> {
+    const {
+        db,
+        sessionId,
+        userId,
+        customText,
+        userInstructionProfile,
+        markingSource,
+        parsedCustomScheme
+    } = params;
+
+    if (!db || !sessionId) return;
+    const hasUpdate = Boolean(customText || userInstructionProfile || markingSource || parsedCustomScheme);
+    if (!hasUpdate) return;
+
+    try {
+        const docRef = db.collection('unifiedSessions').doc(sessionId).collection('pipelineCache').doc('latest');
+        const snap = await docRef.get();
+        const existingData = snap?.exists ? (snap.data() || {}) : {};
+        const updatedAt = new Date().toISOString();
+
+        const patch: Record<string, any> = {
+            ...(customText ? { customText } : {}),
+            ...(userInstructionProfile ? {
+                userInstructionProfile: {
+                    ...userInstructionProfile,
+                    scope: userInstructionProfile.scope
+                        ? { type: userInstructionProfile.scope.type, label: userInstructionProfile.scope.label }
+                        : null
+                }
+            } : {}),
+            ...(markingSource ? { markingSource } : {}),
+            ...(parsedCustomScheme ? { parsedCustomScheme } : {}),
+            updatedAt
+        };
+
+        if (existingData.cacheStorageUrl) {
+            const { default: axios } = await import('axios');
+            const { ImageStorageService } = await import('../imageStorageService.js');
+            const resp = await axios.get(existingData.cacheStorageUrl);
+            const merged = { ...(resp?.data || {}), ...patch };
+            const storageUrl = await ImageStorageService.uploadJson(
+                merged,
+                userId || 'anonymous',
+                sessionId,
+                'pipeline-cache'
+            );
+            await docRef.set({ cacheStorageUrl: storageUrl, updatedAt }, { merge: true });
+            return;
+        }
+
+        const merged = { ...existingData, ...patch };
+        if (Buffer.byteLength(JSON.stringify(merged), 'utf8') < 800000) {
+            await docRef.set(patch, { merge: true });
+        } else {
+            const { ImageStorageService } = await import('../imageStorageService.js');
+            const storageUrl = await ImageStorageService.uploadJson(
+                merged,
+                userId || 'anonymous',
+                sessionId,
+                'pipeline-cache'
+            );
+            await docRef.set({ cacheStorageUrl: storageUrl, updatedAt });
+        }
+    } catch (err) {
+        console.warn(`⚠️ [PIPELINE-CACHE] Failed to update pipeline cache after remark for ${sessionId}:`, err);
     }
 }

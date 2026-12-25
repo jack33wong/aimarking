@@ -1,0 +1,506 @@
+import crypto from 'crypto';
+import PdfProcessingService from '../../pdf/PdfProcessingService.js';
+import { ImageUtils } from '../../../utils/ImageUtils.js';
+import { ImageGeometryService } from '../ImageGeometryService.js';
+import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
+import type UsageTracker from '../../../utils/UsageTracker.js';
+import type { CoverExamMetadata } from '../../../domain/curriculum/index.js';
+import type { PipelineExecutionContext } from './PipelineTypes.js';
+import { resolveArtifactForFile } from './DocumentIngestor.js';
+
+export type SchemeSourceType =
+  | 'user_uploaded'
+  | 'user_pasted_rubric'
+  | 'user_confirmed_db'
+  | 'auto_db'
+  | 'general';
+
+export type SchemeAuthority = 'locked' | 'advisory';
+export type SchemeParseStatus = 'complete' | 'partial' | 'failed' | 'none';
+
+export interface SchemeCoverageReport {
+  readonly matchedKeys: string[];
+  readonly unmatchedStudentQuestions: string[];
+  readonly unusedSchemeKeys: string[];
+}
+
+export interface SchemeResolution {
+  readonly source: SchemeSourceType;
+  readonly authority: SchemeAuthority;
+  readonly parseStatus: SchemeParseStatus;
+  readonly fileName?: string;
+  readonly label?: string;
+  readonly parsedScheme?: any;
+  readonly coverage: SchemeCoverageReport;
+}
+
+export interface ParseUploadedMarkSchemeParams {
+  pdfFiles: Express.Multer.File[];
+  schemeImages: string[];
+  usageTracker?: UsageTracker;
+  userId?: string | null;
+  sessionId: string;
+  sourceFileName?: string;
+  ctxForArtifacts?: Pick<PipelineExecutionContext, 'files' | 'intakePdfArtifacts' | 'documentSet'>;
+  maxRasterPages?: number;
+  maxPagesErrorMessage?: (count?: number) => string;
+  rasterDensity?: number;
+  targetQuestionNumbers?: string[];
+  allowScopedSlicing?: boolean;
+  validateImagesWithGeometry?: boolean;
+  explicitMarkSchemeUpload?: boolean;
+  logPrefix?: string;
+}
+
+export interface ParseUploadedMarkSchemeResult {
+  parsedScheme: any | null;
+  parseStatus: SchemeParseStatus;
+  sourceFileName?: string;
+  sourcePdfSha256?: string;
+  tierUsed: 'tier0_binary_cache' | 'tier1_text_cache' | 'tier2_digital_llm' | 'tier3_vision' | 'none';
+}
+
+const PLACEHOLDER_EXAM_DETAIL_REGEX = /^(uploaded|unknown|custom|n\/a|none|general|general subject)$/i;
+
+/**
+ * Backfills missing or placeholder `examDetails` (e.g. `paperCode: "Uploaded"`) on a parsed
+ * marking scheme using cover metadata extracted from the question paper / geometry pass.
+ * Shared across Marking Mode and Question Mode.
+ */
+export function backfillSchemeExamDetailsFromCover(
+  parsedScheme: any,
+  coverMeta?: CoverExamMetadata | null
+): void {
+  if (!parsedScheme || !coverMeta) return;
+  const ed = (parsedScheme.examDetails = parsedScheme.examDetails || {});
+  const isPlaceholder = (v: any) => !v || PLACEHOLDER_EXAM_DETAIL_REGEX.test(String(v).trim());
+
+  if (isPlaceholder(ed.paperCode) && coverMeta.paperCode) {
+    ed.paperCode = coverMeta.paperCode;
+  }
+  if (isPlaceholder(ed.board) && coverMeta.examBoard) {
+    ed.board = coverMeta.examBoard;
+  }
+  if (isPlaceholder(ed.subject) && coverMeta.subject) {
+    ed.subject = coverMeta.subject;
+  }
+  if (isPlaceholder(ed.qualification) && coverMeta.qualification) {
+    ed.qualification = coverMeta.qualification;
+  }
+  const curSeries = String(ed.exam_series || '').trim();
+  if ((!curSeries || /^\d{4}$/.test(curSeries)) && coverMeta.examSeries) {
+    ed.exam_series = coverMeta.examSeries;
+  }
+}
+
+/**
+ * Unified 4-tier custom Mark Scheme parser cascade shared across Marking Mode, Question Mode, and Remark Mode:
+ *  - Tier 0: Exact binary PDF SHA-256 cache ($0.00)
+ *  - Tier 1: Canonical watermark-stripped digital-text SHA-256 cache ($0.00) — reuses Stage 1A artifacts
+ *  - Tier 2: Digital-text LLM parse (supports both single-PDF and multi-PDF digital schemes)
+ *  - Tier 3: Rasterize PDFs (default 120 DPI) -> optional batched `lite` geometry validation -> Vision parse
+ */
+export async function parseUploadedMarkScheme(
+  params: ParseUploadedMarkSchemeParams
+): Promise<ParseUploadedMarkSchemeResult> {
+  const {
+    pdfFiles,
+    schemeImages,
+    usageTracker,
+    userId,
+    sessionId,
+    sourceFileName,
+    ctxForArtifacts,
+    maxRasterPages = 100,
+    maxPagesErrorMessage,
+    rasterDensity = 120,
+    targetQuestionNumbers = [],
+    allowScopedSlicing = false,
+    validateImagesWithGeometry = false,
+    explicitMarkSchemeUpload = false,
+    logPrefix = '[SCHEME-RESOLVER]',
+  } = params;
+
+  const hasPdf = Array.isArray(pdfFiles) && pdfFiles.length > 0;
+  const hasImages = Array.isArray(schemeImages) && schemeImages.length > 0;
+  if (!hasPdf && !hasImages) {
+    return { parsedScheme: null, parseStatus: 'none', sourceFileName, tierUsed: 'none' };
+  }
+
+  const primaryPdf = hasPdf ? pdfFiles[0] : undefined;
+  const primaryPdfArtifact = primaryPdf && ctxForArtifacts
+    ? resolveArtifactForFile(primaryPdf, ctxForArtifacts)
+    : undefined;
+  const sourcePdfSha256 = primaryPdfArtifact?.sha256
+    || (primaryPdf?.buffer && primaryPdf.buffer.length > 0
+      ? crypto.createHash('sha256').update(primaryPdf.buffer).digest('hex')
+      : undefined);
+
+  const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
+  const isPurePdfScheme = hasPdf && !hasImages;
+  let rawPdfCacheKey = '';
+  let normalizedTextCacheKey = '';
+
+  const tagResult = (parsed: any) => {
+    if (parsed && typeof parsed === 'object') {
+      parsed._markingSchemeSource = 'user_uploaded';
+      if (sourceFileName) parsed._uploadedFileName = sourceFileName;
+    }
+    return parsed;
+  };
+
+  if (isPurePdfScheme) {
+    const pdfBuffers = pdfFiles.map(f => f.buffer);
+    // Tier 0: Exact binary PDF SHA-256 cache ($0.00)
+    const cached = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers(pdfBuffers, sourceFileName);
+    rawPdfCacheKey = cached.cacheKey;
+    if (cached.parsedScheme) {
+      console.log(`⚡ ${logPrefix} Tier-0 binary SHA-256 cache HIT — skipped PDF rasterization & LLM parsing!`);
+      return {
+        parsedScheme: tagResult(cached.parsedScheme),
+        parseStatus: cached.parsedScheme._isScopedPartialParse ? 'partial' : 'complete',
+        sourceFileName,
+        sourcePdfSha256,
+        tierUsed: 'tier0_binary_cache',
+      };
+    }
+
+    // Resolve pre-extracted digital text for 1 or more PDFs (reusing Stage 1A artifacts whenever available)
+    const digitalArtifacts: Array<{ pages: string[]; totalChars: number; hasCorruptedGlyphs: boolean }> = [];
+    let allPdfsDigital = true;
+    for (const msFile of pdfFiles) {
+      const preArt = ctxForArtifacts ? resolveArtifactForFile(msFile, ctxForArtifacts) : undefined;
+      if (preArt && preArt.isDigitalTextRich && preArt.pageTexts.length > 0) {
+        digitalArtifacts.push({
+          pages: preArt.pageTexts,
+          totalChars: preArt.totalChars,
+          hasCorruptedGlyphs: preArt.hasCorruptedGlyphs,
+        });
+      } else if (!preArt && msFile?.buffer && msFile.buffer.length >= 8) {
+        const extracted = await PdfProcessingService.extractPdfPagesText(msFile.buffer).catch(() => null);
+        if (extracted && !extracted.hasCorruptedGlyphs && extracted.pages.length > 0 && extracted.totalChars >= 120) {
+          digitalArtifacts.push(extracted);
+        } else {
+          allPdfsDigital = false;
+          break;
+        }
+      } else {
+        allPdfsDigital = false;
+        break;
+      }
+    }
+
+    if (allPdfsDigital && digitalArtifacts.length > 0) {
+      const combinedArtifact = digitalArtifacts.length === 1
+        ? digitalArtifacts[0]
+        : {
+            pages: digitalArtifacts.flatMap(a => a.pages),
+            totalChars: digitalArtifacts.reduce((s, a) => s + a.totalChars, 0),
+            hasCorruptedGlyphs: false,
+          };
+
+      // Tier 1: Canonical watermark-stripped digital-text SHA-256 cache ($0.00)
+      const textCached = await MarkingSchemeParserService.getCachedSchemeByDigitalText(
+        combinedArtifact.pages,
+        sourceFileName
+      );
+      normalizedTextCacheKey = textCached.cacheKey;
+      if (textCached.parsedScheme) {
+        console.log(`⚡ ${logPrefix} Tier-1 canonical digital-text cache HIT — skipped LLM parsing ($0.00)!`);
+        return {
+          parsedScheme: tagResult(textCached.parsedScheme),
+          parseStatus: textCached.parsedScheme._isScopedPartialParse ? 'partial' : 'complete',
+          sourceFileName,
+          sourcePdfSha256,
+          tierUsed: 'tier1_text_cache',
+        };
+      }
+
+      // Tier 2: Digital-text LLM parse (single or combined multi-PDF)
+      const shouldScopeSlice =
+        allowScopedSlicing &&
+        combinedArtifact.pages.length >= 8 &&
+        targetQuestionNumbers.length > 0;
+
+      const digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
+        pdfBuffer: pdfFiles[0].buffer,
+        rawPdfCacheKey,
+        normalizedTextCacheKey: normalizedTextCacheKey || undefined,
+        preExtractedPageTexts: combinedArtifact,
+        targetQuestionNumbers: shouldScopeSlice ? targetQuestionNumbers : undefined,
+        tracker: usageTracker,
+        auditContext: {
+          userId: userId || 'anonymous',
+          sessionId,
+          sourceFileName,
+          ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
+        },
+      });
+      if (digitalParsed && Object.keys(digitalParsed).length > 0) {
+        console.log(`✅ ${logPrefix} Tier-2 digital marking scheme extracted (${Object.keys(digitalParsed.questions || {}).length} question(s)).`);
+        return {
+          parsedScheme: tagResult(digitalParsed),
+          parseStatus: digitalParsed._isScopedPartialParse ? 'partial' : 'complete',
+          sourceFileName,
+          sourcePdfSha256,
+          tierUsed: 'tier2_digital_llm',
+        };
+      }
+    }
+  }
+
+  // Tier 3: Rasterize PDFs & parse via image SHA-256 cache / Vision
+  const workingImages = [...schemeImages];
+  if (hasPdf) {
+    console.log(`📄 ${logPrefix} Tier-3 Vision fallback: rasterizing ${pdfFiles.length} Mark Scheme PDF(s) at ${rasterDensity} DPI...`);
+    for (const msFile of pdfFiles) {
+      const msPages = await PdfProcessingService.convertPdfToImages(msFile.buffer, {
+        maxPages: maxRasterPages,
+        ...(maxPagesErrorMessage ? { maxPagesErrorMessage } : {}),
+        density: rasterDensity,
+      });
+      msPages.forEach(p => workingImages.push(p.imageData));
+    }
+  }
+
+  if (workingImages.length === 0) {
+    return { parsedScheme: null, parseStatus: 'failed', sourceFileName, sourcePdfSha256, tierUsed: 'none' };
+  }
+
+  let validSchemeImages = workingImages;
+  if (validateImagesWithGeometry) {
+    const lightSchemeImages = await Promise.all(
+      workingImages.map(img => ImageUtils.createLightweightCopy(img, 800))
+    );
+    const geoChecks = await ImageGeometryService.analyzeBatch(
+      lightSchemeImages.map(imageData => ({ imageData, width: 800, height: 1000 })),
+      'lite',
+      usageTracker,
+      'preFlight'
+    );
+    validSchemeImages = workingImages.filter((_, idx) => {
+      const g = geoChecks[idx];
+      if (!g || g.is_acceptable_quality === false) return false;
+      if (explicitMarkSchemeUpload) {
+        return g.detected_subject !== 'NON_ACADEMIC';
+      }
+      return g.is_marking_scheme === true;
+    });
+
+    if (validSchemeImages.length === 0) {
+      console.warn(`🛑 ${logPrefix} Uploaded file(s) failed Marking Scheme validation gate (explicit=${explicitMarkSchemeUpload}).`);
+      throw new Error(
+        explicitMarkSchemeUpload
+          ? 'INVALID_MARKING_SCHEME: The uploaded file could not be read or does not appear to contain academic marking criteria. Your existing marks have been kept.'
+          : 'INVALID_MARKING_SCHEME: The uploaded file is not a valid marking scheme (it looks like a student answer page or non-scheme image). Your existing marks have been kept.'
+      );
+    }
+  }
+
+  const parsedObj = await MarkingSchemeParserService.parseImagesToObject(
+    validSchemeImages,
+    usageTracker,
+    {
+      userId: userId || 'anonymous',
+      sessionId,
+      sourceFileName,
+      ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
+    }
+  );
+
+  if (parsedObj && Object.keys(parsedObj).length > 0) {
+    tagResult(parsedObj);
+    if (isPurePdfScheme && rawPdfCacheKey) {
+      void MarkingSchemeParserService.cacheSchemeByPdfBuffers(
+        rawPdfCacheKey,
+        parsedObj,
+        validSchemeImages.length,
+        normalizedTextCacheKey || undefined
+      );
+    }
+    return {
+      parsedScheme: parsedObj,
+      parseStatus: parsedObj._isPartialParse ? 'partial' : 'complete',
+      sourceFileName,
+      sourcePdfSha256,
+      tierUsed: 'tier3_vision',
+    };
+  }
+
+  return { parsedScheme: null, parseStatus: 'failed', sourceFileName, sourcePdfSha256, tierUsed: 'tier3_vision' };
+}
+
+/**
+ * Computes the single authoritative `SchemeResolution` contract describing who supplied
+ * the active marking scheme, whether it is `locked` against automatic overrides, its parse
+ * status, and exact question coverage.
+ */
+export function resolveSchemeResolution(params: {
+  hasPhysicalUserUploadedScheme: boolean;
+  inputMarkingScheme: any;
+  inputMarkingSchemeCameFromDb: boolean;
+  hasPastedRubric?: boolean;
+  userConfirmedPaper?: boolean;
+  parsedStatus?: SchemeParseStatus;
+  fileName?: string;
+  label?: string;
+  individualQuestions: Array<{ questionNumber?: string | number | null }>;
+  markingSchemesMap?: Map<string, any>;
+}): SchemeResolution {
+  const {
+    hasPhysicalUserUploadedScheme,
+    inputMarkingScheme,
+    inputMarkingSchemeCameFromDb,
+    hasPastedRubric = false,
+    userConfirmedPaper = false,
+    parsedStatus,
+    fileName,
+    label,
+    individualQuestions,
+    markingSchemesMap,
+  } = params;
+
+  const hasNonGenericMapEntry = Boolean(
+    markingSchemesMap &&
+    Array.from(markingSchemesMap.values()).some((s: any) => s && !s.isGeneric)
+  );
+
+  let source: SchemeSourceType = 'general';
+  if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb) {
+    source = 'user_uploaded';
+  } else if (hasPastedRubric && !hasNonGenericMapEntry) {
+    source = 'user_pasted_rubric';
+  } else if (userConfirmedPaper && hasNonGenericMapEntry) {
+    source = 'user_confirmed_db';
+  } else if (hasNonGenericMapEntry) {
+    source = 'auto_db';
+  }
+
+  const authority: SchemeAuthority =
+    source === 'user_uploaded' || source === 'user_pasted_rubric' ? 'locked' : 'advisory';
+
+  const schemeKeys =
+    inputMarkingScheme && typeof inputMarkingScheme === 'object' && inputMarkingScheme.questions
+      ? Object.keys(inputMarkingScheme.questions)
+      : [];
+  const normalizeBase = (k: string) => getBaseQuestionNumber(String(k || '')) || String(k || '').trim().replace(/\D/g, '') || String(k || '').trim();
+  const studentBases = Array.from(
+    new Set(
+      (individualQuestions || [])
+        .map(q => normalizeBase(String(q?.questionNumber || '')))
+        .filter(Boolean)
+    )
+  );
+  const schemeBaseMap = new Map<string, string[]>();
+  for (const sk of schemeKeys) {
+    const sb = normalizeBase(sk);
+    if (!schemeBaseMap.has(sb)) schemeBaseMap.set(sb, []);
+    schemeBaseMap.get(sb)!.push(sk);
+  }
+
+  const matchedKeys: string[] = [];
+  const unmatchedStudentQuestions: string[] = [];
+  const matchedSchemeBases = new Set<string>();
+  for (const sb of studentBases) {
+    if (schemeBaseMap.has(sb)) {
+      matchedKeys.push(sb);
+      matchedSchemeBases.add(sb);
+    } else if (hasNonGenericMapEntry && markingSchemesMap) {
+      const hasEntry = Array.from(markingSchemesMap.values()).some(
+        (s: any) => s && !s.isGeneric && normalizeBase(String(s.questionNumber || '')) === sb
+      );
+      if (hasEntry) matchedKeys.push(sb);
+      else unmatchedStudentQuestions.push(sb);
+    } else {
+      unmatchedStudentQuestions.push(sb);
+    }
+  }
+  const unusedSchemeKeys = schemeKeys.filter(sk => !matchedSchemeBases.has(normalizeBase(sk)));
+
+  const effectiveParseStatus: SchemeParseStatus =
+    parsedStatus ||
+    (source === 'user_uploaded'
+      ? (schemeKeys.length > 0 ? (inputMarkingScheme?._isScopedPartialParse ? 'partial' : 'complete') : 'failed')
+      : (hasNonGenericMapEntry ? 'complete' : 'none'));
+
+  return Object.freeze({
+    source,
+    authority,
+    parseStatus: effectiveParseStatus,
+    ...(fileName ? { fileName } : {}),
+    ...(label ? { label } : {}),
+    ...(inputMarkingScheme && typeof inputMarkingScheme === 'object' ? { parsedScheme: inputMarkingScheme } : {}),
+    coverage: Object.freeze({
+      matchedKeys,
+      unmatchedStudentQuestions,
+      unusedSchemeKeys,
+    }),
+  });
+}
+
+/**
+ * Shared Stage 5 Examiner-Report resolver & attacher used by both the main marking pipeline
+ * and `RemarkPipelineService`.
+ * - Backfills missing/unknown `examDetails` on an uploaded examiner report.
+ * - Otherwise checks Firestore `examinerReports/` ($0.00).
+ * - Attaches per-question insights onto `markingSchemesMap` entries and their `questionMarks`.
+ */
+export async function attachExaminerReportInsights(params: {
+  markingSchemesMap?: Map<string, any>;
+  activeExaminerReport?: any | null;
+  fallbackBoard?: string;
+  fallbackCode?: string;
+  fallbackSeries?: string;
+  fallbackSubject?: string;
+}): Promise<{ activeExaminerReport: any | null; attachedCount: number }> {
+  const {
+    markingSchemesMap,
+    fallbackBoard,
+    fallbackCode,
+    fallbackSeries,
+    fallbackSubject,
+  } = params;
+
+  const { ExaminerReportParserService } = await import('../ExaminerReportParserService.js');
+  let activeExaminerReport = params.activeExaminerReport ?? null;
+
+  if (activeExaminerReport?.examDetails) {
+    const d = activeExaminerReport.examDetails;
+    const isUnknown = (v?: string) => !v || /^(unknown|n\/a|none)$/i.test(String(v).trim());
+    if (isUnknown(d.board) && fallbackBoard) d.board = String(fallbackBoard);
+    if (isUnknown(d.paperCode) && fallbackCode) d.paperCode = String(fallbackCode).toUpperCase();
+    if (isUnknown(d.exam_series) && fallbackSeries) d.exam_series = String(fallbackSeries);
+    if (isUnknown(d.subject) && fallbackSubject) {
+      d.subject = String(fallbackSubject);
+    }
+  } else if (fallbackCode) {
+    activeExaminerReport = await ExaminerReportParserService.findCatalogedExaminerReport(
+      fallbackBoard,
+      fallbackCode,
+      fallbackSeries
+    );
+  }
+
+  let attachedCount = 0;
+  if (activeExaminerReport && markingSchemesMap && markingSchemesMap.size > 0) {
+    for (const [mapKey, schemeEntry] of markingSchemesMap.entries()) {
+      if (!schemeEntry || typeof schemeEntry !== 'object' || schemeEntry.examinerReport) continue;
+      const qNum = String(schemeEntry.questionNumber || String(mapKey).split('_')[0] || '');
+      const insight = ExaminerReportParserService.lookupQuestionInsight(activeExaminerReport, qNum);
+      if (insight) {
+        schemeEntry.examinerReport = insight;
+        if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object' && !schemeEntry.questionMarks.examinerReport) {
+          schemeEntry.questionMarks.examinerReport = insight;
+        }
+        attachedCount++;
+      }
+    }
+    if (attachedCount > 0) {
+      console.log(
+        `📘 [EXAMINER-REPORT] Attached insights to ${attachedCount} question(s) (${activeExaminerReport.examDetails?.paperCode || fallbackCode || 'paper'}, source=${activeExaminerReport._fromDbCache ? 'db_cache' : 'uploaded_pdf'}).`
+      );
+    }
+  }
+
+  return { activeExaminerReport, attachedCount };
+}

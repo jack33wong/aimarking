@@ -10,9 +10,13 @@ import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import { resolvePaperIdentity, extractQualTierAndPaperNumberFromGeometry } from '../../../domain/curriculum/index.js';
-import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers } from './IntakePreFlightStage.js';
+import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers, resolveCoverPriorityPaperTotal } from './IntakePreFlightStage.js';
 import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { resolveArtifactForFile as resolveSharedArtifactForFile } from './DocumentIngestor.js';
+import { backfillSchemeExamDetailsFromCover, resolveSchemeResolution, attachExaminerReportInsights } from './SchemeResolver.js';
+import { dispatchAutoCatalogJob } from '../catalog/AutoCatalogEngine.js';
+import { emitEarlyExit } from './PipelineExitService.js';
 
 export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
@@ -42,6 +46,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     // Call question detection for each individual question (started after custom scheme parsing completes so timings don't overlap)
     const logQuestionDetectionComplete = logStep('Question Detection', 'question-detection');
     if (parsedCustomScheme) {
+        backfillSchemeExamDetailsFromCover(parsedCustomScheme, coverMeta);
         inputMarkingScheme = parsedCustomScheme;
         const parsedSchemeSubject = (parsedCustomScheme as any)?.examDetails?.subject;
         const parsedSchemePaperCode = (parsedCustomScheme as any)?.examDetails?.paperCode;
@@ -64,7 +69,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
 
     // Snapshot BEFORE orchestration: orchestrateMarkingSchemeLookup mutates q.text in place ("smart swap"),
     // and auto-catalog save runs asynchronously AFTER alignment verification below.
-    const schemeForPersistence = parsedCustomScheme || (
+    let schemeForPersistence = parsedCustomScheme || (
         inputMarkingScheme &&
         typeof inputMarkingScheme === 'object' &&
         (inputMarkingScheme as any)?.examDetails?.paperCode &&
@@ -72,6 +77,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             ? inputMarkingScheme
             : null
     );
+    let msAlreadyInDb = Boolean(inputMarkingSchemeCameFromDb && schemeForPersistence);
     const questionsSnapshot = schemeForPersistence
         ? individualQuestions.map(q => ({
               questionNumber: q.questionNumber,
@@ -232,6 +238,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             );
             inputMarkingScheme = rescuedScheme;
             inputMarkingSchemeCameFromDb = true;
+            if (rescuedScheme && typeof rescuedScheme === 'object' && (rescuedScheme as any)?.examDetails?.paperCode) {
+                schemeForPersistence = rescuedScheme;
+                msAlreadyInDb = true;
+            }
             orchestrationResult = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
                 individualQuestions,
                 classificationResult,
@@ -254,7 +264,13 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     const hasNonGenericResolvedScheme = Array.from(orchestrationResult.markingSchemesMap?.values() || []).some(
         (s: any) => s && !s.isGeneric
     );
-    if (hasNonGenericResolvedScheme && hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb) {
+    const hasParsedUploadedSchemeQuestions = Boolean(
+        inputMarkingScheme &&
+        typeof inputMarkingScheme === 'object' &&
+        (inputMarkingScheme as any).questions &&
+        Object.keys((inputMarkingScheme as any).questions).length > 0
+    );
+    if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && (hasNonGenericResolvedScheme || hasParsedUploadedSchemeQuestions)) {
         // 🔒 [USER-MS-LOCK]: NEVER silently strip a physically user-uploaded marking scheme!
         // Only pause (0 credits) if 0 student questions overlap with the uploaded scheme keys
         // AND the user has not explicitly clicked "Use my uploaded mark scheme anyway".
@@ -276,82 +292,25 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             console.warn(
                 `⏸️ [USER-MS-CHECK] 0/${studentBaseQs.length} student questions matched uploaded mark scheme keys [${uploadedKeys.slice(0, 6).join(', ')}]. Pausing with 0 credits so user can confirm or replace.`
             );
-            const { SessionManagementService } = await import('../../sessionManagementService.js');
-            const { createAIMessage } = await import('../../../utils/messageUtils.js');
-            const uploadResult = await SessionManagementService.uploadOriginalFiles(
-                files,
-                userId || 'anonymous',
-                submissionId,
-                !!userId,
-                ctx.pdfContext
-            );
-            const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
-                files,
-                ctx.isPdf,
-                ctx.isMultiplePdfs || ctx.isMixedUpload,
-                ctx.pdfContext
-            );
-            const userMessage = SessionManagementService.createUserMessageForDatabase(
-                {
-                    content: options.customText || 'Uploaded document with marking scheme',
-                    files,
-                    isPdf: ctx.isPdf,
-                    isMultiplePdfs: ctx.isMultiplePdfs || ctx.isMixedUpload,
-                    sessionId: options.sessionId || submissionId,
-                    model: actualModel,
-                    pdfContext: ctx.pdfContext
-                },
-                structuredImageDataArray,
-                structuredPdfContexts,
-                uploadResult.originalImageLinks
-            );
             const schemeName = deferredSchemePdfFiles[0]?.originalname || (ctx.interceptedSchemeMeta?.[0] as any)?.originalFileName || 'uploaded mark scheme';
-            const aiMessage: any = createAIMessage({
-                content: `⚠️ **Please Confirm Your Mark Scheme:** Your uploaded mark scheme (**${schemeName}**) did not seem to share matching question numbers with the student paper (${studentBaseQs.map(q => `Q${q}`).slice(0, 8).join(', ')}).\n\nNo credits were used. Would you like me to grade using your uploaded mark scheme anyway, or replace it with a different file?`,
-                messageId: req.body?.aiMessageId
-            });
-            aiMessage.canConfirmUploadedScheme = true;
-            aiMessage.canReplaceMarkScheme = true;
-            aiMessage.uploadedSchemeFileName = schemeName;
-            aiMessage.isPreCheckPause = true;
-            const sessionResult = await SessionManagementService.persistMarkingSession({
-                req,
-                submissionId,
-                startTime,
-                userMessage,
-                aiMessage,
-                questionDetection: undefined,
+            return await emitEarlyExit({
+                ctx,
+                mode: 'Question',
+                userContent: options.customText || 'Uploaded document with marking scheme',
                 globalQuestionText: options.customText || schemeName,
-                mode: 'Question',
-                allQuestionResults: [],
-                files,
-                usageTokens: usageTracker.getTotalTokens(),
-                apiRequests: usageTracker.getTotalRequests(),
-                model: actualModel,
-                mathpixCallCount: usageTracker.getMathpixPages(),
-                totalCost: usageTracker.calculateCost(actualModel).total,
-                detectionResults: []
-            });
-            const finalOutput = {
-                success: true,
-                submissionId,
-                mode: 'Question',
-                sessionId: sessionResult.sessionId,
-                sessionTitle: sessionResult.sessionTitle,
-                unifiedSession: sessionResult.unifiedSession,
-                aiMessage,
-                canConfirmUploadedScheme: true,
-                canReplaceMarkScheme: true,
-                annotatedOutput: [],
-                results: [],
+                aiContent: `⚠️ **Please Confirm Your Mark Scheme:** Your uploaded mark scheme (**${schemeName}**) did not seem to share matching question numbers with the student paper (${studentBaseQs.map(q => `Q${q}`).slice(0, 8).join(', ')}).\n\nNo credits were used. Would you like me to grade using your uploaded mark scheme anyway, or replace it with a different file?`,
                 warning: 'CONTENT_REJECTED',
-                processingStats: {
-                    totalLLMTokens: usageTracker.getTotalTokens(),
-                    mathpixCalls: usageTracker.getMathpixPages()
+                aiMessageFields: {
+                    canConfirmUploadedScheme: true,
+                    canReplaceMarkScheme: true,
+                    uploadedSchemeFileName: schemeName,
+                    isPreCheckPause: true
+                },
+                extraOutputFields: {
+                    canConfirmUploadedScheme: true,
+                    canReplaceMarkScheme: true
                 }
-            };
-            progressCallback({ type: 'complete', result: finalOutput });
-            return { earlyReturn: finalOutput };
+            });
         }
         console.log(`🔒 [USER-MS-LOCK] Keeping user-uploaded mark scheme active (${uploadedKeys.length} key(s), force=${Boolean(options.forceUseUploadedScheme)}).`);
     } else if (hasNonGenericResolvedScheme && !(orchestrationResult as any).alignmentVerified) {
@@ -470,12 +429,21 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         hasSeriesConflict(coverMeta.examSeries, (schemeForPersistence as any).examDetails.exam_series)
     );
     const isScopedPartialScheme = Boolean((schemeForPersistence as any)?._isScopedPartialParse);
-    if (schemeForPersistence && !isScopedPartialScheme && !schemeRejectedByAlignmentGuard && !schemeSeriesConflictsWithCover) {
-        const totalVotes = new Map<number, number>();
-        geometryResults
-            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
-            .forEach(g => totalVotes.set(g!.paper_total_marks_hint!, (totalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
-        const paperStatedTotal = Array.from(totalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    const resolveArtifactForFile = (targetFile?: Express.Multer.File) =>
+        resolveSharedArtifactForFile(targetFile, ctx);
+    const primaryMsArtifact = deferredSchemePdfFiles.map((f) => resolveArtifactForFile(f)).find(Boolean);
+    const canReparseFullDigitalMs = Boolean(
+        isScopedPartialScheme &&
+        primaryMsArtifact?.isDigitalTextRich &&
+        primaryMsArtifact.pageTexts.length > 0
+    );
+    if (
+        schemeForPersistence &&
+        (!isScopedPartialScheme || canReparseFullDigitalMs) &&
+        !schemeRejectedByAlignmentGuard &&
+        !schemeSeriesConflictsWithCover
+    ) {
+        const paperStatedTotal = resolveCoverPriorityPaperTotal(geometryResults);
 
         const uploadEvidenceText = [
             ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
@@ -520,63 +488,53 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             })
             .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
 
-        const resolveArtifactForFile = (targetFile?: Express.Multer.File) => {
-            if (!targetFile || !ctx.intakePdfArtifacts) return undefined;
-            const fileIdx = Array.isArray(files) ? files.indexOf(targetFile) : -1;
-            if (fileIdx >= 0 && ctx.intakePdfArtifacts.has(fileIdx)) {
-                return ctx.intakePdfArtifacts.get(fileIdx);
-            }
-            const name = String(targetFile.originalname || '').trim().toLowerCase();
-            if (!name) return undefined;
-            for (const art of ctx.intakePdfArtifacts.values()) {
-                if (art.originalName.trim().toLowerCase() === name) return art;
-            }
-            return undefined;
-        };
         const msSourceIsDigitalPdf = deferredSchemePdfFiles.some((f) =>
             isDigitalPdfForAutoCatalog(resolveArtifactForFile(f))
         );
-        const qpFile = (files || []).find(
+        const candidateQpFiles = (files || []).filter(
             (f: Express.Multer.File) =>
                 f?.mimetype === 'application/pdf' &&
                 !deferredSchemePdfFiles.includes(f) &&
                 !(ctx.deferredExaminerReportPdfFiles || []).includes(f)
         );
+        const qpFile =
+            candidateQpFiles.find((f) => isDigitalPdfForAutoCatalog(resolveArtifactForFile(f))) ||
+            candidateQpFiles[0];
         const qpArtifact = resolveArtifactForFile(qpFile);
-        const qpSourceIsDigitalPdf = Boolean(qpArtifact?.isDigitalTextRich);
+        const qpSourceIsDigitalPdf = isDigitalPdfForAutoCatalog(qpArtifact);
         const digitalQpPageTexts = qpArtifact?.isDigitalTextRich ? qpArtifact.pageTexts : undefined;
 
-        import('../MarkingSchemeParserService.js')
-            .then(({ MarkingSchemeParserService }) => {
-                void MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
-                    parsedScheme: schemeForPersistence,
-                    extractedQuestions: questionsSnapshot,
-                    paperStatedTotal,
-                    isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
-                    documentEvidenceText: uploadEvidenceText,
-                    blankMappedPages,
-                    attemptedQuestionPages,
-                    hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
-                    sourceIsDigitalPdf: msSourceIsDigitalPdf,
-                    qpSourceIsDigitalPdf,
-                    digitalQpPageTexts,
-                    preExtractedDigitalQuestions:
-                        ctx.digitalPaperStructure &&
-                        ctx.digitalPaperStructure.source !== 'db_qp' &&
-                        ctx.digitalPaperStructure.questions.length > 0
-                            ? ctx.digitalPaperStructure.questions
-                            : undefined,
-                    tracker: usageTracker,
-                    auditContext: {
-                        userId: userId || 'anonymous',
-                        sessionId: options.sessionId || submissionId,
-                        sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname
-                    }
-                });
-            })
-            .catch((err) => {
-                console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
-            });
+        void dispatchAutoCatalogJob(
+            {
+                kind: 'official_ms_and_qp',
+                parsedScheme: schemeForPersistence,
+                ...(canReparseFullDigitalMs ? { fullDigitalMsPageTexts: primaryMsArtifact!.pageTexts } : {}),
+                extractedQuestions: questionsSnapshot,
+                paperStatedTotal,
+                isUnofficialOrPracticePaper: hasGeometryUnofficialFlag,
+                documentEvidenceText: uploadEvidenceText,
+                blankMappedPages,
+                attemptedQuestionPages,
+                hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                sourceIsDigitalPdf: msSourceIsDigitalPdf,
+                msAlreadyInDb,
+                qpSourceIsDigitalPdf,
+                digitalQpPageTexts,
+                preExtractedDigitalQuestions:
+                    ctx.digitalPaperStructure &&
+                    ctx.digitalPaperStructure.source !== 'db_qp' &&
+                    ctx.digitalPaperStructure.questions.length > 0
+                        ? ctx.digitalPaperStructure.questions
+                        : undefined,
+                auditContext: {
+                    userId: userId || 'anonymous',
+                    sessionId: options.sessionId || submissionId,
+                    sourceFileName: deferredSchemePdfFiles[0]?.originalname || files?.[0]?.originalname,
+                    ...(primaryMsArtifact?.sha256 ? { sourcePdfSha256: primaryMsArtifact.sha256 } : {})
+                }
+            },
+            usageTracker
+        );
     } else if (schemeSeriesConflictsWithCover) {
         console.warn(
             `🛡️ [AUTO-CATALOG] Skipped persisting — cover series "${coverMeta?.examSeries}" conflicts with scheme series "${(schemeForPersistence as any)?.examDetails?.exam_series}".`
@@ -588,11 +546,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             uploadedFileNames: files?.map((f: any) => f.originalname).filter(Boolean) || [],
         });
 
-        const qpTotalVotes = new Map<number, number>();
-        geometryResults
-            .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
-            .forEach(g => qpTotalVotes.set(g!.paper_total_marks_hint!, (qpTotalVotes.get(g!.paper_total_marks_hint!) || 0) + 1));
-        const qpPaperStatedTotal = Array.from(qpTotalVotes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+        const qpPaperStatedTotal = resolveCoverPriorityPaperTotal(geometryResults);
 
         const qpUploadEvidenceText = [
             ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
@@ -650,16 +604,19 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 })
                 .filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData));
 
-            const qpFileForCatalog = (files || []).find(
+            const resolveQpArtifactForCatalog = (targetFile?: Express.Multer.File) =>
+                resolveSharedArtifactForFile(targetFile, ctx);
+            const candidateQpFilesForCatalog = (files || []).filter(
                 (f: Express.Multer.File) =>
                     f?.mimetype === 'application/pdf' &&
                     !deferredSchemePdfFiles.includes(f) &&
                     !(ctx.deferredExaminerReportPdfFiles || []).includes(f)
             );
-            const qpIdxForCatalog = qpFileForCatalog && Array.isArray(files) ? files.indexOf(qpFileForCatalog) : -1;
-            const qpArtifactForCatalog =
-                qpIdxForCatalog >= 0 && ctx.intakePdfArtifacts ? ctx.intakePdfArtifacts.get(qpIdxForCatalog) : undefined;
-            const qpOnlySourceIsDigitalPdf = Boolean(qpArtifactForCatalog?.isDigitalTextRich);
+            const qpFileForCatalog =
+                candidateQpFilesForCatalog.find((f) => isDigitalPdfForAutoCatalog(resolveQpArtifactForCatalog(f))) ||
+                candidateQpFilesForCatalog[0];
+            const qpArtifactForCatalog = resolveQpArtifactForCatalog(qpFileForCatalog);
+            const qpOnlySourceIsDigitalPdf = isDigitalPdfForAutoCatalog(qpArtifactForCatalog);
             const qpOnlyDigitalPageTexts = qpArtifactForCatalog?.isDigitalTextRich
                 ? qpArtifactForCatalog.pageTexts
                 : undefined;
@@ -676,9 +633,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 qualification: geoMetaFallback.qualification,
                 tier: geoMetaFallback.tier,
             });
-            import('../MarkingSchemeParserService.js')
-                .then(({ MarkingSchemeParserService }) => {
-                    void MarkingSchemeParserService.persistStandaloneQuestionPaperIfComplete({
+            void dispatchAutoCatalogJob(
+                {
+                    kind: 'standalone_qp',
+                    params: {
                         board: qpCoverMeta.detectedBoard,
                         paperCode: qpCoverMeta.detectedPaperCode,
                         examSeries: qpCoverMeta.detectedExamSeries,
@@ -701,17 +659,15 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                             ctx.digitalPaperStructure.questions.length > 0
                                 ? ctx.digitalPaperStructure.questions
                                 : undefined,
-                        tracker: usageTracker,
                         auditContext: {
                             userId: userId || 'anonymous',
                             sessionId: options.sessionId || submissionId,
                             sourceFileName: files?.[0]?.originalname
                         }
-                    });
-                })
-                .catch((err) => {
-                    console.warn('⚠️ [AUTO-CATALOG] Background auto-catalog dispatch failed:', err);
-                });
+                    }
+                },
+                usageTracker
+            );
         }
     }
 
@@ -769,16 +725,52 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                         }
                     } else {
                         hasNonGenericFromUploadedMs = true;
+                        schemeEntry.isUserUploadedLocked = true;
+                        if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object') {
+                            schemeEntry.questionMarks.isUserUploadedLocked = true;
+                        }
                     }
                 }
             }
         }
+    }
+    if (
+        hasPhysicalUserUploadedScheme &&
+        !inputMarkingSchemeCameFromDb &&
+        inputMarkingScheme &&
+        typeof inputMarkingScheme === 'object' &&
+        (inputMarkingScheme as any).questions
+    ) {
+        ctx.parsedUserUploadedScheme = inputMarkingScheme;
     }
     ctx.uncoveredSchemeQuestions = uncoveredSchemeQuestions;
     const uploadedSchemeFileName =
         deferredSchemePdfFiles[0]?.originalname ||
         (ctx.interceptedSchemeMeta?.[0] as any)?.originalFileName ||
         undefined;
+    if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && !parsedCustomScheme && !inputMarkingScheme) {
+        console.warn(`⚠️ [SCHEME-RESOLVER] User-uploaded mark scheme "${uploadedSchemeFileName || 'uploaded file'}" failed to parse (parseStatus=failed).`);
+    }
+    ctx.schemeResolution = resolveSchemeResolution({
+        hasPhysicalUserUploadedScheme,
+        inputMarkingScheme,
+        inputMarkingSchemeCameFromDb,
+        hasPastedRubric: Boolean(ctx.userInstructionProfile?.customRubricText || ctx.markingPolicy?.profile?.customRubricText),
+        userConfirmedPaper: Boolean(userConfirmedPaper),
+        fileName: uploadedSchemeFileName,
+        individualQuestions,
+        markingSchemesMap
+    });
+    if (ctx.schemeResolution.authority === 'locked' && markingSchemesMap && markingSchemesMap.size > 0) {
+        for (const schemeEntry of markingSchemesMap.values()) {
+            if (schemeEntry && typeof schemeEntry === 'object' && !schemeEntry.isGeneric) {
+                schemeEntry.isUserUploadedLocked = true;
+                if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object') {
+                    schemeEntry.questionMarks.isUserUploadedLocked = true;
+                }
+            }
+        }
+    }
     if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && hasNonGenericFromUploadedMs) {
         ctx.resolvedMarkingSource = {
             type: 'user_uploaded',
@@ -792,49 +784,20 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     // Works across ALL subjects (English, Psychology, Economics, History, Geography, Sciences, Maths, etc.).
     // Uses freshly parsed uploaded Examiner Report PDF if present; otherwise checks Firestore `examinerReports/` ($0.00).
     try {
-        const { ExaminerReportParserService } = await import('../ExaminerReportParserService.js');
-        let activeExaminerReport = examinerReportParserPromise ? await examinerReportParserPromise : null;
+        const initialExaminerReport = examinerReportParserPromise ? await examinerReportParserPromise : null;
         const fallbackBoard = (schemeForPersistence as any)?.examDetails?.board || firstMatch?.board || coverMeta?.examBoard;
         const fallbackCode = (schemeForPersistence as any)?.examDetails?.paperCode || firstMatch?.paperCode || coverMeta?.paperCode || geoPaperCodeHint;
         const fallbackSeries = (schemeForPersistence as any)?.examDetails?.exam_series || firstMatch?.examSeries || coverMeta?.examSeries;
+        const fallbackSubject = (schemeForPersistence as any)?.examDetails?.subject;
 
-        if (activeExaminerReport?.examDetails) {
-            const d = activeExaminerReport.examDetails;
-            const isUnknown = (v?: string) => !v || /^(unknown|n\/a|none)$/i.test(String(v).trim());
-            if (isUnknown(d.board) && fallbackBoard) d.board = String(fallbackBoard);
-            if (isUnknown(d.paperCode) && fallbackCode) d.paperCode = String(fallbackCode).toUpperCase();
-            if (isUnknown(d.exam_series) && fallbackSeries) d.exam_series = String(fallbackSeries);
-            if (isUnknown(d.subject) && (schemeForPersistence as any)?.examDetails?.subject) {
-                d.subject = String((schemeForPersistence as any).examDetails.subject);
-            }
-        } else if (fallbackCode) {
-            activeExaminerReport = await ExaminerReportParserService.findCatalogedExaminerReport(
-                fallbackBoard,
-                fallbackCode,
-                fallbackSeries
-            );
-        }
-
-        if (activeExaminerReport && markingSchemesMap && markingSchemesMap.size > 0) {
-            let attachedCount = 0;
-            for (const [mapKey, schemeEntry] of markingSchemesMap.entries()) {
-                if (!schemeEntry || typeof schemeEntry !== 'object' || schemeEntry.examinerReport) continue;
-                const qNum = String(schemeEntry.questionNumber || String(mapKey).split('_')[0] || '');
-                const insight = ExaminerReportParserService.lookupQuestionInsight(activeExaminerReport, qNum);
-                if (insight) {
-                    schemeEntry.examinerReport = insight;
-                    if (schemeEntry.questionMarks && typeof schemeEntry.questionMarks === 'object' && !schemeEntry.questionMarks.examinerReport) {
-                        schemeEntry.questionMarks.examinerReport = insight;
-                    }
-                    attachedCount++;
-                }
-            }
-            if (attachedCount > 0) {
-                console.log(
-                    `📘 [EXAMINER-REPORT] Attached insights to ${attachedCount} question(s) (${activeExaminerReport.examDetails?.paperCode || fallbackCode || 'paper'}, source=${activeExaminerReport._fromDbCache ? 'db_cache' : 'uploaded_pdf'}).`
-                );
-            }
-        }
+        const { activeExaminerReport } = await attachExaminerReportInsights({
+            markingSchemesMap,
+            activeExaminerReport: initialExaminerReport,
+            fallbackBoard,
+            fallbackCode,
+            fallbackSeries,
+            fallbackSubject
+        });
 
         if (
             activeExaminerReport &&
@@ -842,11 +805,18 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             !schemeRejectedByAlignmentGuard &&
             !schemeSeriesConflictsWithCover
         ) {
-            void ExaminerReportParserService.persistOfficialExaminerReportIfEligible(activeExaminerReport, {
-                userId: userId || 'anonymous',
-                sessionId: options.sessionId || submissionId,
-                sourceFileName: deferredExaminerReportPdfFiles?.[0]?.originalname
-            });
+            void dispatchAutoCatalogJob(
+                {
+                    kind: 'examiner_report',
+                    report: activeExaminerReport,
+                    auditContext: {
+                        userId: userId || 'anonymous',
+                        sessionId: options.sessionId || submissionId,
+                        sourceFileName: deferredExaminerReportPdfFiles?.[0]?.originalname
+                    }
+                },
+                usageTracker
+            );
         }
     } catch (erErr) {
         console.warn('⚠️ [EXAMINER-REPORT] Non-fatal resolution/attach error:', erErr instanceof Error ? erErr.message : String(erErr));
@@ -928,7 +898,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
             const stem = norm(q.text);
             if (stem.length < 15) return false;
-            const work = norm((q.studentWorkLines || []).map((l: any) => l?.t || '').join(' ') || q.studentWork || '');
+            const work = norm((q.studentWorkLines || []).map((l: any) => l?.text || l?.t || '').join(' ') || q.studentWork || '');
             return work.length > 0 && work.includes(stem.slice(0, 40));
         };
 

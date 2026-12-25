@@ -3,7 +3,7 @@ import type { MarkingTask } from '../../../types/index.js';
 import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import sharp from 'sharp';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
-import { ImageGeometryService, isRecognizedAcademicSubject, type GeometryAnalysisResult, type PdfDocumentRoleResult } from '../ImageGeometryService.js';
+import { ImageGeometryService, type GeometryAnalysisResult, type PdfDocumentRoleResult } from '../ImageGeometryService.js';
 import { resolveDocumentLayoutPolicy, formatUnsupportedLayoutMessage, hasOneNotePrintoutSignature, resolvePageLimits, type UserConfirmedPaperPayload } from '../PreFlightRules.js';
 import { PreInspectService } from '../PreInspectService.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
@@ -18,8 +18,9 @@ import { parseMarkingScope } from '../MarkingScopeUtils.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
-import { MULTI_IMAGE_STEPS, formatMarkSchemeRequiredMessage, buildIntakePdfArtifact, type IntakePdfArtifact, type FreeTierPartialMarkingInfo, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
-import { formatRejectionTitle } from '../../../utils/TextNormalizationUtils.js';
+import { MULTI_IMAGE_STEPS, type FreeTierPartialMarkingInfo, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { compileMarkingPolicy } from './PolicyCompiler.js';
+import { ingestUploadedDocuments, prependRecoveredDocuments } from './DocumentIngestor.js';
 import { filterPagesBySelectedRawIndices, buildPreRasterizationPlan, buildRawCombinedPageLimitError, planPreRasterFreeMultiPdfScope } from './PipelineQuotaHelpers.js';
 
 export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -67,64 +68,35 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     const debugClassification = process.env.DEBUG_RAW_CLASSIFICATION_RESPONSE === 'true';
 
     // Input Validation
+    // Stage 0: Compile canonical immutable MarkingPolicy (or inherit parent policy in multi-paper child buckets)
+    const preFlightBucketForPolicy = (options as any)?._preFlightPaperBucket;
+    if (preFlightBucketForPolicy?.parentMarkingPolicy) {
+        ctx.markingPolicy = preFlightBucketForPolicy.parentMarkingPolicy;
+        if (preFlightBucketForPolicy.parentUserInstructionProfile && !ctx.userInstructionProfile) {
+            ctx.userInstructionProfile = preFlightBucketForPolicy.parentUserInstructionProfile;
+        }
+    } else if (!ctx.markingPolicy) {
+        ctx.markingPolicy = compileMarkingPolicy({
+            customText: options.customText,
+            fileRoles: options.fileRoles,
+            forceUseUploadedScheme: options.forceUseUploadedScheme,
+            allowGenericSubjectMarking: Boolean(options.allowGenericSubjectMarking || req.body?.allowGenericSubjectMarking === 'true'),
+            bypassDuplicateQuestionGuard: Boolean((options as any).bypassDuplicateQuestionGuard || req.body?.bypassDuplicateQuestionGuard === 'true'),
+            bypassPreCheckPause: Boolean((options as any).bypassPreCheckPause || req.body?.bypassPreCheckPause === 'true'),
+        });
+    }
+
     const logValidation = logStep('Input Validation', 'Validation');
     if (!files || files.length === 0) {
         throw new Error('No files uploaded.');
     }
     logValidation();
 
-    // 🛡️ [DUPLICATE FILE DEDUPLICATION]:
-    // If a user re-selects the student paper alongside the mark scheme (or attaches the same file twice),
-    // deduplicate files with identical originalname + binary content in-place so the student paper is never rasterized or graded twice.
-    if (files.length > 1) {
-        const seenFileSignatures = new Set<string>();
-        const dedupedFiles: Express.Multer.File[] = [];
-        for (const file of files) {
-            const cleanName = (file?.originalname || '').trim().toLowerCase();
-            const contentHash = file?.buffer && file.buffer.length > 0
-                ? crypto.createHash('sha256').update(file.buffer).digest('hex')
-                : `${file?.size || 0}`;
-            const sig = `${cleanName}::${contentHash}`;
-            if (seenFileSignatures.has(sig)) {
-                console.log(`🧹 [DEDUP-FILES] Dropping duplicate uploaded file "${file?.originalname}" (${file?.size || 0} bytes).`);
-                continue;
-            }
-            seenFileSignatures.add(sig);
-            dedupedFiles.push(file);
-        }
-        if (dedupedFiles.length > 0 && dedupedFiles.length < files.length) {
-            files.length = 0;
-            files.push(...dedupedFiles);
-        }
-    }
-
-    // Sanitize and detect actual file types from binary magic bytes (protects against misnamed uploads / canvas exports)
-    files.forEach(file => {
-        if (file.buffer && file.buffer.length >= 4) {
-            const buf = file.buffer;
-            const pdfIdx = buf.indexOf('%PDF-');
-            const isRealPdf = pdfIdx >= 0 && pdfIdx < 2048;
-            const isJpeg = buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
-            const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
-            const isWebp = buf.length >= 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
-
-            if (isRealPdf && file.mimetype !== 'application/pdf') {
-                console.log(`🧼 [MIME-REPAIR] Corrected "${file.originalname}" to application/pdf based on %PDF- header.`);
-                file.mimetype = 'application/pdf';
-            } else if (file.mimetype === 'application/pdf' && !isRealPdf) {
-                if (isJpeg) {
-                    console.warn(`🧼 [MIME-REPAIR] File "${file.originalname}" declared as PDF but buffer is JPEG. Correcting to image/jpeg.`);
-                    file.mimetype = 'image/jpeg';
-                } else if (isPng) {
-                    console.warn(`🧼 [MIME-REPAIR] File "${file.originalname}" declared as PDF but buffer is PNG. Correcting to image/png.`);
-                    file.mimetype = 'image/png';
-                } else if (isWebp) {
-                    console.warn(`🧼 [MIME-REPAIR] File "${file.originalname}" declared as PDF but buffer is WebP. Correcting to image/webp.`);
-                    file.mimetype = 'image/webp';
-                }
-            }
-        }
-    });
+    // Stage 1: Immutable Document Ingestion (pre-binds fileRoles, dedups, repairs MIME, extracts PDF text once)
+    const docSet = await ingestUploadedDocuments(files, options.fileRoles);
+    ctx.documentSet = docSet;
+    const intakePdfArtifacts = docSet.intakePdfArtifacts;
+    ctx.intakePdfArtifacts = intakePdfArtifacts;
 
     // Determine Input Type
     const firstMime = files[0].mimetype;
@@ -148,31 +120,6 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                         ? 'Mixed (Images + PDFs)'
                         : 'Unknown';
     console.log(`[INPUT TYPE] Detected: ${inputType} (${files.length} files)`);
-
-    // --- Stage 1A One-Time Digital PDF Text Extraction ($0.00, Poppler pdftotext / GS fallback) ---
-    const intakePdfArtifacts = new Map<number, IntakePdfArtifact>();
-    const pdfTargets = files
-        .map((file, idx) => ({ file, idx }))
-        .filter(({ file }) => file?.mimetype === 'application/pdf' && file.buffer && file.buffer.length >= 8);
-    if (pdfTargets.length > 0) {
-        await Promise.all(
-            pdfTargets.map(async ({ file, idx }) => {
-                const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
-                const extracted = await PdfProcessingService.extractPdfPagesText(file.buffer).catch(() => null);
-                const artifact = buildIntakePdfArtifact({
-                    fileIndex: idx,
-                    originalName: file.originalname || `document-${idx}.pdf`,
-                    sha256,
-                    extracted,
-                });
-                intakePdfArtifacts.set(idx, artifact);
-                console.log(
-                    `📄 [INTAKE-PDF-TEXT] "${artifact.originalName}": ${artifact.pageCount}p | digital=${artifact.isDigitalTextRich} (bornDigital=${artifact.hasDigitalTextLayer}, nonEmpty=${artifact.nonEmptyPageCount}/${artifact.pageCount}, chars=${artifact.totalChars.toLocaleString()}${artifact.hasCorruptedGlyphs ? ', corruptedGlyphs=true' : ''})`
-                );
-            })
-        );
-    }
-    ctx.intakePdfArtifacts = intakePdfArtifacts;
 
     // --- Hoisted Page Limits (shared DRY rule via PreFlightRules.ts) ---
     const pageLimits = resolvePageLimits(userId, (req as any).userPlan);
@@ -215,16 +162,21 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     let markingTasks: MarkingTask[] = [];
     let pdfContext: any = null;
     let pageDimensionsMap = new Map<number, { width: number; height: number }>();
-    const earlyMarkingScope = parseMarkingScope(options.customText);
+    const earlyMarkingScope = ctx.markingPolicy?.scope || parseMarkingScope(options.customText);
     let earlyPrunedPdfMarkingScope: ReturnType<typeof parseMarkingScope> = null;
-    let resolvedLlmMarkingScope: ReturnType<typeof parseMarkingScope> = null;
+    let resolvedLlmMarkingScope: ReturnType<typeof parseMarkingScope> =
+        preFlightBucket?.parentResolvedLlmMarkingScope || null;
     const sseThumbnailCache = new Map<number, string>();
     // LLM-first PDF document role classification (replaces brittle filename & header keyword regexes).
     // Reuses Pre-Inspect cached geometry or SHA-256 cache first ($0 extra); falls back to lite LLM text/vision.
     const pdfHeaderPeekMap = new Map<Express.Multer.File, Awaited<ReturnType<typeof PdfProcessingService.peekPdfMarkSchemeMetadata>>>();
     const pdfRoleMap = new Map<Express.Multer.File, PdfDocumentRoleResult>();
     const getExplicitUserFileRole = (f?: Express.Multer.File, idx?: number): 'student_work' | 'mark_scheme' | 'question_paper' | undefined => {
-        if (!options.fileRoles || !f) return undefined;
+        if (!f) return undefined;
+        if ((f as any)._explicitUserRole) {
+            return (f as any)._explicitUserRole;
+        }
+        if (!options.fileRoles) return undefined;
         const resolvedIdx = typeof idx === 'number' && idx >= 0 ? idx : files.indexOf(f);
         if (resolvedIdx >= 0 && options.fileRoles[String(resolvedIdx)]) {
             return options.fileRoles[String(resolvedIdx)];
@@ -251,6 +203,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             roleRes.document_role = 'mark_scheme';
             roleRes.isDigitalMarkScheme = roleRes.hasTextLayer;
             roleRes.isStudentPaper = false;
+            roleRes.isExaminerReport = false;
         } else if (userRoleOverride === 'student_work' || userRoleOverride === 'question_paper') {
             if (roleRes.document_role === 'mark_scheme') {
                 console.log(`🏷️ [USER FILE ROLE] Overriding PDF "${f.originalname}" -> ${userRoleOverride} (user selection).`);
@@ -367,7 +320,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                                 .filter(f => f.mimetype === 'application/pdf' && f.buffer)
                                 .map(classifyAndStorePdfRole)
                         );
-                        files.unshift(...recoveredFiles);
+                        ctx.documentSet = await prependRecoveredDocuments(docSet, files, recoveredFiles);
                         hasNonSchemeStudentFiles = files.some(f => !isExplicitMarkSchemePdfFile(f) && !isExaminerReportPdfFile(f));
                         console.log(`🔗 [SESSION-MERGE] Automatically paired ${recoveredFiles.length} previously uploaded student file(s) from session ${options.sessionId} with the newly uploaded Mark Scheme!`);
                     }
@@ -495,188 +448,6 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             const originalFileName = files[0].originalname || 'document.pdf';
             const hasSelectedPages = Boolean(effectiveSelectedPageIndices?.length);
             stepTimings['pdf_conversion'] = { start: Date.now() };
-
-            // ⚡ FAST PRE-RASTERIZATION SUBJECT GATE (3 sample pages at 96 DPI, ~2-3s):
-            // For large single PDFs (>6 pages) without a mark scheme or generic-rubric override,
-            // sample start/middle/end pages at 96 DPI before spending 15-100s rasterizing every page at 220 DPI.
-            // If all sampled pages are the same unsupported academic subject (and none is a mark scheme),
-            // short-circuit immediately with the "Marking Scheme Required" prompt.
-            const allowGenericOverride = Boolean(
-                options.allowGenericSubjectMarking || req.body?.allowGenericSubjectMarking === 'true'
-            );
-            const hasPreInspectToken = Boolean(options.preInspectToken || req.body?.preInspectToken);
-            // Standardized all-subject flow: never reject academic subjects before rasterization for missing MS;
-            // Stage 2 automatically resolves official DB schemes first and falls back to General AI Rubric.
-            const shouldRunFastSubjectSample = false;
-
-            if (shouldRunFastSubjectSample) {
-                try {
-                    const candidateIndices = effectiveSelectedPageIndices?.length
-                        ? effectiveSelectedPageIndices
-                        : Array.from({ length: effectivePreRasterRawPages }, (_, i) => i);
-                    const sampleIndices = Array.from(
-                        new Set([
-                            candidateIndices[0],
-                            candidateIndices[Math.floor(candidateIndices.length / 2)],
-                            candidateIndices[candidateIndices.length - 1]
-                        ])
-                    ).filter((n) => Number.isInteger(n) && n >= 0);
-
-                    if (sampleIndices.length >= 2) {
-                        const samplePages = await PdfProcessingService.convertPdfToImages(pdfBuffer, {
-                            density: 96,
-                            selectedPageIndices: sampleIndices
-                        });
-                        if (samplePages.length >= 2) {
-                            const sampleGeos = await Promise.all(
-                                samplePages.map((p) =>
-                                    ImageGeometryService.analyze(
-                                        p.imageData,
-                                        p.width || 1000,
-                                        p.height || 1400,
-                                        'fast',
-                                        usageTracker
-                                    ).catch(() => null)
-                                )
-                            );
-                            const validGeos = sampleGeos.filter((g): g is NonNullable<typeof g> => Boolean(g));
-                            const anyMarkScheme = validGeos.some((g) => g.is_marking_scheme === true);
-                            const allUnsupportedAcademic =
-                                validGeos.length === samplePages.length &&
-                                !anyMarkScheme &&
-                                validGeos.every(
-                                    (g) =>
-                                        g.detected_subject === 'ENGLISH_LITERATURE' ||
-                                        (g.detected_subject === 'UNSUPPORTED_SUBJECT' &&
-                                            isRecognizedAcademicSubject(g.unsupported_subject_name))
-                                );
-
-                            if (allUnsupportedAcademic) {
-                                const subjectName =
-                                    validGeos[0].detected_subject === 'ENGLISH_LITERATURE'
-                                        ? 'English Literature'
-                                        : (validGeos[0].unsupported_subject_name || 'this subject').trim();
-                                const hasHandwriting = validGeos.some((g) => g.has_handwriting === true);
-                                const paperCodeHint = validGeos.map((g) => g.paper_code_hint).find(Boolean);
-                                const guidedMessage = formatMarkSchemeRequiredMessage(subjectName);
-                                const shortReason = `Unsupported subject (${subjectName}): Marking scheme required for this subject.`;
-
-                                console.log(
-                                    `⚡ [FAST SUBJECT GATE] Sampled ${validGeos.length}/${effectivePreRasterRawPages} pages at 96 DPI — all detected as ${subjectName} with no mark scheme. Short-circuiting before full 220 DPI rasterization.`
-                                );
-
-                                const fileSizeBytes = files[0].buffer.length;
-                                const earlyPdfContext = {
-                                    originalFileType: 'pdf' as const,
-                                    originalPdfLink: null as string | null,
-                                    originalPdfDataUrl: null as string | null,
-                                    originalFileName,
-                                    fileSize: fileSizeBytes,
-                                    fileSizeMB: (fileSizeBytes / (1024 * 1024)).toFixed(2) + ' MB'
-                                };
-                                const uploadResult = await SessionManagementService.uploadOriginalFiles(
-                                    files,
-                                    userId || 'anonymous',
-                                    submissionId,
-                                    !!userId,
-                                    earlyPdfContext
-                                );
-                                if (uploadResult.originalImageLinks?.[0]) {
-                                    earlyPdfContext.originalPdfLink = uploadResult.originalImageLinks[0];
-                                }
-                                const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
-                                    files,
-                                    true,
-                                    false,
-                                    earlyPdfContext
-                                );
-                                const userMessage = SessionManagementService.createUserMessageForDatabase(
-                                    {
-                                        content: options.customText || 'Uploaded document for analysis',
-                                        files,
-                                        isPdf: true,
-                                        isMultiplePdfs: false,
-                                        sessionId: options.sessionId || submissionId,
-                                        model: actualModel,
-                                        pdfContext: earlyPdfContext
-                                    },
-                                    structuredImageDataArray,
-                                    structuredPdfContexts,
-                                    uploadResult.originalImageLinks
-                                );
-                                const aiMessage: any = createAIMessage({
-                                    content: guidedMessage,
-                                    messageId: req.body?.aiMessageId
-                                });
-                                aiMessage.requiresMarkingScheme = true;
-                                aiMessage.detectedSubjectName = subjectName;
-                                aiMessage.hasDetectedHandwriting = hasHandwriting;
-                                aiMessage.uploadedPageCount = effectivePreRasterRawPages;
-                                if (paperCodeHint) {
-                                    aiMessage.paperCodeHint = paperCodeHint;
-                                }
-                                const fastGateInspection = ChatContextBuilder.buildUploadedFileInspectionSummary({
-                                    geometryResults: validGeos,
-                                    standardizedPages: samplePages,
-                                    files
-                                });
-                                if (fastGateInspection) {
-                                    aiMessage.uploadedFileInspection = fastGateInspection;
-                                }
-
-                                const markingContext: MarkingSessionContext = {
-                                    req,
-                                    submissionId,
-                                    startTime,
-                                    userMessage,
-                                    aiMessage,
-                                    questionDetection: options.markingScheme,
-                                    globalQuestionText: options.customText || originalFileName,
-                                    sessionTitleOverride: formatRejectionTitle(guidedMessage, subjectName, true),
-                                    mode: 'Question',
-                                    allQuestionResults: [],
-                                    files,
-                                    usageTokens: usageTracker.getTotalTokens(),
-                                    apiRequests: usageTracker.getTotalRequests(),
-                                    model: actualModel,
-                                    mathpixCallCount: 0,
-                                    totalCost: usageTracker.calculateCost(actualModel).total,
-                                    detectionResults: []
-                                };
-                                const sessionResult = await SessionManagementService.persistMarkingSession(markingContext);
-                                const finalOutput = {
-                                    success: true,
-                                    submissionId,
-                                    mode: 'Question',
-                                    sessionId: sessionResult.sessionId,
-                                    sessionTitle: sessionResult.sessionTitle,
-                                    unifiedSession: sessionResult.unifiedSession,
-                                    aiMessage,
-                                    requiresMarkingScheme: true,
-                                    annotatedOutput: [],
-                                    results: [],
-                                    warning: 'CONTENT_REJECTED',
-                                    processingStats: {
-                                        totalLLMTokens: usageTracker.getTotalTokens(),
-                                        mathpixCalls: 0
-                                    },
-                                    originalFileType: earlyPdfContext.originalFileType,
-                                    originalPdfLink: earlyPdfContext.originalPdfLink,
-                                    originalPdfDataUrl: earlyPdfContext.originalPdfDataUrl,
-                                    originalFileName: earlyPdfContext.originalFileName
-                                };
-                                progressCallback({ type: 'complete', result: finalOutput });
-                                console.log(`✅ [EARLY EXIT] Fast subject gate persisted rejected session: ${sessionResult.sessionId} | Reason: ${shortReason}`);
-                                ctx.actualModel = actualModel;
-                                ctx.totalLLMTokens = totalLLMTokens;
-                                return { earlyReturn: finalOutput };
-                            }
-                        }
-                    }
-                } catch (fastSampleErr) {
-                    console.warn('⚠️ [FAST SUBJECT GATE] Sample check failed, proceeding to full rasterization:', fastSampleErr);
-                }
-            }
 
             // Use pdfMaxPagesOption so Pro/Ultra have no limit and Free combined Question + Mark Scheme PDFs can exempt MS pages in Stage 2
             standardizedPages = await PdfProcessingService.convertPdfToImages(pdfBuffer, {

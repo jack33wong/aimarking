@@ -116,6 +116,7 @@ export function applyPointBasedGuillotine(params: {
   hasIncompleteBudgets: boolean;
 }): {
   finalizedAnnotations: any[];
+  reconciledAwardedMarks: number;
   rawTotalAwardedMarks: number;
   hasAnyCrossOrZero: boolean;
   bypassSubGuillotineForGeneric: boolean;
@@ -174,29 +175,33 @@ export function applyPointBasedGuillotine(params: {
 
       computeSubGroupEffectiveValues(annos, subBudget);
 
-      annos.sort((a: any, b: any) => {
-        const pA = priorityMap[(a.text || '').charAt(0).toUpperCase()] || 0;
-        const pB = priorityMap[(b.text || '').charAt(0).toUpperCase()] || 0;
-        return pB - pA;
+      const indexedAnnos = annos.map((a, origIdx) => ({ a, origIdx }));
+      indexedAnnos.sort((x, y) => {
+        const pA = priorityMap[(x.a.text || '').charAt(0).toUpperCase()] || 0;
+        const pB = priorityMap[(y.a.text || '').charAt(0).toUpperCase()] || 0;
+        return (pB - pA) || (x.origIdx - y.origIdx);
       });
 
-      const kept: any[] = [];
+      const keptIndexed: typeof indexedAnnos = [];
       let currentSubScore = 0;
 
-      annos.forEach((a) => {
-        const val = getEffectiveVal(a);
+      indexedAnnos.forEach((entry) => {
+        const val = getEffectiveVal(entry.a);
         if (val <= 0) {
-          kept.push(a);
+          keptIndexed.push(entry);
           return;
         }
 
         if (currentSubScore + val <= subBudget) {
-          kept.push(a);
+          keptIndexed.push(entry);
           currentSubScore += val;
         } else if (currentSubScore < subBudget) {
-          console.log(`[GUILLOTINE] Q${questionNumber}${sq} Cutting mark '${a.text}' to stay within budget ${subBudget}`);
+          console.log(`[GUILLOTINE] Q${questionNumber}${sq} Cutting mark '${entry.a.text}' to stay within budget ${subBudget}`);
         }
       });
+
+      keptIndexed.sort((x, y) => x.origIdx - y.origIdx);
+      const kept = keptIndexed.map((e) => e.a);
 
       if (kept.length < annos.length) {
         console.log(`[GUILLOTINE] Q${questionNumber}${sq} exceeded budget! Kept ${kept.length}/${annos.length}, Budget ${subBudget}.`);
@@ -208,27 +213,32 @@ export function applyPointBasedGuillotine(params: {
   const currentTotalAwarded = finalizedAnnotations.reduce((sum: number, a: any) => sum + getEffectiveVal(a), 0);
   if (totalBudget > 0 && currentTotalAwarded > totalBudget) {
     console.log(`[GUILLOTINE] Q${questionNumber} GLOBAL exceeded budget! Total ${totalBudget}. Executing final cut...`);
-    finalizedAnnotations.sort((a, b) => {
-      const pA = priorityMap[(a.text || '').charAt(0).toUpperCase()] || 0;
-      const pB = priorityMap[(b.text || '').charAt(0).toUpperCase()] || 0;
-      return pB - pA;
+    const indexedGlobal = finalizedAnnotations.map((a, origIdx) => ({ a, origIdx }));
+    indexedGlobal.sort((x, y) => {
+      const pA = priorityMap[(x.a.text || '').charAt(0).toUpperCase()] || 0;
+      const pB = priorityMap[(y.a.text || '').charAt(0).toUpperCase()] || 0;
+      return (pB - pA) || (x.origIdx - y.origIdx);
     });
 
     let runningGlobal = 0;
-    const globalKept: any[] = [];
-    finalizedAnnotations.forEach((a) => {
-      const val = getEffectiveVal(a);
+    const globalKeptIndexed: typeof indexedGlobal = [];
+    indexedGlobal.forEach((entry) => {
+      const val = getEffectiveVal(entry.a);
       const isAwarded = val > 0;
       if (!isAwarded || runningGlobal + val <= totalBudget) {
-        globalKept.push(a);
+        globalKeptIndexed.push(entry);
         if (isAwarded) runningGlobal += val;
       }
     });
-    finalizedAnnotations = globalKept;
+    globalKeptIndexed.sort((x, y) => x.origIdx - y.origIdx);
+    finalizedAnnotations = globalKeptIndexed.map((e) => e.a);
   }
+
+  const reconciledAwardedMarks = finalizedAnnotations.reduce((sum: number, a: any) => sum + getEffectiveVal(a), 0);
 
   return {
     finalizedAnnotations,
+    reconciledAwardedMarks,
     rawTotalAwardedMarks,
     hasAnyCrossOrZero,
     bypassSubGuillotineForGeneric,

@@ -49,7 +49,7 @@ export function detectPromptAnchoringAnomaly(
   // Check 1: False "not solved" verdict on visibly attempted work or [DRAWING]
   if (awardedMarks === 0) {
     const claimsNotSolved =
-      notSolvedRe.test(String(markingResult.overallFeedback || '')) ||
+      notSolvedRe.test(String(markingResult.overallFeedback || markingResult.overallPerformanceSummary || '')) ||
       annotations.some((a: any) => notSolvedRe.test(String(a?.reasoning || '')));
     if (claimsNotSolved) {
       const hasDrawingStep = (stepsDataForMapping || []).some((s: any) => {
@@ -414,11 +414,17 @@ export async function executeMarkingForQuestion(
     const anomaly = detectPromptAnchoringAnomaly(markingResult, task, stepsDataForMapping);
     if (anomaly && ((customText && customText.trim().length > 0) || Boolean(precomputedRawAiResponse))) {
       const sanitized = sanitizeStudentInstructionText(customText || '', studentInstructionOpts);
+      const hasStructuredInstruction = Boolean(
+        studentInstructionOpts?.profile?.responseLanguage ||
+        studentInstructionOpts?.profile?.strictness ||
+        studentInstructionOpts?.profile?.ignoreTeacherMarkings ||
+        studentInstructionOpts?.profile?.detailLevel ||
+        studentInstructionOpts?.profile?.customRubricText ||
+        (studentInstructionOpts?.profile?.focusAreas && studentInstructionOpts.profile.focusAreas.length > 0)
+      );
       const keepInstruction = sanitized.strippedScoreSheet
         ? sanitized.sanitizedText
-        : (studentInstructionOpts?.profile?.responseLanguage || studentInstructionOpts?.profile?.strictness || studentInstructionOpts?.profile?.ignoreTeacherMarkings
-            ? sanitized.sanitizedText
-            : '');
+        : (hasStructuredInstruction ? sanitized.sanitizedText : '');
       console.warn(`🛡️ [MARKING-SANITY-RETRY] Q${questionId}: ${anomaly} — retrying solo (${keepInstruction ? 'preserving non-score user instructions' : 'stripping anchoring text'}).`);
       try {
         const retryInputs = {
@@ -500,10 +506,7 @@ export async function executeMarkingForQuestion(
     }
 
     // Detect if this task lives on a separate handwritten answer sheet (where donated questionText is NOT physically printed on the page)
-    const isSeparateAnswerSheetTask = Boolean(
-      (task as any).isSeparateAnswerSheet ||
-      (!task.classificationBlocks || task.classificationBlocks.length === 0)
-    );
+    const isSeparateAnswerSheetTask = Boolean((task as any).isSeparateAnswerSheet);
 
     // If on a separate handwritten answer sheet, strip false-positive [PRINTED_INSTRUCTION ...] tags
     // that SpatialShield added to student-written question numbers (e.g. "1. e^5", "2. 0.75", "10a. 24,000")
@@ -694,7 +697,11 @@ export async function executeMarkingForQuestion(
     const parsedScore = { ...rawFirstPassParsedScore };
     const rawRubricEval = (markingResult as any).rubricEvaluation;
     const isLoRQuestion = Boolean(rawRubricEval && rawRubricEval.scoringType !== 'POINT_BASED');
-    const isSchemeMismatchOverride = Boolean((markingResult as any).schemeMismatchOverride);
+    const isLockedUserUploadedScheme = Boolean(
+      (task.markingScheme as any)?.isUserUploadedLocked ||
+      (task.markingScheme as any)?.paperTitle === 'Custom Uploaded Marking Scheme'
+    );
+    const isSchemeMismatchOverride = !isLockedUserUploadedScheme && Boolean((markingResult as any).schemeMismatchOverride);
 
     let effectiveSchemeForAudit = task.markingScheme;
     if (isSchemeMismatchOverride) {
@@ -842,6 +849,12 @@ export async function executeMarkingForQuestion(
         ? (markingResult as any)._rawAiStatedAwardedMarks
         : rawFirstPassParsedScore.awardedMarks;
 
+    const verifierImages = (
+      Array.isArray(task.images) && task.images.length > 0
+        ? task.images
+        : (task.imageData ? [task.imageData] : [])
+    ).filter((img): img is string => typeof img === 'string' && img.trim().length > 0).slice(0, 2);
+
     const secondPassResult = await SecondPassVerifier.verifyIfEligible({
       questionId,
       isLoRQuestion,
@@ -856,6 +869,7 @@ export async function executeMarkingForQuestion(
       firstPassFeedback: (markingResult as any).overallFeedback || (markingResult as any).overallPerformanceSummary,
       customText,
       userInstructionProfile: studentInstructionOpts?.profile || null,
+      pageImages: verifierImages,
       model,
       tracker,
     });
@@ -902,6 +916,9 @@ export async function executeMarkingForQuestion(
       questionNumber: questionId,
       score: parsedScore,
       annotations: sortedAnnotations,
+      _scoreReconciledByAuditor: true,
+      _secondPassAdjusted: Boolean(secondPassResult.adjusted),
+      _schemeMismatchOverride: isSchemeMismatchOverride,
       pageIndex: task.sourcePages?.[0] ?? 0,
       sourceImageIndices: task.sourcePages,
       usageTokens: markingResult.usage?.llmTokens || 0,
@@ -1595,6 +1612,9 @@ export async function precomputeObjectiveMcqBatches(
     const bypassDeterministicMcq = Boolean(
       profileForMcq?.detailLevel === 'detailed' ||
       profileForMcq?.detailLevel === 'step_by_step' ||
+      profileForMcq?.detailLevel === 'hints_only' ||
+      profileForMcq?.strictness ||
+      (profileForMcq?.focusAreas && profileForMcq.focusAreas.length > 0) ||
       profileForMcq?.responseLanguage ||
       profileForMcq?.customRubricText
     );
@@ -1746,7 +1766,10 @@ export async function precomputeObjectiveMcqBatches(
           : AI_PROMPTS.markingInstructions.withMarkingScheme.system(false);
 
         baseSystemPrompt += HANDWRITING_RISK_SYSTEM_INSTRUCTION;
-        const batchSystemPrompt = `${baseSystemPrompt}\n\n====================================================
+        const mcqPrecedenceBlock = studentInstructionBlock
+          ? `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme (when attached) and \`MANDATORY USER INSTRUCTIONS\` (strictness, focus areas, language, detail level, ignoring teacher ink, custom marking scheme)\n2. Official marking scheme criteria (default exam-board standard where not overridden by #1)\n3. Standard exam-board accuracy guardrails and JSON output schema`
+          : '';
+        const batchSystemPrompt = `${baseSystemPrompt}${mcqPrecedenceBlock}\n\n====================================================
 MULTI-QUESTION OBJECTIVE MCQ BATCH MODE (${batchTasks.length} QUESTIONS)
 ====================================================
 You are grading ${batchTasks.length} single-mark multiple-choice questions together.
@@ -1911,14 +1934,8 @@ export function shouldUseMinimalMarkingThinking(tasks: MarkingTask[], model: Mod
     const printedMarks = extractPrintedTotalMarksFromQuestionText(fullQText) || 0;
     const rawTotalMarks = Math.max(Number(rawScheme?.totalMarks || 0), Number(rawScheme?.questionMarks?.totalMarks || 0));
     const effectiveBudget = Math.max(Number(norm.totalMarks || 0), rawTotalMarks, printedMarks);
-    if (effectiveBudget <= 0 || effectiveBudget > 8) return false;
-    if (effectiveBudget > 4) {
-      const subScores = Object.values(norm.subQuestionMaxScores || {})
-        .map(v => Number(v))
-        .filter(v => Number.isFinite(v) && v > 0);
-      const allSubPartsSmall = subScores.length >= 2 && subScores.every(v => v <= 4);
-      if (!allSubPartsSmall) return false;
-    }
+    // Accuracy-first policy: reserve MINIMAL thinking strictly for trivial 1-2 mark single-fact official-MS questions
+    if (effectiveBudget <= 0 || effectiveBudget > 2) return false;
 
     const hasDrawing =
       String(task.classificationStudentWork || '').includes('[DRAWING]') ||
@@ -2066,9 +2083,9 @@ export async function precomputePointBasedBatches(
   const { ModelProvider } = await import('../../utils/ModelProvider.js');
   const { ImageUtils } = await import('../../utils/ImageUtils.js');
 
-  const MAX_QS_PER_BATCH = Math.max(2, parseInt(process.env.POINT_BATCH_MAX_QS || '4', 10));
+  const MAX_QS_PER_BATCH = Math.max(2, parseInt(process.env.POINT_BATCH_MAX_QS || '3', 10));
   const MAX_PAGES_PER_BATCH = Math.max(1, parseInt(process.env.POINT_BATCH_MAX_PAGES || '5', 10));
-  const MAX_MARKS_PER_BATCH = Math.max(6, parseInt(process.env.POINT_BATCH_MAX_TOTAL_MARKS || '24', 10));
+  const MAX_MARKS_PER_BATCH = Math.max(6, parseInt(process.env.POINT_BATCH_MAX_TOTAL_MARKS || '20', 10));
 
   const getTaskMarkBudget = (t: MarkingTask): number => {
     const norm = normalizeMarkingScheme(t.markingScheme);
@@ -2178,8 +2195,8 @@ export async function precomputePointBasedBatches(
       }
 
       const orderedPhysPages = Array.from(physPageToBatchImgNum.keys());
-      const imageMediaResolutions: Array<'LOW' | 'HIGH'> = orderedPhysPages.map(p =>
-        pageNeedsHighRes.get(p) ? 'HIGH' : 'LOW'
+      const imageMediaResolutions: Array<'MEDIUM' | 'HIGH'> = orderedPhysPages.map(p =>
+        pageNeedsHighRes.get(p) ? 'HIGH' : 'MEDIUM'
       );
       const batchImages = isTestEnv
         ? rawBatchImages
@@ -2246,7 +2263,10 @@ export async function precomputePointBasedBatches(
           sharedGenericRubricBlock = `\n\nSHARED GENERIC RUBRIC RULES (apply to every question below):\n${instrMatch[1].trim()}`;
         }
       }
-      const batchSystemPrompt = `${baseSystemPrompt}\n\n====================================================
+      const pointPrecedenceBlock = studentInstructionBlock
+        ? `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme (when attached) and \`MANDATORY USER INSTRUCTIONS\` (strictness, focus areas, language, detail level, ignoring teacher ink, custom marking scheme)\n2. Official marking scheme criteria (default exam-board standard where not overridden by #1)\n3. Standard exam-board accuracy guardrails and JSON output schema`
+        : '';
+      const batchSystemPrompt = `${baseSystemPrompt}${pointPrecedenceBlock}\n\n====================================================
 MULTI-QUESTION POINT-BASED BATCH MODE
 ====================================================
 Grade every independent exam question listed in the user prompt in one pass.
@@ -2376,7 +2396,7 @@ Grade every independent exam question listed in the user prompt in one pass.
         useMinimalThinking ? 'MINIMAL' : (hasAnyHighRes ? 'LOW' : undefined),
         isTestEnv
           ? (useMinimalThinking ? { forceThinkingLevel: true } : undefined)
-          : { imageMediaResolutions, maxOutputTokensOverride: 16384, ...(useMinimalThinking ? { forceThinkingLevel: true } : {}) }
+          : { imageMediaResolutions, maxOutputTokensOverride: 24576, ...(useMinimalThinking ? { forceThinkingLevel: true } : {}) }
       );
 
       const rawJson = MarkingResultParser.extractJsonFromResponse(aiResp.content);

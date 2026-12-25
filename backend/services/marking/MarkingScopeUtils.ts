@@ -15,7 +15,17 @@ export interface MarkingScope {
   maxQuestion?: number; // 1-based inclusive
   questionNumbers?: Set<number>;
   excludedQuestionNumbers?: Set<number>;
+  subQuestionIds?: Set<string>;
+  excludedSubQuestionIds?: Set<string>;
   label: string; // e.g., "Pages 1–8", "Q1–Q12", "Page 4", "Q3, Q5, Q7", "Attempted Questions Only", "Excluding Q5"
+}
+
+function normalizeSubQuestionToken(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase().replace(/^q(?:uestion)?\s*/i, '');
+  const m = cleaned.match(/^0*(\d{1,3})\s*[\(\.]?\s*([a-z]{1,2})\s*\)?$/);
+  if (!m) return null;
+  return `${parseInt(m[1], 10)}${m[2]}`;
 }
 
 function extractBaseQuestionNum(raw: unknown): number | null {
@@ -82,6 +92,46 @@ export function parseMarkingScope(customText?: string): MarkingScope | null {
   const text = customText.trim();
   if (text.length < 3) return null;
 
+  // Helper: extract trailing/compound question exclusions (e.g. "skip Q4", "don't mark Q5b")
+  const parseCompoundExclusions = (): { base: Set<number>; sub: Set<string>; labelParts: string[] } | null => {
+    const excludeMatch = text.match(
+      /\b(?:skip(?:ped)?|ignore|exclude|except(?:\s+for)?|(?:do\s+not|don'?t)\s+(?:mark|grade|check))\s+((?:questions?|qs?\.?|q)\s*\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?(?:\s*(?:,|and|&)\s*(?:(?:questions?|qs?\.?|q)\s*)?\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?)*)\b/i
+    );
+    if (!excludeMatch || /\bexcept\s+(?:for\s+)?the\s+first\s+part\b/i.test(text)) {
+      return null;
+    }
+    const base = new Set<number>();
+    const sub = new Set<string>();
+    const labelParts: string[] = [];
+    const tokens = excludeMatch[1].match(/\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?/gi) || [];
+    for (const tok of tokens) {
+      const subNorm = normalizeSubQuestionToken(tok);
+      if (subNorm) {
+        sub.add(subNorm);
+        labelParts.push(`Q${subNorm}`);
+      } else {
+        const n = parseInt(tok, 10);
+        if (n >= 1 && n <= 200) {
+          base.add(n);
+          labelParts.push(`Q${n}`);
+        }
+      }
+    }
+    if (base.size === 0 && sub.size === 0) return null;
+    return { base, sub, labelParts: Array.from(new Set(labelParts)) };
+  };
+
+  const attachExclusions = (scope: MarkingScope): MarkingScope => {
+    const excl = parseCompoundExclusions();
+    if (!excl) return scope;
+    return {
+      ...scope,
+      ...(excl.base.size > 0 ? { excludedQuestionNumbers: excl.base } : {}),
+      ...(excl.sub.size > 0 ? { excludedSubQuestionIds: excl.sub } : {}),
+      label: `${scope.label} (excluding ${excl.labelParts.join(', ')})`
+    };
+  };
+
   // 1. Explicit page range: "mark pages 1-8", "only mark pages 2 to 6", "pages 1–8", "p1-p8", "p. 1-8"
   const pageRangeMatch = text.match(
     /\b(?:(?:only\s+)?(?:mark|grade|check)\s+)?(?:pages?|pp?\.?)\s*(\d{1,3})\s*(?:[-–—]|\bto\b|\bthrough\b)\s*(?:pages?|pp?\.?)?\s*(\d{1,3})\b/i
@@ -90,12 +140,32 @@ export function parseMarkingScope(customText?: string): MarkingScope | null {
     const a = parseInt(pageRangeMatch[1], 10);
     const b = parseInt(pageRangeMatch[2], 10);
     if (a >= 1 && b >= a && b <= 200) {
-      return {
+      return attachExclusions({
         type: 'pages',
         minPage: a,
         maxPage: b,
         label: a === b ? `Page ${a}` : `Pages ${a}–${b}`
-      };
+      });
+    }
+  }
+
+  // 1b. Non-contiguous page list: "mark pages 1, 3, 5", "only mark pages 1, 3 and 5"
+  const pageListMatch = text.match(
+    /\b(?:(?:only|just)\s+)?(?:(?:mark|grade|check)\s+)?(?:pages?|pp?\.?)\s*(\d{1,3}(?:\s*(?:,|and|&)\s*(?:(?:pages?|pp?\.?)\s*)?\d{1,3})+)\b/i
+  );
+  if (pageListMatch) {
+    const nums = Array.from(pageListMatch[1].matchAll(/\d{1,3}/g))
+      .map(m => parseInt(m[0], 10))
+      .filter(n => n >= 1 && n <= 200);
+    const uniqueSorted = [...new Set(nums)].sort((a, b) => a - b);
+    if (uniqueSorted.length >= 2) {
+      return attachExclusions({
+        type: 'pages',
+        pageNumbers: new Set(uniqueSorted),
+        minPage: uniqueSorted[0],
+        maxPage: uniqueSorted[uniqueSorted.length - 1],
+        label: `Pages ${uniqueSorted.join(', ')}`
+      });
     }
   }
 
@@ -108,12 +178,12 @@ export function parseMarkingScope(customText?: string): MarkingScope | null {
   if (pageUpToMatch) {
     const maxPage = parseInt(pageUpToMatch[1], 10);
     if (maxPage >= 1 && maxPage <= 200) {
-      return {
+      return attachExclusions({
         type: 'pages',
         minPage: 1,
         maxPage,
         label: maxPage === 1 ? 'Page 1' : `Pages 1–${maxPage}`
-      };
+      });
     }
   }
 
@@ -126,12 +196,12 @@ export function parseMarkingScope(customText?: string): MarkingScope | null {
   if (singlePageMatch) {
     const p = parseInt(singlePageMatch[1], 10);
     if (p >= 1 && p <= 200) {
-      return {
+      return attachExclusions({
         type: 'pages',
         minPage: p,
         maxPage: p,
         label: `Page ${p}`
-      };
+      });
     }
   }
 
@@ -170,38 +240,88 @@ export function parseMarkingScope(customText?: string): MarkingScope | null {
     }
   }
 
-  // 6. Explicit list/single question: "mark q1 and q2", "mark Q1, Q2", "only mark Q3, Q5, Q7", "mark question 4"
+  // 6. Explicit list/single question (including sub-questions like Q5a, Q5b): "mark q1 and q2", "only mark Q5a"
   const explicitQListMatch = text.match(
-    /\b(?:(?:only|just)\s+(?:mark|grade|check)|(?:mark|grade|check)(?:\s+only)?)\s+((?:questions?|qs?\.?|q)\s*\d{1,3}(?:\s*(?:,|and|&)\s*(?:(?:questions?|qs?\.?|q)\s*)?\d{1,3})*)\b/i
+    /\b(?:(?:only|just)\s+(?:mark|grade|check)|(?:mark|grade|check)(?:\s+only)?)\s+((?:questions?|qs?\.?|q)\s*\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?(?:\s*(?:,|and|&)\s*(?:(?:questions?|qs?\.?|q)\s*)?\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?)*)\b/i
   );
   if (explicitQListMatch) {
-    const nums = Array.from(explicitQListMatch[1].matchAll(/\d{1,3}/g))
-      .map(m => parseInt(m[0], 10))
-      .filter(n => n >= 1 && n <= 200);
-    const uniqueSorted = [...new Set(nums)].sort((a, b) => a - b);
-    if (uniqueSorted.length > 0) {
+    const rawTokens = explicitQListMatch[1].match(/\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?/gi) || [];
+    const baseNums: number[] = [];
+    const subIds: string[] = [];
+    for (const tok of rawTokens) {
+      const subNorm = normalizeSubQuestionToken(tok);
+      if (subNorm) {
+        subIds.push(subNorm);
+        const bn = extractBaseQuestionNum(subNorm);
+        if (bn !== null) baseNums.push(bn);
+      } else {
+        const n = parseInt(tok, 10);
+        if (n >= 1 && n <= 200) baseNums.push(n);
+      }
+    }
+    const uniqueBases = [...new Set(baseNums)].sort((a, b) => a - b);
+    const uniqueSubs = [...new Set(subIds)].sort();
+    if (uniqueSubs.length > 0) {
+      const labels = rawTokens
+        .map(t => {
+          const sn = normalizeSubQuestionToken(t);
+          if (sn) return `Q${sn}`;
+          const n = parseInt(t, 10);
+          return Number.isFinite(n) ? `Q${n}` : '';
+        })
+        .filter(Boolean);
+      const pureBaseSet = new Set(
+        rawTokens
+          .filter(t => !normalizeSubQuestionToken(t))
+          .map(t => parseInt(t, 10))
+          .filter(n => n >= 1 && n <= 200)
+      );
       return {
         type: 'questions',
-        questionNumbers: new Set(uniqueSorted),
-        label: uniqueSorted.map(n => `Q${n}`).join(', ')
+        ...(pureBaseSet.size > 0 ? { questionNumbers: pureBaseSet } : {}),
+        subQuestionIds: new Set(uniqueSubs),
+        label: Array.from(new Set(labels)).join(', ')
+      };
+    }
+    if (uniqueBases.length > 0) {
+      return {
+        type: 'questions',
+        questionNumbers: new Set(uniqueBases),
+        label: uniqueBases.map(n => `Q${n}`).join(', ')
       };
     }
   }
 
-  // 7. Explicit question exclusion: "skip question 5", "don't mark Q5", "except question 5", "ignore Q3 and Q5"
+  // 7. Explicit question exclusion (including sub-questions like "skip Q5b"): "skip question 5", "don't mark Q5"
   const excludeQMatch = text.match(
-    /\b(?:skip(?:ped)?|ignore|exclude|except(?:\s+for)?|(?:do\s+not|don'?t)\s+(?:mark|grade|check))\s+((?:questions?|qs?\.?|q)\s*\d{1,3}(?:\s*(?:,|and|&)\s*(?:(?:questions?|qs?\.?|q)\s*)?\d{1,3})*)\b/i
+    /\b(?:skip(?:ped)?|ignore|exclude|except(?:\s+for)?|(?:do\s+not|don'?t)\s+(?:mark|grade|check))\s+((?:questions?|qs?\.?|q)\s*\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?(?:\s*(?:,|and|&)\s*(?:(?:questions?|qs?\.?|q)\s*)?\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?)*)\b/i
   );
   if (excludeQMatch && !/\bexcept\s+(?:for\s+)?the\s+first\s+part\b/i.test(text)) {
-    const nums = Array.from(excludeQMatch[1].matchAll(/\d{1,3}/g))
-      .map(m => parseInt(m[0], 10))
-      .filter(n => n >= 1 && n <= 200);
-    const uniqueSorted = [...new Set(nums)].sort((a, b) => a - b);
-    if (uniqueSorted.length > 0) {
+    const rawTokens = excludeQMatch[1].match(/\d{1,3}(?:\s*\(?[a-z]{1,2}\)?)?/gi) || [];
+    const baseNums: number[] = [];
+    const subIds: string[] = [];
+    const labelParts: string[] = [];
+    for (const tok of rawTokens) {
+      const subNorm = normalizeSubQuestionToken(tok);
+      if (subNorm) {
+        subIds.push(subNorm);
+        labelParts.push(`Q${subNorm}`);
+      } else {
+        const n = parseInt(tok, 10);
+        if (n >= 1 && n <= 200) {
+          baseNums.push(n);
+          labelParts.push(`Q${n}`);
+        }
+      }
+    }
+    const uniqueBases = [...new Set(baseNums)].sort((a, b) => a - b);
+    const uniqueSubs = [...new Set(subIds)].sort();
+    if (uniqueBases.length > 0 || uniqueSubs.length > 0) {
       return {
         type: 'questions',
-        excludedQuestionNumbers: new Set(uniqueSorted),
-        label: `Excluding ${uniqueSorted.map(n => `Q${n}`).join(', ')}`
+        ...(uniqueBases.length > 0 ? { excludedQuestionNumbers: new Set(uniqueBases) } : {}),
+        ...(uniqueSubs.length > 0 ? { excludedSubQuestionIds: new Set(uniqueSubs) } : {}),
+        label: `Excluding ${Array.from(new Set(labelParts)).join(', ')}`
       };
     }
   }
@@ -233,13 +353,21 @@ export function isPageInScope(oneBasedPage: number, scope: MarkingScope): boolea
 
 export function isQuestionInScope(questionNumber: string | number | undefined, scope: MarkingScope): boolean {
   const baseNum = extractBaseQuestionNum(questionNumber);
+  const subNorm = normalizeSubQuestionToken(questionNumber);
+  if (scope.excludedSubQuestionIds && scope.excludedSubQuestionIds.size > 0 && subNorm) {
+    if (scope.excludedSubQuestionIds.has(subNorm)) return false;
+  }
   if (scope.excludedQuestionNumbers && scope.excludedQuestionNumbers.size > 0 && baseNum !== null) {
     if (scope.excludedQuestionNumbers.has(baseNum)) return false;
   }
   if (scope.type !== 'questions') return true;
   if (baseNum === null) return false;
-  if (scope.questionNumbers && scope.questionNumbers.size > 0) {
-    return scope.questionNumbers.has(baseNum);
+  const hasBaseInclude = Boolean(scope.questionNumbers && scope.questionNumbers.size > 0);
+  const hasSubInclude = Boolean(scope.subQuestionIds && scope.subQuestionIds.size > 0);
+  if (hasBaseInclude || hasSubInclude) {
+    if (hasSubInclude && subNorm && scope.subQuestionIds!.has(subNorm)) return true;
+    if (hasBaseInclude && scope.questionNumbers!.has(baseNum)) return true;
+    return false;
   }
   if (scope.minQuestion !== undefined && baseNum < scope.minQuestion) return false;
   if (scope.maxQuestion !== undefined && baseNum > scope.maxQuestion) return false;
@@ -458,6 +586,10 @@ const KNOWN_LANGUAGE_PATTERNS: Array<{ regex: RegExp; label: string }> = [
   { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(japanese)\b/i, label: 'Japanese' },
   { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(korean)\b/i, label: 'Korean' },
   { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(hindi|urdu|malay|portuguese|italian|welsh|polish)\b/i, label: '' },
+  { regex: /(?:^|\s)(chinese|mandarin|cantonese)\s*(?:please|pls)?\b|中文|普通话|粵語|廣東話/i, label: 'Chinese' },
+  { regex: /\b(?:en\s+español|spanish\s+please)\b/i, label: 'Spanish' },
+  { regex: /\b(?:en\s+français|french\s+please)\b/i, label: 'French' },
+  { regex: /\b(?:auf\s+deutsch|german\s+please)\b/i, label: 'German' },
 ];
 
 /**
@@ -532,8 +664,18 @@ export function extractDeterministicInstructionProfile(customText?: string): Par
   return profile;
 }
 
-const SYSTEM_GENERATED_CUSTOM_TEXT_REGEX =
+export const SYSTEM_GENERATED_CUSTOM_TEXT_REGEX =
   /^(?:Attached Marking Scheme\b|Marking with AI (?:using General Rubric|Mark Scheme)\b|Mark Paper Anyway\b|Retrying upload\b|Grading\s+.*\(\d+\s*pages\)|Start Marking\b|Mark Attempted Questions Only\b|Mark Full Paper\b)/i;
+
+export function isSystemGeneratedCustomText(text?: string): boolean {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  return (
+    SYSTEM_GENERATED_CUSTOM_TEXT_REGEX.test(trimmed) ||
+    /^Uploaded\s+(?:document|file|image|pdf)/i.test(trimmed) ||
+    /^I have uploaded\s+\d+\s+file/i.test(trimmed)
+  );
+}
 
 /**
  * Deterministic check for whether the student typed their own answer directly in `customText`

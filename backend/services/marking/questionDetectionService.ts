@@ -85,8 +85,12 @@ export function hasSeriesConflict(
   if (a.year && b.year && a.year !== b.year) return true;
   if (a.season && b.season && a.season !== b.season) {
     const pair = new Set([a.season, b.season]);
-    // Cambridge "Oct/Nov" is compatible with either "October" or "November"
-    if (pair.has('oct_nov') && (pair.has('october') || pair.has('november'))) {
+    // Cambridge "Oct/Nov" is compatible with either "October" or "November",
+    // and "October YYYY" / "November YYYY" map to the same autumn sitting.
+    if (
+      (pair.has('oct_nov') && (pair.has('october') || pair.has('november'))) ||
+      (pair.has('october') && pair.has('november'))
+    ) {
       return false;
     }
     return true;

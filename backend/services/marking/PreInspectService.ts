@@ -16,8 +16,13 @@ import {
   extractQualTierAndPaperNumberFromGeometry,
   normalizeFullPaperCode,
   pickBestPaperCode,
+  resolvePaperIdentity,
   type CoverExamMetadata,
 } from '../../domain/curriculum/index.js';
+import {
+  isPdfMagicBuffer,
+  repairMimeFromMagicBytes,
+} from './stages/DocumentIngestor.js';
 
 export type PreInspectExtractedMeta = CoverExamMetadata;
 import {
@@ -250,13 +255,19 @@ function pickDominantSubjectLabel(geos: GeometryAnalysisResult[], paperCode?: st
  */
 export function isPdfUploadedFile(file?: { mimetype?: string; originalname?: string; buffer?: Buffer }): boolean {
   if (!file) return false;
-  if (file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '')) {
+  if (isPdfMagicBuffer(file.buffer)) {
     return true;
   }
-  if (file.buffer && file.buffer.length >= 5 && file.buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
-    return true;
+  if (file.buffer && file.buffer.length >= 4) {
+    const buf = file.buffer;
+    const isJpeg = buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+    const isWebp = buf.length >= 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
+    if (isJpeg || isPng || isWebp) {
+      return false;
+    }
   }
-  return false;
+  return file.mimetype === 'application/pdf' || /\.pdf$/i.test(file.originalname || '');
 }
 
 export class PreInspectService {
@@ -308,6 +319,7 @@ export class PreInspectService {
     const pageLimits = resolvePageLimits(userId, userPlan);
 
     this.sweepExpiredCache();
+    files.forEach(repairMimeFromMagicBytes);
     console.log(`\n🔍 [PRE-INSPECT] Starting pre-inspection for ${files.length} file(s) (user: ${userId}, plan: ${pageLimits.userPlan})...`);
 
     // ⚡ Stage 0 (0ms, $0 LLM): Deterministic PDF structural & raw page limit checks via shared PreFlightRules + PdfProcessingService
@@ -535,20 +547,24 @@ export class PreInspectService {
               selectedPageIndices: localIndicesToRender,
             });
 
-            await Promise.all(
+            const preparedPages = await Promise.all(
               renderedPages.map(async (page, idx) => {
                 const rawPageIdx = sampledPages[idx] ?? page.pageIndex ?? idx;
                 const lightImg = page.imageData.length > 260_000
                   ? await ImageUtils.createLightweightCopy(page.imageData, 768)
                   : page.imageData;
-                const geo = await ImageGeometryService.analyze(
-                  lightImg,
-                  page.width,
-                  page.height,
-                  'fast',
-                  usageTracker,
-                  'preInspect'
-                );
+                return { page, rawPageIdx, lightImg };
+              })
+            );
+            const batchedGeos = await ImageGeometryService.analyzeBatch(
+              preparedPages.map((p) => ({ imageData: p.lightImg, width: p.page.width, height: p.page.height })),
+              'lite',
+              usageTracker,
+              'preInspect'
+            );
+            preparedPages.forEach(({ page, rawPageIdx, lightImg }, idx) => {
+              const geo = batchedGeos[idx];
+              if (geo) {
                 if (isVerifiedDigitalMarkScheme && pdfRoleRes?.source === 'llm_text') {
                   geo.document_role = 'mark_scheme';
                   geo.is_marking_scheme = true;
@@ -556,10 +572,10 @@ export class PreInspectService {
                 if (!geo._analysisFailed) {
                   geometryByPageIndex.set(rawPageIdx, geo);
                 }
-                sampledImagesByPageIndex.set(rawPageIdx, lightImg);
-                pageDimensionsByPageIndex.set(rawPageIdx, { width: page.width, height: page.height });
-              })
-            );
+              }
+              sampledImagesByPageIndex.set(rawPageIdx, lightImg);
+              pageDimensionsByPageIndex.set(rawPageIdx, { width: page.width, height: page.height });
+            });
           } catch (pdfErr: any) {
             if (pdfErr instanceof UserFacingError) {
               pdfStructuralError = pdfErr.code === 'PDF_UNREADABLE'
@@ -582,7 +598,7 @@ export class PreInspectService {
             lightImg,
             undefined,
             undefined,
-            'fast',
+            'lite',
             usageTracker,
             'preInspect'
           );
@@ -962,10 +978,20 @@ export class PreInspectService {
       return { fileName, role: 'student_paper', pageCount, sampledPages, inspected: false };
     }
 
-    const paperCode = pickBestPaperCode(geos.map((g) => g.paper_code_hint));
-    const examBoard = pickExamBoard(geos.map((g) => g.exam_board), paperCode);
-    const subject = pickDominantSubjectLabel(geos, paperCode);
-    const examSeries = geos.map((g) => g.exam_series).find(Boolean);
+    const rawPaperCode = pickBestPaperCode(geos.map((g) => g.paper_code_hint));
+    const rawExamBoard = pickExamBoard(geos.map((g) => g.exam_board), rawPaperCode);
+    const rawSubject = pickDominantSubjectLabel(geos, rawPaperCode);
+    const rawExamSeries = geos.map((g) => g.exam_series).find(Boolean);
+    const canonicalIdentity = resolvePaperIdentity({
+      board: rawExamBoard,
+      paperCodeHints: [rawPaperCode],
+      examSeries: rawExamSeries,
+      subject: rawSubject,
+    });
+    const paperCode = rawPaperCode || canonicalIdentity.fullPaperCode;
+    const examBoard = rawExamBoard || canonicalIdentity.board;
+    const subject = rawSubject || canonicalIdentity.subject;
+    const examSeries = rawExamSeries || canonicalIdentity.displaySeries;
 
     const schemeCount = geos.filter((g) => g.is_marking_scheme || g.document_role === 'mark_scheme').length;
     const examinerReportCount = geos.filter((g) => g.document_role === 'examiner_report').length;

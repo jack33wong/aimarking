@@ -810,7 +810,25 @@ ${pageHints}
             }
           } catch (error: any) {
             if (error.message && error.message.includes('MAX_TOKENS_EXCEEDED')) {
-              console.warn(`\n\x1b[31m❌ [CLASSIFICATION] MAX_TOKENS hit on Q${questionNumber}. Skipping retry to prevent billing spike.\x1b[0m\n`);
+              if (chunkIndices.length > 1) {
+                const mid = Math.ceil(chunkIndices.length / 2);
+                const leftIndices = chunkIndices.slice(0, mid);
+                const rightIndices = chunkIndices.slice(mid);
+                console.warn(`🔄 [CLASSIFICATION] MAX_TOKENS hit on Q${questionNumber} (${chunkIndices.length} pages) — splitting into [${leftIndices.length}, ${rightIndices.length}] page retries...`);
+                const [leftRes, rightRes] = await Promise.all([
+                  runChunk(chunkIndex, leftIndices),
+                  runChunk(chunkIndex, rightIndices)
+                ]);
+                return {
+                  chunkIndex,
+                  pages: [...leftRes.pages, ...rightRes.pages],
+                  apiUsed: leftRes.apiUsed || rightRes.apiUsed,
+                  usageTokens: (leftRes.usageTokens || 0) + (rightRes.usageTokens || 0),
+                  inputTokens: (leftRes.inputTokens || 0) + (rightRes.inputTokens || 0),
+                  outputTokens: (leftRes.outputTokens || 0) + (rightRes.outputTokens || 0)
+                };
+              }
+              console.warn(`\n\x1b[31m❌ [CLASSIFICATION] MAX_TOKENS hit on Q${questionNumber} (single page). Skipping retry to prevent billing spike.\x1b[0m\n`);
               
               // Gracefully mock a JSON failure response
               parsedChunk = {
@@ -1051,9 +1069,27 @@ ${pageHints}
               selfHealPageIndices.push(globalPageIndex);
             }
           }
+          const hasHeliumStudentWork = safeProcessedQuestions.some((q: any) =>
+            Boolean(
+              q?.hasStudentDrawing ||
+              (Array.isArray(q?.studentWorkLines) && q.studentWorkLines.length > 0) ||
+              (q?.studentWork && q.studentWork !== 'null' && String(q.studentWork).trim().length > 0) ||
+              (Array.isArray(q?.subQuestions) && q.subQuestions.some((sq: any) =>
+                Boolean(
+                  sq?.hasStudentDrawing ||
+                  (Array.isArray(sq?.studentWorkLines) && sq.studentWorkLines.length > 0) ||
+                  (sq?.studentWork && sq.studentWork !== 'null' && String(sq.studentWork).trim().length > 0)
+                )
+              ))
+            )
+          );
+          const heliumCategory = typeof pageResult.category === 'string' && pageResult.category ? pageResult.category : undefined;
+          const baseCategory = (heliumCategory === 'questionAnswer' || hasHeliumStudentWork)
+            ? 'questionAnswer'
+            : rawMapperCategory;
           const effectiveCategory = (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
             ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
-            : rawMapperCategory;
+            : baseCategory;
 
           const normalizedOptionalGroups = normalizeOptionalGroups(pageResult.optionalGroups ?? pageResult.og);
 
@@ -1069,6 +1105,7 @@ ${pageHints}
               llmInputTokens: isFirstPageOfQuestion ? totalInputTokens : 0,
               llmOutputTokens: isFirstPageOfQuestion ? totalOutputTokens : 0,
               mapperHints,
+              ...(pageResult.rotation !== undefined ? { rotation: pageResult.rotation } : {}),
               ...(normalizedOptionalGroups ? { optionalGroups: normalizedOptionalGroups } : {})
             }
           });
@@ -1123,7 +1160,7 @@ ${pageHints}
             );
           }
         } else if (
-          process.env.ENABLE_CLASSIFICATION_SLIM_NON_DB !== 'false' &&
+          process.env.ENABLE_CLASSIFICATION_SLIM_NON_DB === 'true' &&
           !dbSkipContext.hasUploadedMarkScheme &&
           markingTasks.length >= 2
         ) {

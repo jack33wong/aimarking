@@ -1265,21 +1265,26 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 return mx;
             };
 
-            // Standalone holistic rubric recovery: if the entire uploaded mark scheme had NO numbered
-            // questions (e.g. an IB Paper 1C / teacher essay rubric table keyed as "essay"/"rubric" or
-            // only placed in sharedLevelGrids), promote it to question key "1" so it is not silently dropped.
+            // Standalone / multi-criterion non-numeric rubric recovery: if the uploaded mark scheme had NO
+            // numbered questions (e.g. an IB Paper 1C rubric or criteria keyed as "Criterion A", "Criterion B", "Essay"),
+            // preserve ALL substantive criteria instead of silently dropping them.
             if (Object.keys(parsedObj.questions).length === 0) {
-                const rawEntries = Object.entries(rawQuestionsSnapshot).filter(
-                    ([, v]) => v && typeof v === 'object'
-                );
-                const holisticCandidate = rawEntries.find(([, v]: [string, any]) =>
-                    String(v?.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
-                    (Array.isArray(v?.levels) && v.levels.length > 0) ||
-                    (Array.isArray(v?.marks) && v.marks.length > 0)
+                const METADATA_RUBRIC_KEY_RE = /^(general|guidance|notes?|instructions?|overview|summary|header|footer|metadata|rubric_info|exam_details|grade_descriptors?)$/i;
+                const substantiveEntries = Object.entries(rawQuestionsSnapshot).filter(
+                    ([rawKey, v]: [string, any]) => {
+                        if (!v || typeof v !== 'object') return false;
+                        if (METADATA_RUBRIC_KEY_RE.test(String(rawKey || '').trim())) return false;
+                        return (
+                            String(v?.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                            (Array.isArray(v?.levels) && v.levels.length > 0) ||
+                            (Array.isArray(v?.marks) && v.marks.length > 0) ||
+                            String(v?.answer || '').trim().length > 0
+                        );
+                    }
                 );
 
-                if (holisticCandidate) {
-                    const [rawKey, rawVal] = holisticCandidate;
+                if (substantiveEntries.length === 1) {
+                    const [rawKey, rawVal] = substantiveEntries[0];
                     const levelsMax = Array.isArray(rawVal.levels) ? extractLevelsMax(rawVal.levels) : 0;
                     const scoreFromRaw =
                         Number(rawScoresSnapshot[rawKey] || 0) ||
@@ -1289,6 +1294,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     parsedObj.questions['1'] = {
                         ...rawVal,
                         questionNumber: '1',
+                        originalRubricKey: rawKey,
                         paradigm: rawVal.paradigm || (levelsMax > 0 ? 'LEVEL_OF_RESPONSE' : undefined)
                     };
                     if (!parsedObj.subQuestionMaxScores || typeof parsedObj.subQuestionMaxScores !== 'object') {
@@ -1298,6 +1304,27 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                         parsedObj.subQuestionMaxScores['1'] = scoreFromRaw;
                     }
                     parsedObj.isHolisticRubric = true;
+                } else if (substantiveEntries.length >= 2) {
+                    if (!parsedObj.subQuestionMaxScores || typeof parsedObj.subQuestionMaxScores !== 'object') {
+                        parsedObj.subQuestionMaxScores = {};
+                    }
+                    substantiveEntries.forEach(([rawKey, rawVal], idx) => {
+                        const qKey = String(idx + 1);
+                        const levelsMax = Array.isArray(rawVal.levels) ? extractLevelsMax(rawVal.levels) : 0;
+                        const scoreFromRaw =
+                            Number(rawScoresSnapshot[rawKey] || 0) ||
+                            Number(rawVal.totalMarks || rawVal.maxMarks || 0) ||
+                            levelsMax;
+                        parsedObj.questions[qKey] = {
+                            ...rawVal,
+                            questionNumber: qKey,
+                            originalRubricKey: rawKey,
+                            paradigm: rawVal.paradigm || (levelsMax > 0 ? 'LEVEL_OF_RESPONSE' : undefined)
+                        };
+                        if (scoreFromRaw > 0) {
+                            parsedObj.subQuestionMaxScores[qKey] = scoreFromRaw;
+                        }
+                    });
                 } else if (Array.isArray(parsedObj.sharedLevelGrids) && parsedObj.sharedLevelGrids.length > 0) {
                     const grid = parsedObj.sharedLevelGrids.find(
                         (g: any) => g && Array.isArray(g.levels) && g.levels.length > 0
@@ -1910,7 +1937,10 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                             tracker,
                             'markingScheme',
                             useMinimalMsThinking ? 'MINIMAL' : undefined,
-                            useMinimalMsThinking ? { forceThinkingLevel: true } : undefined
+                            {
+                                maxOutputTokensOverride: 32768,
+                                ...(useMinimalMsThinking ? { forceThinkingLevel: true } : {})
+                            }
                         );
                     const { MarkingResultParser } = await import('./MarkingResultParser.js');
                     const extractedJson = MarkingResultParser.extractJsonFromResponse(resp.content);
@@ -1984,9 +2014,14 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                                 tracker,
                                 'markingScheme',
                                 useMinimalMsThinking ? 'MINIMAL' : undefined,
-                                useMinimalMsThinking ? { forceThinkingLevel: true } : undefined
+                                {
+                                    maxOutputTokensOverride: 32768,
+                                    ...(useMinimalMsThinking ? { forceThinkingLevel: true } : {})
+                                }
                             );
-                        return JSON.parse(stripJsonCodeFences(res.content));
+                        const { MarkingResultParser } = await import('./MarkingResultParser.js');
+                        const extractedJson = MarkingResultParser.extractJsonFromResponse(res.content);
+                        return MarkingResultParser.repairJson(extractedJson, res.finishReason === 'MAX_TOKENS');
                     })
                 );
                 rawParsedObj = mergeParsedSchemeChunks(chunkObjs);
@@ -2006,10 +2041,10 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                     ...pages.slice(Math.max(2, pages.length - 3))
                 ].join('\n');
                 const totalMatch = candidatePages.match(
-                    /\b(?:total\s+(?:marks?\s+)?for\s+(?:this\s+)?paper|maximum\s+mark(?:s)?|total\s+for\s+paper|paper\s+total)\s*[:=\-]?\s*(\d{2,3})\b/i
+                    /\b(?:total\s+(?:marks?\s+)?for\s+(?:this\s+)?paper|maximum\s+mark(?:s)?|total\s+for\s+paper|paper\s+total|total\s+marks?)\s*[:=\-]?\s*(\d{2,3})\b|\b(?:total\s*[:=\-]?\s*(\d{2,3})\s*marks?|(\d{2,3})\s+marks?\s+total)\b/i
                 );
                 if (totalMatch) {
-                    const extractedTotal = parseInt(totalMatch[1], 10);
+                    const extractedTotal = parseInt(totalMatch[1] || totalMatch[2] || totalMatch[3] || '0', 10);
                     if (Number.isInteger(extractedTotal) && extractedTotal >= 15 && extractedTotal <= 300) {
                         parsedObj.examDetails.paperTotalMarks = extractedTotal;
                     }
@@ -2130,16 +2165,46 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             let rawParsedObj: any;
             let allChunksSucceeded = true;
             if (lightweightSchemeImages.length <= 12) {
-                const response = await ModelProvider.callGeminiChat(
-                    prompt,
-                    "Extract the marking scheme data from these images into the requested JSON format.",
-                    lightweightSchemeImages,
-                    PARSER_MODEL,
-                    true, // forceJsonResponse
-                    tracker,
-                    'markingScheme'
-                );
-                rawParsedObj = JSON.parse(stripJsonCodeFences(response.content));
+                const { MarkingResultParser } = await import('./MarkingResultParser.js');
+                const parseVisionBatch = async (imgs: string[], label: string): Promise<any | null> => {
+                    const response = await ModelProvider.callGeminiChat(
+                        prompt,
+                        `Extract the marking scheme data from these images${label ? ` (${label})` : ''} into the requested JSON format.`,
+                        imgs,
+                        PARSER_MODEL,
+                        true, // forceJsonResponse
+                        tracker,
+                        'markingScheme',
+                        undefined,
+                        { maxOutputTokensOverride: 32768 }
+                    );
+                    const extracted = MarkingResultParser.extractJsonFromResponse(response.content);
+                    return MarkingResultParser.repairJson(extracted, response.finishReason === 'MAX_TOKENS');
+                };
+                try {
+                    rawParsedObj = await parseVisionBatch(lightweightSchemeImages, '');
+                } catch (singleErr) {
+                    if (lightweightSchemeImages.length >= 4) {
+                        console.warn(`⚠️ [MarkingSchemeParser] Single Vision call failed (${singleErr instanceof Error ? singleErr.message : String(singleErr)}) — retrying as 2 split halves...`);
+                        rawParsedObj = null;
+                    } else {
+                        throw singleErr;
+                    }
+                }
+                const singleQCount = rawParsedObj?.questions && typeof rawParsedObj.questions === 'object'
+                    ? Object.keys(rawParsedObj.questions).length
+                    : 0;
+                if (singleQCount === 0 && lightweightSchemeImages.length >= 4) {
+                    const mid = Math.ceil(lightweightSchemeImages.length / 2);
+                    const [left, right] = await Promise.all([
+                        parseVisionBatch(lightweightSchemeImages.slice(0, mid), `pages 1-${mid}`),
+                        parseVisionBatch(lightweightSchemeImages.slice(mid), `pages ${mid + 1}-${lightweightSchemeImages.length}`)
+                    ]);
+                    const validHalves = [left, right].filter((h) => h && typeof h === 'object');
+                    if (validHalves.length > 0) {
+                        rawParsedObj = mergeParsedSchemeChunks(validHalves);
+                    }
+                }
             } else {
                 const CHUNK_SIZE = 12;
                 const OVERLAP = 1;
@@ -2409,8 +2474,13 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         return ExamCatalogRepository.schemeExistsInDatabase(board, paperCode, examSeries);
     }
 
-    static async examPaperExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
-        return ExamCatalogRepository.examPaperExistsInDatabase(board, paperCode, examSeries);
+    static async examPaperExistsInDatabase(
+        board?: string,
+        paperCode?: string,
+        examSeries?: string,
+        opts?: { ignoreIncompleteAutoPersisted?: boolean }
+    ): Promise<boolean> {
+        return ExamCatalogRepository.examPaperExistsInDatabase(board, paperCode, examSeries, opts);
     }
 
     static async paperExistsInDatabase(board?: string, paperCode?: string, examSeries?: string): Promise<boolean> {
@@ -2740,6 +2810,7 @@ Strict Rules:
         attemptedQuestionPages?: BlankMappedPageForCatalog[];
         hasSeparateOfficialSchemeUpload?: boolean;
         sourceIsDigitalPdf?: boolean;
+        msAlreadyInDb?: boolean;
         qpSourceIsDigitalPdf?: boolean;
         digitalQpPageTexts?: string[];
         preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
@@ -2756,6 +2827,7 @@ Strict Rules:
             attemptedQuestionPages,
             hasSeparateOfficialSchemeUpload = false,
             sourceIsDigitalPdf,
+            msAlreadyInDb = false,
             qpSourceIsDigitalPdf,
             digitalQpPageTexts,
             preExtractedDigitalQuestions,
@@ -2817,8 +2889,9 @@ Strict Rules:
                 ? buildCatalogDocId(board, paperCode, examSeries, 'official_paper')
                 : 'official_paper_unknown';
 
-            // Digital-only Auto-Catalog gate for Mark Schemes (never spend Vision/DB writes on scanned/photo MS)
-            if (sourceIsDigitalPdf === false) {
+            // Digital-only Auto-Catalog gate for Mark Schemes (skip only if MS is NOT already in DB;
+            // half-cataloged DB MS backfills are still allowed to catalog a born-digital QP!).
+            if (sourceIsDigitalPdf === false && !msAlreadyInDb) {
                 console.log(
                     `📊 [CATALOG-AUDIT] docId=${msDocId} | qp=SKIPPED(non_digital_ms) | ms=SKIPPED(non_digital_ms) | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:false)`
                 );
@@ -2866,16 +2939,18 @@ Strict Rules:
 
             // 1. Persist complete official Mark Scheme to `markingSchemes` (decoupled from Question Paper completeness)
             let schemePersisted = false;
-            const schemeBlockedByCurated = isMathOrEnglish
-                ? await this.schemeExistsInDatabase(board, paperCode, examSeries)
-                : false;
+            if (!msAlreadyInDb) {
+                const schemeBlockedByCurated = isMathOrEnglish
+                    ? await this.schemeExistsInDatabase(board, paperCode, examSeries)
+                    : false;
 
-            if (schemeBlockedByCurated) {
-                console.log(`🛡️ [AUTO-CATALOG] Skipped Maths/English marking scheme "${label}" — already exists in markingSchemes. Curated data preserved.`);
-            } else {
-                const schemeCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: schemeReport };
-                await this.saveOfficialSchemeToDatabase(parsedScheme, schemeCtx);
-                schemePersisted = true;
+                if (schemeBlockedByCurated) {
+                    console.log(`🛡️ [AUTO-CATALOG] Skipped Maths/English marking scheme "${label}" — already exists in markingSchemes. Curated data preserved.`);
+                } else {
+                    const schemeCtx: AutoPersistenceAuditContext = { ...(auditContext || {}), completeness: schemeReport };
+                    await this.saveOfficialSchemeToDatabase(parsedScheme, schemeCtx);
+                    schemePersisted = true;
+                }
             }
 
             // 2. If Question Paper is official, digital, and incomplete, extract cleanly from the digital PDF text layer first
@@ -2888,7 +2963,7 @@ Strict Rules:
                     ? this.selectBlankPagesCoveringMissingQuestions(parsedScheme, effectiveExtractedQuestions, blankMappedPages)
                     : null;
             if (allowQpCatalog && !isQuestionPaperUnofficial && !paperReport.isComplete && (hasPreExtractedDigital || hasDigitalQpTexts || legacyBlankSelection?.canComplete)) {
-                const alreadyInFullExamPapers = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
+                const alreadyInFullExamPapers = await this.examPaperExistsInDatabase(board, paperCode, examSeries, { ignoreIncompleteAutoPersisted: true });
                 if (!alreadyInFullExamPapers) {
                     if (hasPreExtractedDigital) {
                         console.log(`⚡ [AUTO-CATALOG] Reusing unified DigitalPaperStructure (${preExtractedDigitalQuestions!.length} extracted entries, 0 extra LLM calls) for ${label}.`);
@@ -2967,7 +3042,7 @@ Strict Rules:
                 console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label}; skipped fullExamPapers (student script / question paper flagged as unofficial or lined-paper).`);
             } else if (paperReport.isComplete) {
                 const paperBlockedByCurated = isMathOrEnglish
-                    ? await this.examPaperExistsInDatabase(board, paperCode, examSeries)
+                    ? await this.examPaperExistsInDatabase(board, paperCode, examSeries, { ignoreIncompleteAutoPersisted: true })
                     : false;
 
                 if (paperBlockedByCurated) {
@@ -3000,7 +3075,7 @@ Strict Rules:
                 }
 
                 const paperBlockedByCurated = isMathOrEnglish
-                    ? await this.examPaperExistsInDatabase(board, paperCode, examSeries)
+                    ? await this.examPaperExistsInDatabase(board, paperCode, examSeries, { ignoreIncompleteAutoPersisted: true })
                     : false;
 
                 if (matchedNonEmptyBases.size >= 3 && !paperBlockedByCurated) {
@@ -3147,9 +3222,6 @@ Strict Rules:
                 return { persisted: false, reasons: ['No front-page total marks or question count detected'] };
             }
 
-            const label = `${board} ${paperCode} ${examSeries}`.trim();
-            const qpDocId = buildCatalogDocId(board, paperCode, examSeries, 'official_paper');
-
             const cleanRawSubject = (subject && !/^(UNSUPPORTED_SUBJECT|UNIVERSAL_BYOMS|GENERAL|UNKNOWN|N\/A)$/i.test(subject.trim()))
                 ? subject.trim()
                 : undefined;
@@ -3167,6 +3239,10 @@ Strict Rules:
                 qualification: cleanRawQual,
                 tier: cleanRawTier,
             });
+            const canonicalBoard = resolvedIdentity.board || board;
+            const canonicalPaperCode = resolvedIdentity.fullPaperCode || paperCode;
+            const label = `${canonicalBoard} ${canonicalPaperCode} ${examSeries}`.trim();
+            const qpDocId = buildCatalogDocId(canonicalBoard, canonicalPaperCode, examSeries, 'official_paper');
             const resolvedSubject = resolvedIdentity.subject || 'General';
             const resolvedQualification = resolvedIdentity.qualification || qualification || 'GCSE';
             const resolvedTier = resolvedIdentity.tier || tier || 'N/A';
@@ -3183,7 +3259,7 @@ Strict Rules:
             }
 
             // Zero-LLM-cost DB check FIRST: never re-extract or overwrite existing papers
-            const alreadyExists = await this.examPaperExistsInDatabase(board, paperCode, examSeries);
+            const alreadyExists = await this.examPaperExistsInDatabase(canonicalBoard, canonicalPaperCode, examSeries);
             if (alreadyExists) {
                 console.log(
                     `📊 [CATALOG-AUDIT] docId=${qpDocId} | qp=SKIPPED(already_exists) | ms=N/A | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:false)`
@@ -3302,8 +3378,8 @@ Strict Rules:
             });
 
             const saved = await ExamCatalogRepository.saveStandaloneQuestionPaperToDatabase({
-                board,
-                paperCode,
+                board: canonicalBoard,
+                paperCode: canonicalPaperCode,
                 examSeries,
                 subject: resolvedSubject,
                 qualification: resolvedQualification,

@@ -11,7 +11,7 @@ import { ImageStorageService } from './imageStorageService.js';
 import { getBaseQuestionNumber, sanitizePaperCodeForTitle } from '../utils/TextNormalizationUtils.js';
 import { formatMarkingSchemeAsBullets } from '../config/prompts.js';
 import { generateSessionTitleFromDetectionResults } from './marking/questionDetectionService.js';
-import { parseMarkingScope } from './marking/MarkingScopeUtils.js';
+import { parseMarkingScope, extractDeterministicInstructionProfile } from './marking/MarkingScopeUtils.js';
 import type {
   SessionContext,
   MarkingSessionContext,
@@ -1819,12 +1819,17 @@ export class SessionManagementService {
       return items;
     };
 
+    const summaryPolicyProfile = extractDeterministicInstructionProfile(customText);
+    const hasCustomResponseLanguage = Boolean(summaryPolicyProfile.responseLanguage);
+
     // ⚡ FAST DETERMINISTIC PATH FOR 1–3 SHORT QUESTIONS ($0.00 summary LLM cost):
-    // Skips the 3–5s LLM summary call for small uploads (unless it's a large-mark full paper missing DB boundaries).
+    // Skips the 3–5s LLM summary call for small uploads (unless it's a large-mark full paper missing DB boundaries
+    // or the user requested a non-English responseLanguage).
     const needsLlmBoundaryEstimate = !hasDbBoundaries && Boolean(examInfo) && !examInfo?.isModified && preTotalMarks >= 40;
     const isSmallDeterministicUpload =
       (allQuestionResults.length <= 2 || (allQuestionResults.length <= 3 && preTotalMarks < 25)) &&
-      !needsLlmBoundaryEstimate;
+      !needsLlmBoundaryEstimate &&
+      !hasCustomResponseLanguage;
     if (isSmallDeterministicUpload) {
       const isFullScore = preTotalMarks > 0 && preAwardedMarks >= preTotalMarks;
       const markChips = buildMarkChips();
@@ -1935,6 +1940,15 @@ export class SessionManagementService {
     if (!isGenericUploadPlaceholder) {
       const safeRequest = trimmedCustomText.replace(/\s+/g, ' ').slice(0, 400);
       promptData += `STUDENT REQUEST / GOAL: "${safeRequest}"\n(Directly address this goal in your summary — e.g. if they mention upcoming mocks/exams or wanting to see weaknesses, prioritize their highest-impact mark-loss areas and urgent revision priorities.)\n`;
+      if (summaryPolicyProfile.responseLanguage) {
+        promptData += `RESPONSE LANGUAGE: Write ALL prose fields (headline, feedback, topic labels, mastered, focusNext) in ${summaryPolicyProfile.responseLanguage} (override default English wording).\n`;
+      }
+      if (summaryPolicyProfile.detailLevel) {
+        promptData += `DETAIL LEVEL: ${summaryPolicyProfile.detailLevel}\n`;
+      }
+      if (summaryPolicyProfile.strictness) {
+        promptData += `STRICTNESS: ${summaryPolicyProfile.strictness}\n`;
+      }
       if (resolvedMarkingSource.type === 'general' && /\bmark(?:ing)?\s*scheme\b/i.test(safeRequest)) {
         promptData += `MARKING SCHEME NOTE: No official mark scheme was found in the database for this paper, so marking used standard exam-board marking scheme criteria. Briefly and transparently note this so the student knows.\n`;
       }

@@ -66,7 +66,27 @@ export class CatalogCompletenessValidator {
     for (const [k, v] of Object.entries(parsedScheme?.questions || {})) {
       const nk = normQuestionKey(k);
       if (!nk || !/\d/.test(nk) || scores.has(nk)) continue;
-      scores.set(nk, sumSchemeMarkWeights((v as any)?.marks) || 0);
+      const qObj = v as any;
+      const marksArr = Array.isArray(qObj?.marks) ? qObj.marks : [];
+      const isAoLabeled =
+        marksArr.length > 0 &&
+        marksArr.every((m: any) =>
+          /^AO\d+(?::\d+)?$/i.test(String(typeof m === 'object' && m !== null ? (m.mark ?? m.code ?? '') : m).trim())
+        );
+      let fallbackScore = sumSchemeMarkWeights(qObj?.marks) || 0;
+      const explicitTotal = Number(qObj?.totalMarks || qObj?.maxMarks || 0);
+      const contentPlusSpag = Number(qObj?.contentMaxMarks || 0) + Number(qObj?.spagMaxMarks || 0);
+      let levelsMax = 0;
+      if (Array.isArray(qObj?.levels)) {
+        for (const lvl of qObj.levels) {
+          const nums = String(lvl?.maxMarks ?? lvl?.markRange ?? '').match(/\d+/g)?.map(Number) || [];
+          if (nums.length > 0) levelsMax = Math.max(levelsMax, ...nums);
+        }
+      }
+      if (!(fallbackScore > 0) || isAoLabeled || contentPlusSpag > 0 || levelsMax > 0) {
+        fallbackScore = Math.max(fallbackScore, explicitTotal, contentPlusSpag, levelsMax);
+      }
+      scores.set(nk, fallbackScore || 0);
     }
     return scores;
   }
@@ -133,13 +153,22 @@ export class CatalogCompletenessValidator {
 
       const decimalIdx = subParts.map((p) => p.match(/^\.(\d+)/)?.[1]).filter(Boolean).map(Number);
       const ROMANS = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'];
-      const isRomanOnly = subParts.every((p) => ROMANS.includes(p));
+      const extractLeadingRoman = (p: string): string | null => {
+        const m = p.match(/^((?:viii|vii|iii|vi|iv|ii|ix|i|v|x))(?:[a-z]|$)/i);
+        return m && ROMANS.includes(m[1].toLowerCase()) ? m[1].toLowerCase() : null;
+      };
+      const leadingRomans = subParts.map(extractLeadingRoman);
+      const isRomanOnly =
+        subParts.every((p) => ROMANS.includes(p)) ||
+        (leadingRomans.every((r) => r !== null) &&
+          leadingRomans.some((r) => r === 'i' || r === 'ii' || r === 'iii' || r === 'iv'));
       const letterIdx = isRomanOnly ? [] : (subParts.map((p) => p.match(/^([a-z])/)?.[1]).filter(Boolean) as string[]);
 
       if (isRomanOnly) {
-        const maxIdx = Math.max(...subParts.map((p) => ROMANS.indexOf(p)));
+        const presentRomans = Array.from(new Set(leadingRomans.filter(Boolean) as string[]));
+        const maxIdx = Math.max(...presentRomans.map((r) => ROMANS.indexOf(r)));
         const missing = ROMANS.slice(0, maxIdx + 1)
-          .filter((r) => !subParts.includes(r))
+          .filter((r) => !presentRomans.includes(r))
           .map((r) => `${b}${r}`);
         if (missing.length > 0) reasons.push(`Missing sub-question(s): ${missing.join(', ')}`);
       }
@@ -190,7 +219,16 @@ export class CatalogCompletenessValidator {
       hasOptionalGuidanceCue ||
       this.isMultiOptionPaperSubject(parsedScheme?.examDetails?.subject, parsedScheme?.examDetails?.paperCode);
     const hasStrongStructuralCompleteness =
-      reasons.length === 0 && dc?.isComplete === true && baseNums.length >= 4 && schemeTotalMarks >= 60;
+      reasons.length === 0 &&
+      dc?.isComplete !== false &&
+      String(dc?.isComplete ?? '').toLowerCase() !== 'false' &&
+      baseNums.length >= 3 &&
+      schemeTotalMarks >= 40;
+
+    const promotedSpagTotal = Object.values(parsedScheme?.questions || {}).reduce<number>(
+      (sum, q: any) => sum + (Number(q?.spagMaxMarks || 0) || 0),
+      0
+    );
 
     if (!expectedTotalMarks) {
       if (isMultiOptionScheme && hasStrongStructuralCompleteness) {
@@ -201,7 +239,11 @@ export class CatalogCompletenessValidator {
         reasons.push('Cannot verify completeness: paper total marks not stated on question paper cover or mark scheme');
       }
     } else if (schemeTotalMarks !== expectedTotalMarks) {
-      if (isMultiOptionScheme && hasStrongStructuralCompleteness && schemeTotalMarks > expectedTotalMarks) {
+      if (promotedSpagTotal > 0 && schemeTotalMarks - promotedSpagTotal === expectedTotalMarks) {
+        warnings.push(
+          `Scheme total (${schemeTotalMarks}) matches paper total (${expectedTotalMarks}) plus ${promotedSpagTotal} promoted SPaG marks`
+        );
+      } else if (isMultiOptionScheme && hasStrongStructuralCompleteness && schemeTotalMarks > expectedTotalMarks) {
         warnings.push(
           `Multi-option official scheme: sum of all optional questions (${schemeTotalMarks} marks) exceeds candidate paper total (${expectedTotalMarks} marks)`
         );

@@ -338,6 +338,7 @@ export function rescueOrphanTopLineSpillover(params: {
             targetNode.studentWorkLines.push({
                 id: `p${nextPageIdx}_q${prevBaseQ}_line_${nextLineSeq++}`,
                 text: cleanText,
+                ocrSource: 'mathpix',
                 pageIndex: nextPageIdx,
                 position: {
                     x: coords.x,

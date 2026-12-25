@@ -15,6 +15,9 @@ import {
   areExamSeriesEquivalent,
   canonicalizeExamSeries,
   hasExplicitSittingPeriod,
+  buildCatalogDocId,
+  normalizeExamBoardName,
+  normalizeFullPaperCode,
 } from '../../../domain/curriculum/index.js';
 import {
   CatalogCompletenessValidator,
@@ -172,40 +175,47 @@ export class ExamCatalogRepository {
   static async examPaperExistsInDatabase(
     board?: string,
     paperCode?: string,
-    examSeries?: string
+    examSeries?: string,
+    opts?: { ignoreIncompleteAutoPersisted?: boolean }
   ): Promise<boolean> {
     try {
       const rawCode = String(paperCode || '').trim();
       if (!rawCode) return false;
 
+      const ignoreIncomplete = Boolean(opts?.ignoreIncompleteAutoPersisted);
+      const isBlockingDoc = (data: any): boolean => {
+        if (!ignoreIncomplete) return true;
+        if (!isAutoPersistedDoc(data)) return true;
+        return data?.hasMarkingScheme !== false && data?.isPartialCatalog !== true;
+      };
+
       const db = getFirestore();
       const norm = (s: string) => String(s || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
       const slug = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
       const targetNormCode = norm(rawCode);
+      const canonicalBoard = board ? (normalizeExamBoardName(board) || board) : board;
+      const canonicalCode = normalizeFullPaperCode(rawCode) || rawCode.toUpperCase();
       const canonicalSeries = canonicalizeExamSeries(examSeries);
       const targetSeriesYear = canonicalSeries.year || (examSeries || '').match(/\b(20\d{2})\b/)?.[1] || '';
 
       if (db && board && examSeries) {
+        const candidateDocIds = new Set<string>();
+        if (canonicalBoard) {
+          candidateDocIds.add(buildCatalogDocId(canonicalBoard, canonicalCode, examSeries, 'official_paper'));
+        }
         const candidateSeriesSlugs = Array.from(
           new Set([slug(examSeries), slug(canonicalSeries.displaySeries), slug(canonicalSeries.canonicalSittingKey)].filter(Boolean))
         );
         for (const seriesSlug of candidateSeriesSlugs) {
-          const autoQpDocId = `official_paper_${slug(board)}_${slug(rawCode)}_${seriesSlug}`;
-          const autoQpDoc = await db.collection('fullExamPapers').doc(autoQpDocId).get();
-          if (autoQpDoc.exists) {
-            const autoData = autoQpDoc.data();
-            const docSeries = String(autoData?.metadata?.exam_series || autoData?.examDetails?.exam_series || autoData?.metadata?.date || '').trim();
-            if (!examSeries || isStrictSeriesMatch(examSeries, docSeries)) {
-              return true;
-            }
-          }
-
-          const legacyQpDocId = `${slug(board)}_${slug(rawCode)}_${seriesSlug}`;
-          const legacyQpDoc = await db.collection('fullExamPapers').doc(legacyQpDocId).get();
-          if (legacyQpDoc.exists) {
-            const legacyData = legacyQpDoc.data();
-            const docSeries = String(legacyData?.metadata?.exam_series || legacyData?.examDetails?.exam_series || legacyData?.metadata?.date || '').trim();
-            if (!examSeries || isStrictSeriesMatch(examSeries, docSeries)) {
+          candidateDocIds.add(`official_paper_${slug(board)}_${slug(rawCode)}_${seriesSlug}`);
+          candidateDocIds.add(`${slug(board)}_${slug(rawCode)}_${seriesSlug}`);
+        }
+        for (const candidateId of candidateDocIds) {
+          const snap = await db.collection('fullExamPapers').doc(candidateId).get();
+          if (snap.exists) {
+            const docData = snap.data();
+            const docSeries = String(docData?.metadata?.exam_series || docData?.examDetails?.exam_series || docData?.metadata?.date || '').trim();
+            if ((!examSeries || isStrictSeriesMatch(examSeries, docSeries)) && isBlockingDoc(docData)) {
               return true;
             }
           }
@@ -220,9 +230,9 @@ export class ExamCatalogRepository {
         }
         if (examSeries) {
           const pSeries = String(p?.metadata?.exam_series || p?.examDetails?.exam_series || p?.metadata?.date || '');
-          return isStrictSeriesMatch(examSeries, pSeries);
+          if (!isStrictSeriesMatch(examSeries, pSeries)) return false;
         }
-        return true;
+        return isBlockingDoc(p);
       });
       return matchingPapers.length > 0;
     } catch {
@@ -257,8 +267,9 @@ export class ExamCatalogRepository {
 
       const details = parsedObj.examDetails || {};
       const rawBoard = String(details.board || '').trim();
-      const board = /^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard;
-      const paperCode = String(details.paperCode || '').trim().toUpperCase();
+      const board = normalizeExamBoardName(rawBoard) || (/^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard);
+      const rawPaperCode = String(details.paperCode || '').trim();
+      const paperCode = normalizeFullPaperCode(rawPaperCode) || rawPaperCode.toUpperCase();
       const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
         details.subject,
         details.qualification,
@@ -271,9 +282,7 @@ export class ExamCatalogRepository {
       const qualification = (cleanQual || 'GCSE').replace(/\s*\(9-1\)\s*/gi, '').trim() || 'GCSE';
       const tier = String(details.tier || 'N/A').trim();
 
-      const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      const seriesSlug = slug(canonicalSitting.canonicalSittingKey || examSeries);
-      const docId = `official_${slug(board)}_${slug(paperCode)}_${seriesSlug}`;
+      const docId = buildCatalogDocId(board, paperCode, examSeries, 'official');
 
       const existingDoc = await db.collection('markingSchemes').doc(docId).get();
       if (existingDoc.exists) {
@@ -449,8 +458,9 @@ export class ExamCatalogRepository {
 
       const details = parsedScheme.examDetails || {};
       const rawBoard = String(details.board || '').trim();
-      const board = /^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard;
-      const paperCode = String(details.paperCode || '').trim().toUpperCase();
+      const board = normalizeExamBoardName(rawBoard) || (/^(?:wjec\s*\/?\s*)?eduqas$/i.test(rawBoard) ? 'WJEC Eduqas' : rawBoard);
+      const rawPaperCode = String(details.paperCode || '').trim();
+      const paperCode = normalizeFullPaperCode(rawPaperCode) || rawPaperCode.toUpperCase();
       const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
         details.subject,
         details.qualification,
@@ -463,9 +473,7 @@ export class ExamCatalogRepository {
       const qualification = (cleanQual || 'GCSE').replace(/\s*\(9-1\)\s*/gi, '').trim() || 'GCSE';
       const tier = String(details.tier || 'N/A').trim();
 
-      const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      const seriesSlug = slug(canonicalSitting.canonicalSittingKey || examSeries);
-      const docId = `official_paper_${slug(board)}_${slug(paperCode)}_${seriesSlug}`;
+      const docId = buildCatalogDocId(board, paperCode, examSeries, 'official_paper');
 
       const rawScores: Record<string, any> = parsedScheme.subQuestionMaxScores || {};
       const schemeScores = new Map<string, number>();
@@ -569,9 +577,9 @@ export class ExamCatalogRepository {
       const countNonEmptyContent = (qs: any[]): number => {
         let count = 0;
         for (const q of qs || []) {
-          if (String(q?.question_text || '').trim()) count++;
+          if (String(q?.question_text || q?.text || '').trim()) count++;
           for (const sq of q?.sub_questions || []) {
-            if (String(sq?.question_text || '').trim()) count++;
+            if (String(sq?.question_text || sq?.text || '').trim()) count++;
           }
         }
         return count;
@@ -604,11 +612,18 @@ export class ExamCatalogRepository {
               mergedByBase.set(bn, nq);
               continue;
             }
+            if (!String(prev.question_text || '').trim() && String(prev.text || '').trim()) {
+              prev.question_text = String(prev.text).trim();
+            }
             if (!String(prev.question_text || '').trim() && String(nq.question_text || '').trim()) {
               prev.question_text = nq.question_text;
             }
             if (!prev.marks && nq.marks) prev.marks = nq.marks;
-            const prevSubs: any[] = Array.isArray(prev.sub_questions) ? prev.sub_questions : [];
+            const prevSubs: any[] = (Array.isArray(prev.sub_questions) ? prev.sub_questions : []).map((s: any) => ({
+              ...s,
+              question_part: String(s?.question_part || s?.part || ''),
+              question_text: String(s?.question_text || s?.text || ''),
+            }));
             const prevSubByPart = new Map(prevSubs.map((s: any) => [String(s?.question_part || ''), s]));
             for (const nsq of nq.sub_questions || []) {
               const part = String(nsq?.question_part || '');
@@ -748,8 +763,8 @@ export class ExamCatalogRepository {
       if (!db) return false;
 
       const {
-        board,
-        paperCode,
+        board: rawBoard,
+        paperCode: rawPaperCode,
         examSeries,
         subject = 'General',
         qualification = 'GCSE',
@@ -761,13 +776,13 @@ export class ExamCatalogRepository {
         auditContext,
       } = params;
 
-      if (!board || !paperCode || !examSeries) return false;
+      if (!rawBoard || !rawPaperCode || !examSeries) return false;
 
+      const board = normalizeExamBoardName(rawBoard) || rawBoard;
+      const paperCode = normalizeFullPaperCode(rawPaperCode) || rawPaperCode.toUpperCase();
       const canonicalSitting = canonicalizeExamSeries(examSeries);
       const displaySeries = canonicalSitting.displaySeries || examSeries;
-      const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      const seriesSlug = slug(canonicalSitting.canonicalSittingKey || displaySeries);
-      const docId = `official_paper_${slug(board)}_${slug(paperCode)}_${seriesSlug}`;
+      const docId = buildCatalogDocId(board, paperCode, examSeries, 'official_paper');
 
       const existingSnap = await db.collection('fullExamPapers').doc(docId).get();
       if (existingSnap.exists) {
@@ -785,7 +800,7 @@ export class ExamCatalogRepository {
         if (!questionsMap[base]) {
           questionsMap[base] = {
             question_number: base,
-            text: '',
+            question_text: '',
             marks: questionMarksMap.get(base) || undefined,
             sub_questions: [] as any[],
           };
@@ -793,16 +808,16 @@ export class ExamCatalogRepository {
 
         const text = String(q.text || '').trim();
         if (nk === base) {
-          if (text && !questionsMap[base].text) questionsMap[base].text = text;
+          if (text && !questionsMap[base].question_text) questionsMap[base].question_text = text;
         } else {
-          if (q.parentText && !questionsMap[base].text) {
-            questionsMap[base].text = String(q.parentText).trim();
+          if (q.parentText && !questionsMap[base].question_text) {
+            questionsMap[base].question_text = String(q.parentText).trim();
           }
-          const partSuffix = nk.slice(base.length);
-          if (partSuffix && !questionsMap[base].sub_questions.some((s: any) => s.part === partSuffix)) {
+          const partSuffix = nk.slice(base.length).replace(/^\./, '');
+          if (partSuffix && !questionsMap[base].sub_questions.some((s: any) => s.question_part === partSuffix)) {
             questionsMap[base].sub_questions.push({
-              part: partSuffix,
-              text: text || `Question ${nk}`,
+              question_part: partSuffix,
+              question_text: text || `Question ${nk}`,
               marks: questionMarksMap.get(nk) || undefined,
             });
           }
@@ -813,7 +828,7 @@ export class ExamCatalogRepository {
         .map((q: any) => ({
           ...q,
           sub_questions: (q.sub_questions || []).sort((a: any, b: any) =>
-            compareCanonicalQuestionKeys(`${q.question_number}${a.part}`, `${q.question_number}${b.part}`)
+            compareCanonicalQuestionKeys(`${q.question_number}${a.question_part}`, `${q.question_number}${b.question_part}`)
           ),
         }))
         .sort((a: any, b: any) => compareCanonicalQuestionKeys(String(a.question_number), String(b.question_number)));

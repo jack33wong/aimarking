@@ -33,6 +33,7 @@ export interface SecondPassVerificationInput {
   firstPassFeedback?: string;
   customText?: string;
   userInstructionProfile?: UserInstructionProfile | null;
+  pageImages?: string[];
   model?: any;
   tracker?: UsageTracker;
   forceEnableInTest?: boolean;
@@ -158,7 +159,24 @@ Rules:
       } else if (Array.isArray(rawScheme.marks) && rawScheme.marks.length > 0) {
         schemePayload.marks = rawScheme.marks.slice(0, 25);
       }
-      const schemeSummary = JSON.stringify(schemePayload, null, 2).slice(0, 8000);
+      const MAX_SCHEME_SUMMARY_CHARS = 20000;
+      let schemeSummary = JSON.stringify(schemePayload, null, 2);
+      if (schemeSummary.length > MAX_SCHEME_SUMMARY_CHARS && schemePayload.subQuestionTexts) {
+        const trimmed = { ...schemePayload };
+        delete trimmed.subQuestionTexts;
+        schemeSummary = JSON.stringify(trimmed, null, 2);
+      }
+      if (schemeSummary.length > MAX_SCHEME_SUMMARY_CHARS && Array.isArray(schemePayload.indicativeContent)) {
+        const trimmed: Record<string, any> = {
+          ...schemePayload,
+          indicativeContent: schemePayload.indicativeContent.slice(0, 12),
+        };
+        delete trimmed.subQuestionTexts;
+        schemeSummary = JSON.stringify(trimmed, null, 2);
+      }
+      if (schemeSummary.length > MAX_SCHEME_SUMMARY_CHARS) {
+        schemeSummary = schemeSummary.slice(0, MAX_SCHEME_SUMMARY_CHARS);
+      }
 
       const firstPassAnnoSummary = Array.isArray(input.firstPassAnnotations) && input.firstPassAnnotations.length > 0
         ? input.firstPassAnnotations
@@ -197,15 +215,22 @@ ${String(input.firstPassFeedback || 'N/A').slice(0, 800)}
 First-Pass Rubric Evaluation:
 ${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000) : 'N/A'}${userInstructionBlock}`;
 
+      const needsVerifierImages =
+        (check.reason === 'disputed_frq' || studentText.includes('[DRAWING]')) &&
+        Array.isArray(input.pageImages) &&
+        input.pageImages.length > 0;
+      const verifierImages = needsVerifierImages ? input.pageImages!.slice(0, 2) : [];
+
       const resp = await ModelProvider.callGeminiChat(
         systemPrompt,
         userPrompt,
-        [],
+        verifierImages,
         input.model || 'fast',
         true,
         input.tracker,
         'marking',
-        isCeilingLoR ? 'MEDIUM' : 'LOW'
+        isCeilingLoR ? 'MEDIUM' : 'LOW',
+        needsVerifierImages ? { defaultMediaResolution: 'MEDIUM' } : undefined
       );
 
       const cleanJson = String(resp.content || '')

@@ -11,6 +11,9 @@ import type { SubjectProfile, SubjectGate } from '../../../config/subjectProfile
 import type { DetectedPaperGroup } from '../../../utils/UserFacingError.js';
 import type { CoverExamMetadata, PaperIdentity } from '../../../domain/curriculum/index.js';
 import type { DigitalPaperStructure } from '../../../domain/marking/QuestionBudgetResolver.js';
+import type { MarkingPolicy } from './PolicyCompiler.js';
+import type { ImmutableDocumentSet } from './DocumentIngestor.js';
+import type { SchemeResolution } from './SchemeResolver.js';
 import { resolveExecutionPlan } from '../../../config/aiModels.js';
 
 export interface IntakePdfArtifact {
@@ -180,6 +183,8 @@ export interface PipelineExecutionContext {
     logStep: (stepName: string, modelInfo: string) => () => void;
 
     // Stage 1A state
+    markingPolicy?: MarkingPolicy;
+    documentSet?: ImmutableDocumentSet;
     intakePdfArtifacts?: Map<number, IntakePdfArtifact>;
     paperIdentity?: PaperIdentity;
     userId: string | null;
@@ -298,6 +303,8 @@ export interface PipelineExecutionContext {
         fileName?: string;
         uncoveredQuestions?: string[];
     };
+    parsedUserUploadedScheme?: any;
+    schemeResolution?: SchemeResolution;
 
     // Stage 4 (Task & Marking) state
     allQuestionResults: QuestionResult[];

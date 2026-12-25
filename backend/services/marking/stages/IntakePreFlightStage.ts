@@ -85,7 +85,7 @@ export function extractCoverPaperMetadata(params: {
     .replace(/(?<![a-z0-9])20\d{2}[-_](?:0[1-9]|1[0-2])[-_](?:0[1-9]|[12]\d|3[01])(?![a-z0-9])/gi, ' ');
   const coverTextOnly = coverSnippets.join(' ');
 
-  const boardRegex = /(?<![a-z0-9])(Edexcel|Pearson|AQA|OCR|WJEC|Eduqas|CIE|Cambridge|CCEA|SQA|IB)(?![a-z0-9])/i;
+  const boardRegex = /(?<![a-z0-9])(OxfordAQA|College\s+Board|Edexcel|Pearson|AQA|OCR|WJEC|Eduqas|CIE|Cambridge|CCEA|SQA|IB)(?![a-z0-9])/i;
   const coverBoard = coverTextOnly.match(boardRegex)?.[1];
   const detectedBoard = coverBoard || sanitizedFileNames.match(boardRegex)?.[1];
 
@@ -105,7 +105,7 @@ export function extractCoverPaperMetadata(params: {
     coverPaperCode;
 
   const explicitSeriesRegex =
-    /(?<![a-z0-9])((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may(?:\s*\/\s*june)?|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?(?:\s*\/\s*nov(?:ember)?)?|nov(?:ember)?|dec(?:ember)?|summer|autumn|winter|spring|series[\s_-]+\d+)[\s_-]*(?:20\d{2}))(?![a-z0-9])/i;
+    /(?<![a-z0-9])((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may(?:\s*\/\s*june?)?|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?(?:\s*\/\s*nov(?:ember)?)?|nov(?:ember)?|dec(?:ember)?|summer|autumn|winter|spring|series[\s_-]+\d+)[\s_-]*(?:20\d{2}))(?![a-z0-9])/i;
 
   const coverSeriesMatch = coverTextOnly.match(explicitSeriesRegex)?.[1];
   const rawExamSeries = coverSeriesMatch || sanitizedFileNames.match(explicitSeriesRegex)?.[1];
@@ -122,6 +122,26 @@ export function extractCoverPaperMetadata(params: {
     hasFourDigitYear,
     hasCoverVerifiedMetadata,
   };
+}
+
+/**
+ * Resolves paper total marks prioritizing explicit front-cover pages (`is_cover_page === true`)
+ * so interior section totals never outvote the cover page total.
+ */
+export function resolveCoverPriorityPaperTotal(geometryResults: any[]): number | null {
+  const nonMs = (geometryResults || []).filter(
+    (g) => g && !g.is_marking_scheme && Number(g.paper_total_marks_hint) > 0
+  );
+  const coverGeos = nonMs.filter((g) => g.is_cover_page === true);
+  const pool = coverGeos.length > 0 ? coverGeos : nonMs;
+  if (pool.length === 0) return null;
+
+  const votes = new Map<number, number>();
+  for (const g of pool) {
+    const val = Number(g.paper_total_marks_hint);
+    votes.set(val, (votes.get(val) || 0) + 1);
+  }
+  return Array.from(votes.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
 export function computeGeoSubjectVote(

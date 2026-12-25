@@ -166,22 +166,46 @@ export class ScoreAuditor {
             const resolveBucketMarkValue = (ann: any): number =>
                 bucketEffectiveMap.has(ann) ? bucketEffectiveMap.get(ann)! : sanitizeValue(ann.text || '0', ann.action);
 
+            const getMarkPriority = (ann: any): number => {
+                const ch = String(ann?.text || '').trim().charAt(0).toUpperCase();
+                if (ch === 'A') return 3;
+                if (ch === 'B') return 2;
+                return 1;
+            };
+
             let currentVal = 0;
             let subInferredMax = 0;
-            const survivors: any[] = [];
-            for (const ann of anns) {
-                if (ann.action === 'not_attempted' || ann.isUnattempted || ann.action === 'circle') {
-                    survivors.push(ann);
-                    continue;
+            const indexed = anns.map((ann, origIdx) => {
+                const isNonMark = ann.action === 'not_attempted' || ann.isUnattempted || ann.action === 'circle';
+                const val = isNonMark ? 0 : resolveBucketMarkValue(ann);
+                if (!isNonMark) {
+                    const attemptedW = (ann.action === 'cross')
+                        ? countAttemptedWeight(ann.text || '0', ann.action)
+                        : Math.max(val, countAttemptedWeight(ann.text || '0', ann.action) > 1 && val === 1 ? 1 : countAttemptedWeight(ann.text || '0', ann.action));
+                    subInferredMax += attemptedW;
                 }
-                const val = resolveBucketMarkValue(ann);
-                const attemptedW = (ann.action === 'cross') ? countAttemptedWeight(ann.text || '0', ann.action) : Math.max(val, countAttemptedWeight(ann.text || '0', ann.action) > 1 && val === 1 ? 1 : countAttemptedWeight(ann.text || '0', ann.action));
-                subInferredMax += attemptedW;
-                if (currentVal + val <= effectiveSubBudget) {
-                    survivors.push(ann);
-                    currentVal += val;
+                return { ann, origIdx, isNonMark, val, priority: getMarkPriority(ann) };
+            });
+
+            const keptIdxSet = new Set<number>();
+            // Always retain non-mark and 0-mark annotations
+            for (const entry of indexed) {
+                if (entry.isNonMark || entry.val <= 0) {
+                    keptIdxSet.add(entry.origIdx);
                 }
             }
+            // Select positive mark annotations by A > B > M priority (preserving original order on ties)
+            const positiveEntries = indexed
+                .filter(e => !e.isNonMark && e.val > 0)
+                .sort((a, b) => (b.priority - a.priority) || (a.origIdx - b.origIdx));
+            for (const entry of positiveEntries) {
+                if (currentVal + entry.val <= effectiveSubBudget) {
+                    keptIdxSet.add(entry.origIdx);
+                    currentVal += entry.val;
+                }
+            }
+            // Restore kept annotations in original reading order
+            const survivors = indexed.filter(e => keptIdxSet.has(e.origIdx)).map(e => e.ann);
             survivors.forEach(s => survivorList.push(s));
             grandTotal += currentVal;
 

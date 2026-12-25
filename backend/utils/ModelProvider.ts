@@ -210,7 +210,7 @@ export class ModelProvider {
     tracker?: any,
     phase: ModelPhase = 'other',
     thinkingLevelOverride?: 'NONE' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH',
-    callOptions?: { forceThinkingLevel?: boolean }
+    callOptions?: { forceThinkingLevel?: boolean; maxOutputTokensOverride?: number }
   ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
       const { resolveExecutionPlan } = await import('../config/aiModels.js');
@@ -224,7 +224,7 @@ export class ModelProvider {
       const lowerModelName = modelName.toLowerCase();
       const supportsCustomTemp = !lowerModelName.includes('argon') && !lowerModelName.includes('carbon') && !lowerModelName.includes('neon');
 
-      const maxTokens = plan.maxOutputTokens;
+      const maxTokens = callOptions?.maxOutputTokensOverride || plan.maxOutputTokens;
       const rank: Record<string, number> = { NONE: 0, MINIMAL: 1, LOW: 2, MEDIUM: 3, HIGH: 4 };
       const effectiveThinkingLevel =
         thinkingLevelOverride &&
@@ -408,7 +408,7 @@ export class ModelProvider {
       const lowerModelName = modelName.toLowerCase();
       const supportsCustomTemp = !lowerModelName.includes('argon') && !lowerModelName.includes('carbon') && !lowerModelName.includes('neon');
 
-      const maxTokens = plan.maxOutputTokens;
+      const maxTokens = callOptions?.maxOutputTokensOverride || plan.maxOutputTokens;
       const thinkingConfig = this.resolveThinkingConfig(effectiveThinkingLevel, modelName, ThinkingLevel);
 
       const defaultMaxOutputTokens = forceJsonResponse ? Math.min(65536, maxTokens * 2) : maxTokens;

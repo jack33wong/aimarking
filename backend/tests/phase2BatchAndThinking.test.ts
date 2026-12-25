@@ -82,27 +82,29 @@ describe('Phase 2 Cost Refactor: Multi-Page Point Batching & Adaptive MINIMAL Th
   });
 
   describe('shouldUseMinimalMarkingThinking', () => {
-    it('returns true for official-MS <= 4m short answers on fast / gemini-helium', () => {
+    it('returns true for official-MS <= 2m short answers on fast / gemini-helium', () => {
       const q1 = makeTask({ questionNumber: '1', totalMarks: 2, isGeneric: false });
-      const q2 = makeTask({ questionNumber: '2', totalMarks: 4, isGeneric: false });
+      const q2 = makeTask({ questionNumber: '2', totalMarks: 1, isGeneric: false });
 
       expect(shouldUseMinimalMarkingThinking([q1, q2], 'fast')).toBe(true);
       expect(shouldUseMinimalMarkingThinking([q1], 'gemini-helium' as any)).toBe(true);
     });
 
-    it('returns false for generic no-MS, >4m, proof/show-that, drawing, English, or pro/thinking tiers', () => {
+    it('returns false for generic no-MS, >=3m, proof/show-that, drawing, English, or pro/thinking tiers', () => {
       const official2m = makeTask({ questionNumber: '1', totalMarks: 2, isGeneric: false });
       const generic2m = makeTask({ questionNumber: '2', totalMarks: 2, isGeneric: true });
-      const official7m = makeTask({ questionNumber: '3', totalMarks: 7, isGeneric: false });
-      const proof3m = makeTask({ questionNumber: '4', totalMarks: 3, isGeneric: false, questionText: 'Show that x^2 - 4x + 3 = 0. [3]' });
-      const drawing3m = makeTask({ questionNumber: '5', totalMarks: 3, isGeneric: false, classificationStudentWork: '[ID: p0_visual_drawing_5_1] [DRAWING]' });
-      const english3m = makeTask({ questionNumber: '6', totalMarks: 3, isGeneric: false, subject: 'English Language' });
+      const official3m = makeTask({ questionNumber: '3', totalMarks: 3, isGeneric: false });
+      const official7m = makeTask({ questionNumber: '4', totalMarks: 7, isGeneric: false });
+      const proof2m = makeTask({ questionNumber: '5', totalMarks: 2, isGeneric: false, questionText: 'Show that x^2 - 4x + 3 = 0. [2]' });
+      const drawing2m = makeTask({ questionNumber: '6', totalMarks: 2, isGeneric: false, classificationStudentWork: '[ID: p0_visual_drawing_6_1] [DRAWING]' });
+      const english2m = makeTask({ questionNumber: '7', totalMarks: 2, isGeneric: false, subject: 'English Language' });
 
       expect(shouldUseMinimalMarkingThinking([generic2m], 'fast')).toBe(false);
+      expect(shouldUseMinimalMarkingThinking([official3m], 'fast')).toBe(false);
       expect(shouldUseMinimalMarkingThinking([official7m], 'fast')).toBe(false);
-      expect(shouldUseMinimalMarkingThinking([proof3m], 'fast')).toBe(false);
-      expect(shouldUseMinimalMarkingThinking([drawing3m], 'fast')).toBe(false);
-      expect(shouldUseMinimalMarkingThinking([english3m], 'fast')).toBe(false);
+      expect(shouldUseMinimalMarkingThinking([proof2m], 'fast')).toBe(false);
+      expect(shouldUseMinimalMarkingThinking([drawing2m], 'fast')).toBe(false);
+      expect(shouldUseMinimalMarkingThinking([english2m], 'fast')).toBe(false);
       expect(shouldUseMinimalMarkingThinking([official2m], 'pro')).toBe(false);
       expect(shouldUseMinimalMarkingThinking([official2m], 'thinking')).toBe(false);
     });
@@ -141,11 +143,11 @@ describe('Phase 2 Cost Refactor: Multi-Page Point Batching & Adaptive MINIMAL Th
       expect(precomp.has('2')).toBe(true);
     });
 
-    it('forces thinking=MINIMAL when batching routine official-MS <= 4m questions on fast tier', async () => {
+    it('forces thinking=MINIMAL when batching trivial official-MS <= 2m questions on fast tier', async () => {
       process.env.FORCE_POINT_BASED_BATCH_MARKING = 'true';
 
       const q1 = makeTask({ questionNumber: '1', sourcePages: [0], totalMarks: 2, isGeneric: false });
-      const q2 = makeTask({ questionNumber: '2', sourcePages: [1], totalMarks: 3, isGeneric: false });
+      const q2 = makeTask({ questionNumber: '2', sourcePages: [1], totalMarks: 2, isGeneric: false });
 
       const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
         content: JSON.stringify({

@@ -839,7 +839,12 @@ export class MarkingInstructionService {
         globalOffsetY: offsetY,
         taggedOcrBlocks: annotationData.taggedOcrBlocks, // [FIX] Propagate tagged blocks to Executor
         rubricEvaluation: (annotationData as any).rubricEvaluation,
-        subQuestionRubrics: (annotationData as any).subQuestionRubrics
+        subQuestionRubrics: (annotationData as any).subQuestionRubrics,
+        handwritingRisks: (annotationData as any).handwritingRisks,
+        meta: (annotationData as any).meta,
+        _rawAiStatedAwardedMarks: (annotationData as any)._rawAiStatedAwardedMarks,
+        hasDensityError: (annotationData as any).hasDensityError,
+        schemeMismatchOverride: (annotationData as any).schemeMismatchOverride
       } as any;
     } catch (error) {
       console.error('❌ Marking flow failed:', error);
@@ -1135,7 +1140,7 @@ export class MarkingInstructionService {
     // Inject Mandatory User Instructions prominently near the top of the user prompt with explicit precedence
     const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText, studentInstructionOpts);
     if (studentInstructionBlock) {
-      systemPrompt += `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme / official marking scheme criteria\n2. \`MANDATORY USER INSTRUCTIONS\` section (strictness, focus areas, language, detail level, ignoring teacher ink, custom marking scheme)\n3. Standard exam-board accuracy guardrails and JSON output schema`;
+      systemPrompt += `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme (when attached) and \`MANDATORY USER INSTRUCTIONS\` (strictness, focus areas, language, detail level, ignoring teacher ink, custom marking scheme)\n2. Official marking scheme criteria (default exam-board standard where not overridden by #1)\n3. Standard exam-board accuracy guardrails and JSON output schema`;
       userPrompt = `${studentInstructionBlock.trim()}\n\n${userPrompt}`;
     }
 
@@ -1235,18 +1240,17 @@ export class MarkingInstructionService {
           const imageInput = (images && images.length > 0) ? optimizedImageList : optimizedImageList[0];
 
           // Per-page Gemini 4 mediaResolution: keep HIGH (1,120 tok/page) for [DRAWING] pages, visual tick-box MCQs,
-          // and pages without clean OCR text; use LOW (280 tok/page = -75%) on OCR-backed pure-prose pages!
+          // and pages without clean OCR text; use MEDIUM (560 tok/page) on OCR-backed prose/handwriting pages.
           const hasExtractedTranscript =
             (Array.isArray(cleanStudentWorkSteps) && cleanStudentWorkSteps.length > 0) ||
             Boolean(classificationStudentWork && classificationStudentWork.trim().length > 20);
-          const imageMediaResolutions: Array<'LOW' | 'HIGH'> = optimizedImageList.map((_, relIdx) =>
-            drawingRelPageSet.has(relIdx) || isSingleMarkTextOptionMcq || !hasExtractedTranscript ? 'HIGH' : 'LOW'
+          const imageMediaResolutions: Array<'MEDIUM' | 'HIGH'> = optimizedImageList.map((_, relIdx) =>
+            drawingRelPageSet.has(relIdx) || isSingleMarkTextOptionMcq || !hasExtractedTranscript ? 'HIGH' : 'MEDIUM'
           );
 
-          // Adaptive Marking thinking budget:
-          // - On fast / gemini-helium, official-MS routine short answers (<= 4 marks, non-LoR, non-drawing, non-proof)
-          //   use forced MINIMAL thinking to eliminate unnecessary ~1,500-token hidden thought burn.
-          // - Generic no-MS, LoR essays, diagrams, proofs, and > 4m questions keep LOW (and user-selected pro/thinking tiers are never downgraded).
+          // Adaptive Marking thinking budget (accuracy-first):
+          // - On fast / gemini-helium, reserve forced MINIMAL thinking strictly for trivial <= 2 mark official-MS items.
+          // - 3m+ multi-step, Generic no-MS, LoR essays, diagrams, and proofs keep LOW (and pro/thinking keep HIGH).
           const modelStrLower = String(model || '').toLowerCase();
           const isFastHeliumTier = modelStrLower === 'fast' || modelStrLower === 'auto' || modelStrLower.includes('gemini-helium');
           const isRoutineOfficialShortAnswer =
@@ -1256,7 +1260,7 @@ export class MarkingInstructionService {
             !needsLoRThinking &&
             !needsVisualDiagramThinking &&
             schemeBudgetMarks > 0 &&
-            schemeBudgetMarks <= 4 &&
+            schemeBudgetMarks <= 2 &&
             !/\b(show\s+that|prove\s+that|hence\s+show|derive|sketch\s+the\s+graph)\b/i.test(diagramCheckText);
           const resolvedThinkingOverride = (needsLoRThinking || needsVisualDiagramThinking)
             ? 'LOW'
@@ -1277,40 +1281,33 @@ export class MarkingInstructionService {
               : { imageMediaResolutions, ...(isRoutineOfficialShortAnswer ? { forceThinkingLevel: true } : {}) }
           );
 
-          // Dynamic MAX_TOKENS recovery: if thinking tokens exhausted maxOutputTokens before the
-          // model emitted the `annotations` array, retry once with 32,768 maxOutputTokens and
-          // forced LOW thinking. Normal questions that finish with STOP pay $0 extra.
+          // Dynamic MAX_TOKENS recovery: retry once with 32,768 maxOutputTokens whenever output truncated,
+          // preserving imageMediaResolutions AND never downgrading paid thinking/pro (HIGH) tiers to LOW.
           if (visionResult.finishReason === 'MAX_TOKENS') {
-            let hasAnnotationsInOutput = false;
-            try {
-              const probeJson = MarkingResultParser.extractJsonFromResponse(visionResult.content);
-              const probeParsed = MarkingResultParser.repairJson(probeJson, true);
-              hasAnnotationsInOutput = Array.isArray(probeParsed?.annotations) && probeParsed.annotations.length > 0;
-            } catch {
-              hasAnnotationsInOutput = false;
-            }
-            if (!hasAnnotationsInOutput) {
-              console.warn(
-                `🔄 [MARKING MAX_TOKENS RETRY] Q${currentQNum} hit MAX_TOKENS before emitting annotations — retrying once with maxOutputTokens=32768 and thinking=LOW...`
-              );
-              const retryResult = await ModelProvider.callGeminiChat(
-                systemPrompt,
-                userPrompt,
-                imageInput,
-                model,
-                true,
-                tracker,
-                'marking',
-                'LOW',
-                { maxOutputTokensOverride: 32768, forceThinkingLevel: true }
-              );
-              visionResult = {
-                ...retryResult,
-                usageTokens: (visionResult.usageTokens || 0) + (retryResult.usageTokens || 0),
-                inputTokens: (visionResult.inputTokens || 0) + (retryResult.inputTokens || 0),
-                outputTokens: (visionResult.outputTokens || 0) + (retryResult.outputTokens || 0),
-              };
-            }
+            console.warn(
+              `🔄 [MARKING MAX_TOKENS RETRY] Q${currentQNum} hit MAX_TOKENS — retrying once with maxOutputTokens=32768 (preserving tier thinking & mediaResolution)...`
+            );
+            const retryThinkingOverride = isRoutineOfficialShortAnswer ? 'LOW' : undefined;
+            const retryResult = await ModelProvider.callGeminiChat(
+              systemPrompt,
+              userPrompt,
+              imageInput,
+              model,
+              true,
+              tracker,
+              'marking',
+              retryThinkingOverride,
+              {
+                maxOutputTokensOverride: 32768,
+                ...(isTestEnv ? {} : { imageMediaResolutions })
+              }
+            );
+            visionResult = {
+              ...retryResult,
+              usageTokens: (visionResult.usageTokens || 0) + (retryResult.usageTokens || 0),
+              inputTokens: (visionResult.inputTokens || 0) + (retryResult.inputTokens || 0),
+              outputTokens: (visionResult.outputTokens || 0) + (retryResult.outputTokens || 0),
+            };
           }
 
           res = { content: visionResult.content, usageTokens: visionResult.usageTokens, inputTokens: visionResult.inputTokens, outputTokens: visionResult.outputTokens, isTruncated: visionResult.finishReason === 'MAX_TOKENS' };
@@ -1376,17 +1373,34 @@ export class MarkingInstructionService {
       parsedResponse.annotations.pop();
     }
 
-    // Hydrate omitted `student_text` in memory from `steps` / `sanitizedBlocks` at $0 token cost
+    // [RELATIVE-ADAPTER]: Map relative response indices back to physical truth FIRST,
+    // so both `student_text` hydration and postProcessMarkingResponse match physical IDs/pages.
+    if (parsedResponse?.annotations && sourceImageIndices) {
+      MarkingPromptAdapter.restorePhysicalTruth(parsedResponse.annotations, sourceImageIndices);
+      if (Array.isArray(parsedResponse.handwritingRisks) && parsedResponse.handwritingRisks.length > 0) {
+        MarkingPromptAdapter.restorePhysicalTruth(parsedResponse.handwritingRisks, sourceImageIndices);
+      }
+      const isQ23 = String(inputQuestionNumber).includes('23');
+      if (isQ23) {
+        console.log(`🕵️ [ADAPTER-TRACE] Restored IDs for Q${inputQuestionNumber}:`, parsedResponse.annotations.map((a: any) => ({ line_id: a.line_id, ocr: a.linked_ocr_id, p: a.pageIndex })));
+      }
+    }
+
+    // Hydrate omitted `student_text` in memory AFTER restorePhysicalTruth, keying on `line_id`/`lineId`/`id` and physical OCR IDs
     if (Array.isArray(parsedResponse?.annotations)) {
       const stepTextById = new Map<string, string>();
       if (Array.isArray(cleanStudentWorkSteps)) {
         for (const st of cleanStudentWorkSteps as any[]) {
-          if (st?.id && st?.text) stepTextById.set(String(st.id), String(st.text));
+          const stepKey = st?.line_id || st?.lineId || st?.id;
+          const stepTxt = st?.text || st?.content;
+          if (stepKey && stepTxt) stepTextById.set(String(stepKey), String(stepTxt));
         }
       }
       const ocrTextById = new Map<string, string>();
       if (Array.isArray(sanitizedBlocks)) {
         for (const b of sanitizedBlocks as any[]) {
+          const ocrKey = b?.globalBlockId || b?.id;
+          if (ocrKey && b?.text) ocrTextById.set(String(ocrKey), String(b.text));
           if (b?.id && b?.text) ocrTextById.set(String(b.id), String(b.text));
         }
       }
@@ -1398,19 +1412,6 @@ export class MarkingInstructionService {
             anno.student_text = fromStep || fromOcr || '';
           }
         }
-      }
-    }
-
-    // [RELATIVE-ADAPTER]: Map relative response indices back to physical truth FIRST,
-    // so postProcessMarkingResponse compares physical anno.pageIndex against physical subQuestionPageMap.
-    if (parsedResponse?.annotations && sourceImageIndices) {
-      MarkingPromptAdapter.restorePhysicalTruth(parsedResponse.annotations, sourceImageIndices);
-      if (Array.isArray(parsedResponse.handwritingRisks) && parsedResponse.handwritingRisks.length > 0) {
-        MarkingPromptAdapter.restorePhysicalTruth(parsedResponse.handwritingRisks, sourceImageIndices);
-      }
-      const isQ23 = String(inputQuestionNumber).includes('23');
-      if (isQ23) {
-        console.log(`🕵️ [ADAPTER-TRACE] Restored IDs for Q${inputQuestionNumber}:`, parsedResponse.annotations.map((a: any) => ({ line_id: a.line_id, ocr: a.linked_ocr_id, p: a.pageIndex })));
       }
     }
 
@@ -1462,6 +1463,7 @@ export class MarkingInstructionService {
       rubricEvaluation: parsedResponse.rubricEvaluation,
       subQuestionRubrics: parsedResponse.subQuestionRubrics || undefined,
       handwritingRisks: Array.isArray(parsedResponse.handwritingRisks) ? parsedResponse.handwritingRisks : [],
+      schemeMismatchOverride: Boolean(parsedResponse.schemeMismatchOverride),
       overallPerformanceSummary: parsedResponse.overallFeedback || parsedResponse.overallPerformanceSummary || undefined
     };
 

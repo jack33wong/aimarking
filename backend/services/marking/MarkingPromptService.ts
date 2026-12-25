@@ -2,7 +2,7 @@ import { normalizeLatexDelimiters, normalizeSubQuestionPart } from '../../utils/
 import type { NormalizedMarkingScheme } from '../../types/marking.js';
 import type { SubjectFamily } from '../../config/subjectProfiles.js';
 
-import type { UserInstructionProfile } from './MarkingScopeUtils.js';
+import { isSystemGeneratedCustomText, type UserInstructionProfile } from './MarkingScopeUtils.js';
 
 export interface StudentInstructionOptions {
     isMultiPaperDeferred?: boolean;
@@ -147,13 +147,7 @@ export class MarkingPromptService {
      */
     public static formatStudentInstruction(customText?: string, opts?: StudentInstructionOptions): string {
         const trimmed = (customText || '').trim();
-        if (!trimmed) return '';
-        if (
-            /^Uploaded\s+(?:document|file|image|pdf)/i.test(trimmed) ||
-            /^I have uploaded\s+\d+\s+file/i.test(trimmed)
-        ) {
-            return '';
-        }
+        if (!trimmed || isSystemGeneratedCustomText(trimmed)) return '';
 
         const { sanitizedText, extractedBudgets, strippedScoreSheet } = sanitizeStudentInstructionText(trimmed, opts);
         if (strippedScoreSheet) {
@@ -610,10 +604,23 @@ ${subQBreakdown}`;
                     output += formatSpagRubric(spagMax);
                 }
 
-                if (Array.isArray(marks) && !hasLevels) {
-                    marks.forEach((m: any) => {
-                        output += formatMarkLine(m);
-                    });
+                if (Array.isArray(marks)) {
+                    const substantiveMarks = hasLevels
+                        ? marks.filter((m: any) => {
+                            const mk = String(m?.mark || '').trim();
+                            const ans = String(m?.answer || '').trim();
+                            return !(
+                                /^level\s+of\s+response$/i.test(mk) ||
+                                /^holistic\s+rubric\s+band\s+assessment$/i.test(ans)
+                            );
+                        })
+                        : marks;
+                    if (substantiveMarks.length > 0) {
+                        if (hasLevels) output += `  [MARK POINTS / AO BREAKDOWN]\n`;
+                        substantiveMarks.forEach((m: any) => {
+                            output += formatMarkLine(m);
+                        });
+                    }
                 }
 
                 if (subGuidance) {
@@ -643,10 +650,23 @@ ${subQBreakdown}`;
                 output += formatSpagRubric(standaloneSpagMax);
             }
 
-            if (!hasStandaloneLevels) {
-                normalizedScheme.marks.forEach((m: any) => {
-                    output += formatMarkLine(m);
-                });
+            if (Array.isArray(normalizedScheme.marks)) {
+                const substantiveMarks = hasStandaloneLevels
+                    ? normalizedScheme.marks.filter((m: any) => {
+                        const mk = String(m?.mark || '').trim();
+                        const ans = String(m?.answer || '').trim();
+                        return !(
+                            /^level\s+of\s+response$/i.test(mk) ||
+                            /^holistic\s+rubric\s+band\s+assessment$/i.test(ans)
+                        );
+                    })
+                    : normalizedScheme.marks;
+                if (substantiveMarks.length > 0) {
+                    if (hasStandaloneLevels) output += `  [MARK POINTS / AO BREAKDOWN]\n`;
+                    substantiveMarks.forEach((m: any) => {
+                        output += formatMarkLine(m);
+                    });
+                }
             }
 
             if (anyScheme.guidance) {
