@@ -3395,8 +3395,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   <div className="quick-instruction-chips">
                     {[
                       { label: 'Strict Marking', phrase: 'Mark strictly.' },
-                      { label: 'Attempted Only', phrase: 'Only mark attempted questions.' },
-                      { label: 'Detailed Feedback', phrase: 'Give detailed step-by-step feedback.' }
+                      { label: 'Attempted Only', phrase: 'Only mark attempted questions.' }
                     ].map(({ label, phrase }) => {
                       const isActive = chatInput.toLowerCase().includes(phrase.toLowerCase().replace(/\.$/, ''));
                       return (

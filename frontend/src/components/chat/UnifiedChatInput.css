@@ -1696,13 +1696,16 @@
 .attachment-tile-role-pill {
   align-self: flex-start;
   max-width: 100%;
-  padding: 2px 7px;
+  box-sizing: border-box;
+  padding: 1.5px 5.5px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
   line-height: 1.35;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   outline: none;
   transition: filter 0.15s ease;
 }
