@@ -160,13 +160,18 @@ const replaceExtensionWithJpg = (filename) => {
 };
 
 /**
- * Convert a browser-decodable image File (e.g., HEIC on Safari, BMP, GIF, TIFF)
- * to a standard JPEG File using an offscreen canvas.
+ * Convert / downscale a browser-decodable image File (e.g., HEIC on Safari, BMP, GIF, TIFF,
+ * or oversized iPhone JPEGs) to a standard JPEG File in a single canvas pass.
  * @param {File} file
+ * @param {{ maxWidthOrHeight?: number, quality?: number, keepOriginalName?: boolean }} [opts]
  * @returns {Promise<File | null>}
  */
-const convertFileToJpegViaCanvas = async (file) => {
+export const resizeImageToJpegViaCanvas = async (file, opts = {}) => {
   if (typeof document === 'undefined') return null;
+
+  const maxWidthOrHeight = opts.maxWidthOrHeight ?? 2500;
+  const quality = opts.quality ?? 0.85;
+  const keepOriginalName = Boolean(opts.keepOriginalName);
 
   let width = 0;
   let height = 0;
@@ -198,24 +203,36 @@ const convertFileToJpegViaCanvas = async (file) => {
 
     if (!width || !height) return null;
 
+    let targetWidth = width;
+    let targetHeight = height;
+    const maxDim = Math.max(width, height);
+    if (maxWidthOrHeight > 0 && maxDim > maxWidthOrHeight) {
+      const scale = maxWidthOrHeight / maxDim;
+      targetWidth = Math.max(1, Math.round(width * scale));
+      targetHeight = Math.max(1, Math.round(height * scale));
+    }
+
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
 
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(drawSource, 0, 0, width, height);
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(drawSource, 0, 0, targetWidth, targetHeight);
 
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
     if (!blob || blob.size === 0) return null;
 
-    const converted = new File([blob], replaceExtensionWithJpg(file.name), {
+    const outputName = keepOriginalName ? file.name : replaceExtensionWithJpg(file.name);
+    const converted = new File([blob], outputName, {
       type: 'image/jpeg',
       lastModified: file.lastModified || Date.now()
     });
-    converted._originalSize = file.size;
+    converted._originalSize = file._originalSize ?? file.size;
+    converted._alreadyCompressed = true;
+    converted._wasResized = targetWidth !== width || targetHeight !== height;
     return converted;
   } catch {
     return null;
@@ -223,6 +240,9 @@ const convertFileToJpegViaCanvas = async (file) => {
     cleanup();
   }
 };
+
+const convertFileToJpegViaCanvas = async (file) =>
+  resizeImageToJpegViaCanvas(file, { maxWidthOrHeight: 2500, quality: 0.85, keepOriginalName: false });
 
 /**
  * Normalize convertible image formats (HEIC/HEIF, GIF, BMP, TIFF) into standard JPEG Files
@@ -274,35 +294,56 @@ const normalizeConvertibleImageFile = async (file, detectedMime) => {
 /**
  * Validate a batch of uploaded files against the supported PDF/image allowlist
  * and real binary magic bytes before sending to the backend.
- * Automatically converts HEIC/HEIF, GIF, BMP, and TIFF images to JPEG.
+ * Automatically converts HEIC/HEIF, GIF, BMP, and TIFF images to JPEG (in bounded batches).
  * @param {FileList | File[]} fileList
+ * @param {{ concurrency?: number, onProgress?: (completed: number, total: number) => void }} [options]
  * @returns {Promise<{ validFiles: File[], rejectedFiles: Array<{ file: File, reason: string }>, errorMessage: string | null }>}
  */
-export const validateSupportedUploadFiles = async (fileList) => {
+export const validateSupportedUploadFiles = async (fileList, options = {}) => {
   const files = Array.from(fileList || []).filter(Boolean);
+  const concurrency = Math.max(1, options.concurrency ?? 3);
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  const results = new Array(files.length);
+  let completed = 0;
+
+  const processOne = async (file, idx) => {
+    try {
+      if (!file.size || file.size === 0) {
+        results[idx] = { status: 'rejected', file, reason: 'empty' };
+        return;
+      }
+      const detectedMime = await detectSupportedMagicMime(file);
+      if (!detectedMime) {
+        results[idx] = { status: 'rejected', file, reason: 'unsupported_format' };
+        return;
+      }
+      if (CONVERTIBLE_IMAGE_MIMES.has(detectedMime)) {
+        const normalized = await normalizeConvertibleImageFile(file, detectedMime);
+        if (!normalized) {
+          results[idx] = { status: 'rejected', file, reason: 'conversion_failed' };
+          return;
+        }
+        results[idx] = { status: 'valid', file: normalized };
+        return;
+      }
+      results[idx] = { status: 'valid', file };
+    } finally {
+      completed += 1;
+      onProgress?.(completed, files.length);
+    }
+  };
+
+  for (let i = 0; i < files.length; i += concurrency) {
+    const batch = files.slice(i, i + concurrency);
+    await Promise.all(batch.map((file, offset) => processOne(file, i + offset)));
+  }
+
   const validFiles = [];
   const rejectedFiles = [];
-
-  for (const file of files) {
-    if (!file.size || file.size === 0) {
-      rejectedFiles.push({ file, reason: 'empty' });
-      continue;
-    }
-    const detectedMime = await detectSupportedMagicMime(file);
-    if (!detectedMime) {
-      rejectedFiles.push({ file, reason: 'unsupported_format' });
-      continue;
-    }
-    if (CONVERTIBLE_IMAGE_MIMES.has(detectedMime)) {
-      const normalized = await normalizeConvertibleImageFile(file, detectedMime);
-      if (!normalized) {
-        rejectedFiles.push({ file, reason: 'conversion_failed' });
-        continue;
-      }
-      validFiles.push(normalized);
-      continue;
-    }
-    validFiles.push(file);
+  for (const r of results) {
+    if (!r) continue;
+    if (r.status === 'valid') validFiles.push(r.file);
+    else rejectedFiles.push({ file: r.file, reason: r.reason });
   }
 
   let errorMessage = null;

@@ -22,7 +22,7 @@ import { FileHandoff } from './FileHandoff';
 import { useTelemetry } from '../../hooks/useTelemetry';
 import { trackFunnelEvent, getLatestPreInspectSessionId, setLatestPreInspectSessionId } from '../../utils/funnelTracker';
 import { getLandingExamContext, clearLandingExamContext } from '../../utils/landingContext';
-import { FILE_CONSTRAINTS, validateSupportedUploadFiles } from '../../utils/fileUtils';
+import { FILE_CONSTRAINTS, validateSupportedUploadFiles, resizeImageToJpegViaCanvas } from '../../utils/fileUtils';
 import {
   preInspectUploadedFiles,
   recomputePreInspectFromSummaries,
@@ -150,6 +150,51 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [preInspectRejected, setPreInspectRejected] = useState<boolean>(false);
   const [fileRolesByKey, setFileRolesByKey] = useState<Record<string, 'student_work' | 'mark_scheme' | 'question_paper'>>({});
   const [hasUserEditedFileRoles, setHasUserEditedFileRoles] = useState(false);
+  const [attachingProgress, setAttachingProgress] = useState<{ completed: number; total: number } | null>(null);
+  const createdObjectUrlsRef = useRef<Set<string>>(new Set());
+
+  const revokeObjectUrlIfOwned = useCallback((url?: string | null) => {
+    if (!url || !createdObjectUrlsRef.current.has(url)) return;
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+    createdObjectUrlsRef.current.delete(url);
+  }, []);
+
+  const revokeAllCreatedObjectUrls = useCallback(() => {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      createdObjectUrlsRef.current.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {}
+      });
+    }
+    createdObjectUrlsRef.current.clear();
+  }, []);
+
+  const createPreviewUrlForFile = useCallback((file: File): Promise<string> => {
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const url = URL.createObjectURL(file);
+      createdObjectUrlsRef.current.add(url);
+      return Promise.resolve(url);
+    }
+    return new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        resolve(typeof reader.result === 'string' ? reader.result : '');
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokeAllCreatedObjectUrls();
+    };
+  }, [revokeAllCreatedObjectUrls]);
   const [isPaperPickerOpen, setIsPaperPickerOpen] = useState<boolean>(false);
   const [paperPickerQuery, setPaperPickerQuery] = useState<string>('');
   const paperPickerInputRef = useRef<HTMLInputElement>(null);
@@ -934,7 +979,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const isTextSendBlocked = isNegative && !canUseGraceFollowUp;
 
   const canSend = useMemo(() => {
-    if (isProcessing || isTextSendBlocked) return false;
+    if (isProcessing || isTextSendBlocked || attachingProgress !== null) return false;
 
     // 1. Specialized Mode Check (Model Answer / Marking Scheme)
     if (isModelAnswerMode || isMarkingSchemeMode) {
@@ -977,7 +1022,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       // and block accidental Send on pre-inspect invalid/non-academic files
       return hasFiles && !isInvalidPreInspect && !isWaitingForPreInspect;
     }
-  }, [isProcessing, isNegative, isTextSendBlocked, canUseGraceFollowUp, isInvalidPreInspect, isWaitingForPreInspect, isModelAnswerMode, isMarkingSchemeMode, selectedPaper, combinedInput, imageFile, imageFiles.length, getMatchingPapers, metadata.paperMeta, location.search, mode]);
+  }, [isProcessing, isNegative, isTextSendBlocked, attachingProgress, canUseGraceFollowUp, isInvalidPreInspect, isWaitingForPreInspect, isModelAnswerMode, isMarkingSchemeMode, selectedPaper, combinedInput, imageFile, imageFiles.length, getMatchingPapers, metadata.paperMeta, location.search, mode]);
 
   const matchedPaper = useMemo(() => {
     if (mode !== 'first-time') return null;
@@ -1116,259 +1161,280 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     // Block file selection while processing
     if (isProcessing) return;
 
-    // 0. Strict client-side format & magic-byte validation (blocks HEIC/BMP/SVG/DOCX/corrupt files before upload)
-    const {
-      validFiles: validatedFiles,
-      rejectedFiles,
-      errorMessage: formatWarningMsg,
-    } = await validateSupportedUploadFiles(newFiles);
+    const totalIncoming = newFiles.length;
+    setIsExpanded(true);
+    setShowAutocomplete(false);
+    setAttachingProgress({ completed: 0, total: totalIncoming });
 
-    for (const rejected of rejectedFiles) {
-      trackFunnelEvent('client_file_rejected', {
-        source: 'unified_chat_input',
-        mode,
-        reason: rejected.reason,
-        fileName: rejected.file?.name || 'unknown',
-        fileType: rejected.file?.type || 'unknown',
-        fileSize: rejected.file?.size || 0,
-      }, user?.uid || null);
-    }
+    try {
+      // 0. Strict client-side format & magic-byte validation (bounded concurrency = 3, single-pass downscale for HEIC/BMP/GIF/TIFF)
+      const {
+        validFiles: validatedFiles,
+        rejectedFiles,
+        errorMessage: formatWarningMsg,
+      } = await validateSupportedUploadFiles(newFiles, {
+        concurrency: 3,
+        onProgress: (done, total) => {
+          setAttachingProgress({ completed: Math.min(done, total), total });
+        },
+      });
 
-    // 1. Pre-deduplicate against existing files AND within the newly selected batch using original file name + original size
-    const existingFiles: File[] = [...imageFiles, ...(imageFile ? [imageFile] : [])];
-    const getOriginalSize = (f: File): number => (f as any)._originalSize ?? f.size;
-
-    const seenKeys = new Set<string>(
-      existingFiles.map(f => `${f.name}::${getOriginalSize(f)}`)
-    );
-    const deduplicatedNewFiles: File[] = [];
-    const MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024; // 50 MB per file (matches backend Firebase Storage limit)
-    const MAX_TOTAL_BATCH_BYTES = 100 * 1024 * 1024; // 100 MB total per batch
-    let runningBatchBytes = existingFiles.reduce((sum, f) => sum + (f.size || 0), 0);
-    let sizeWarningMsg: string | null = formatWarningMsg;
-
-    for (const file of validatedFiles) {
-      const key = `${file.name}::${getOriginalSize(file)}`;
-      if (seenKeys.has(key)) continue;
-
-      if (file.size > MAX_SINGLE_FILE_BYTES) {
-        const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-        sizeWarningMsg = `"${file.name}" (${sizeMB} MB) exceeds the 50 MB per-file limit and was skipped.`;
+      for (const rejected of rejectedFiles) {
         trackFunnelEvent('client_file_rejected', {
           source: 'unified_chat_input',
           mode,
-          reason: 'file_too_large',
-          fileName: file.name || 'unknown',
-          fileType: file.type || 'unknown',
-          fileSize: file.size || 0,
+          reason: rejected.reason,
+          fileName: rejected.file?.name || 'unknown',
+          fileType: rejected.file?.type || 'unknown',
+          fileSize: rejected.file?.size || 0,
         }, user?.uid || null);
-        continue;
       }
 
-      if (runningBatchBytes + file.size > MAX_TOTAL_BATCH_BYTES) {
-        sizeWarningMsg = `Total upload size cannot exceed 100 MB per batch. "${file.name}" was skipped.`;
-        trackFunnelEvent('client_file_rejected', {
-          source: 'unified_chat_input',
-          mode,
-          reason: 'batch_too_large',
-          fileName: file.name || 'unknown',
-          fileType: file.type || 'unknown',
-          fileSize: file.size || 0,
-        }, user?.uid || null);
-        continue;
+      // 1. Pre-deduplicate against existing files AND within the newly selected batch using original file name + original size
+      const existingFiles: File[] = [...imageFiles, ...(imageFile ? [imageFile] : [])];
+      const getOriginalSize = (f: File): number => (f as any)._originalSize ?? f.size;
+
+      const seenKeys = new Set<string>(
+        existingFiles.map(f => `${f.name}::${getOriginalSize(f)}`)
+      );
+      const deduplicatedNewFiles: File[] = [];
+      const MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024; // 50 MB per file (matches backend Firebase Storage limit)
+      const MAX_TOTAL_BATCH_BYTES = 100 * 1024 * 1024; // 100 MB total per batch
+      let runningBatchBytes = existingFiles.reduce((sum, f) => sum + (f.size || 0), 0);
+      let sizeWarningMsg: string | null = formatWarningMsg;
+
+      for (const file of validatedFiles) {
+        const key = `${file.name}::${getOriginalSize(file)}`;
+        if (seenKeys.has(key)) continue;
+
+        if (file.size > MAX_SINGLE_FILE_BYTES) {
+          const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+          sizeWarningMsg = `"${file.name}" (${sizeMB} MB) exceeds the 50 MB per-file limit and was skipped.`;
+          trackFunnelEvent('client_file_rejected', {
+            source: 'unified_chat_input',
+            mode,
+            reason: 'file_too_large',
+            fileName: file.name || 'unknown',
+            fileType: file.type || 'unknown',
+            fileSize: file.size || 0,
+          }, user?.uid || null);
+          continue;
+        }
+
+        if (runningBatchBytes + file.size > MAX_TOTAL_BATCH_BYTES) {
+          sizeWarningMsg = `Total upload size cannot exceed 100 MB per batch. "${file.name}" was skipped.`;
+          trackFunnelEvent('client_file_rejected', {
+            source: 'unified_chat_input',
+            mode,
+            reason: 'batch_too_large',
+            fileName: file.name || 'unknown',
+            fileType: file.type || 'unknown',
+            fileSize: file.size || 0,
+          }, user?.uid || null);
+          continue;
+        }
+
+        seenKeys.add(key);
+        runningBatchBytes += file.size;
+        deduplicatedNewFiles.push(file);
       }
 
-      seenKeys.add(key);
-      runningBatchBytes += file.size;
-      deduplicatedNewFiles.push(file);
-    }
+      setFileSizeWarning(sizeWarningMsg);
+      if (deduplicatedNewFiles.length === 0) {
+        if (existingFiles.length === 0) setIsExpanded(false);
+        return;
+      }
 
-    setFileSizeWarning(sizeWarningMsg);
-    if (deduplicatedNewFiles.length === 0) return;
-
-    // Helper: Detect Safari/WebKit silent canvas memory exhaustion that produces a solid-black JPEG (~70 KB)
-    const isSolidBlackOrCorruptBlob = async (blob: Blob, originalSize: number): Promise<boolean> => {
-      if (!blob || blob.size === 0) return true;
-      // Solid-black 1875x2500 JPEG at q=0.85 is ~73 KB; only inspect suspiciously small outputs from larger photos
-      if (originalSize > 150 * 1024 && blob.size < 100 * 1024) {
-        try {
-          const bitmap = await createImageBitmap(blob);
-          const sampleCanvas = document.createElement('canvas');
-          sampleCanvas.width = 8;
-          sampleCanvas.height = 8;
-          const ctx = sampleCanvas.getContext('2d');
-          if (!ctx) {
+      // Helper: Detect Safari/WebKit silent canvas memory exhaustion that produces a solid-black JPEG (~70 KB)
+      const isSolidBlackOrCorruptBlob = async (blob: Blob, originalSize: number): Promise<boolean> => {
+        if (!blob || blob.size === 0) return true;
+        // Solid-black 1875x2500 JPEG at q=0.85 is ~73 KB; only inspect suspiciously small outputs from larger photos
+        if (originalSize > 150 * 1024 && blob.size < 100 * 1024) {
+          try {
+            const bitmap = await createImageBitmap(blob);
+            const sampleCanvas = document.createElement('canvas');
+            sampleCanvas.width = 8;
+            sampleCanvas.height = 8;
+            const ctx = sampleCanvas.getContext('2d');
+            if (!ctx) {
+              bitmap.close();
+              return false;
+            }
+            ctx.drawImage(bitmap, 0, 0, 8, 8);
             bitmap.close();
+            const { data } = ctx.getImageData(0, 0, 8, 8);
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] > 5 || data[i + 1] > 5 || data[i + 2] > 5) {
+                return false; // Found non-black pixel
+              }
+            }
+            return true; // All 64 sampled pixels are completely black
+          } catch {
             return false;
           }
-          ctx.drawImage(bitmap, 0, 0, 8, 8);
-          bitmap.close();
-          const { data } = ctx.getImageData(0, 0, 8, 8);
-          for (let i = 0; i < data.length; i += 4) {
-            if (data[i] > 5 || data[i + 1] > 5 || data[i + 2] > 5) {
-              return false; // Found non-black pixel
-            }
-          }
-          return true; // All 64 sampled pixels are completely black
-        } catch {
-          return false;
         }
-      }
-      return false;
-    };
-
-    const compressSingleFile = async (file: File): Promise<File> => {
-      const origSize = getOriginalSize(file);
-      // Skip PDFs and files already processed by OpenCV scanner
-      if (file.type === 'application/pdf' || file.name.startsWith('mobile-scan-')) {
-        (file as any)._originalSize = origSize;
-        return file;
-      }
-
-      // Skip re-encoding standard browser images already under 1.5 MB:
-      // avoids multi-second Web Worker / canvas overhead and preserves lossless/original text clarity.
-      const MAX_UNCOMPRESSED_BYTES = 1.5 * 1024 * 1024;
-      const isStandardWebImage =
-        file.type === 'image/jpeg' ||
-        file.type === 'image/png' ||
-        file.type === 'image/webp' ||
-        (!file.type && /\.(jpe?g|png|webp)$/i.test(file.name));
-      if (origSize <= MAX_UNCOMPRESSED_BYTES && isStandardWebImage) {
-        (file as any)._originalSize = origSize;
-        return file;
-      }
-
-      const options = {
-        maxSizeMB: 1.5,
-        maxWidthOrHeight: 2500,
-        useWebWorker: true,
-        initialQuality: 0.85,
-        alwaysKeepResolution: true // Prevents shrinking small images
+        return false;
       };
 
-      try {
-        const compressedBlob = await imageCompression(file, options);
-        if (await isSolidBlackOrCorruptBlob(compressedBlob, origSize)) {
-          console.warn(`[Compression Guard] Detected blank/black canvas output for ${file.name} (${compressedBlob.size}B). Falling back to original file.`);
+      const compressSingleFile = async (file: File): Promise<File> => {
+        const origSize = getOriginalSize(file);
+        // Skip PDFs, files already processed by OpenCV scanner, or images already downscaled/encoded in validation pass
+        if (
+          file.type === 'application/pdf' ||
+          file.name.startsWith('mobile-scan-') ||
+          (file as any)._alreadyCompressed
+        ) {
           (file as any)._originalSize = origSize;
           return file;
         }
-        const compressedFile = new File([compressedBlob], file.name, { type: 'image/jpeg' });
-        (compressedFile as any)._originalSize = origSize;
-        return compressedFile;
-      } catch (error) {
-        console.warn(`Compression failed for ${file.name}, using original.`, error);
-        (file as any)._originalSize = origSize;
-        return file;
-      }
-    };
 
-    // 2. Compress in small batches of 3 to avoid exceeding Safari/WebKit's per-tab Canvas memory ceiling
-    const COMPRESSION_CONCURRENCY = 3;
-    const processedNewFiles: File[] = [];
-    for (let i = 0; i < deduplicatedNewFiles.length; i += COMPRESSION_CONCURRENCY) {
-      const batch = deduplicatedNewFiles.slice(i, i + COMPRESSION_CONCURRENCY);
-      const batchResults = await Promise.all(batch.map(compressSingleFile));
-      processedNewFiles.push(...batchResults);
-    }
+        // Skip re-encoding standard browser images already under 1.5 MB:
+        // avoids multi-second Web Worker / canvas overhead and preserves lossless/original text clarity.
+        const MAX_UNCOMPRESSED_BYTES = 1.5 * 1024 * 1024;
+        const isStandardWebImage =
+          file.type === 'image/jpeg' ||
+          file.type === 'image/png' ||
+          file.type === 'image/webp' ||
+          (!file.type && /\.(jpe?g|png|webp)$/i.test(file.name));
+        if (origSize <= MAX_UNCOMPRESSED_BYTES && isStandardWebImage) {
+          (file as any)._originalSize = origSize;
+          return file;
+        }
 
-    // If we already have files and user selects more, add to existing
-    if (existingFiles.length > 0) {
-      const allFiles = [...existingFiles, ...processedNewFiles];
-      setImageFiles(allFiles);
-      setImageFile(null);
-      setPreviewImage(null);
-      setIsMultiImage(true);
-
-      // Load previews for images only (skip PDFs)
-      const imageFilesOnly = allFiles.filter(file => !isPDF(file));
-      const readers = imageFilesOnly.map(file => {
-        const reader = new FileReader();
-        return new Promise<string>((resolve) => {
-          reader.onload = () => {
-            if (typeof reader.result === 'string') {
-              resolve(reader.result);
+        // Fast single-pass canvas resize (avoids multi-pass browser-image-compression search on 22 iPhone photos)
+        try {
+          const fastResized = await resizeImageToJpegViaCanvas(file, {
+            maxWidthOrHeight: 2500,
+            quality: 0.85,
+            keepOriginalName: true,
+          });
+          if (fastResized) {
+            if (await isSolidBlackOrCorruptBlob(fastResized, origSize)) {
+              console.warn(`[Compression Guard] Detected blank/black canvas output for ${file.name} (${fastResized.size}B). Falling back to original file.`);
+              (file as any)._originalSize = origSize;
+              return file;
             }
-          };
-          reader.readAsDataURL(file);
-        });
-      });
-
-      if (readers.length > 0) {
-        Promise.all(readers).then(previews => {
-          setPreviewImages(previews);
-        });
-      } else {
-        setPreviewImages([]);
-      }
-    } else if (processedNewFiles.length === 1) {
-      // Single file mode - but treat PDFs as multi-image for proper SSE handling
-      const file = processedNewFiles[0];
-
-      if (isPDF(file)) {
-        // PDFs go through multi-image path for proper SSE handling
-        setImageFile(null);
-        setImageFiles([file]);
-        setPreviewImage(null);
-        setPreviewImages([]);
-        setIsMultiImage(true);
-      } else {
-        // Regular images go through single image path
-        setImageFile(file);
-        setImageFiles([]);
-        setPreviewImages([]);
-        setIsMultiImage(false);
-
-        // Generate preview for images
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') {
-            setPreviewImage(reader.result);
+            if (fastResized.size < file.size || (fastResized as any)._wasResized) {
+              (fastResized as any)._originalSize = origSize;
+              return fastResized;
+            }
+            (file as any)._originalSize = origSize;
+            return file;
           }
+        } catch {
+          // Fall through to library compression fallback
+        }
+
+        const options = {
+          maxSizeMB: 1.5,
+          maxWidthOrHeight: 2500,
+          useWebWorker: true,
+          initialQuality: 0.85,
+          alwaysKeepResolution: true // Prevents shrinking small images
         };
-        reader.readAsDataURL(file);
+
+        try {
+          const compressedBlob = await imageCompression(file, options);
+          if (await isSolidBlackOrCorruptBlob(compressedBlob, origSize)) {
+            console.warn(`[Compression Guard] Detected blank/black canvas output for ${file.name} (${compressedBlob.size}B). Falling back to original file.`);
+            (file as any)._originalSize = origSize;
+            return file;
+          }
+          const compressedFile = new File([compressedBlob], file.name, { type: 'image/jpeg' });
+          (compressedFile as any)._originalSize = origSize;
+          return compressedFile;
+        } catch (error) {
+          console.warn(`Compression failed for ${file.name}, using original.`, error);
+          (file as any)._originalSize = origSize;
+          return file;
+        }
+      };
+
+      // 2. Compress in small batches of 3 to avoid exceeding Safari/WebKit's per-tab Canvas memory ceiling
+      const COMPRESSION_CONCURRENCY = 3;
+      const processedNewFiles: File[] = [];
+      const needsCompressionCount = deduplicatedNewFiles.filter(
+        (f) => !(f.type === 'application/pdf' || f.name.startsWith('mobile-scan-') || (f as any)._alreadyCompressed)
+      ).length;
+      if (needsCompressionCount > 0) {
+        setAttachingProgress({ completed: 0, total: deduplicatedNewFiles.length });
       }
-    } else {
-      // Multi-file mode (first selection)
-      setImageFile(null);
-      setImageFiles(processedNewFiles);
-      setPreviewImage(null);
-      setIsMultiImage(true);
+      for (let i = 0; i < deduplicatedNewFiles.length; i += COMPRESSION_CONCURRENCY) {
+        const batch = deduplicatedNewFiles.slice(i, i + COMPRESSION_CONCURRENCY);
+        const batchResults = await Promise.all(batch.map(compressSingleFile));
+        processedNewFiles.push(...batchResults);
+        if (needsCompressionCount > 0) {
+          setAttachingProgress({
+            completed: Math.min(i + batch.length, deduplicatedNewFiles.length),
+            total: deduplicatedNewFiles.length,
+          });
+        }
+      }
 
-      // Load previews for images only (skip PDFs)
-      const imageFilesOnly = processedNewFiles.filter(file => !isPDF(file));
-      const readers = imageFilesOnly.map(file => {
-        const reader = new FileReader();
-        return new Promise<string>((resolve) => {
-          reader.onload = () => {
-            if (typeof reader.result === 'string') {
-              resolve(reader.result);
-            }
-          };
-          reader.readAsDataURL(file);
-        });
-      });
+      // If we already have files and user selects more, add to existing
+      if (existingFiles.length > 0) {
+        const allFiles = [...existingFiles, ...processedNewFiles];
+        const existingPreviews = isMultiImage
+          ? previewImages
+          : (imageFile && !isPDF(imageFile) && previewImage ? [previewImage] : []);
+        const newImageFilesOnly = processedNewFiles.filter(file => !isPDF(file));
+        const newPreviews = newImageFilesOnly.length > 0
+          ? await Promise.all(newImageFilesOnly.map(createPreviewUrlForFile))
+          : [];
 
-      if (readers.length > 0) {
-        Promise.all(readers).then(previews => {
-          setPreviewImages(previews);
-        });
+        setImageFiles(allFiles);
+        setImageFile(null);
+        setPreviewImage(null);
+        setPreviewImages([...existingPreviews, ...newPreviews]);
+        setIsMultiImage(true);
+      } else if (processedNewFiles.length === 1) {
+        // Single file mode - but treat PDFs as multi-image for proper SSE handling
+        const file = processedNewFiles[0];
+
+        if (isPDF(file)) {
+          // PDFs go through multi-image path for proper SSE handling
+          setImageFile(null);
+          setImageFiles([file]);
+          setPreviewImage(null);
+          setPreviewImages([]);
+          setIsMultiImage(true);
+        } else {
+          // Regular images go through single image path
+          const preview = await createPreviewUrlForFile(file);
+          setImageFile(file);
+          setImageFiles([]);
+          setPreviewImages([]);
+          setPreviewImage(preview);
+          setIsMultiImage(false);
+        }
       } else {
-        setPreviewImages([]);
+        // Multi-file mode (first selection)
+        const imageFilesOnly = processedNewFiles.filter(file => !isPDF(file));
+        const previews = imageFilesOnly.length > 0
+          ? await Promise.all(imageFilesOnly.map(createPreviewUrlForFile))
+          : [];
+
+        setImageFile(null);
+        setImageFiles(processedNewFiles);
+        setPreviewImage(null);
+        setPreviewImages(previews);
+        setIsMultiImage(true);
       }
+
+      trackFunnelEvent('file_attached', {
+        source: 'unified_chat_input',
+        mode,
+        fileCount: processedNewFiles.length,
+        totalFileCount: existingFiles.length + processedNewFiles.length,
+        fileTypes: Array.from(new Set(processedNewFiles.map((f) => f.type || 'unknown'))).slice(0, 5),
+      }, user?.uid || null);
+
+      setIsExpanded(true);
+      setShowAutocomplete(false);
+    } finally {
+      setAttachingProgress(null);
     }
-
-    trackFunnelEvent('file_attached', {
-      source: 'unified_chat_input',
-      mode,
-      fileCount: processedNewFiles.length,
-      totalFileCount: existingFiles.length + processedNewFiles.length,
-      fileTypes: Array.from(new Set(processedNewFiles.map((f) => f.type || 'unknown'))).slice(0, 5),
-    }, user?.uid || null);
-
-    setIsExpanded(true);
-    setShowAutocomplete(false);
-  }, [imageFiles, imageFile, isMultiImage, isProcessing, mode, user?.uid]);
+  }, [imageFiles, imageFile, previewImage, previewImages, isMultiImage, isProcessing, mode, user?.uid, createPreviewUrlForFile]);
 
   // Restore stashed files when a guest cancels /login and returns to /app
   useEffect(() => {
@@ -1589,6 +1655,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [location.search, mode, navigate, location.pathname]);
 
   const removePreview = useCallback(() => {
+    revokeAllCreatedObjectUrls();
     setPreviewImage(null);
     setImageFile(null);
     setPreviewImages([]);
@@ -1596,27 +1663,48 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     setIsMultiImage(false);
     setIsExpanded(false);
     setFileSizeWarning(null);
-  }, []);
+    setFileRolesByKey({});
+    setHasUserEditedFileRoles(false);
+    const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
+    if (fileInput) {
+      fileInput.value = '';
+    }
+  }, [revokeAllCreatedObjectUrls]);
 
   const removeImageAtIndex = useCallback((indexToRemove: number) => {
     setFileSizeWarning(null);
     if (isMultiImage) {
+      const removedFile = imageFiles[indexToRemove];
       const newFiles = imageFiles.filter((_, index) => index !== indexToRemove);
-      const newPreviews = previewImages.filter((_, index) => index !== indexToRemove);
+      let newPreviews = previewImages;
+      if (removedFile && !isPDF(removedFile)) {
+        const previewIdxToRemove = imageFiles.slice(0, indexToRemove).filter((f) => !isPDF(f)).length;
+        const removedUrl = previewImages[previewIdxToRemove];
+        revokeObjectUrlIfOwned(removedUrl);
+        newPreviews = previewImages.filter((_, index) => index !== previewIdxToRemove);
+      }
 
       if (newFiles.length === 0) {
         // No more files, reset everything
+        revokeAllCreatedObjectUrls();
         setImageFiles([]);
         setPreviewImages([]);
         setIsMultiImage(false);
         setIsExpanded(false);
       } else if (newFiles.length === 1) {
-        // Only one file left, switch to single image mode
-        setImageFile(newFiles[0]);
-        setImageFiles([]);
-        setPreviewImage(newPreviews[0]);
-        setPreviewImages([]);
-        setIsMultiImage(false);
+        // Only one file left, switch to single image mode (keep PDFs in multi-image path? preserve preview safely)
+        const onlyFile = newFiles[0];
+        if (isPDF(onlyFile)) {
+          setImageFiles(newFiles);
+          setPreviewImages([]);
+          setIsMultiImage(true);
+        } else {
+          setImageFile(onlyFile);
+          setImageFiles([]);
+          setPreviewImage(newPreviews[0] || null);
+          setPreviewImages([]);
+          setIsMultiImage(false);
+        }
       } else {
         // Still multiple files
         setImageFiles(newFiles);
@@ -1626,7 +1714,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       // Single image mode
       removePreview();
     }
-  }, [isMultiImage, imageFiles, previewImages, removePreview]);
+  }, [isMultiImage, imageFiles, previewImages, removePreview, revokeObjectUrlIfOwned, revokeAllCreatedObjectUrls]);
 
   // Trigger lightweight on-attach pre-inspect whenever files are attached in first-time mode
   const attachedFilesList = useMemo<File[]>(() => {
@@ -1898,6 +1986,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPaperSuggestionDismissed(false);
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(false);
+      revokeAllCreatedObjectUrls();
       setPreviewImage(null);
       setImageFile(null);
       setPreviewImages([]);
@@ -3128,6 +3217,60 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 </button>
               </div>
             )}
+
+            {attachingProgress !== null && (
+              <div className="composer-attaching-progress" role="status" aria-live="polite">
+                <div className="composer-attaching-progress-row">
+                  <Sparkles size={13} className="pre-inspect-spin" />
+                  <span>
+                    Preparing {attachingProgress.total === 1 ? 'file' : 'files'}… {attachingProgress.completed} / {attachingProgress.total}
+                  </span>
+                </div>
+                <div className="composer-attaching-progress-track" aria-hidden="true">
+                  <div
+                    className="composer-attaching-progress-fill"
+                    style={{
+                      width: `${attachingProgress.total > 0 ? Math.min(100, Math.round((attachingProgress.completed / attachingProgress.total) * 100)) : 0}%`
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {isExpanded && attachedFilesList.length >= 2 && (() => {
+              const pdfCount = attachedFilesList.filter((f) => isPDF(f)).length;
+              const photoCount = attachedFilesList.length - pdfCount;
+              const isMixed = photoCount > 0 && pdfCount > 0;
+              return (
+                <div className="composer-attachments-header">
+                  <span className="composer-attachments-count">
+                    {isMixed ? (
+                      <>
+                        <strong>{attachedFilesList.length} files attached</strong>
+                        <span className="composer-attachments-breakdown">
+                          ({photoCount} {photoCount === 1 ? 'photo' : 'photos'} · {pdfCount} {pdfCount === 1 ? 'PDF' : 'PDFs'})
+                        </span>
+                      </>
+                    ) : pdfCount === 0 ? (
+                      <strong>{photoCount} photos attached</strong>
+                    ) : (
+                      <strong>{pdfCount} PDFs attached</strong>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="composer-attachments-clear-btn"
+                    disabled={isProcessing}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removePreview();
+                    }}
+                  >
+                    Clear all
+                  </button>
+                </div>
+              );
+            })()}
 
             {((mode === 'first-time' && selectedPaper && selectedPaperMeta) ||
               (isExpanded && ((previewImage || previewImages.length > 0) || (imageFile && isPDF(imageFile)) || (imageFiles.length > 0 && imageFiles.some(file => isPDF(file)))))) && (
