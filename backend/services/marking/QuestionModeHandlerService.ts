@@ -20,6 +20,7 @@ import type { Express } from 'express-serve-static-core';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { resolveSubjectProfile, type SubjectProfile } from '../../config/subjectProfiles.js';
 import type { CoverExamMetadata } from '../../domain/curriculum/index.js';
+import type { UserInstructionProfile } from './MarkingScopeUtils.js';
 
 const MULTI_IMAGE_STEPS = [
   'Input Validation',
@@ -61,7 +62,9 @@ export class QuestionModeHandlerService {
     subjectProfile, // ✅ Optional SubjectProfile from MarkingPipelineService
     coverMeta,
     referencePassagePages = [], // Optional reading passage / source insert pages preserved before ModeSplit
-    customMarkingScheme // Optional user-attached parsed marking scheme
+    customMarkingScheme, // Optional user-attached parsed marking scheme
+    customText,
+    userInstructionProfile
   }: {
     classificationResult: any;
     standardizedPages: StandardizedPage[];
@@ -80,6 +83,8 @@ export class QuestionModeHandlerService {
     coverMeta?: CoverExamMetadata;
     referencePassagePages?: StandardizedPage[];
     customMarkingScheme?: any;
+    customText?: string;
+    userInstructionProfile?: UserInstructionProfile | null;
   }): Promise<QuestionModeResult> {
     console.log(
       `📚 [QUESTION MODE] Processing ${standardizedPages.length} question-only image(s)` +
@@ -462,6 +467,33 @@ export class QuestionModeHandlerService {
           ? `\nExam Context: ${[coverMeta?.examBoard, coverMeta?.qualification, coverMeta?.paperCode, coverMeta?.examSeries].filter(Boolean).join(' · ')}`
           : '';
 
+        // Respect explicit user instructions in Question Mode (e.g. hints only, step-by-step, language, focus)
+        const trimmedUserInstruction = String(customText || '').trim();
+        const isSubstantiveUserInstruction = Boolean(
+          trimmedUserInstruction &&
+          !/^(?:uploaded\s+(?:document|file|image|pdf)|i\s+have\s+uploaded\s+\d+\s+file)/i.test(trimmedUserInstruction)
+        );
+        const qmInstructionLines: string[] = [];
+        if (isSubstantiveUserInstruction) {
+          qmInstructionLines.push(`MANDATORY USER INSTRUCTION (FOLLOW STRICTLY): "${trimmedUserInstruction}"`);
+          if (userInstructionProfile?.detailLevel === 'hints_only') {
+            qmInstructionLines.push('- Provide guiding hints ONLY. Do NOT reveal the final answer.');
+          } else if (userInstructionProfile?.detailLevel === 'step_by_step' || userInstructionProfile?.detailLevel === 'detailed') {
+            qmInstructionLines.push('- Provide a clear, thorough step-by-step explanation.');
+          } else if (userInstructionProfile?.detailLevel === 'concise') {
+            qmInstructionLines.push('- Keep the response brief and direct.');
+          }
+          if (userInstructionProfile?.responseLanguage) {
+            qmInstructionLines.push(`- Write your explanation in ${userInstructionProfile.responseLanguage} (keep mathematical notation and mark codes intact).`);
+          }
+          if (userInstructionProfile?.customRubricText) {
+            qmInstructionLines.push(`- Follow the user-provided rubric criteria:\n${userInstructionProfile.customRubricText.slice(0, 1200)}`);
+          }
+        }
+        const effectiveInstructionBlock = qmInstructionLines.length > 0
+          ? qmInstructionLines.join('\n')
+          : 'INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide excessive details or tutorials. Go straight to the point.';
+
         // Simplify: Instructions are now completely centralized in the 'marking.questionOnly.user' prompt.
         const questionTextWithInstruction = `Lead-in Context:
 ${mainLeadIn}${boardContextLine}
@@ -469,7 +501,7 @@ ${mainLeadIn}${boardContextLine}
 Sub-Questions to Solve:
 ${subTexts}
 ${guidanceSection}${attachedContextDirective}
-INSTRUCTION: Provide a simple, clean solution to get full marks. Do not provide excessive details or tutorials. Go straight to the point.`;
+${effectiveInstructionBlock}`;
 
         // Ensure we tell the AI to solve from first principles AND apply appropriate subject criteria if missing
         const isPointBasedEnglishRubric =

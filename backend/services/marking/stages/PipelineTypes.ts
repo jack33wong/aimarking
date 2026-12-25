@@ -146,6 +146,8 @@ export interface MarkingOptions {
     preInspectToken?: string;
     userConfirmedPaper?: UserConfirmedPaperPayload;
     preInspectRejected?: boolean;
+    fileRoles?: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'>;
+    forceUseUploadedScheme?: boolean;
 }
 
 export interface StageRunnerOutcome {
@@ -254,6 +256,7 @@ export interface PipelineExecutionContext {
     hasUploadedMarkingScheme: boolean;
     bypassDuplicateQuestionGuard: boolean;
     freeTierPartialMarkingInfo?: FreeTierPartialMarkingInfo;
+    userInstructionProfile?: import('../MarkingScopeUtils.js').UserInstructionProfile | null;
 
     // Stage 2 state
     geoSubjectVote: any;
@@ -288,6 +291,13 @@ export interface PipelineExecutionContext {
     pageSortMap: any[];
     oldToNewIndex: Map<number, number>;
     dominantPaperHint: string | null;
+    uncoveredSchemeQuestions?: string[];
+    resolvedMarkingSource?: {
+        type: 'official' | 'user_uploaded' | 'modified' | 'general';
+        label?: string;
+        fileName?: string;
+        uncoveredQuestions?: string[];
+    };
 
     // Stage 4 (Task & Marking) state
     allQuestionResults: QuestionResult[];

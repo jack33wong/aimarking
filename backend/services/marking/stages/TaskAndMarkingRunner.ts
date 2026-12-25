@@ -475,7 +475,8 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
                 isMultiPaperDeferred: Boolean(
                     ctx.freeTierPartialMarkingInfo?.skippedPaperGroups?.some(g => !g.isPageChunk)
                 ),
-                markedFileName: ctx.standardizedPages?.[0]?.originalFileName
+                markedFileName: ctx.standardizedPages?.[0]?.originalFileName,
+                profile: ctx.userInstructionProfile || null
             };
             const mcqPrecomputed = await precomputeObjectiveMcqBatches(
                 tasksWithSchemes,

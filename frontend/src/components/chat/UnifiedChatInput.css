@@ -1680,6 +1680,103 @@
   word-break: break-all;
 }
 
+.attachment-tile.pdf-tile.has-role-pill .attachment-tile-footer {
+  gap: 5px;
+}
+
+.attachment-tile.pdf-tile.has-role-pill .attachment-tile-filename {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+  word-break: normal;
+}
+
+.attachment-tile-role-pill {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  outline: none;
+  transition: filter 0.15s ease;
+}
+
+.attachment-tile-role-pill.is-overlay {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  z-index: 3;
+}
+
+.attachment-tile-role-pill.role-mark_scheme {
+  border: 1px solid rgba(52, 211, 153, 0.7);
+  background: rgba(6, 78, 59, 0.92);
+  color: #6ee7b7;
+}
+
+.attachment-tile-role-pill.role-question_paper {
+  border: 1px solid rgba(96, 165, 250, 0.65);
+  background: rgba(30, 58, 138, 0.92);
+  color: #93c5fd;
+}
+
+.attachment-tile-role-pill.role-student_work {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f1f5f9;
+}
+
+.attachment-tile-role-pill:hover {
+  filter: brightness(1.12);
+}
+
+.attachment-tile-role-pill:focus-visible {
+  outline: 2px solid rgba(129, 140, 248, 0.85);
+  outline-offset: 1px;
+}
+
+.quick-instruction-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.quick-instruction-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: transparent;
+  color: var(--text-secondary, #94a3b8);
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.quick-instruction-chip:hover {
+  border-color: rgba(148, 163, 184, 0.45);
+  color: var(--text-primary, #e2e8f0);
+}
+
+.quick-instruction-chip.is-active {
+  border-color: rgba(99, 102, 241, 0.7);
+  background: rgba(99, 102, 241, 0.2);
+  color: #c7d2fe;
+}
+
+.quick-instruction-chip:focus-visible {
+  outline: 2px solid rgba(129, 140, 248, 0.8);
+  outline-offset: 1px;
+}
+
 .attachment-tile-remove {
   position: absolute;
   top: 5px;

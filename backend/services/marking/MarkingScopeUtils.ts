@@ -429,12 +429,107 @@ export interface UploadIntentGeometrySummary {
   requiresExternalMarkingScheme: boolean;
 }
 
+export interface UserInstructionProfile {
+  strictness?: 'strict' | 'standard' | 'lenient';
+  focusAreas?: string[];
+  responseLanguage?: string;
+  detailLevel?: 'concise' | 'detailed' | 'step_by_step' | 'hints_only';
+  ignoreTeacherMarkings?: boolean;
+  customRubricText?: string;
+  sanitizedRawInstruction?: string;
+  scope: MarkingScope | null;
+}
+
 export interface UploadInstructionIntentResult {
   action: 'PAUSE_FOR_CHECK' | 'MARK_NOW';
   checkType?: 'HANDWRITING_READABILITY' | 'FILE_CONFIRMATION' | 'GENERAL_QUESTION' | null;
   checkReply?: string;
   containsTypedAnswer?: boolean;
   scope: MarkingScope | null;
+  profile?: UserInstructionProfile;
+}
+
+const KNOWN_LANGUAGE_PATTERNS: Array<{ regex: RegExp; label: string }> = [
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(simplified\s+chinese|traditional\s+chinese|chinese|mandarin|cantonese)\b/i, label: 'Chinese' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(spanish|español)\b/i, label: 'Spanish' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(french|français)\b/i, label: 'French' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(german|deutsch)\b/i, label: 'German' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(arabic)\b/i, label: 'Arabic' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(japanese)\b/i, label: 'Japanese' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(korean)\b/i, label: 'Korean' },
+  { regex: /\b(?:in|using|translate\s+to|reply\s+in|explain\s+in|feedback\s+in)\s+(hindi|urdu|malay|portuguese|italian|welsh|polish)\b/i, label: '' },
+];
+
+/**
+ * Deterministically extracts structured user instruction preferences from `customText`
+ * (strictness, language, detail level, ignoring teacher ink, focus areas, pasted rubric text).
+ * Zero LLM cost and safe to call anywhere (marking, remark, verifier, summary, question mode).
+ */
+export function extractDeterministicInstructionProfile(customText?: string): Partial<UserInstructionProfile> {
+  const raw = String(customText || '').trim();
+  if (!raw || raw.length < 3 || SYSTEM_GENERATED_CUSTOM_TEXT_REGEX.test(raw)) {
+    return {};
+  }
+
+  const profile: Partial<UserInstructionProfile> = {};
+
+  // 1. Strictness
+  if (/\b(?:strict(?:ly)?|harsh(?:ly)?|tough(?:ly)?|no\s+benefit\s+of\s+the\s+doubt|zero\s+leniency|very\s+rigorous|exam[- ]board\s+strict)\b/i.test(raw)) {
+    profile.strictness = 'strict';
+  } else if (/\b(?:lenient(?:ly)?|generous(?:ly)?|encouraging(?:ly)?|soft(?:ly)?|be\s+kind)\b/i.test(raw)) {
+    profile.strictness = 'lenient';
+  }
+
+  // 2. Detail level
+  if (/\b(?:hints?\s+only|only\s+(?:give\s+)?hints?|don'?t\s+(?:give|show|reveal|spoil)\s+(?:the\s+)?(?:final\s+)?answer|no\s+spoilers?)\b/i.test(raw)) {
+    profile.detailLevel = 'hints_only';
+  } else if (/\b(?:step[\s-]by[\s-]step|show\s+(?:all|every)\s+steps?|break\s+(?:it\s+)?down\s+step)\b/i.test(raw)) {
+    profile.detailLevel = 'step_by_step';
+  } else if (/\b(?:detailed|thorough|in[\s-]depth|comprehensive|full\s+explanation|explain\s+in\s+detail|lots\s+of\s+detail)\b/i.test(raw)) {
+    profile.detailLevel = 'detailed';
+  } else if (/\b(?:concise|brief(?:ly)?|short(?:\s+feedback|\s+only)?|quick\s+summary|keep\s+it\s+short)\b/i.test(raw)) {
+    profile.detailLevel = 'concise';
+  }
+
+  // 3. Response language
+  for (const { regex, label } of KNOWN_LANGUAGE_PATTERNS) {
+    const m = raw.match(regex);
+    if (m) {
+      const lang = label || (m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase());
+      profile.responseLanguage = lang;
+      break;
+    }
+  }
+
+  // 4. Ignore teacher ink / prior markings
+  if (/\b(?:ignore|disregard|don'?t\s+(?:look\s+at|use|copy|read))\s+(?:(?:the|any|all|existing|previous|prior|handwritten)\s+)*(?:(?:red|green|blue)\s+(?:and\s+(?:red|green|blue)\s+)?)?(?:teacher(?:'?s)?|tutor(?:'?s)?|grader(?:'?s)?)?\s*(?:marks?|markings?|comments?|notes?|ticks?|crosses?|annotations?|ink|corrections?|feedback)\b/i.test(raw)) {
+    profile.ignoreTeacherMarkings = true;
+  }
+
+  // 5. Focus areas
+  const focusAreas: string[] = [];
+  if (/\bunits?\b/i.test(raw)) focusAreas.push('Units accuracy');
+  if (/\b(?:method\s+marks?|working\s+out|show(?:ing)?\s+working)\b/i.test(raw)) focusAreas.push('Method & working marks');
+  if (/\b(?:weakness(?:es)?|mistakes?|errors?|where\s+i\s+lost\s+marks?)\b/i.test(raw)) focusAreas.push('Weaknesses & mark losses');
+  if (/\b(?:spag|spelling|punctuation|grammar)\b/i.test(raw)) focusAreas.push('SPaG / technical accuracy');
+  if (/\b(?:ao[1-6])\b/i.test(raw)) {
+    const aos = Array.from(new Set((raw.match(/\bAO[1-6]\b/gi) || []).map(a => a.toUpperCase())));
+    if (aos.length > 0) focusAreas.push(`Assessment Objectives (${aos.join(', ')})`);
+  }
+  if (/\b(?:significant\s+figures?|sig\s*figs?|s\.?f\.?|decimal\s+places?|d\.?p\.?|rounding)\b/i.test(raw)) {
+    focusAreas.push('Rounding & significant figures');
+  }
+  if (focusAreas.length > 0) {
+    profile.focusAreas = focusAreas;
+  }
+
+  // 6. Pasted text rubric / mark scheme
+  const rubricMatch = raw.match(/\b(?:mark(?:ing)?\s*scheme|rubric|grading\s+criteria|answer\s+key)\s*[:\-]\s*([\s\S]{15,})/i);
+  if (rubricMatch && rubricMatch[1]?.trim()) {
+    profile.customRubricText = rubricMatch[1].trim().slice(0, 2000);
+  }
+
+  return profile;
 }
 
 const SYSTEM_GENERATED_CUSTOM_TEXT_REGEX =
@@ -568,6 +663,7 @@ export async function resolveUploadInstructionIntent(params: {
   }
 
   const deterministicScope = parseMarkingScope(trimmed);
+  const deterministicProfile = extractDeterministicInstructionProfile(trimmed);
   const deterministicTypedAnswer = hasTypedStudentAnswerInText(trimmed);
   const deterministicPreCheck = !bypassPreCheckPause && !deterministicTypedAnswer && isDeterministicPreCheckPauseIntent(trimmed);
   const hasPreCheckCue = !deterministicTypedAnswer && hasExplicitPreCheckCue(trimmed);
@@ -584,7 +680,12 @@ export async function resolveUploadInstructionIntent(params: {
     return {
       action: 'MARK_NOW',
       containsTypedAnswer: false,
-      scope: deterministicScope
+      scope: deterministicScope,
+      profile: {
+        ...deterministicProfile,
+        sanitizedRawInstruction: trimmed,
+        scope: deterministicScope
+      }
     };
   }
 
@@ -602,7 +703,13 @@ export async function resolveUploadInstructionIntent(params: {
       `  "includePages": [number],\n` +
       `  "includeQuestions": [number],\n` +
       `  "excludeQuestions": [number],\n` +
-      `  "scopeLabel": "string"\n` +
+      `  "scopeLabel": "string",\n` +
+      `  "strictness": "strict" | "standard" | "lenient" | null,\n` +
+      `  "detailLevel": "concise" | "detailed" | "step_by_step" | "hints_only" | null,\n` +
+      `  "responseLanguage": "string | null",\n` +
+      `  "ignoreTeacherMarkings": true | false,\n` +
+      `  "focusAreas": ["string"],\n` +
+      `  "hasPastedRubric": true | false\n` +
       `}\n\n` +
       `RULES:\n` +
       `1. Set "containsTypedAnswer": true ONLY if the student typed their own answer/explanation/working directly in the Student Instruction text (e.g. "my answer: ...", or a typed response they want graded), rather than only giving instructions about an uploaded script. Set "containsTypedAnswer": false if the text is ONLY a pasted exam question or prompt (e.g. "How does the writer present...", "In your answer, you should write about...", "(Total for Question 1 = 30 marks)") without the student's own written answer.\n` +
@@ -705,25 +812,67 @@ export async function resolveUploadInstructionIntent(params: {
       };
     }
 
+    const finalScope = llmScope || deterministicScope;
+    const validStrictness = (v: any): UserInstructionProfile['strictness'] =>
+      v === 'strict' || v === 'standard' || v === 'lenient' ? v : undefined;
+    const validDetailLevel = (v: any): UserInstructionProfile['detailLevel'] =>
+      v === 'concise' || v === 'detailed' || v === 'step_by_step' || v === 'hints_only' ? v : undefined;
+    const llmFocusAreas = Array.isArray(parsed?.focusAreas)
+      ? parsed.focusAreas.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const mergedFocusAreas = Array.from(
+      new Set([...(deterministicProfile.focusAreas || []), ...llmFocusAreas])
+    ).slice(0, 8);
+    const mergedProfile: UserInstructionProfile = {
+      ...(deterministicProfile.strictness || validStrictness(parsed?.strictness)
+        ? { strictness: deterministicProfile.strictness || validStrictness(parsed?.strictness) }
+        : {}),
+      ...(deterministicProfile.detailLevel || validDetailLevel(parsed?.detailLevel)
+        ? { detailLevel: deterministicProfile.detailLevel || validDetailLevel(parsed?.detailLevel) }
+        : {}),
+      ...(deterministicProfile.responseLanguage || (typeof parsed?.responseLanguage === 'string' && parsed.responseLanguage.trim())
+        ? { responseLanguage: deterministicProfile.responseLanguage || parsed.responseLanguage.trim() }
+        : {}),
+      ...(deterministicProfile.ignoreTeacherMarkings || parsed?.ignoreTeacherMarkings === true
+        ? { ignoreTeacherMarkings: true }
+        : {}),
+      ...(mergedFocusAreas.length > 0 ? { focusAreas: mergedFocusAreas } : {}),
+      ...(deterministicProfile.customRubricText
+        ? { customRubricText: deterministicProfile.customRubricText }
+        : parsed?.hasPastedRubric === true
+          ? { customRubricText: trimmed.slice(0, 2000) }
+          : {}),
+      sanitizedRawInstruction: trimmed,
+      scope: finalScope
+    };
+
     return {
       action: 'MARK_NOW',
       containsTypedAnswer,
-      scope: llmScope || deterministicScope
+      scope: finalScope,
+      profile: mergedProfile
     };
   } catch (err) {
+    const fallbackProfile: UserInstructionProfile = {
+      ...deterministicProfile,
+      sanitizedRawInstruction: trimmed,
+      scope: deterministicScope
+    };
     if (deterministicPreCheck) {
       return {
         action: 'PAUSE_FOR_CHECK',
         checkType: 'HANDWRITING_READABILITY',
         checkReply: buildDeterministicPreCheckReply(geometrySummary),
         containsTypedAnswer: false,
-        scope: deterministicScope
+        scope: deterministicScope,
+        profile: fallbackProfile
       };
     }
     return {
       action: 'MARK_NOW',
       containsTypedAnswer: deterministicTypedAnswer,
-      scope: deterministicScope
+      scope: deterministicScope,
+      profile: fallbackProfile
     };
   }
 }

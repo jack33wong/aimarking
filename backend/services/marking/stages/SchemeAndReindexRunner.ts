@@ -254,7 +254,107 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     const hasNonGenericResolvedScheme = Array.from(orchestrationResult.markingSchemesMap?.values() || []).some(
         (s: any) => s && !s.isGeneric
     );
-    if (hasNonGenericResolvedScheme && !(orchestrationResult as any).alignmentVerified) {
+    if (hasNonGenericResolvedScheme && hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb) {
+        // 🔒 [USER-MS-LOCK]: NEVER silently strip a physically user-uploaded marking scheme!
+        // Only pause (0 credits) if 0 student questions overlap with the uploaded scheme keys
+        // AND the user has not explicitly clicked "Use my uploaded mark scheme anyway".
+        const uploadedKeys = Object.keys((inputMarkingScheme as any)?.questions || {});
+        const studentBaseQs = Array.from(
+            new Set(
+                (individualQuestions || [])
+                    .map(q => getBaseQuestionNumber(String(q?.questionNumber || '')) || String(q?.questionNumber || '').trim())
+                    .filter(Boolean)
+            )
+        );
+        const isHolisticUploaded = Boolean((inputMarkingScheme as any)?.isHolisticRubric) || uploadedKeys.length === 1;
+        const matchedAnyKey =
+            isHolisticUploaded ||
+            studentBaseQs.some(bq =>
+                uploadedKeys.some(uk => (getBaseQuestionNumber(uk) || uk.replace(/\D/g, '')) === bq)
+            );
+        if (!matchedAnyKey && studentBaseQs.length > 0 && !options.forceUseUploadedScheme) {
+            console.warn(
+                `⏸️ [USER-MS-CHECK] 0/${studentBaseQs.length} student questions matched uploaded mark scheme keys [${uploadedKeys.slice(0, 6).join(', ')}]. Pausing with 0 credits so user can confirm or replace.`
+            );
+            const { SessionManagementService } = await import('../../sessionManagementService.js');
+            const { createAIMessage } = await import('../../../utils/messageUtils.js');
+            const uploadResult = await SessionManagementService.uploadOriginalFiles(
+                files,
+                userId || 'anonymous',
+                submissionId,
+                !!userId,
+                ctx.pdfContext
+            );
+            const { structuredImageDataArray, structuredPdfContexts } = SessionManagementService.createStructuredData(
+                files,
+                ctx.isPdf,
+                ctx.isMultiplePdfs || ctx.isMixedUpload,
+                ctx.pdfContext
+            );
+            const userMessage = SessionManagementService.createUserMessageForDatabase(
+                {
+                    content: options.customText || 'Uploaded document with marking scheme',
+                    files,
+                    isPdf: ctx.isPdf,
+                    isMultiplePdfs: ctx.isMultiplePdfs || ctx.isMixedUpload,
+                    sessionId: options.sessionId || submissionId,
+                    model: actualModel,
+                    pdfContext: ctx.pdfContext
+                },
+                structuredImageDataArray,
+                structuredPdfContexts,
+                uploadResult.originalImageLinks
+            );
+            const schemeName = deferredSchemePdfFiles[0]?.originalname || (ctx.interceptedSchemeMeta?.[0] as any)?.originalFileName || 'uploaded mark scheme';
+            const aiMessage: any = createAIMessage({
+                content: `⚠️ **Please Confirm Your Mark Scheme:** Your uploaded mark scheme (**${schemeName}**) did not seem to share matching question numbers with the student paper (${studentBaseQs.map(q => `Q${q}`).slice(0, 8).join(', ')}).\n\nNo credits were used. Would you like me to grade using your uploaded mark scheme anyway, or replace it with a different file?`,
+                messageId: req.body?.aiMessageId
+            });
+            aiMessage.canConfirmUploadedScheme = true;
+            aiMessage.canReplaceMarkScheme = true;
+            aiMessage.uploadedSchemeFileName = schemeName;
+            aiMessage.isPreCheckPause = true;
+            const sessionResult = await SessionManagementService.persistMarkingSession({
+                req,
+                submissionId,
+                startTime,
+                userMessage,
+                aiMessage,
+                questionDetection: undefined,
+                globalQuestionText: options.customText || schemeName,
+                mode: 'Question',
+                allQuestionResults: [],
+                files,
+                usageTokens: usageTracker.getTotalTokens(),
+                apiRequests: usageTracker.getTotalRequests(),
+                model: actualModel,
+                mathpixCallCount: usageTracker.getMathpixPages(),
+                totalCost: usageTracker.calculateCost(actualModel).total,
+                detectionResults: []
+            });
+            const finalOutput = {
+                success: true,
+                submissionId,
+                mode: 'Question',
+                sessionId: sessionResult.sessionId,
+                sessionTitle: sessionResult.sessionTitle,
+                unifiedSession: sessionResult.unifiedSession,
+                aiMessage,
+                canConfirmUploadedScheme: true,
+                canReplaceMarkScheme: true,
+                annotatedOutput: [],
+                results: [],
+                warning: 'CONTENT_REJECTED',
+                processingStats: {
+                    totalLLMTokens: usageTracker.getTotalTokens(),
+                    mathpixCalls: usageTracker.getMathpixPages()
+                }
+            };
+            progressCallback({ type: 'complete', result: finalOutput });
+            return { earlyReturn: finalOutput };
+        }
+        console.log(`🔒 [USER-MS-LOCK] Keeping user-uploaded mark scheme active (${uploadedKeys.length} key(s), force=${Boolean(options.forceUseUploadedScheme)}).`);
+    } else if (hasNonGenericResolvedScheme && !(orchestrationResult as any).alignmentVerified) {
         const isSchemeOnlyLookup = Boolean(inputMarkingSchemeCameFromDb && !(preInspectDbCandidate?.paper as any)?.id);
         const verifyRes = await verifySchemeAlignment({
             individualQuestions,
@@ -369,7 +469,8 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         (schemeForPersistence as any)?.examDetails?.exam_series &&
         hasSeriesConflict(coverMeta.examSeries, (schemeForPersistence as any).examDetails.exam_series)
     );
-    if (schemeForPersistence && !schemeRejectedByAlignmentGuard && !schemeSeriesConflictsWithCover) {
+    const isScopedPartialScheme = Boolean((schemeForPersistence as any)?._isScopedPartialParse);
+    if (schemeForPersistence && !isScopedPartialScheme && !schemeRejectedByAlignmentGuard && !schemeSeriesConflictsWithCover) {
         const totalVotes = new Map<number, number>();
         geometryResults
             .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
@@ -643,8 +744,11 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     }
 
     // Attach resolved subjectProfile & detected paperCode onto each scheme in markingSchemesMap so MarkingInstructionService & MarkingExecutor have direct access
+    // Also compute truthful `resolvedMarkingSource` & any individual questions uncovered by the user's uploaded mark scheme
+    const uncoveredSchemeQuestions: string[] = [];
+    let hasNonGenericFromUploadedMs = false;
     if (markingSchemesMap && markingSchemesMap.size > 0) {
-        for (const schemeEntry of markingSchemesMap.values()) {
+        for (const [mapKey, schemeEntry] of markingSchemesMap.entries()) {
             if (schemeEntry && typeof schemeEntry === 'object') {
                 schemeEntry.subjectProfile = subjectProfile;
                 if (geoPaperCodeHint && !schemeEntry.paperCode) {
@@ -656,8 +760,32 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                         schemeEntry.questionMarks.paperCode = geoPaperCodeHint;
                     }
                 }
+                if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && !schemeRejectedByAlignmentGuard) {
+                    if (schemeEntry.isGeneric) {
+                        schemeEntry.uncoveredByUploadedScheme = true;
+                        const qLabel = String(schemeEntry.questionNumber || String(mapKey).split('_')[0] || '').trim();
+                        if (qLabel && !uncoveredSchemeQuestions.includes(qLabel)) {
+                            uncoveredSchemeQuestions.push(qLabel);
+                        }
+                    } else {
+                        hasNonGenericFromUploadedMs = true;
+                    }
+                }
             }
         }
+    }
+    ctx.uncoveredSchemeQuestions = uncoveredSchemeQuestions;
+    const uploadedSchemeFileName =
+        deferredSchemePdfFiles[0]?.originalname ||
+        (ctx.interceptedSchemeMeta?.[0] as any)?.originalFileName ||
+        undefined;
+    if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && hasNonGenericFromUploadedMs) {
+        ctx.resolvedMarkingSource = {
+            type: 'user_uploaded',
+            label: uploadedSchemeFileName || 'Your Mark Scheme',
+            ...(uploadedSchemeFileName ? { fileName: uploadedSchemeFileName } : {}),
+            ...(uncoveredSchemeQuestions.length > 0 ? { uncoveredQuestions: uncoveredSchemeQuestions } : {})
+        };
     }
 
     // 📘 [EXAMINER-REPORT RESOLUTION & AUTO-CATALOG]:

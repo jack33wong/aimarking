@@ -56,7 +56,14 @@ export class MarkingPersistenceService {
         allPagesOcrData?: any[],  // Cached OCR blocks for Zero-Reupload Re-Marking
         preUploadedOriginalFilesPromise?: Promise<import('../sessionManagementService.js').FileUploadResult>,
         precomputedPerformanceSummaryPromise?: Promise<{ summary: string | undefined; durationMs: number; startTime: number }>,
-        freeTierPartialMarkingInfo?: FreeTierPartialMarkingInfo
+        freeTierPartialMarkingInfo?: FreeTierPartialMarkingInfo,
+        resolvedMarkingSource?: {
+            type: 'official' | 'user_uploaded' | 'modified' | 'general';
+            label?: string;
+            fileName?: string;
+            uncoveredQuestions?: string[];
+        },
+        userInstructionProfile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null
     ): Promise<{ unifiedSession: any }> {
         let dbUserMessage: any = null;
         let dbAiMessage: any = null;
@@ -225,7 +232,10 @@ export class MarkingPersistenceService {
                     scoreText: overallScoreText
                 },
                 gradeBoundaryResult: gradeResult,
-                standardizedPages // NEW: Correct metadata mapping
+                standardizedPages, // NEW: Correct metadata mapping
+                initialUserInstruction: options.customText,
+                userInstructionProfile: userInstructionProfile || null,
+                markingSource: resolvedMarkingSource || undefined
             });
 
             // console.log(`[CONTEXT FLOW] 💾 Persisting marking context (Qs: ${richMarkingContext.totalQuestionsMarked}, Score: ${richMarkingContext.overallScore.scoreText})`);
@@ -367,6 +377,11 @@ export class MarkingPersistenceService {
                         const pipelineCachePayload = {
                             subjectProfileKey: (Array.from(markingSchemesMap?.values() || [])[0] as any)?.subjectProfile?.key || 'MATHS',
                             ...(options.customText ? { customText: options.customText } : {}),
+                            ...(userInstructionProfile ? { userInstructionProfile: {
+                                ...userInstructionProfile,
+                                scope: userInstructionProfile.scope ? { type: userInstructionProfile.scope.type, label: userInstructionProfile.scope.label } : null
+                            } } : {}),
+                            ...(resolvedMarkingSource ? { markingSource: resolvedMarkingSource } : {}),
                             classificationResult,
                             allClassificationResults,
                             allPagesOcrData: allPagesOcrData.map((p: any) => ({

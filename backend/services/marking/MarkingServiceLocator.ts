@@ -238,6 +238,10 @@ export class MarkingServiceLocator {
     const validRefImagesForCall = Array.isArray(referenceImages)
       ? referenceImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
       : [];
+    // Ensure single image uploads (`compressedImage`) are actually forwarded to multimodal calls
+    if (compressedImage && !validRefImagesForCall.includes(compressedImage)) {
+      validRefImagesForCall.unshift(compressedImage);
+    }
 
 
     try {

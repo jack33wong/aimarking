@@ -41,7 +41,7 @@ describe('Log analysis fixes (hint parsing, student instruction forwarding, MATC
       const result = MarkingPromptService.formatStudentInstruction(
         'mark usine marking scheme and strict cuz i have mocks tmrw and wanna see my weakness'
       );
-      expect(result).toContain('## STUDENT INSTRUCTION (USER REQUEST)');
+      expect(result).toContain('## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)');
       expect(result).toContain('mark usine marking scheme and strict');
       expect(result).toContain('strict');
     });

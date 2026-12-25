@@ -45,6 +45,7 @@ export interface MarkingInputs {
     studentInstructionOpts?: {
         isMultiPaperDeferred?: boolean;
         markedFileName?: string;
+        profile?: import('../services/marking/MarkingScopeUtils.js').UserInstructionProfile | null;
     };
     allowedPageUnion?: number[];
     tracker?: any;

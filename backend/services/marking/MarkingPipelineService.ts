@@ -192,6 +192,8 @@ export class MarkingPipelineService {
             model?: string;
             userId?: string;
             aiMessageId?: string;
+            customText?: string;
+            explicitMarkSchemeUpload?: boolean;
         },
         progressCallback: (data: any) => void,
         usageTracker: UsageTracker

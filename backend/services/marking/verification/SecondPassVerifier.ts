@@ -16,6 +16,8 @@
 
 import { ModelProvider } from '../../../utils/ModelProvider.js';
 import type UsageTracker from '../../../utils/UsageTracker.js';
+import { MarkingPromptService } from '../MarkingPromptService.js';
+import type { UserInstructionProfile } from '../MarkingScopeUtils.js';
 
 export interface SecondPassVerificationInput {
   questionId: string | number;
@@ -29,6 +31,8 @@ export interface SecondPassVerificationInput {
   markingScheme?: any;
   firstPassAnnotations?: any[];
   firstPassFeedback?: string;
+  customText?: string;
+  userInstructionProfile?: UserInstructionProfile | null;
   model?: any;
   tracker?: UsageTracker;
   forceEnableInTest?: boolean;
@@ -112,12 +116,20 @@ export class SecondPassVerifier {
         ? `\n2b. CEILING-SCORE AUDIT (CRITICAL — FIRST PASS >= 90%): Do NOT rubber-stamp near-perfect or 100% essay marks merely because the prose is fluent, structured, and footnoted. Actively audit for: (i) factual or historiographical inaccuracies (e.g. accepting contested or forged sources as genuine), (ii) uncritiqued provenance or off-AO filler (e.g. spending paragraphs on AO3 source-reliability evaluation in Cambridge IGCSE History 0470 Coursework, which assesses AO1+AO2 only), (iii) missing comparative weighing against rival factors/turning points, or (iv) over-generalized causal leaps or SPaG/syntax slips. If ANY substantive gap exists, you MUST moderate the score down realistically (set "confirmed": false) into the appropriate band.`
         : '';
 
+      const userInstructionBlock = MarkingPromptService.formatStudentInstruction(
+        input.customText,
+        { profile: input.userInstructionProfile }
+      );
+      const userInstructionRule = userInstructionBlock
+        ? `\n3b. Respect all MANDATORY USER INSTRUCTIONS (e.g. strict marking, focus areas, ignoring teacher ink, custom rubric criteria) when moderating; do NOT undo strictness or user-requested criteria.`
+        : '';
+
       const systemPrompt = `You are the SENIOR MODERATOR conducting a rapid Second-Pass Mark Verification.
 Audit whether the First-Pass Examiner's awarded score is strictly justified by the rubric/mark scheme and the student's verbatim response.
 Rules:
 1. Confirm the first-pass mark ("confirmed": true) UNLESS there is a clear band inflation/deflation error, AO/SPaG arithmetic mismatch, or missed valid point.
 2. For Level-of-Response essays, check: (a) register/audience sustainment, (b) depth vs generic assertions, (c) SPaG accuracy if separately weighted. Never shift by more than 1 band unless clearly off-topic.${ceilingAuditRule}
-3. For point-based multi-part questions (Trigger: disputed_frq), audit EACH sub-question strictly against its own max score and mark scheme. NEVER award marks to a sub-question whose answer fails the mark scheme criteria (e.g. circular reasoning or missing required scientific/mathematical point), and NEVER exceed any sub-question's max score. Remember that in CIE schemes (e.g. C1 + A2), A2 is a cumulative 2-mark total (NOT 1 + 2 = 3).
+3. For point-based multi-part questions (Trigger: disputed_frq), audit EACH sub-question strictly against its own max score and mark scheme. NEVER award marks to a sub-question whose answer fails the mark scheme criteria (e.g. circular reasoning or missing required scientific/mathematical point), and NEVER exceed any sub-question's max score. Remember that in CIE schemes (e.g. C1 + A2), A2 is a cumulative 2-mark total (NOT 1 + 2 = 3).${userInstructionRule}
 4. Return ONLY valid JSON:
 {
   "confirmed": boolean,
@@ -183,7 +195,7 @@ ${firstPassAnnoSummary}
 First-Pass Feedback:
 ${String(input.firstPassFeedback || 'N/A').slice(0, 800)}
 First-Pass Rubric Evaluation:
-${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000) : 'N/A'}`;
+${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000) : 'N/A'}${userInstructionBlock}`;
 
       const resp = await ModelProvider.callGeminiChat(
         systemPrompt,

@@ -148,6 +148,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [preInspectDismissed, setPreInspectDismissed] = useState<boolean>(false);
   const [userConfirmedPaper, setUserConfirmedPaper] = useState<PreInspectMatchedPaper | null>(null);
   const [preInspectRejected, setPreInspectRejected] = useState<boolean>(false);
+  const [fileRolesByKey, setFileRolesByKey] = useState<Record<string, 'student_work' | 'mark_scheme' | 'question_paper'>>({});
+  const [hasUserEditedFileRoles, setHasUserEditedFileRoles] = useState(false);
   const [isPaperPickerOpen, setIsPaperPickerOpen] = useState<boolean>(false);
   const [paperPickerQuery, setPaperPickerQuery] = useState<string>('');
   const paperPickerInputRef = useRef<HTMLInputElement>(null);
@@ -1652,6 +1654,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectDismissed(false);
       setUserConfirmedPaper(null);
       setPreInspectRejected(false);
+      setFileRolesByKey({});
+      setHasUserEditedFileRoles(false);
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
       if (attachedFilesList.length === 0) {
@@ -1682,6 +1686,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectTimedOut(false);
       setUserConfirmedPaper(null);
       setPreInspectRejected(false);
+      setFileRolesByKey({});
+      setHasUserEditedFileRoles(false);
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
       setPreInspectResult(localResult);
@@ -1733,11 +1739,23 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             lastPreInspectTokenRef.current = res.preInspectToken;
           }
           if (res?.perFileRoles && res.perFileRoles.length === attachedFilesList.length) {
+            const autoRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> = {};
             attachedFilesList.forEach((f, idx) => {
               const summary = res.perFileRoles[idx];
               if (summary) {
-                inspectedFileMapRef.current.set(fileKey(f), summary);
+                const k = fileKey(f);
+                inspectedFileMapRef.current.set(k, summary);
+                if (summary.role === 'mark_scheme') autoRoles[k] = 'mark_scheme';
+                else if (summary.role === 'question_paper') autoRoles[k] = 'question_paper';
+                else autoRoles[k] = 'student_work';
               }
+            });
+            setFileRolesByKey((prev) => {
+              const next = { ...prev };
+              for (const [k, r] of Object.entries(autoRoles)) {
+                if (!next[k]) next[k] = r;
+              }
+              return next;
             });
           }
           setPreInspectResult(res);
@@ -1786,10 +1804,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       preInspectResult?.looksLikePastPaper === false &&
       !preInspectResult?.hasMarkScheme &&
       !userConfirmedPaper;
+    const resolvedFileRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> = {};
+    attachedFilesList.forEach((f, idx) => {
+      const k = `${f.name}:${f.size}:${f.lastModified}`;
+      const r = fileRolesByKey[k];
+      if (r) {
+        resolvedFileRoles[String(idx)] = r;
+        resolvedFileRoles[f.name.trim().toLowerCase()] = r;
+      }
+    });
     setPendingPreInspectContext({
       preInspectToken: lastPreInspectTokenRef.current || null,
       userConfirmedPaper,
       preInspectRejected,
+      fileRoles: Object.keys(resolvedFileRoles).length > 0 ? resolvedFileRoles : null,
       ...(shouldAutoGenericRubric ? { allowGenericSubjectMarking: true } : {}),
     });
     setIsPreInspecting(false);
@@ -1884,6 +1912,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectDismissed(false);
       setUserConfirmedPaper(null);
       setPreInspectRejected(false);
+      setFileRolesByKey({});
+      setHasUserEditedFileRoles(false);
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
 
@@ -2661,12 +2691,29 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               ) : preInspectResult ? (
                 <>
                   {(() => {
+                    const truncateMiddleFileName = (name: string, maxLen = 24): string => {
+                      if (name.length <= maxLen) return name;
+                      const dotIdx = name.lastIndexOf('.');
+                      const ext = dotIdx > 0 && name.length - dotIdx <= 6 ? name.slice(dotIdx) : '';
+                      const keepEnd = Math.max(4, ext.length + 4);
+                      const keepStart = Math.max(6, maxLen - keepEnd - 1);
+                      return `${name.slice(0, keepStart)}…${name.slice(name.length - keepEnd)}`;
+                    };
+                    const userSelectedMsFileName = hasUserEditedFileRoles
+                      ? (attachedFilesList.find(
+                          (f) => fileRolesByKey[`${f.name}:${f.size}:${f.lastModified}`] === 'mark_scheme'
+                        )?.name || null)
+                      : (preInspectResult.attachedMarkSchemeFileName || null);
                     const isWarn = Boolean(
                       (preInspectResult.isWarning && effectiveMarkSchemeSource !== 'db_official') ||
                       isInvalidPreInspect
                     );
-                    const isOfficialDbMs = !isWarn && effectiveMarkSchemeSource === 'db_official';
-                    const isUserAttachedMs = !isWarn && effectiveMarkSchemeSource === 'user_attached';
+                    const isOfficialDbMs = !isWarn && effectiveMarkSchemeSource === 'db_official' && !(hasUserEditedFileRoles && Boolean(userSelectedMsFileName));
+                    const isUserAttachedMs =
+                      !isWarn &&
+                      (hasUserEditedFileRoles
+                        ? Boolean(userSelectedMsFileName)
+                        : effectiveMarkSchemeSource === 'user_attached');
                     const isReadySuccess =
                       !isWarn &&
                       !isUserAttachedMs &&
@@ -2704,8 +2751,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           .join(' · ')
                       : preInspectResult.bannerTitle;
 
-                    const userMsTitle = preInspectResult.attachedMarkSchemeFileName
-                      ? `${[preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.subject].filter(Boolean).join(' · ') || 'Paper'} · Using your attached mark scheme (${preInspectResult.attachedMarkSchemeFileName})`
+                    const userMsTitle = userSelectedMsFileName
+                      ? `${[preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.subject].filter(Boolean).join(' · ') || 'Paper'} · Using your attached mark scheme (${truncateMiddleFileName(userSelectedMsFileName)})`
                       : preInspectResult.bannerTitle;
 
                     const titleClassName = isWarn
@@ -2742,7 +2789,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             title={
                               isOfficialDbMs
                                 ? 'Matched from preview pages — verified against every question during marking'
-                                : undefined
+                                : isUserAttachedMs && userSelectedMsFileName
+                                  ? `Using your attached mark scheme: ${userSelectedMsFileName}`
+                                  : undefined
                             }
                             onClick={canChangePaper ? () => (isPaperPickerOpen ? setIsPaperPickerOpen(false) : handleOpenPaperPicker()) : undefined}
                             style={canChangePaper ? { cursor: 'pointer' } : undefined}
@@ -3121,9 +3170,23 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 )}
 
                 {isExpanded && isMultiImage && imageFiles.map((file, index) => {
+                  const fKey = `${file.name}:${file.size}:${file.lastModified}`;
+                  const currentRole = fileRolesByKey[fKey] || 'student_work';
+                  const roleLabel = currentRole === 'mark_scheme' ? 'Mark Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
+                  const cycleRole = (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    const nextRole =
+                      currentRole === 'student_work'
+                        ? 'mark_scheme'
+                        : currentRole === 'mark_scheme'
+                          ? 'question_paper'
+                          : 'student_work';
+                    setFileRolesByKey((prev) => ({ ...prev, [fKey]: nextRole }));
+                    setHasUserEditedFileRoles(true);
+                  };
                   if (isPDF(file)) {
                     return (
-                      <div key={`pdf-${index}`} className="attachment-tile pdf-tile" title={file.name}>
+                      <div key={`pdf-${index}`} className="attachment-tile pdf-tile has-role-pill" title={`${file.name} (click role pill to switch)`}>
                         <div className="attachment-tile-pdf-header">
                           <span className="attachment-tile-pdf-icon">
                             <FileText size={13} />
@@ -3132,6 +3195,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                         </div>
                         <div className="attachment-tile-footer">
                           <span className="attachment-tile-filename">{file.name}</span>
+                          <button
+                            type="button"
+                            className={`attachment-tile-role-pill role-${currentRole}`}
+                            onClick={cycleRole}
+                            title="Click to change file role"
+                          >
+                            {roleLabel}
+                          </button>
                         </div>
                         <button
                           type="button"
@@ -3163,6 +3234,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       />
                       <button
                         type="button"
+                        className={`attachment-tile-role-pill is-overlay role-${currentRole}`}
+                        onClick={cycleRole}
+                        title="Click to change file role"
+                      >
+                        {roleLabel}
+                      </button>
+                      <button
+                        type="button"
                         className="attachment-tile-remove"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -3176,56 +3255,107 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   );
                 })}
 
-                {isExpanded && !isMultiImage && imageFile && isPDF(imageFile) && (
-                  <div className="attachment-tile pdf-tile" title={imageFile.name}>
-                    <div className="attachment-tile-pdf-header">
-                      <span className="attachment-tile-pdf-icon">
-                        <FileText size={13} />
-                      </span>
-                      <span className="attachment-tile-badge">PDF</span>
+                {isExpanded && !isMultiImage && imageFile && isPDF(imageFile) && (() => {
+                  const fKey = `${imageFile.name}:${imageFile.size}:${imageFile.lastModified}`;
+                  const currentRole = fileRolesByKey[fKey] || 'student_work';
+                  const roleLabel = currentRole === 'mark_scheme' ? 'Mark Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
+                  const cycleRole = (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    const nextRole =
+                      currentRole === 'student_work'
+                        ? 'mark_scheme'
+                        : currentRole === 'mark_scheme'
+                          ? 'question_paper'
+                          : 'student_work';
+                    setFileRolesByKey((prev) => ({ ...prev, [fKey]: nextRole }));
+                    setHasUserEditedFileRoles(true);
+                  };
+                  return (
+                    <div className="attachment-tile pdf-tile has-role-pill" title={`${imageFile.name} (click role pill to switch)`}>
+                      <div className="attachment-tile-pdf-header">
+                        <span className="attachment-tile-pdf-icon">
+                          <FileText size={13} />
+                        </span>
+                        <span className="attachment-tile-badge">PDF</span>
+                      </div>
+                      <div className="attachment-tile-footer">
+                        <span className="attachment-tile-filename">{imageFile.name}</span>
+                        <button
+                          type="button"
+                          className={`attachment-tile-role-pill role-${currentRole}`}
+                          onClick={cycleRole}
+                          title="Click to change file role"
+                        >
+                          {roleLabel}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="attachment-tile-remove"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removePreview();
+                        }}
+                        title="Remove PDF"
+                      >
+                        <X size={12} />
+                      </button>
                     </div>
-                    <div className="attachment-tile-footer">
-                      <span className="attachment-tile-filename">{imageFile.name}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="attachment-tile-remove"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removePreview();
-                      }}
-                      title="Remove PDF"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
+                  );
+                })()}
 
-                {isExpanded && !isMultiImage && !(imageFile && isPDF(imageFile)) && previewImage && (
-                  <div className="attachment-tile image-tile">
-                    <img
-                      src={previewImage}
-                      alt="Preview"
-                      className="attachment-tile-img"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveImageIndex(0);
-                        setShowImageMode(true);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="attachment-tile-remove"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removePreview();
-                      }}
-                      title="Remove image"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
+                {isExpanded && !isMultiImage && !(imageFile && isPDF(imageFile)) && previewImage && (() => {
+                  const fKey = imageFile ? `${imageFile.name}:${imageFile.size}:${imageFile.lastModified}` : '';
+                  const currentRole = (fKey && fileRolesByKey[fKey]) || 'student_work';
+                  const roleLabel = currentRole === 'mark_scheme' ? 'Mark Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
+                  const cycleRole = (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    if (!fKey) return;
+                    const nextRole =
+                      currentRole === 'student_work'
+                        ? 'mark_scheme'
+                        : currentRole === 'mark_scheme'
+                          ? 'question_paper'
+                          : 'student_work';
+                    setFileRolesByKey((prev) => ({ ...prev, [fKey]: nextRole }));
+                    setHasUserEditedFileRoles(true);
+                  };
+                  return (
+                    <div className="attachment-tile image-tile">
+                      <img
+                        src={previewImage}
+                        alt="Preview"
+                        className="attachment-tile-img"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveImageIndex(0);
+                          setShowImageMode(true);
+                        }}
+                      />
+                      {imageFile && (
+                        <button
+                          type="button"
+                          className={`attachment-tile-role-pill is-overlay role-${currentRole}`}
+                          onClick={cycleRole}
+                          title="Click to change file role"
+                        >
+                          {roleLabel}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="attachment-tile-remove"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removePreview();
+                        }}
+                        title="Remove image"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
             <div className="followup-controls-row">
@@ -3255,12 +3385,42 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                                 : isMarkingSchemeMode
                                   ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
                                   : (imageFile || imageFiles.length > 0)
-                                    ? "Add instructions or press send to mark..."
+                                    ? "Optional: add instructions (e.g. 'Mark strictly', 'Only Q1–Q5', 'Ignore teacher notes') or paste a rubric..."
                                     : "Drop a paper or enter a code..."
                   }
                   disabled={isProcessing}
                   className="followup-text-input"
                 />
+                {mode === 'first-time' && !isProcessing && (imageFile || imageFiles.length > 0) && (
+                  <div className="quick-instruction-chips">
+                    {[
+                      { label: 'Strict Marking', phrase: 'Mark strictly.' },
+                      { label: 'Attempted Only', phrase: 'Only mark attempted questions.' },
+                      { label: 'Detailed Feedback', phrase: 'Give detailed step-by-step feedback.' }
+                    ].map(({ label, phrase }) => {
+                      const isActive = chatInput.toLowerCase().includes(phrase.toLowerCase().replace(/\.$/, ''));
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          className={`quick-instruction-chip${isActive ? ' is-active' : ''}`}
+                          onClick={() => {
+                            setChatInput((prev) => {
+                              const clean = prev.trim();
+                              const regex = new RegExp(`\\s*${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+                              if (regex.test(clean)) {
+                                return clean.replace(regex, '').trim();
+                              }
+                              return clean ? `${clean} ${phrase}` : phrase;
+                            });
+                          }}
+                        >
+                          {isActive ? `✓ ${label}` : `+ ${label}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 {fileSizeWarning && (
                   <div className="input-validation-message">
                     <span className="warning-icon">⚠️</span>

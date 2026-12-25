@@ -223,7 +223,20 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     // Reuses Pre-Inspect cached geometry or SHA-256 cache first ($0 extra); falls back to lite LLM text/vision.
     const pdfHeaderPeekMap = new Map<Express.Multer.File, Awaited<ReturnType<typeof PdfProcessingService.peekPdfMarkSchemeMetadata>>>();
     const pdfRoleMap = new Map<Express.Multer.File, PdfDocumentRoleResult>();
+    const getExplicitUserFileRole = (f?: Express.Multer.File, idx?: number): 'student_work' | 'mark_scheme' | 'question_paper' | undefined => {
+        if (!options.fileRoles || !f) return undefined;
+        const resolvedIdx = typeof idx === 'number' && idx >= 0 ? idx : files.indexOf(f);
+        if (resolvedIdx >= 0 && options.fileRoles[String(resolvedIdx)]) {
+            return options.fileRoles[String(resolvedIdx)];
+        }
+        const lowerName = (f.originalname || '').trim().toLowerCase();
+        if (lowerName && options.fileRoles[lowerName]) {
+            return options.fileRoles[lowerName];
+        }
+        return undefined;
+    };
     const classifyAndStorePdfRole = async (f: Express.Multer.File) => {
+        const userRoleOverride = getExplicitUserFileRole(f);
         const hash = crypto.createHash('sha256').update(f.buffer).digest('hex');
         const preInspectCachedGeos = PreInspectService.getCachedFileGeometriesByHash(hash, userId || undefined);
         const roleRes = await ImageGeometryService.classifyPdfDocumentRole({
@@ -233,6 +246,19 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             preInspectCachedGeos,
             phase: 'preFlight'
         });
+        if (userRoleOverride === 'mark_scheme') {
+            console.log(`🏷️ [USER FILE ROLE] Overriding PDF "${f.originalname}" -> mark_scheme (user selection).`);
+            roleRes.document_role = 'mark_scheme';
+            roleRes.isDigitalMarkScheme = roleRes.hasTextLayer;
+            roleRes.isStudentPaper = false;
+        } else if (userRoleOverride === 'student_work' || userRoleOverride === 'question_paper') {
+            if (roleRes.document_role === 'mark_scheme') {
+                console.log(`🏷️ [USER FILE ROLE] Overriding PDF "${f.originalname}" -> ${userRoleOverride} (user selection).`);
+            }
+            roleRes.document_role = 'student_paper';
+            roleRes.isDigitalMarkScheme = false;
+            roleRes.isStudentPaper = true;
+        }
         pdfRoleMap.set(f, roleRes);
         (f as any)._documentRole = roleRes.document_role;
         pdfHeaderPeekMap.set(f, {
@@ -255,6 +281,9 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     }
     const isExplicitMarkSchemePdfFile = (f: Express.Multer.File) => {
         if (f?.mimetype !== 'application/pdf') return false;
+        const userRoleOverride = getExplicitUserFileRole(f);
+        if (userRoleOverride === 'mark_scheme') return true;
+        if (userRoleOverride === 'student_work' || userRoleOverride === 'question_paper') return false;
         return pdfRoleMap.get(f)?.document_role === 'mark_scheme';
     };
     const isExaminerReportPdfFile = (f: Express.Multer.File) => {
@@ -1468,6 +1497,24 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     }
 
     geometryResults = resolvedGeoSlots as GeometryAnalysisResult[];
+
+    // Honor explicit user fileRoles overrides on every page (user selection ALWAYS wins over auto-detection)
+    if (options.fileRoles && Object.keys(options.fileRoles).length > 0) {
+        for (let i = 0; i < standardizedPages.length; i++) {
+            const stdPage: any = standardizedPages[i];
+            const geo = geometryResults[i];
+            if (!geo) continue;
+            const fileIdx = stdPage?._sourceIndex ?? stdPage?._fileIndex ?? 0;
+            const sourceFile = Array.isArray(files) ? files[fileIdx] : undefined;
+            const userRole = getExplicitUserFileRole(sourceFile, fileIdx);
+            if (userRole === 'mark_scheme') {
+                geo.is_marking_scheme = true;
+                geo.is_supported_doc = true;
+            } else if (userRole === 'student_work' || userRole === 'question_paper') {
+                geo.is_marking_scheme = false;
+            }
+        }
+    }
 
     lastRejectionReason = 'Image is blurry, blank, unreadable, or not mathematics content.';
 

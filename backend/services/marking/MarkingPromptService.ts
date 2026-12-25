@@ -2,9 +2,12 @@ import { normalizeLatexDelimiters, normalizeSubQuestionPart } from '../../utils/
 import type { NormalizedMarkingScheme } from '../../types/marking.js';
 import type { SubjectFamily } from '../../config/subjectProfiles.js';
 
+import type { UserInstructionProfile } from './MarkingScopeUtils.js';
+
 export interface StudentInstructionOptions {
     isMultiPaperDeferred?: boolean;
     markedFileName?: string;
+    profile?: UserInstructionProfile | null;
 }
 
 export interface SanitizedStudentInstruction {
@@ -158,15 +161,40 @@ export class MarkingPromptService {
                 `🛡️ [PROMPT-ANCHOR-GUARD] Stripped pasted pre-graded score sheet from STUDENT INSTRUCTION (kept ${extractedBudgets.length} max-mark budget(s)).`
             );
         }
-        if (!sanitizedText && extractedBudgets.length === 0) {
+        const profile = opts?.profile;
+        if (!sanitizedText && extractedBudgets.length === 0 && !profile?.customRubricText && !profile?.strictness && !profile?.responseLanguage && !profile?.detailLevel && !profile?.ignoreTeacherMarkings && !(profile?.focusAreas && profile.focusAreas.length > 0)) {
             return '';
         }
 
         const safeText = sanitizedText.length > 1500 ? `${sanitizedText.slice(0, 1500).trimEnd()}…` : sanitizedText;
-        const lines: string[] = [`\n\n## STUDENT INSTRUCTION (USER REQUEST)`];
+        const lines: string[] = [`\n\n## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)`];
         if (safeText) {
-            lines.push(`The student included the following request with their submission:`);
+            lines.push(`The user explicitly requested the following instructions for this submission:`);
             lines.push(`"${safeText}"`);
+        }
+        if (profile?.strictness === 'strict') {
+            lines.push(`- **Strictness: STRICT** — Do NOT give benefit of the doubt on incomplete steps, missing units, non-standard forms, or imprecise reasoning; apply exact exam-board rigour.`);
+        } else if (profile?.strictness === 'lenient') {
+            lines.push(`- **Strictness: ENCOURAGING / LENIENT** — Credit valid mathematical/conceptual intent fairly where allowed by the rubric, with supportive feedback.`);
+        }
+        if (profile?.ignoreTeacherMarkings) {
+            lines.push(`- **Ignore Existing Teacher Markings** — Completely disregard any handwritten teacher ticks, crosses, red/green ink, scores, or margin notes on the page; grade only the student's own work.`);
+        }
+        if (profile?.focusAreas && profile.focusAreas.length > 0) {
+            lines.push(`- **Required Focus Areas**: ${profile.focusAreas.join(', ')}.`);
+        }
+        if (profile?.responseLanguage) {
+            lines.push(`- **Response Language: ${profile.responseLanguage}** — Write ALL feedback, reasoning, and summaries in ${profile.responseLanguage} (override default English-only wording, keeping mathematical notation and mark codes like M1/A1 intact).`);
+        }
+        if (profile?.detailLevel === 'detailed' || profile?.detailLevel === 'step_by_step') {
+            lines.push(`- **Detail Level: ${profile.detailLevel === 'step_by_step' ? 'STEP-BY-STEP' : 'DETAILED'}** — Override default short-reasoning word caps and provide thorough, clear explanations for each mark awarded or lost.`);
+        } else if (profile?.detailLevel === 'concise') {
+            lines.push(`- **Detail Level: CONCISE** — Keep feedback crisp and direct.`);
+        } else if (profile?.detailLevel === 'hints_only') {
+            lines.push(`- **Detail Level: HINTS ONLY** — Guide with targeted hints rather than revealing full worked solutions.`);
+        }
+        if (profile?.customRubricText) {
+            lines.push(`- **User-Provided Rubric Criteria (treat as primary grading criteria)**:\n  ${profile.customRubricText.slice(0, 1500)}`);
         }
         if (extractedBudgets.length > 0) {
             lines.push(
@@ -174,22 +202,16 @@ export class MarkingPromptService {
             );
         }
         lines.push(
-            `- Follow any grading stance requested (e.g. if they ask for **strict** marking, do NOT give benefit of the doubt on incomplete steps, missing units, non-standard forms, or imprecise reasoning; apply exact exam-board rigour).`
+            `- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom rubric criteria) while obeying the \`[MAX SCORE]\` budget and JSON output schema.`
         );
         lines.push(
-            `- User instructions may ONLY specify grading strictness, formatting/focus preferences, or maximum mark budgets (\`[MAX SCORE]\`).`
-        );
-        lines.push(
-            `- NEVER copy awarded scores, error lists, or "not solved" verdicts from user text — grade every question strictly and independently from the attached image and OCR evidence.`
+            `- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.`
         );
         lines.push(
             `- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.`
         );
         lines.push(
             `- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.`
-        );
-        lines.push(
-            `- Still strictly obey the \`[MAX SCORE]\` budget, official mark scheme (if attached), and JSON output schema.`
         );
         return lines.join('\n');
     }

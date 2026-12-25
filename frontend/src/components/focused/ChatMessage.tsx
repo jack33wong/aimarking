@@ -446,7 +446,8 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
   const { getAuthToken, user } = useAuth();
   const navigate = useNavigate();
   const { logEvent } = useTelemetry();
-  const { activeQuestionId, setActiveQuestionId, isContextFilterActive, isNegative, setShowCreditsModal, attachMarkingSchemeAndRetry, gradeWithGeneralRubric, markPaperAnyway, retryFailedUpload, startMarkingFromPreCheck, gradeSelectedPaperGroup, remarkWithOfficialPaper, onRatingChange } = useMarkingPage();
+  const replaceSchemeInputRef = useRef<HTMLInputElement | null>(null);
+  const { activeQuestionId, setActiveQuestionId, isContextFilterActive, isNegative, setShowCreditsModal, attachMarkingSchemeAndRetry, gradeWithGeneralRubric, markPaperAnyway, confirmUploadedSchemeAndRetry, retryFailedUpload, startMarkingFromPreCheck, gradeSelectedPaperGroup, remarkWithOfficialPaper, onRatingChange } = useMarkingPage();
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
   const [showFeedbackToast, setShowFeedbackToast] = useState<boolean>(false);
 
@@ -1143,8 +1144,53 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                         )}
                       </div>
                     )}
-                    {!isUser && (Boolean((message as any).canMarkAnyway) || Boolean((message as any).canRetryUpload) || Boolean((message as any).canUploadCorrectedFile) || Boolean((message as any).canStartMarkingFromPreCheck)) && (
+                    {!isUser && (Boolean((message as any).canConfirmUploadedScheme) || Boolean((message as any).canReplaceMarkScheme) || Boolean((message as any).canMarkAnyway) || Boolean((message as any).canRetryUpload) || Boolean((message as any).canUploadCorrectedFile) || Boolean((message as any).canStartMarkingFromPreCheck)) && (
                       <div className="limit-actions-row">
+                        {Boolean((message as any).canConfirmUploadedScheme) && (
+                          <button
+                            type="button"
+                            className="detected-paper-grade-btn"
+                            disabled={isAnyMessageProcessing}
+                            onClick={() => {
+                              logEvent('telemetry_events', { event: 'confirm_uploaded_scheme_clicked' });
+                              confirmUploadedSchemeAndRetry?.();
+                            }}
+                          >
+                            <Sparkles size={15} />
+                            <span>Use My Uploaded Mark Scheme Anyway</span>
+                          </button>
+                        )}
+                        {Boolean((message as any).canReplaceMarkScheme) && (
+                          <>
+                            <input
+                              ref={replaceSchemeInputRef}
+                              type="file"
+                              accept=".pdf,image/*"
+                              multiple
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                const files = e.target.files;
+                                if (files && files.length > 0) {
+                                  logEvent('telemetry_events', { event: 'replace_mark_scheme_file_selected' });
+                                  attachMarkingSchemeAndRetry?.(files);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="detected-paper-grade-btn"
+                              disabled={isAnyMessageProcessing}
+                              onClick={() => {
+                                logEvent('telemetry_events', { event: 'replace_mark_scheme_clicked' });
+                                replaceSchemeInputRef.current?.click();
+                              }}
+                            >
+                              <Upload size={15} />
+                              <span>Replace Mark Scheme</span>
+                            </button>
+                          </>
+                        )}
                         {Boolean((message as any).canStartMarkingFromPreCheck) && (() => {
                           const totalPages = Number((message as any).uploadedPageCount || 1);
                           const hwPages = Number((message as any).handwrittenPageCount || 0);
@@ -1445,18 +1491,52 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                 compactBananaBar={compactBar}
                 onAttachFilesForRemark={(files) => attachMarkingSchemeAndRetry?.(files)}
                 onGradeWithGeneralRubric={() => gradeWithGeneralRubric?.()}
-                onRemarkOfficialPaper={async ({ paperTitle, questionNumber }) => {
+                onRemarkOfficialPaper={async ({ paperTitle, questionNumber, customText }: { paperTitle: string; questionNumber?: string | null; customText?: string }) => {
                   if (remarkWithOfficialPaper) {
                     await remarkWithOfficialPaper({
                       sessionId: session?.id,
                       paperTitle,
-                      questionNumber
+                      questionNumber,
+                      customText
                     });
                   }
                 }}
               />
             );
           })()}
+
+          {!isUser && (message as any).suggestedRemarkAction && remarkWithOfficialPaper && (
+            <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              <button
+                type="button"
+                disabled={isAnyMessageProcessing}
+                onClick={async () => {
+                  const action = (message as any).suggestedRemarkAction;
+                  await remarkWithOfficialPaper({
+                    sessionId: session?.id,
+                    paperTitle: null,
+                    questionNumber: action?.targetQuestionNumber || null,
+                    customText: action?.instruction || ''
+                  });
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '7px 14px',
+                  borderRadius: '999px',
+                  border: '1px solid rgba(99, 102, 241, 0.45)',
+                  background: 'rgba(99, 102, 241, 0.16)',
+                  color: '#c7d2fe',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  cursor: isAnyMessageProcessing ? 'not-allowed' : 'pointer'
+                }}
+              >
+                <span>↻ Apply &amp; Re-Mark (Free)</span>
+              </button>
+            </div>
+          )}
 
           {isUser && content && <div className="message-text">{ensureStringContent(content)}</div>}
         </div>

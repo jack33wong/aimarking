@@ -23,6 +23,63 @@ import { runWithLogCapture, type CapturedLogResult } from '../utils/RequestLogCa
 const router = express.Router();
 
 /**
+ * Explicitly routes short, command-style messages to SuggestedFollowUpService without
+ * hijacking conversational questions like "Why didn't you follow my marking scheme?"
+ * or "Compare my answer to the model answer".
+ */
+export function detectExplicitFollowUpMode(message?: string, explicitMode?: string): string | undefined {
+  if (explicitMode && isFollowUpMode(explicitMode)) {
+    return explicitMode;
+  }
+  const trimmed = String(message || '').trim();
+  if (!trimmed || trimmed.length > 75) return explicitMode;
+  if (/\b(?:why|did\s+you|didn'?t|don'?t|ignore|compare|instead|mistake|wrong|fair|agree|disagree|lose|lost|should\s+i|how\s+do|what\s+if)\b/i.test(trimmed)) {
+    return explicitMode;
+  }
+  if (/^(?:please\s+)?(?:give|show|generate|create|make)?(?:\s+me)?\s*(?:some\s+)?similar\s+practice(?:\s+questions?)?(?:\s+for\s+q(?:uestion)?\s*\d+[a-z0-9]*)?[.!?]*$/i.test(trimmed)) {
+    return 'similarquestions';
+  }
+  if (/^(?:please\s+)?(?:give|show|generate|write)?(?:\s+me)?\s*(?:the\s+|a\s+)?model\s+answers?(?:\s+for\s+q(?:uestion)?\s*\d+[a-z0-9]*)?[.!?]*$/i.test(trimmed)) {
+    return 'model-answer';
+  }
+  if (/^(?:please\s+)?(?:give|show|explain)?(?:\s+me)?\s*(?:the\s+)?mark(?:ing)?\s*scheme(?:\s+for\s+q(?:uestion)?\s*\d+[a-z0-9]*)?[.!?]*$/i.test(trimmed)) {
+    return 'marking-scheme';
+  }
+  return explicitMode;
+}
+
+/**
+ * Returns true when a follow-up question asks about the whole paper/exam overall,
+ * preventing passive scroll-driven `activeQuestionId` from narrowing the AI's context.
+ */
+export function isGlobalPaperQuery(message?: string): boolean {
+  const text = String(message || '').trim();
+  if (!text) return false;
+  return /\b(?:whole\s+paper|entire\s+paper|overall|total\s+(?:score|marks?)|all\s+(?:my\s+)?(?:questions?|mistakes?|errors?|answers?|marks?)|weakest|strongest|summary|grade\s+boundar\w*|what\s+grade|predicted\s+grade|across\s+the\s+paper|every\s+question|how\s+did\s+i\s+do|paper\s+feedback)\b/i.test(text);
+}
+
+/**
+ * Detects explicit imperative re-mark / score-update requests (never hypothetical "what if" queries)
+ * so the UI can surface a safe 1-click "Apply & Re-Mark (Free)" button.
+ */
+export function detectRemarkIntentFromChat(
+  message?: string,
+  referencedQuestionIds: string[] = []
+): { instruction: string; targetQuestionNumber: string | null } | null {
+  const text = String(message || '').trim();
+  if (text.length < 6) return null;
+  if (/\b(?:what\s+if|would\s+i\s+get|could\s+i\s+get|hypothetical)\b/i.test(text)) {
+    return null;
+  }
+  const isExplicitRemark = /\b(?:re-?mark|re-?grade|mark\s+(?:it|this|that|my\s+paper|q(?:uestion)?\s*\d+)?\s*again|grade\s+(?:it|this|that|my\s+paper|q(?:uestion)?\s*\d+)?\s*again|update\s+my\s+(?:mark|marks|score|grade)|change\s+my\s+(?:mark|marks|score|grade))\b/i.test(text);
+  if (!isExplicitRemark) return null;
+  return {
+    instruction: text,
+    targetQuestionNumber: referencedQuestionIds.length === 1 ? referencedQuestionIds[0] : null
+  };
+}
+
+/**
  * Format "Your Work" section from marking context using clean nested structure
  */
 function formatYourWorkSection(parts: QuestionPart[], questionNumber: string): string {
@@ -184,19 +241,9 @@ router.post('/chat', optionalAuth, async (req, res) => {
       });
     }
 
-    // Auto-resolve follow-up mode BEFORE credit/grace evaluation so restricted modes
-    // (similarquestions, model-answer, marking-scheme) stay strictly blocked at <= 0 credits.
-    let followUpMode = mode;
-    if (!followUpMode || followUpMode === 'chat') {
-      const lower = typeof message === 'string' ? message.toLowerCase() : '';
-      if (lower.includes('similar') && lower.includes('practice')) {
-        followUpMode = 'similarquestions';
-      } else if (lower.includes('model answer')) {
-        followUpMode = 'model-answer';
-      } else if (lower.includes('marking scheme') || lower.includes('show marking scheme')) {
-        followUpMode = 'marking-scheme';
-      }
-    }
+    // Auto-resolve follow-up mode ONLY for explicit UI mode buttons or short exact commands
+    // (never hijack conversational questions mentioning "marking scheme" or "model answer").
+    const followUpMode = detectExplicitFollowUpMode(message, mode);
 
     // Check credits before uploading images or creating sessions (skip for anonymous users).
     // When credits are exhausted (<= 0), allow up to GRACE_FOLLOWUP_LIMIT (10) text-only Q&A / Explain
@@ -330,6 +377,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
       hasCustomUserInstructions?: boolean;
       customUserInstructions?: string;
     } | undefined = undefined;
+    let suggestedRemarkAction: { instruction: string; targetQuestionNumber: string | null } | null = null;
     const startTime = Date.now();
 
     let capturedChatLogs: CapturedLogResult | null = null;
@@ -344,23 +392,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
             console.log('------------------------------------------------------------------');
           }
 
-          if (imageData) {
-        // For messages with images, use image-aware chat response
-        // Note: passing usageTracker as the 8th argument
-        const aiResult = await MarkingServiceLocator.generateChatResponse(
-          imageData,
-          message,
-          resolvedModel as any,
-          "questionAnswer",
-          false,         // debug
-          undefined,     // onProgress
-          false,         // useOcrText
-          usageTracker   // tracker
-        );
-        aiResponse = aiResult.response;
-        apiUsed = aiResult.apiUsed;
-        contextualResult = aiResult; // Store for processing stats
-      } else if (isFollowUpMode(followUpMode)) {
+          if (isFollowUpMode(followUpMode)) {
         // Handle all follow-up requests using the centralized service
         const { SuggestedFollowUpService } = await import('../services/marking/suggestedFollowUpService.js');
 
@@ -416,11 +448,19 @@ router.post('/chat', optionalAuth, async (req, res) => {
               const referencedQuestionIds = hasActiveMarkingContext
                 ? ChatContextBuilder.extractReferencedQuestionNumbers(message)
                 : [];
+              // Prevent passive scroll-driven activeQuestionId from narrowing global/paper-wide questions
+              const effectiveScrollContextQ =
+                referencedQuestionIds.length === 0 && isGlobalPaperQuery(message)
+                  ? undefined
+                  : (contextQuestionId ? String(contextQuestionId) : undefined);
               const targetContextQuestionIds = hasActiveMarkingContext
                 ? (referencedQuestionIds.length > 0
-                    ? Array.from(new Set([...referencedQuestionIds, ...(contextQuestionId ? [String(contextQuestionId)] : [])]))
-                    : (contextQuestionId ? [String(contextQuestionId)] : []))
+                    ? Array.from(new Set([...referencedQuestionIds, ...(effectiveScrollContextQ ? [effectiveScrollContextQ] : [])]))
+                    : (effectiveScrollContextQ ? [effectiveScrollContextQ] : []))
                 : [];
+              if (hasActiveMarkingContext) {
+                suggestedRemarkAction = detectRemarkIntentFromChat(message, referencedQuestionIds);
+              }
 
               // Only filter chatHistory by contextQuestionId when the session actually has graded question results
               // matching that question — and NEVER filter out upload/error/requiresMarkingScheme messages!
@@ -635,20 +675,26 @@ router.post('/chat', optionalAuth, async (req, res) => {
           }
         }
 
+        // Forward any newly uploaded follow-up image alongside existing session reference images
+        const combinedReferenceImages = [
+          ...(imageData ? [imageData] : []),
+          ...attachedSessionImages
+        ];
+
         if (!handledAsPdfExport) {
           // Complete AI thinking step and start generating response step
           progressTracker.completeCurrentStep();
           progressTracker.startStep('generating_response');
 
           contextualResult = await MarkingServiceLocator.generateContextualResponse(
-            message,  // user's message text
+            message || 'Please review this attached image in the context of my session.',  // user's message text
             chatHistory,  // chat history for context (fallback if contextSummary used, or ignored)
             resolvedModel,
             contextSummary, // Pass the rich context summary
             usageTracker,    // Pass usage tracker
             mode || 'chat', // Pass mode for persona weighting
             resolvedSubjectProfile, // Pass resolved SubjectProfile for subject-aware follow-up prompt
-            attachedSessionImages.length > 0 ? attachedSessionImages : undefined
+            combinedReferenceImages.length > 0 ? combinedReferenceImages : undefined
           );
           aiResponse = contextualResult.response;
           apiUsed = contextualResult.apiUsed;
@@ -800,6 +846,10 @@ router.post('/chat', optionalAuth, async (req, res) => {
       contextQuestionId: aiContextQuestionId // Use the detected or passed context
     });
 
+    if (suggestedRemarkAction) {
+      aiMessage.suggestedRemarkAction = suggestedRemarkAction;
+    }
+
     // Carry forward pre-marking CTA flags onto the latest follow-up reply so the student always sees
     // actionable buttons ([ Attach Marking Scheme ] / [ Mark with AI ] or [ Mark Full Paper ]) right below the AI's reply
     if (pendingPreMarkingState) {
@@ -883,7 +933,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
               sessionId: currentSessionId,
               title: sessionTitle || 'Context Chat',
               userId: userId,
-              messageType: followUpMode || 'chat',
+              messageType: 'Chat',
               messages: [userMessage, aiMessage],
               isPastPaper: false,
               sessionStats: {
@@ -900,7 +950,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
                   } catch (e) { return { llmCost: 0, mathpixCost: 0, total: 0 }; }
                 })()
               },
-              usageMode: mode || 'chat'
+              usageMode: followUpMode || mode || 'chat'
             });
           }
         } catch (error) {

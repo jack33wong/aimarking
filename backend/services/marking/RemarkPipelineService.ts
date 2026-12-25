@@ -20,6 +20,7 @@ import { resolveDuplicateMarkSchemeMapping } from './DuplicateQuestionScopeServi
 import { SessionManagementService } from '../sessionManagementService.js';
 import { resolveSubjectProfile, type SubjectProfile } from '../../config/subjectProfiles.js';
 import { REMARK_STEPS } from './stages/PipelineTypes.js';
+import { extractDeterministicInstructionProfile } from './MarkingScopeUtils.js';
 
 export class RemarkPipelineService {
     /**
@@ -38,6 +39,7 @@ export class RemarkPipelineService {
             userId?: string;
             aiMessageId?: string;
             customText?: string;
+            explicitMarkSchemeUpload?: boolean;
         },
         progressCallback: (data: any) => void,
         usageTracker: UsageTracker
@@ -162,7 +164,9 @@ export class RemarkPipelineService {
 
             const isAllPdfUploads = decodedUploads.length > 0 && decodedUploads.every(d => d.isPdfHeader);
             let remarkPdfCacheKey = '';
+            let remarkNormalizedTextKey = '';
             if (isAllPdfUploads) {
+                // Tier 0: Exact binary SHA-256 cache ($0.00)
                 const cached = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers(
                     decodedUploads.map(d => d.buf),
                     decodedUploads[0]?.f.originalName
@@ -170,7 +174,40 @@ export class RemarkPipelineService {
                 remarkPdfCacheKey = cached.cacheKey;
                 if (cached.parsedScheme) {
                     parsedCustomScheme = cached.parsedScheme;
-                    console.log(`⚡ [REMARK-SCHEME] Pre-rasterization SHA-256 PDF cache HIT — skipped rasterization & parsing (${Object.keys(parsedCustomScheme.questions || {}).length} question(s)).`);
+                    console.log(`⚡ [REMARK-SCHEME] Tier-0 binary SHA-256 PDF cache HIT — skipped rasterization & parsing (${Object.keys(parsedCustomScheme.questions || {}).length} question(s)).`);
+                }
+
+                // Tier 1 & Tier 2: Canonical Digital-Text SHA-256 cache ($0.00) -> Digital-Text Fast-Path
+                if (!parsedCustomScheme && decodedUploads.length === 1) {
+                    const extracted = await PdfProcessingService.extractPdfPagesText(decodedUploads[0].buf).catch(() => null);
+                    if (extracted && !extracted.hasCorruptedGlyphs && extracted.pages.length > 0) {
+                        const textCached = await MarkingSchemeParserService.getCachedSchemeByDigitalText(
+                            extracted.pages,
+                            decodedUploads[0].f.originalName
+                        );
+                        remarkNormalizedTextKey = textCached.cacheKey;
+                        if (textCached.parsedScheme) {
+                            parsedCustomScheme = textCached.parsedScheme;
+                            console.log(`⚡ [REMARK-SCHEME] Tier-1 canonical digital-text cache HIT — skipped parsing ($0.00)!`);
+                        } else {
+                            const digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
+                                pdfBuffer: decodedUploads[0].buf,
+                                rawPdfCacheKey: remarkPdfCacheKey,
+                                normalizedTextCacheKey: remarkNormalizedTextKey || undefined,
+                                preExtractedPageTexts: extracted,
+                                tracker: usageTracker,
+                                auditContext: {
+                                    userId: options.userId || 'anonymous',
+                                    sessionId: resolvedSessionId,
+                                    sourceFileName: decodedUploads[0].f.originalName
+                                }
+                            });
+                            if (digitalParsed && digitalParsed.questions && Object.keys(digitalParsed.questions).length > 0) {
+                                parsedCustomScheme = digitalParsed;
+                                console.log(`✅ [REMARK-SCHEME] Tier-2 digital MS parse succeeded (${Object.keys(parsedCustomScheme.questions).length} question(s)).`);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -179,7 +216,7 @@ export class RemarkPipelineService {
 
                 for (const { f, rawB64, buf, isPdfDeclared } of decodedUploads) {
                     if (isPdfDeclared) {
-                        const pdfPages = await PdfProcessingService.convertPdfToImages(buf, { maxPages: 30, density: 130 });
+                        const pdfPages = await PdfProcessingService.convertPdfToImages(buf, { maxPages: 30, density: 120 });
                         pdfPages.forEach(p => schemePageImages.push(p.imageData));
                     } else {
                         const probed = await ImageUtils.probeImageBuffer(buf);
@@ -198,8 +235,9 @@ export class RemarkPipelineService {
                     throw new Error('INVALID_MARKING_SCHEME: Could not read any pages from the uploaded file.');
                 }
 
-                // 🛡️ STRICT VALIDATION GATE 1: Verify with ImageGeometryService that the uploaded files are actually a Marking Scheme
-                // (Rejects dummy images, selfies, or duplicate student essay pages like "HARRY D Q5 P1_page_1.jpg"!)
+                // 🛡️ VALIDATION GATE 1:
+                // When user explicitly clicked "Attach Marking Scheme / Upload MS" (`explicitMarkSchemeUpload: true`),
+                // accept custom/teacher/handwritten rubrics too — only reject unreadable or non-academic files.
                 const lightSchemeImages = await Promise.all(
                     schemePageImages.map(img => ImageUtils.createLightweightCopy(img, 800))
                 );
@@ -207,11 +245,22 @@ export class RemarkPipelineService {
                     lightSchemeImages.map(img => ImageGeometryService.analyze(img, 800, 1000, 'fast', usageTracker))
                 );
 
-                const validSchemeImages = schemePageImages.filter((_, idx) => geoChecks[idx]?.is_acceptable_quality && geoChecks[idx]?.is_marking_scheme === true);
+                const validSchemeImages = schemePageImages.filter((_, idx) => {
+                    const g = geoChecks[idx];
+                    if (!g || !g.is_acceptable_quality) return false;
+                    if (options.explicitMarkSchemeUpload) {
+                        return g.detected_subject !== 'NON_ACADEMIC';
+                    }
+                    return g.is_marking_scheme === true;
+                });
 
                 if (validSchemeImages.length === 0) {
-                    console.warn(`🛑 [REMARK-REJECTED] Uploaded file(s) failed Marking Scheme validation gate. None of the ${schemePageImages.length} page(s) were recognized as a marking scheme.`);
-                    throw new Error('INVALID_MARKING_SCHEME: The uploaded file is not a valid marking scheme (it looks like a student answer page or non-scheme image). Your existing marks have been kept.');
+                    console.warn(`🛑 [REMARK-REJECTED] Uploaded file(s) failed Marking Scheme validation gate (explicit=${Boolean(options.explicitMarkSchemeUpload)}). None of the ${schemePageImages.length} page(s) passed.`);
+                    throw new Error(
+                        options.explicitMarkSchemeUpload
+                            ? 'INVALID_MARKING_SCHEME: The uploaded file could not be read or does not appear to contain academic marking criteria. Your existing marks have been kept.'
+                            : 'INVALID_MARKING_SCHEME: The uploaded file is not a valid marking scheme (it looks like a student answer page or non-scheme image). Your existing marks have been kept.'
+                    );
                 }
 
                 // 🛡️ STRICT VALIDATION GATE 2: Parse the scheme and ensure it contains valid question criteria
@@ -224,7 +273,8 @@ export class RemarkPipelineService {
                     void MarkingSchemeParserService.cacheSchemeByPdfBuffers(
                         remarkPdfCacheKey,
                         parsedCustomScheme,
-                        validSchemeImages.length
+                        validSchemeImages.length,
+                        remarkNormalizedTextKey || undefined
                     );
                 }
                 console.log(`✅ [REMARK-SCHEME] Validated & parsed custom marking scheme with ${Object.keys(parsedCustomScheme.questions).length} question(s).`);
@@ -324,7 +374,10 @@ export class RemarkPipelineService {
             });
         }
 
-        let effectiveCustomScheme = parsedCustomScheme;
+        let effectiveCustomScheme = parsedCustomScheme || (!options.paperTitle ? cacheData?.parsedCustomScheme : undefined);
+        const effectiveRemarkPaperTitle =
+            options.paperTitle ||
+            (!effectiveCustomScheme && cacheData?.markingSource?.type === 'official' ? cacheData.markingSource.label : null);
         if (effectiveCustomScheme && effectiveCustomScheme.questions) {
             const msResolution = await resolveDuplicateMarkSchemeMapping(
                 individualQuestions,
@@ -339,7 +392,7 @@ export class RemarkPipelineService {
         const orchestrationResult = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
             individualQuestions,
             classificationResult,
-            options.paperTitle || null,
+            effectiveRemarkPaperTitle || null,
             effectiveCustomScheme,
             subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
             subjectProfile
@@ -351,7 +404,7 @@ export class RemarkPipelineService {
 
         // 📚 [AUTO-CATALOG REMARK]: Persist uploaded official mark schemes to Firestore
         // in the background (completeness-gated & duplicate-safe, same as main pipeline).
-        if (parsedCustomScheme && !targetQNum) {
+        if (parsedCustomScheme && !targetQNum && !parsedCustomScheme._isScopedPartialParse) {
             import('./MarkingSchemeParserService.js')
                 .then(({ MarkingSchemeParserService }) => {
                     const questionsSnapshot = (individualQuestions || []).map((q: any) => ({
@@ -433,27 +486,40 @@ export class RemarkPipelineService {
         const selectedTier = (options.model && options.model !== 'auto') ? options.model : getDefaultModel();
         const actualModel = selectedTier;
 
-        // Preserve original student instruction (e.g. "Ignore the red and green markings.") across Re-mark.
-        let resolvedCustomText: string | undefined =
-            (typeof options.customText === 'string' && options.customText.trim())
-                ? options.customText.trim()
-                : (typeof cacheData?.customText === 'string' && cacheData.customText.trim())
-                    ? cacheData.customText.trim()
-                    : undefined;
-
-        if (!resolvedCustomText) {
+        // Preserve original student instruction and merge any new re-mark instruction on top (latest wins)
+        const cachedCustomText = typeof cacheData?.customText === 'string' && cacheData.customText.trim()
+            ? cacheData.customText.trim()
+            : undefined;
+        let sessionOrigInstruction: string | undefined;
+        if (!cachedCustomText) {
             try {
                 const sessionSnapForText = await db.collection('unifiedSessions').doc(resolvedSessionId).get();
                 const sessionMsgs: any[] = sessionSnapForText.exists ? (sessionSnapForText.data()?.messages || []) : [];
                 const origUserMsg = sessionMsgs.find((m: any) => m?.role === 'user' && typeof m?.content === 'string' && m.content.trim());
                 const candidate = origUserMsg?.content?.trim() || '';
                 if (candidate && !/^I have uploaded \d+ file\(s\) for marking\.?$/i.test(candidate)) {
-                    resolvedCustomText = candidate;
+                    sessionOrigInstruction = candidate;
                 }
             } catch {
                 // Non-fatal: continue without customText fallback
             }
         }
+        const basePriorInstruction = cachedCustomText || sessionOrigInstruction;
+        const incomingRemarkInstruction = typeof options.customText === 'string' && options.customText.trim()
+            ? options.customText.trim()
+            : undefined;
+        const resolvedCustomText: string | undefined =
+            incomingRemarkInstruction && basePriorInstruction && incomingRemarkInstruction !== basePriorInstruction
+                ? `${incomingRemarkInstruction}\n(Earlier session instruction: ${basePriorInstruction})`
+                : (incomingRemarkInstruction || basePriorInstruction);
+        const remarkInstructionProfile = resolvedCustomText
+            ? {
+                ...(cacheData?.userInstructionProfile || {}),
+                ...extractDeterministicInstructionProfile(resolvedCustomText),
+                sanitizedRawInstruction: resolvedCustomText,
+                scope: cacheData?.userInstructionProfile?.scope || null
+            }
+            : (cacheData?.userInstructionProfile || null);
 
         const { PROCESSING_CONSTANTS } = await import('../../config/constants.js');
         const REMARK_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
@@ -481,7 +547,9 @@ export class RemarkPipelineService {
                     actualModel as ModelType,
                     allPagesOcrData,
                     usageTracker,
-                    resolvedCustomText
+                    resolvedCustomText,
+                    undefined,
+                    { profile: remarkInstructionProfile }
                 );
                 if (!result.studentWork) {
                     result.studentWork = task.classificationStudentWork || task.formattedOcrText || '';
@@ -568,6 +636,16 @@ export class RemarkPipelineService {
             REMARK_STEPS
         );
 
+        const remarkMarkingSource = parsedCustomScheme
+            ? {
+                type: 'user_uploaded' as const,
+                label: options.uploadedSchemeFiles?.[0]?.originalName || 'Your Mark Scheme',
+                ...(options.uploadedSchemeFiles?.[0]?.originalName ? { fileName: options.uploadedSchemeFiles[0].originalName } : {})
+            }
+            : (options.paperTitle
+                ? { type: 'official' as const, label: options.paperTitle }
+                : (cacheData?.markingSource || undefined));
+
         const richMarkingContext = await ChatContextBuilder.buildMarkingContext({
             allQuestionResults: updatedQuestionResults,
             questionDetection: detectionResults?.[0] || null,
@@ -580,8 +658,25 @@ export class RemarkPipelineService {
                 scoreText: overallScoreText
             },
             gradeBoundaryResult: gradeResult,
-            standardizedPages: sortedStandardizedPages
+            standardizedPages: sortedStandardizedPages,
+            initialUserInstruction: resolvedCustomText,
+            userInstructionProfile: remarkInstructionProfile,
+            markingSource: remarkMarkingSource
         });
+
+        // Persist updated customText, userInstructionProfile, markingSource & parsedCustomScheme for subsequent re-marks
+        if (resolvedCustomText || remarkMarkingSource || effectiveCustomScheme) {
+            void db.collection('unifiedSessions').doc(resolvedSessionId).collection('pipelineCache').doc('latest').set(
+                {
+                    ...(resolvedCustomText ? { customText: resolvedCustomText } : {}),
+                    ...(remarkInstructionProfile ? { userInstructionProfile: remarkInstructionProfile } : {}),
+                    ...(remarkMarkingSource ? { markingSource: remarkMarkingSource } : {}),
+                    ...(parsedCustomScheme && JSON.stringify(parsedCustomScheme).length < 400000 ? { parsedCustomScheme } : {}),
+                    updatedAt: new Date().toISOString()
+                },
+                { merge: true }
+            ).catch(() => {});
+        }
 
         // 4. Update Session In-Place using SessionManagementService.createAIMessageForDatabase
         const sessionRef = db.collection('unifiedSessions').doc(resolvedSessionId);
@@ -631,7 +726,8 @@ export class RemarkPipelineService {
             markingContext: richMarkingContext,
             usageTracker,
             stepTimings,
-            standardizedPages: sortedStandardizedPages
+            standardizedPages: sortedStandardizedPages,
+            customText: resolvedCustomText
         });
 
         (dbAiMessage as any).suggestedFollowUps = await getSuggestedFollowUps();

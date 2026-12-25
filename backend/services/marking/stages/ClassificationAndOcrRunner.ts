@@ -1758,7 +1758,9 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             subjectProfile,
             coverMeta,
             referencePassagePages,
-            customMarkingScheme: questionModeCustomScheme
+            customMarkingScheme: questionModeCustomScheme,
+            customText: options.customText,
+            userInstructionProfile: ctx.userInstructionProfile
         });
 
         const pureQuestionResult: any = {
@@ -1811,80 +1813,23 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     // Extract questions from Classification BEFORE OCR so we can fast-check DB before LLM scheme parsing
     const individualQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
 
-    // ⚡ [FAST DB PRE-CHECK FOR UPLOADED MARKING SCHEMES]:
-    // If the user uploaded a Marking Scheme alongside an exam paper that ALREADY exists in our Firestore DB,
-    // verify against our in-memory DB cache (~15ms) first. If found, skip the 30s LLM scheme extraction (and deferred PDF rasterization) completely!
+    // 🛡️ [USER-UPLOADED MARKING SCHEME PRIORITY — 4-TIER EXACT CASCADE]:
+    // When the user physically uploads a Marking Scheme (PDF or images), NEVER silently substitute
+    // a DB scheme via cover-metadata guessing. Instead, run the exact 4-tier cascade inside
+    // `schemeParserPromise` below:
+    //   Tier 0: Exact binary PDF SHA-256 cache ($0.00)
+    //   Tier 1: Canonical watermark-stripped digital-text SHA-256 cache ($0.00)
+    //   Tier 2: Question-scoped digital-text parse reusing Stage 1A intakePdfArtifacts (fast model)
+    //   Tier 3: Image SHA-256 cache / 120-DPI Vision parse (always user's exact uploaded pages)
     const hasGeometryUnofficialFlag = hasVerifiedUnofficialGeometryFlag(geometryResults);
-    const preCheckGeoEvidence = [
-        ...geometryResults.map(g => g?.paper_code_hint || ''),
-        ...geometryResults.map(g => g?.evidence_text_snippet || ''),
-        ...geometryResults.map(g => g?.unofficial_reason || ''),
-        options.customText || ''
-    ].filter(Boolean).join(' ');
-    const skipFastDbPreCheckForUnofficial =
-        hasGeometryUnofficialFlag || hasUnofficialPaperIndicators(preCheckGeoEvidence);
-
-    let preResolvedOrchestrationResult: Awaited<ReturnType<typeof MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup>> | null = null;
-    if (pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0) && !inputMarkingScheme && individualQuestions.length > 0) {
-        try {
-            const { MarkingSchemeParserService } = await import('../MarkingSchemeParserService.js');
-            let attachedSchemeMeta = extractAttachedMarkSchemeCoverMetadata({ geometryResults });
-            if (deferredSchemePdfFiles.length > 0) {
-                const hash = crypto.createHash('sha256');
-                for (const msFile of deferredSchemePdfFiles) {
-                    if (msFile?.buffer) hash.update(msFile.buffer);
-                }
-                const pdfSha256 = hash.digest('hex');
-                const headerText = await PdfProcessingService.peekPdfHeaderText(deferredSchemePdfFiles[0].buffer, 2).catch(() => '');
-                attachedSchemeMeta = extractAttachedMarkSchemeCoverMetadata({
-                    headerText,
-                    geometryResults,
-                    pdfSha256
-                });
-            }
-
-            const hasOfficialAttachedMsMeta = Boolean(
-                attachedSchemeMeta.hasHeaderText &&
-                !attachedSchemeMeta.hasUnofficialIndicator &&
-                attachedSchemeMeta.board &&
-                attachedSchemeMeta.paperCode &&
-                attachedSchemeMeta.examSeries &&
-                /\b20\d{2}\b/.test(attachedSchemeMeta.examSeries)
-            );
-
-            if (skipFastDbPreCheckForUnofficial && !hasOfficialAttachedMsMeta) {
-                console.log(`🛡️ [FAST-DB-PRECHECK] Skipped official DB pre-check — uploaded document contains unofficial/practice paper indicators. Parsing uploaded mark scheme instead.`);
-            } else {
-                if (skipFastDbPreCheckForUnofficial && hasOfficialAttachedMsMeta) {
-                    console.log(`🛡️ [FAST-DB-PRECHECK] Student pages carry unofficial/desk-clutter indicators — running official MS-only DB pre-check against markingSchemes/ for ${attachedSchemeMeta.board} ${attachedSchemeMeta.paperCode} (${attachedSchemeMeta.examSeries}).`);
-                }
-                preResolvedOrchestrationResult = await runFastDbPreCheck({
-                    individualQuestions,
-                    classificationResult,
-                    effectiveExamPaperHint,
-                    geometryResults,
-                    uploadedFileNames,
-                    extractedGeoPaperCode,
-                    cleanGeoPaperHint,
-                    isVisionVerbatim: subjectProfile?.ocrStrategy === 'VISION_VERBATIM',
-                    subjectProfile,
-                    attachedSchemeMeta,
-                    skipStudentPaperDbLookup: skipFastDbPreCheckForUnofficial,
-                    paperExistsInDatabaseFn: MarkingSchemeParserService.paperExistsInDatabase.bind(MarkingSchemeParserService),
-                    getCatalogedSchemeFn: MarkingSchemeParserService.getCatalogedSchemeFromDatabase.bind(MarkingSchemeParserService),
-                    verifySchemeAlignmentFn: (p) => verifySchemeAlignment({ ...p, tracker: usageTracker }),
-                    orchestrateLookupFn: MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup.bind(MarkingSchemeOrchestrationService)
-                }) as any;
-            }
-        } catch (preCheckErr) {
-            // Non-fatal: fall through to custom scheme parser
-        }
+    const preResolvedOrchestrationResult: Awaited<ReturnType<typeof MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup>> | null = null;
+    if (pagesEjected && (interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0) && !inputMarkingScheme) {
+        console.log(`🔒 [USER-MS-PRIORITY] User uploaded marking scheme detected (${deferredSchemePdfFiles.length} PDF(s), ${interceptedSchemeImages.length} image(s)). Bypassing DB cover-guess override and running 4-tier exact cascade.`);
     }
 
-    // 🧠 [DYNAMIC PARSER]: Only run LLM custom scheme extraction if the paper was NOT already matched in our DB.
-    // Runs concurrently with Mathpix OCR below.
+    // 🧠 [4-TIER SCHEME PARSER]: Runs concurrently with OCR below.
     const schemeParserPromise: Promise<any | null> = (async () => {
-        if (preResolvedOrchestrationResult || !pagesEjected || (interceptedSchemeImages.length === 0 && deferredSchemePdfFiles.length === 0)) return null;
+        if (!pagesEjected || (interceptedSchemeImages.length === 0 && deferredSchemePdfFiles.length === 0)) return null;
         const schemeParserModel = resolveExecutionPlan('fast', 'markingScheme').modelName;
         const logSchemeParserComplete = logStep('Custom Scheme Parsing', schemeParserModel);
         try {
@@ -1892,24 +1837,71 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             const sourceFileName = deferredSchemePdfFiles[0]?.originalname || files?.find(isExplicitMarkSchemePdfFile)?.originalname;
             const isPurePdfScheme = deferredSchemePdfFiles.length > 0 && interceptedSchemeImages.length === 0;
             let rawPdfCacheKey = '';
+            let normalizedTextCacheKey = '';
 
             if (isPurePdfScheme) {
                 const pdfBuffers = deferredSchemePdfFiles.map(f => f.buffer);
+                // Tier 0: Exact binary PDF SHA-256 cache ($0.00, ~1ms)
                 const cached = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers(pdfBuffers, sourceFileName);
                 rawPdfCacheKey = cached.cacheKey;
                 if (cached.parsedScheme) {
-                    console.log(`⚡ [DEFERRED-MS-PDF] Pre-rasterization SHA-256 cache HIT — skipped PDF rasterization & LLM parsing!`);
+                    cached.parsedScheme._markingSchemeSource = 'user_uploaded';
+                    cached.parsedScheme._uploadedFileName = sourceFileName;
+                    console.log(`⚡ [DEFERRED-MS-PDF] Tier-0 binary SHA-256 cache HIT — skipped PDF rasterization & LLM parsing!`);
                     logSchemeParserComplete();
                     return cached.parsedScheme;
                 }
 
-                // ⚡ Hybrid Digital-Text (+ Selective Diagram-Page Image) Fast-Path for born-digital single-PDF Mark Schemes:
-                // Avoids rasterizing 20-30 pure-text pages and avoids chunk-boundary rubric splits while automatically
-                // falling back to full 130-DPI Vision parsing on scanned PDFs or >50% diagram-heavy schemes.
+                // Resolve Stage 1A pre-extracted digital text (zero duplicate Ghostscript/Poppler calls!)
+                let preExtractedArtifact: { pages: string[]; totalChars: number; hasCorruptedGlyphs: boolean } | undefined;
+                if (deferredSchemePdfFiles.length === 1 && ctx.intakePdfArtifacts) {
+                    const msFile = deferredSchemePdfFiles[0];
+                    const msFileIdx = Array.isArray(files) ? files.indexOf(msFile) : -1;
+                    const art = msFileIdx >= 0 ? ctx.intakePdfArtifacts.get(msFileIdx) : undefined;
+                    if (art && art.isDigitalTextRich && art.pageTexts.length > 0) {
+                        preExtractedArtifact = {
+                            pages: art.pageTexts,
+                            totalChars: art.totalChars,
+                            hasCorruptedGlyphs: art.hasCorruptedGlyphs
+                        };
+                    }
+                }
+
+                // Tier 1: Canonical watermark-stripped digital-text SHA-256 cache ($0.00, ~1ms)
+                if (deferredSchemePdfFiles.length === 1 && preExtractedArtifact) {
+                    const textCached = await MarkingSchemeParserService.getCachedSchemeByDigitalText(
+                        preExtractedArtifact.pages,
+                        sourceFileName
+                    );
+                    normalizedTextCacheKey = textCached.cacheKey;
+                    if (textCached.parsedScheme) {
+                        textCached.parsedScheme._markingSchemeSource = 'user_uploaded';
+                        textCached.parsedScheme._uploadedFileName = sourceFileName;
+                        console.log(`⚡ [DEFERRED-MS-PDF] Tier-1 canonical digital-text cache HIT — skipped LLM parsing ($0.00)!`);
+                        logSchemeParserComplete();
+                        return textCached.parsedScheme;
+                    }
+                }
+
+                // Tier 2: Question-Scoped Hybrid Digital-Text Fast-Path (reuses Stage 1A text, reliable fast model)
                 if (deferredSchemePdfFiles.length === 1) {
+                    const studentTargetQs = Array.from(
+                        new Set(
+                            (individualQuestions || [])
+                                .map(q => String(q?.questionNumber || '').trim())
+                                .filter(Boolean)
+                        )
+                    );
+                    const shouldScopeSlice =
+                        Boolean(preExtractedArtifact && preExtractedArtifact.pages.length >= 8) &&
+                        (Boolean(markingScope) || (studentTargetQs.length > 0 && studentTargetQs.length <= 4));
+
                     const digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
                         pdfBuffer: deferredSchemePdfFiles[0].buffer,
                         rawPdfCacheKey,
+                        normalizedTextCacheKey: normalizedTextCacheKey || undefined,
+                        preExtractedPageTexts: preExtractedArtifact,
+                        targetQuestionNumbers: shouldScopeSlice ? studentTargetQs : undefined,
                         tracker: usageTracker,
                         auditContext: {
                             userId: userId || 'anonymous',
@@ -1918,20 +1910,23 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                         }
                     });
                     if (digitalParsed && Object.keys(digitalParsed).length > 0) {
+                        digitalParsed._markingSchemeSource = 'user_uploaded';
+                        digitalParsed._uploadedFileName = sourceFileName;
                         logSchemeParserComplete();
-                        console.log(`✅ [SCHEME PARSER] Successfully extracted digital marking scheme via ${schemeParserModel}.`);
+                        console.log(`✅ [SCHEME PARSER] Tier-2 digital marking scheme extracted via ${schemeParserModel}.`);
                         return digitalParsed;
                     }
                 }
             }
 
+            // Tier 3: Rasterize scanned PDFs at 120 DPI & parse via image SHA-256 cache / Vision
             if (deferredSchemePdfFiles.length > 0) {
-                console.log(`📄 [DEFERRED-MS-PDF] Paper not found in DB — rasterizing ${deferredSchemePdfFiles.length} deferred Mark Scheme PDF(s) on demand at 130 DPI...`);
+                console.log(`📄 [DEFERRED-MS-PDF] Tier-3 Vision fallback: rasterizing ${deferredSchemePdfFiles.length} Mark Scheme PDF(s) at 120 DPI...`);
                 for (const msFile of deferredSchemePdfFiles) {
                     const msPages = await PdfProcessingService.convertPdfToImages(msFile.buffer, {
                         maxPages: MAX_RAW_COMBINED_PAGES,
                         maxPagesErrorMessage: getPageLimitErrorMessage,
-                        density: 130
+                        density: 120
                     });
                     msPages.forEach(p => interceptedSchemeImages.push(p.imageData));
                 }
@@ -1952,11 +1947,14 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             logSchemeParserComplete();
 
             if (parsedObj && Object.keys(parsedObj).length > 0) {
+                parsedObj._markingSchemeSource = 'user_uploaded';
+                parsedObj._uploadedFileName = sourceFileName;
                 if (isPurePdfScheme && rawPdfCacheKey) {
                     void MarkingSchemeParserService.cacheSchemeByPdfBuffers(
                         rawPdfCacheKey,
                         parsedObj,
-                        interceptedSchemeImages.length
+                        interceptedSchemeImages.length,
+                        normalizedTextCacheKey || undefined
                     );
                 }
                 console.log(`✅ [SCHEME PARSER] Successfully extracted marking scheme via ${schemeParserModel}.`);

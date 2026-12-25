@@ -77,7 +77,9 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
             suppressSseCompletion: true,  // CRITICAL: Suppress completion in mixed mode!
             examPaperHint: dominantPaperHint, // ✅ Pass paper hint from marking pass
             subjectProfile,
-            coverMeta
+            coverMeta,
+            customText: options.customText,
+            userInstructionProfile: ctx.userInstructionProfile
         });
 
         console.log(`✅ [QUESTION-ONLY] Processed ${questionOnlyPages.length} page(s)`);
@@ -198,19 +200,7 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
                 ...(isModifiedPaperForOutput ? { isModified: true } : {})
             } : undefined;
 
-            const hasUserUploadedScheme =
-                interceptedSchemeImages.length > 0 || deferredSchemePdfFiles.length > 0;
-            const uploadedSchemeFileName =
-                deferredSchemePdfFiles[0]?.originalname ||
-                (interceptedSchemeMeta[0] as any)?.originalFileName ||
-                undefined;
-            const markingSource = hasUserUploadedScheme
-                ? {
-                    type: 'user_uploaded' as const,
-                    label: uploadedSchemeFileName || 'Uploaded Mark Scheme',
-                    ...(uploadedSchemeFileName ? { fileName: uploadedSchemeFileName } : {})
-                }
-                : undefined;
+            const markingSource = ctx.resolvedMarkingSource || undefined;
 
             const contentGeos = Array.isArray(geometryResults)
                 ? geometryResults.filter((g: any) => g && !g.is_marking_scheme && !g.is_cover_page && g.is_acceptable_quality !== false)
@@ -407,7 +397,9 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
         allPagesOcrData,  // Pass OCR data for pipeline cache persistence
         preUploadedOriginalFilesPromise,
         precomputedPerformanceSummaryPromise,
-        ctx.freeTierPartialMarkingInfo
+        ctx.freeTierPartialMarkingInfo,
+        ctx.resolvedMarkingSource,
+        ctx.userInstructionProfile
     );
 
     // Construct unified finalOutput that works for both authenticated and unauthenticated users

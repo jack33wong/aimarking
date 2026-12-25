@@ -20,10 +20,13 @@ import { combineQuestionAndPart, getScopedBaseQuestionNumber } from '../../utils
 import { resolveAnnotationSubQuestionLabel } from '../../domain/curriculum/index.js';
 import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
 import { extractPrintedTotalMarksFromQuestionText } from './stages/PipelineQuotaHelpers.js';
+import { sanitizeStudentInstructionText } from './MarkingPromptService.js';
+import type { UserInstructionProfile } from './MarkingScopeUtils.js';
 
 export interface StudentInstructionOpts {
   isMultiPaperDeferred?: boolean;
   markedFileName?: string;
+  profile?: UserInstructionProfile | null;
 }
 
 /**
@@ -407,16 +410,25 @@ export async function executeMarkingForQuestion(
     }
 
     // Post-marking prompt-anchoring sanity retry (false "not solved" or MCQ self-contradiction)
+    // Preserve legitimate non-score user instructions (strictness, language, focus, ignoring teacher ink)
     const anomaly = detectPromptAnchoringAnomaly(markingResult, task, stepsDataForMapping);
     if (anomaly && ((customText && customText.trim().length > 0) || Boolean(precomputedRawAiResponse))) {
-      console.warn(`🛡️ [MARKING-SANITY-RETRY] Q${questionId}: ${anomaly} — retrying solo without customText.`);
+      const sanitized = sanitizeStudentInstructionText(customText || '', studentInstructionOpts);
+      const keepInstruction = sanitized.strippedScoreSheet
+        ? sanitized.sanitizedText
+        : (studentInstructionOpts?.profile?.responseLanguage || studentInstructionOpts?.profile?.strictness || studentInstructionOpts?.profile?.ignoreTeacherMarkings
+            ? sanitized.sanitizedText
+            : '');
+      console.warn(`🛡️ [MARKING-SANITY-RETRY] Q${questionId}: ${anomaly} — retrying solo (${keepInstruction ? 'preserving non-score user instructions' : 'stripping anchoring text'}).`);
       try {
         const retryInputs = {
           ...markingInputs,
-          customText: ''
+          customText: keepInstruction
         };
         delete retryInputs.precomputedRawAiResponse;
-        delete retryInputs.studentInstructionOpts;
+        if (!keepInstruction) {
+          delete retryInputs.studentInstructionOpts;
+        }
         const retriedResult = await MarkingInstructionService.executeMarking(retryInputs);
         if (retriedResult && retriedResult.annotations && retriedResult.studentScore) {
           markingResult = retriedResult;
@@ -842,6 +854,8 @@ export async function executeMarkingForQuestion(
       markingScheme: task.markingScheme,
       firstPassAnnotations: finalAnnotationsForSorting,
       firstPassFeedback: (markingResult as any).overallFeedback || (markingResult as any).overallPerformanceSummary,
+      customText,
+      userInstructionProfile: studentInstructionOpts?.profile || null,
       model,
       tracker,
     });
@@ -1577,7 +1591,14 @@ export async function precomputeObjectiveMcqBatches(
     const tickedMatches = Array.from(workText.matchAll(/\[ticked\]\s*([A-H])\b/gi)).map((m) => m[1].toUpperCase());
     const uniqueTicked = Array.from(new Set(tickedMatches));
 
-    if (keyMatch && !hasAmbiguity && uniqueTicked.length === 1) {
+    const profileForMcq = studentInstructionOpts?.profile;
+    const bypassDeterministicMcq = Boolean(
+      profileForMcq?.detailLevel === 'detailed' ||
+      profileForMcq?.detailLevel === 'step_by_step' ||
+      profileForMcq?.responseLanguage ||
+      profileForMcq?.customRubricText
+    );
+    if (keyMatch && !hasAmbiguity && uniqueTicked.length === 1 && !bypassDeterministicMcq) {
       const ocrBlocksText = (t.mathBlocks || [])
         .map((block: any) => block?.text || block?.mathpixLatex || block?.latex || block?.content || '')
         .filter(Boolean)

@@ -107,6 +107,7 @@ let pendingPreInspectToken: string | null = null;
 let pendingAllowGenericSubjectMarking = false;
 let pendingUserConfirmedPaper: PreInspectMatchedPaper | null = null;
 let pendingPreInspectRejected = false;
+let pendingFileRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> | null = null;
 
 function persistPendingPreInspectToSessionStorage() {
   try {
@@ -158,6 +159,7 @@ export function setPendingPreInspectContext(opts: {
   allowGenericSubjectMarking?: boolean;
   userConfirmedPaper?: PreInspectMatchedPaper | null;
   preInspectRejected?: boolean;
+  fileRoles?: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> | null;
 }) {
   if ('preInspectToken' in opts) {
     pendingPreInspectToken = opts.preInspectToken || null;
@@ -171,6 +173,9 @@ export function setPendingPreInspectContext(opts: {
   if ('preInspectRejected' in opts) {
     pendingPreInspectRejected = Boolean(opts.preInspectRejected);
   }
+  if ('fileRoles' in opts) {
+    pendingFileRoles = opts.fileRoles && Object.keys(opts.fileRoles).length > 0 ? opts.fileRoles : null;
+  }
   // Persist non-null token to sessionStorage so guest -> auth-wall redirects/reloads
   // still reuse the cached pre-inspect geometry without running a duplicate preFlight LLM call.
   if (pendingPreInspectToken) {
@@ -183,21 +188,24 @@ export function consumePendingPreInspectContext(): {
   allowGenericSubjectMarking: boolean;
   userConfirmedPaper: PreInspectMatchedPaper | null;
   preInspectRejected: boolean;
+  fileRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> | null;
 } {
   let snapshot = {
     preInspectToken: pendingPreInspectToken,
     allowGenericSubjectMarking: pendingAllowGenericSubjectMarking,
     userConfirmedPaper: pendingUserConfirmedPaper,
     preInspectRejected: pendingPreInspectRejected,
+    fileRoles: pendingFileRoles,
   };
   pendingPreInspectToken = null;
   pendingAllowGenericSubjectMarking = false;
   pendingUserConfirmedPaper = null;
   pendingPreInspectRejected = false;
+  pendingFileRoles = null;
 
   const stored = readAndClearPendingPreInspectFromSessionStorage();
   if (!snapshot.preInspectToken && stored) {
-    snapshot = stored;
+    snapshot = { ...stored, fileRoles: snapshot.fileRoles };
   }
   return snapshot;
 }

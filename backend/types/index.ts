@@ -416,6 +416,23 @@ export interface MarkingContext {
   };
   questionResults: MarkingContextQuestionResult[];
   followUpHistory?: FollowUpHistoryEntry[];
+  initialUserInstruction?: string;
+  userInstructionProfile?: {
+    strictness?: 'strict' | 'standard' | 'lenient';
+    focusAreas?: string[];
+    responseLanguage?: string;
+    detailLevel?: 'concise' | 'detailed' | 'step_by_step' | 'hints_only';
+    ignoreTeacherMarkings?: boolean;
+    customRubricText?: string;
+    sanitizedRawInstruction?: string;
+    scope?: { type: string; label: string } | null;
+  };
+  markingSource?: {
+    type: 'official' | 'user_uploaded' | 'modified' | 'general';
+    label?: string;
+    fileName?: string;
+    uncoveredQuestions?: string[];
+  };
 }
 
 // Clean nested structure for question results

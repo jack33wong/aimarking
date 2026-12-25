@@ -33,7 +33,15 @@ export class ChatContextBuilder {
         detectionResults: any[],
         overallScore: { awardedMarks: number; totalMarks: number; percentage: number; scoreText: string; },
         gradeBoundaryResult?: any,
-        standardizedPages?: import('../../types/markingRouter.js').StandardizedPage[]
+        standardizedPages?: import('../../types/markingRouter.js').StandardizedPage[],
+        initialUserInstruction?: string,
+        userInstructionProfile?: any,
+        markingSource?: {
+            type: 'official' | 'user_uploaded' | 'modified' | 'general';
+            label?: string;
+            fileName?: string;
+            uncoveredQuestions?: string[];
+        }
     }): Promise<MarkingContext> {
 
         // 1. Build Question Results with clean nested structure
@@ -271,6 +279,12 @@ export class ChatContextBuilder {
             };
         }
 
+        const rawInitInstr = String(data.initialUserInstruction || '').trim();
+        const isPlaceholderInstr =
+            !rawInitInstr ||
+            /^(?:Uploaded\s+(?:document|file|image|pdf)|I have uploaded\s+\d+\s+file)/i.test(rawInitInstr);
+        const cleanInitialUserInstruction = !isPlaceholderInstr ? rawInitInstr.slice(0, 1500) : undefined;
+
         return {
             sessionType: 'Marking',
             ...(detectedSubject ? { detectedSubject } : {}),
@@ -284,7 +298,17 @@ export class ChatContextBuilder {
             examInfo,
             grade,
             questionResults,
-            followUpHistory: []
+            followUpHistory: [],
+            ...(cleanInitialUserInstruction ? { initialUserInstruction: cleanInitialUserInstruction } : {}),
+            ...(data.userInstructionProfile ? {
+                userInstructionProfile: {
+                    ...data.userInstructionProfile,
+                    scope: data.userInstructionProfile.scope
+                        ? { type: data.userInstructionProfile.scope.type, label: data.userInstructionProfile.scope.label }
+                        : null
+                }
+            } : {}),
+            ...(data.markingSource ? { markingSource: data.markingSource } : {})
         };
     }
 
@@ -596,6 +620,25 @@ export class ChatContextBuilder {
                 } else if (e.subject) {
                     prompt += `** Subject **: ${e.subject} \n`;
                 }
+            }
+
+            if (markingContext.markingSource?.type) {
+                const ms = markingContext.markingSource;
+                const msDesc = ms.type === 'user_uploaded'
+                    ? `User-Uploaded Mark Scheme${ms.fileName ? ` (${ms.fileName})` : ''}`
+                    : ms.type === 'official'
+                        ? `Official Exam Board Mark Scheme${ms.label ? ` (${ms.label})` : ''}`
+                        : ms.type === 'modified'
+                            ? `Modified Paper / Official Reference${ms.label ? ` (${ms.label})` : ''}`
+                            : 'General AI Rubric (no official mark scheme attached)';
+                const uncoveredNote = Array.isArray(ms.uncoveredQuestions) && ms.uncoveredQuestions.length > 0
+                    ? ` [Note: ${ms.uncoveredQuestions.map(q => `Q${q}`).join(', ')} not in uploaded scheme — graded with General AI Rubric]`
+                    : '';
+                prompt += `** Marking Basis **: ${msDesc}${uncoveredNote}\n`;
+            }
+
+            if (markingContext.initialUserInstruction) {
+                prompt += `** Standing User Instructions (from submission — follow unless overridden by latest chat message) **: "${markingContext.initialUserInstruction}"\n`;
             }
 
             // Add Universal Score Breakdown Map

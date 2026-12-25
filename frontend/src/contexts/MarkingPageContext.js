@@ -18,6 +18,7 @@ import GuestLimitModal from '../components/modals/GuestLimitModal';
 import { trackFunnelEvent, getNavigationType } from '../utils/funnelTracker';
 import { getSessionModel } from '../utils/modelDisplay';
 import { validateSupportedUploadFiles } from '../utils/fileUtils';
+import { setPendingPreInspectContext } from '../services/preInspectService';
 
 // --- INDEXEDDB AUTH STASH HELPERS ---
 const STASH_DB_NAME = 'IntelliMarkStashDB';
@@ -846,14 +847,19 @@ export const MarkingPageProvider = ({
     // --- CREDIT ENFORCEMENT ---
     // Allow exhausted-credit users up to GRACE_FOLLOWUP_LIMIT (10) text-only Q&A / Explain turns
     // on an existing marked session; strictly block new sessions and heavy follow-up modes.
+    // Only treat explicit short commands / UI mode buttons as restricted follow-up modes
+    // (never block conversational questions like "Why didn't you follow my marking scheme?").
     const lowerText = trimmedText.toLowerCase();
+    const isConversationalQuestion = /\b(?:why|did\s+you|didn'?t|don'?t|ignore|compare|instead|mistake|wrong|fair|agree|disagree|lose|lost|should\s+i|how\s+do|what\s+if)\b/i.test(lowerText);
+    const isExplicitCommandMode = !isConversationalQuestion && lowerText.length <= 75 && (
+      /^(?:please\s+)?(?:give|show|generate|create|make)?(?:\s+me)?\s*(?:some\s+)?similar\s+practice(?:\s+questions?)?(?:\s+for\s+q(?:uestion)?\s*\d+[a-z0-9]*)?[.!?]*$/i.test(lowerText) ||
+      /^(?:please\s+)?(?:give|show|generate|write)?(?:\s+me)?\s*(?:the\s+|a\s+)?model\s+answers?(?:\s+for\s+q(?:uestion)?\s*\d+[a-z0-9]*)?[.!?]*$/i.test(lowerText) ||
+      /^(?:please\s+)?(?:give|show|explain)?(?:\s+me)?\s*(?:the\s+)?mark(?:ing)?\s*scheme(?:\s+for\s+q(?:uestion)?\s*\d+[a-z0-9]*)?[.!?]*$/i.test(lowerText)
+    );
     const isRestrictedFollowUpPrompt = Boolean(
       isModelAnswerMode ||
       isMarkingSchemeMode ||
-      (lowerText.includes('similar') && lowerText.includes('practice')) ||
-      lowerText.includes('model answer') ||
-      lowerText.includes('marking scheme') ||
-      lowerText.includes('show marking scheme')
+      isExplicitCommandMode
     );
     const liveMsgs = (liveSession?.messages && liveSession.messages.length > 0)
       ? liveSession.messages
@@ -1467,6 +1473,35 @@ export const MarkingPageProvider = ({
   const handleImageAnalysis = useCallback(async (file = null, customText = null) => {
     const targetFile = file || selectedFile;
     if (!targetFile) return;
+
+    // Unify single-file follow-up behavior with multi-file uploads:
+    // If this session already has a marked paper and the user attaches 1 Mark Scheme file,
+    // route directly to zero-reupload re-marking (0 credits) instead of starting a new submission!
+    const liveSessionBeforeSingle = simpleSessionService.getCurrentSession() || currentSession;
+    const sessionMsgsBeforeSingle = liveSessionBeforeSingle?.messages || chatMessages || [];
+    const hasCompletedMarkingSingle = sessionMsgsBeforeSingle.some(m => m?.role === 'assistant' && Boolean(m?.markingContext));
+    const hasPendingUnmarkedSingle =
+      !hasCompletedMarkingSingle &&
+      sessionMsgsBeforeSingle.some(
+        m => m?.role === 'assistant' && (m?.requiresMarkingScheme === true || m?.requiresStudentPaper === true || m?.isPreCheckPause === true || m?.canStartMarkingFromPreCheck === true)
+      );
+    const trimmedSingleText = typeof customText === 'string' ? customText.trim() : '';
+    const hasExplicitSchemePromptSingle = /\b(?:mark\s*scheme|markscheme|marking\s*scheme|rubric|mark\s*band|ms)\b/i.test(trimmedSingleText);
+    const fileLooksLikeSchemeSingle = /(?:^|[\s_\-.])(?:ms|mark[\s_-]*scheme|markscheme|rubric)(?:[\s_\-.]|$)/i.test(targetFile?.name || '');
+
+    if (
+      hasCompletedMarkingSingle &&
+      (hasExplicitSchemePromptSingle || fileLooksLikeSchemeSingle) &&
+      typeof attachMarkingSchemeRef.current === 'function'
+    ) {
+      if (typeof clearFile === 'function') clearFile();
+      return attachMarkingSchemeRef.current([targetFile], trimmedSingleText || undefined);
+    }
+    if (hasPendingUnmarkedSingle) {
+      if (typeof clearFile === 'function') clearFile();
+      return handleMultiImageAnalysis([targetFile], customText);
+    }
+
     lastUploadedStudentFilesRef.current = [targetFile];
 
     trackFunnelEvent('upload_initiated', {
@@ -2016,10 +2051,11 @@ export const MarkingPageProvider = ({
     dispatch({ type: 'SET_CONTEXT_FILTER_ACTIVE', payload: isActive });
   }, []);
 
-  const remarkWithOfficialPaper = useCallback(async ({ sessionId, paperTitle, questionNumber }) => {
+  const remarkWithOfficialPaper = useCallback(async ({ sessionId, paperTitle, questionNumber, customText }) => {
     const liveSession = simpleSessionService.getCurrentSession() || currentSession;
     const targetSessionId = sessionId || liveSession?.id;
-    if (!targetSessionId || !paperTitle) return false;
+    const hasInstructionOnly = typeof customText === 'string' && customText.trim().length > 0;
+    if (!targetSessionId || (!paperTitle && !hasInstructionOnly)) return false;
 
     const allMsgs = liveSession?.messages || chatMessages || [];
     const existingAssistantMsg = [...allMsgs]
@@ -2070,8 +2106,9 @@ export const MarkingPageProvider = ({
         {
           sessionId: targetSessionId,
           targetSessionId,
-          paperTitle,
+          ...(paperTitle ? { paperTitle } : {}),
           questionNumber: questionNumber || null,
+          ...(hasInstructionOnly ? { customText: customText.trim() } : {}),
           model: selectedModel || 'fast',
           aiMessageId: targetAiMessageId
         },
@@ -2115,7 +2152,7 @@ export const MarkingPageProvider = ({
     }
   }, [currentSession, chatMessages, selectedModel, startProcessing, startAIThinking, stopProcessing, handleError, apiProcessor, loadSession, registerJob, updateJobProgress, completeJob, failJob, startPollingJob]);
 
-  const attachMarkingSchemeAndRetry = useCallback(async (schemeFileList) => {
+  const attachMarkingSchemeAndRetry = useCallback(async (schemeFileList, optionalCustomText = null) => {
     const rawSchemeFiles = Array.from(schemeFileList || []);
     if (rawSchemeFiles.length === 0) return false;
 
@@ -2148,7 +2185,9 @@ export const MarkingPageProvider = ({
 
     const isEarlyRejectedUnsupportedSubject = Boolean(
       existingAssistantMsg?.requiresMarkingScheme === true ||
-      existingAssistantMsg?.requiresStudentPaper === true
+      existingAssistantMsg?.requiresStudentPaper === true ||
+      existingAssistantMsg?.canConfirmUploadedScheme === true ||
+      existingAssistantMsg?.canReplaceMarkScheme === true
     );
 
     if (!isEarlyRejectedUnsupportedSubject && targetSessionId && !targetSessionId.startsWith('temp-')) {
@@ -2202,6 +2241,8 @@ export const MarkingPageProvider = ({
             sessionId: targetSessionId,
             targetSessionId,
             uploadedSchemeFiles: uploadedSchemePayloads,
+            explicitMarkSchemeUpload: true,
+            ...(optionalCustomText ? { customText: optionalCustomText } : {}),
             model: selectedModel || 'fast',
             aiMessageId: targetAiMessageId
           },
@@ -2255,9 +2296,14 @@ export const MarkingPageProvider = ({
       }
     }
 
-    // Fallback ONLY for early-exit unsupported subjects (where student pages were never OCR'd)
+    // Fallback ONLY for early-exit unsupported subjects or pre-marking pauses (where student pages were never OCR'd)
     const studentFiles = await reconstructStudentFiles();
-    const rawMergedFiles = [...studentFiles, ...schemeFiles];
+    const prevSchemeNameLower = String(existingAssistantMsg?.uploadedSchemeFileName || '').trim().toLowerCase();
+    const isReplacingScheme = Boolean(existingAssistantMsg?.canReplaceMarkScheme === true || existingAssistantMsg?.canConfirmUploadedScheme === true);
+    const filteredStudentFiles = (isReplacingScheme && prevSchemeNameLower)
+      ? studentFiles.filter(f => (f?.name || '').trim().toLowerCase() !== prevSchemeNameLower)
+      : studentFiles;
+    const rawMergedFiles = [...filteredStudentFiles, ...schemeFiles];
     const seenKeys = new Set();
     const mergedFiles = rawMergedFiles.filter(f => {
       if (!f) return false;
@@ -2267,16 +2313,30 @@ export const MarkingPageProvider = ({
       return true;
     });
     const isAttachingStudentPaper = Boolean(existingAssistantMsg?.requiresStudentPaper === true);
+    if (!isAttachingStudentPaper && schemeFiles.length > 0) {
+      const replacementRoles = {};
+      schemeFiles.forEach((f) => {
+        if (f?.name) {
+          replacementRoles[f.name.trim().toLowerCase()] = 'mark_scheme';
+        }
+      });
+      if (Object.keys(replacementRoles).length > 0) {
+        setPendingPreInspectContext({ fileRoles: replacementRoles });
+      }
+    }
     const schemeNote = isAttachingStudentPaper
       ? `Attached Student Paper (${schemeFiles.map(f => f.name).join(', ')}) for grading.`
       : `Attached Marking Scheme (${schemeFiles.map(f => f.name).join(', ')}) for grading.`;
+    const trimmedOptionalCustomText = typeof optionalCustomText === 'string' ? optionalCustomText.trim() : '';
     const originalUserPrompt = (userMsg?.content || '').trim();
     const isGenericUploadPrompt =
       !originalUserPrompt ||
       /^(?:uploaded\s+\d*\s*(?:document|file|image|pdf)s?\s+for\s+analysis|attached\s+(?:marking\s+scheme|student\s+paper))/i.test(originalUserPrompt);
-    const combinedPrompt = isGenericUploadPrompt
-      ? schemeNote
-      : `${originalUserPrompt}\n\n${schemeNote}`;
+    const combinedPrompt = trimmedOptionalCustomText
+      ? trimmedOptionalCustomText
+      : isGenericUploadPrompt
+        ? schemeNote
+        : `${originalUserPrompt}\n\n${schemeNote}`;
     return handleMultiImageAnalysis(
       mergedFiles,
       combinedPrompt
@@ -2363,6 +2423,19 @@ export const MarkingPageProvider = ({
     return studentFiles;
   }, [chatMessages]);
 
+  const getOriginalUserInstruction = useCallback(() => {
+    const liveMsgs = (simpleSessionService.getCurrentSession()?.messages || currentSession?.messages || chatMessages || []);
+    const substantiveMsgs = liveMsgs
+      .filter(m =>
+        m?.role === 'user' &&
+        typeof m.content === 'string' &&
+        m.content.trim().length >= 3 &&
+        !/^(?:uploaded\s+(?:document|file|image|pdf)|i\s+have\s+uploaded\s+\d+\s+file|attached\s+(?:marking\s+scheme|student\s+paper)|marking\s+with\s+ai|grading\s+|retrying\s+upload|mark\s+paper\s+anyway|i\s+have\s+a\s+question\s+about\s+this\s+image)/i.test(m.content.trim())
+      )
+      .map(m => m.content.trim());
+    return substantiveMsgs.length > 0 ? substantiveMsgs[0] : null;
+  }, [currentSession?.messages, chatMessages]);
+
   const gradeSelectedPaperGroup = useCallback(async (group) => {
     if (!group) return false;
     let allFiles = await reconstructStudentFiles();
@@ -2406,15 +2479,16 @@ export const MarkingPageProvider = ({
       Array.isArray(group.rawPageIndices) &&
       group.rawPageIndices.length > 0;
 
+    const origInstrGroup = getOriginalUserInstruction();
     return handleMultiImageAnalysis(
       selectedFiles,
-      `Grading ${group.label} (${group.pageCount} pages).`,
+      origInstrGroup || `Grading ${group.label} (${group.pageCount} pages).`,
       {
         isPaperGroupSubset: true,
         ...(isSameFileSubsetByPage ? { selectedRawPageIndices: JSON.stringify(group.rawPageIndices) } : {})
       }
     );
-  }, [reconstructStudentFiles, handleMultiImageAnalysis]);
+  }, [reconstructStudentFiles, handleMultiImageAnalysis, getOriginalUserInstruction]);
 
   const gradeWithGeneralRubric = useCallback(async () => {
     const studentFiles = await reconstructStudentFiles();
@@ -2423,12 +2497,13 @@ export const MarkingPageProvider = ({
       return false;
     }
 
+    const origInstrGeneric = getOriginalUserInstruction();
     return handleMultiImageAnalysis(
       studentFiles,
-      'Marking with AI Mark Scheme (No official mark scheme attached).',
+      origInstrGeneric || 'Marking with AI Mark Scheme (No official mark scheme attached).',
       { allowGenericSubjectMarking: true }
     );
-  }, [reconstructStudentFiles, handleMultiImageAnalysis]);
+  }, [reconstructStudentFiles, handleMultiImageAnalysis, getOriginalUserInstruction]);
 
   const markPaperAnyway = useCallback(async () => {
     const studentFiles = await reconstructStudentFiles();
@@ -2437,12 +2512,28 @@ export const MarkingPageProvider = ({
       return false;
     }
 
+    const origInstrAnyway = getOriginalUserInstruction();
     return handleMultiImageAnalysis(
       studentFiles,
-      'Mark Paper Anyway.',
+      origInstrAnyway || 'Mark Paper Anyway.',
       { bypassDuplicateQuestionGuard: true }
     );
-  }, [reconstructStudentFiles, handleMultiImageAnalysis]);
+  }, [reconstructStudentFiles, handleMultiImageAnalysis, getOriginalUserInstruction]);
+
+  const confirmUploadedSchemeAndRetry = useCallback(async () => {
+    const studentFiles = await reconstructStudentFiles();
+    if (studentFiles.length === 0) {
+      console.warn('No student files available to confirm uploaded mark scheme.');
+      return false;
+    }
+
+    const origInstr = getOriginalUserInstruction();
+    return handleMultiImageAnalysis(
+      studentFiles,
+      origInstr || 'Use my uploaded mark scheme.',
+      { forceUseUploadedScheme: true }
+    );
+  }, [reconstructStudentFiles, handleMultiImageAnalysis, getOriginalUserInstruction]);
 
   const retryFailedUpload = useCallback(async (failedMessageId = null) => {
     if (retryInFlightRef.current || isCurrentSessionProcessing) {
@@ -2471,14 +2562,15 @@ export const MarkingPageProvider = ({
         return false;
       }
 
+      const origInstrRetry = getOriginalUserInstruction();
       return await handleMultiImageAnalysis(
         studentFiles,
-        'Retrying upload.'
+        origInstrRetry || 'Retrying upload.'
       );
     } finally {
       retryInFlightRef.current = false;
     }
-  }, [isCurrentSessionProcessing, reconstructStudentFiles, handleMultiImageAnalysis]);
+  }, [isCurrentSessionProcessing, reconstructStudentFiles, handleMultiImageAnalysis, getOriginalUserInstruction]);
 
   const startMarkingFromPreCheck = useCallback(async (mode = 'attempted_only', customInstructions = '') => {
     const studentFiles = await reconstructStudentFiles();
@@ -2530,6 +2622,7 @@ export const MarkingPageProvider = ({
     attachMarkingSchemeAndRetry,
     gradeWithGeneralRubric,
     markPaperAnyway,
+    confirmUploadedSchemeAndRetry,
     retryFailedUpload,
     startMarkingFromPreCheck,
     gradeSelectedPaperGroup,
@@ -2565,7 +2658,7 @@ export const MarkingPageProvider = ({
     onSendMessage, addMessage, chatContainerRef,
     isHistoryLoading,
     scrollToBottom, showScrollButton, hasNewResponse, scrollToNewResponse, scrollToMessage, cancelStabilization,
-    handleMultiImageAnalysis, attachMarkingSchemeAndRetry, gradeWithGeneralRubric, markPaperAnyway, retryFailedUpload, startMarkingFromPreCheck, gradeSelectedPaperGroup, remarkWithOfficialPaper, progressProps, getImageSrc, startAIThinking,
+    handleMultiImageAnalysis, attachMarkingSchemeAndRetry, gradeWithGeneralRubric, markPaperAnyway, confirmUploadedSchemeAndRetry, retryFailedUpload, startMarkingFromPreCheck, gradeSelectedPaperGroup, remarkWithOfficialPaper, progressProps, getImageSrc, startAIThinking,
     splitModeImages, activeImageIndex, enterSplitMode, exitSplitMode, setActiveImageIndex,
     activeQuestionId, setActiveQuestionId, isQuestionTableVisible, setQuestionTableVisibility,
     isContextFilterActive, setContextFilterActive,

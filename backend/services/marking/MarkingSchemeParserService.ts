@@ -1389,6 +1389,161 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     }
 
     /**
+     * Computes a canonical SHA-256 cache key from extracted digital Mark Scheme page text,
+     * stripping known archive watermarks & footer boilerplate so re-saved/watermarked copies
+     * of the exact same official PDF hit cache at $0.00 while ANY 1-character mark/answer edit
+     * produces a completely different hash.
+     */
+    static computeCanonicalDigitalTextCacheKey(pageTexts: string[]): string {
+        const normalized = (pageTexts || [])
+            .map(p => String(p || ''))
+            .join('\n')
+            .replace(/https?:\/\/\S+/gi, ' ')
+            .replace(/\b(?:physics\s*&\s*maths\s*tutor|physicsandmathstutor(?:\.com)?|save\s*my\s*exams|savemyexams(?:\.co\.uk|\.com)?)\b/gi, ' ')
+            .replace(/\bpage\s+\d+\s+of\s+\d+\b/gi, ' ')
+            .replace(/©\s*(?:19|20)\d{2}[^\n]*/gi, ' ')
+            .toLowerCase()
+            .replace(/\s+/g, ' ')
+            .trim();
+        const digest = crypto.createHash('sha256').update(`text_v1:${normalized}`).digest('hex');
+        return `text_v1:${digest}`;
+    }
+
+    /**
+     * Selects a minimal question-scoped slice of Mark Scheme PDF page indices for partial uploads
+     * (e.g. 2 homework questions + 30-page MS -> cover/guidance + target question pages + 1 continuation page).
+     * Returns `null` if the PDF is short (< 8 pages), target questions are empty, no match is found,
+     * or the slice would save less than 35% of pages.
+     */
+    static selectScopedMarkSchemePageIndices(
+        pageTexts: string[],
+        targetQuestionNumbers: string[]
+    ): number[] | null {
+        if (!Array.isArray(pageTexts) || pageTexts.length < 8) return null;
+        const targetBases = Array.from(
+            new Set(
+                (targetQuestionNumbers || [])
+                    .map(q => getBaseQuestionNumber(String(q || '')) || String(q || '').replace(/\D/g, ''))
+                    .filter(b => b && /^\d{1,2}$/.test(b))
+            )
+        );
+        if (targetBases.length === 0) return null;
+        const targetSet = new Set(targetBases);
+
+        const kept = new Set<number>([0]);
+        if (pageTexts.length > 1) kept.add(1);
+        let matchedContentPages = 0;
+
+        for (let idx = 2; idx < pageTexts.length; idx++) {
+            const text = String(pageTexts[idx] || '');
+            if (!text.trim()) continue;
+            const pageBaseQs = new Set<string>();
+            const lineStartMatches = text.matchAll(/(?:^|\n)\s*(?:Q(?:uestion)?\s*)?(\d{1,2})(?=\s*(?:[a-z]|\([a-z0-9]+\)|[.)\s:–—-]|$))/gim);
+            for (const m of lineStartMatches) {
+                const n = m[1].replace(/^0+(?=\d)/, '');
+                if (n && Number(n) >= 1 && Number(n) <= 60) {
+                    // Skip bare mark-header rows like "1 mark" / "2 marks" / year lines
+                    const afterIdx = (m.index ?? 0) + m[0].length;
+                    const tail = text.slice(afterIdx, afterIdx + 12);
+                    if (/^\s*marks?\b/i.test(tail)) continue;
+                    pageBaseQs.add(n);
+                }
+            }
+            const explicitQMatches = text.matchAll(/\bQuestion\s+(\d{1,2})\b/gi);
+            for (const m of explicitQMatches) {
+                const n = m[1].replace(/^0+(?=\d)/, '');
+                if (n && Number(n) >= 1 && Number(n) <= 60) pageBaseQs.add(n);
+            }
+
+            let matchesTarget = false;
+            for (const b of pageBaseQs) {
+                if (targetSet.has(b)) {
+                    matchesTarget = true;
+                    break;
+                }
+            }
+            if (matchesTarget) {
+                matchedContentPages++;
+                kept.add(idx);
+                if (idx + 1 < pageTexts.length) {
+                    kept.add(idx + 1);
+                }
+            }
+        }
+
+        if (matchedContentPages === 0) return null;
+        const sorted = Array.from(kept).sort((a, b) => a - b);
+        if (sorted.length >= Math.ceil(pageTexts.length * 0.65)) {
+            return null;
+        }
+        return sorted;
+    }
+
+    /**
+     * Looks up a previously parsed marking scheme using the canonical SHA-256 hash of extracted
+     * digital PDF text (Tier 1 cache). Guarantees exact text equivalence at $0.00 cost even when
+     * PDF bytes differ due to browser re-save or archive watermarks.
+     */
+    static async getCachedSchemeByDigitalText(
+        pageTexts: string[],
+        sourceFileName?: string
+    ): Promise<{ cacheKey: string; parsedScheme: any | null }> {
+        if (!Array.isArray(pageTexts) || pageTexts.length === 0) {
+            return { cacheKey: '', parsedScheme: null };
+        }
+        const totalChars = pageTexts.reduce((s, p) => s + String(p || '').replace(/\s+/g, '').length, 0);
+        if (totalChars < 200) {
+            return { cacheKey: '', parsedScheme: null };
+        }
+
+        const cacheKey = this.computeCanonicalDigitalTextCacheKey(pageTexts);
+        if (isEvalColdCache()) {
+            return { cacheKey, parsedScheme: null };
+        }
+        const memKey = namespaceMemoryKey(cacheKey);
+        const schemeCacheCol = resolveCacheCollection('parsedMarkingSchemesCache');
+
+        const memCached = this.memoryCache.get(memKey);
+        if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
+            if (this.isStaleScopedLorCacheEntry(memCached)) {
+                this.memoryCache.delete(memKey);
+            } else {
+                console.log(`⚡ [MarkingSchemeParser] Tier-1 in-memory digital-text cache HIT (${cacheKey.slice(0, 18)}) for ${pageTexts.length}-page PDF.`);
+                const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
+                return { cacheKey, parsedScheme: canonicalMem };
+            }
+        }
+
+        try {
+            const db = getFirestore();
+            if (db) {
+                const docSnap = await db.collection(schemeCacheCol).doc(cacheKey).get();
+                if (docSnap.exists) {
+                    const data = docSnap.data();
+                    if (data?.parsedScheme && data.parsedScheme.questions && Object.keys(data.parsedScheme.questions).length > 0) {
+                        if (!this.isStaleScopedLorCacheEntry(data.parsedScheme)) {
+                            console.log(`⚡ [MarkingSchemeParser] Tier-1 Firestore digital-text cache HIT (${cacheKey.slice(0, 18)}) for ${pageTexts.length}-page PDF.`);
+                            const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
+                            assertNoDuplicateQuestionsInMarkScheme(canonicalCached, sourceFileName);
+                            if (this.memoryCache.size > 100) {
+                                const firstKey = this.memoryCache.keys().next().value;
+                                if (firstKey) this.memoryCache.delete(firstKey);
+                            }
+                            this.memoryCache.set(memKey, canonicalCached);
+                            return { cacheKey, parsedScheme: JSON.parse(JSON.stringify(canonicalCached)) };
+                        }
+                    }
+                }
+            }
+        } catch (cacheReadErr) {
+            if (cacheReadErr instanceof UserFacingError) throw cacheReadErr;
+        }
+
+        return { cacheKey, parsedScheme: null };
+    }
+
+    /**
      * Detects stale cached schemes from before the LOR chunk-merge fix:
      * an official board + paperCode scheme where an adjacent-chunk Level-of-Response
      * question (e.g. KAA + Evaluation) was falsely split into an `S2-` scoped key
@@ -1492,6 +1647,29 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                         }
                     }
                 }
+
+                // 3. Exact binary SHA-256 lookup on `markingSchemes` (NEVER cover-metadata guessing)
+                if (pdfBuffers.length === 1 && pdfBuffers[0]?.length) {
+                    const rawPdfSha256 = crypto.createHash('sha256').update(pdfBuffers[0]).digest('hex');
+                    const msSnap = await db.collection('markingSchemes')
+                        .where('persistenceAudit.sourcePdfSha256', '==', rawPdfSha256)
+                        .limit(1)
+                        .get();
+                    if (!msSnap.empty) {
+                        const msDoc = msSnap.docs[0].data();
+                        if (msDoc?.questions && Object.keys(msDoc.questions).length > 0 && !this.isStaleScopedLorCacheEntry(msDoc)) {
+                            console.log(`⚡ [MarkingSchemeParser] Tier-0 Firestore markingSchemes exact SHA-256 HIT (${rawPdfSha256.slice(0, 12)}).`);
+                            const canonicalMs = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(msDoc)));
+                            assertNoDuplicateQuestionsInMarkScheme(canonicalMs, sourceFileName);
+                            if (this.memoryCache.size > 100) {
+                                const firstKey = this.memoryCache.keys().next().value;
+                                if (firstKey) this.memoryCache.delete(firstKey);
+                            }
+                            this.memoryCache.set(memKey, canonicalMs);
+                            return { cacheKey, parsedScheme: JSON.parse(JSON.stringify(canonicalMs)) };
+                        }
+                    }
+                }
             }
         } catch (cacheReadErr) {
             if (cacheReadErr instanceof UserFacingError) throw cacheReadErr;
@@ -1502,18 +1680,20 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     }
 
     /**
-     * Stores a parsed marking scheme under its raw-PDF SHA-256 key in both in-memory cache
-     * and Firestore `parsedMarkingSchemesCache` so future uploads skip rasterization entirely.
+     * Stores a parsed marking scheme under its raw-PDF SHA-256 key (Tier 0) and optionally
+     * its canonical digital-text SHA-256 key (Tier 1) in both in-memory cache and Firestore
+     * `parsedMarkingSchemesCache` so future uploads skip rasterization & LLM parsing ($0.00).
      */
     static async cacheSchemeByPdfBuffers(
         cacheKey: string,
         parsedObj: any,
-        pageCount?: number
+        pageCount?: number,
+        normalizedTextCacheKey?: string
     ): Promise<void> {
         if (!cacheKey || !parsedObj || !parsedObj.questions || Object.keys(parsedObj.questions).length === 0) {
             return;
         }
-        if (parsedObj.documentCompleteness?.isComplete === false) {
+        if (parsedObj.documentCompleteness?.isComplete === false || parsedObj._isScopedPartialParse === true) {
             return;
         }
 
@@ -1522,17 +1702,31 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             if (firstKey) this.memoryCache.delete(firstKey);
         }
         this.memoryCache.set(namespaceMemoryKey(cacheKey), parsedObj);
+        if (normalizedTextCacheKey) {
+            this.memoryCache.set(namespaceMemoryKey(normalizedTextCacheKey), parsedObj);
+        }
 
         try {
             const db = getFirestore();
             if (db) {
-                void db.collection(resolveCacheCollection('parsedMarkingSchemesCache')).doc(cacheKey).set({
+                const col = db.collection(resolveCacheCollection('parsedMarkingSchemesCache'));
+                const createdAt = new Date().toISOString();
+                void col.doc(cacheKey).set({
                     parsedScheme: parsedObj,
                     pageCount: pageCount ?? null,
                     examDetails: parsedObj.examDetails || null,
                     cacheType: 'raw_pdf_sha256',
-                    createdAt: new Date().toISOString()
+                    createdAt
                 }).catch(() => {});
+                if (normalizedTextCacheKey) {
+                    void col.doc(normalizedTextCacheKey).set({
+                        parsedScheme: parsedObj,
+                        pageCount: pageCount ?? null,
+                        examDetails: parsedObj.examDetails || null,
+                        cacheType: 'canonical_text_sha256',
+                        createdAt
+                    }).catch(() => {});
+                }
             }
         } catch {}
     }
@@ -1551,25 +1745,41 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
     static async tryParseDigitalPdfScheme(params: {
         pdfBuffer: Buffer;
         rawPdfCacheKey?: string;
+        normalizedTextCacheKey?: string;
+        preExtractedPageTexts?: { pages: string[]; totalChars: number; hasCorruptedGlyphs: boolean };
+        targetQuestionNumbers?: string[];
         tracker?: UsageTracker;
         auditContext?: AutoPersistenceAuditContext;
     }): Promise<any | null> {
         if (process.env.ENABLE_DIGITAL_MS_TEXT_PARSER === 'false') {
             return null;
         }
-        const { pdfBuffer, rawPdfCacheKey, tracker, auditContext } = params;
+        const { pdfBuffer, rawPdfCacheKey, normalizedTextCacheKey, preExtractedPageTexts, targetQuestionNumbers, tracker, auditContext } = params;
         if (!pdfBuffer || pdfBuffer.length < 32) return null;
 
         try {
             const { PdfProcessingService } = await import('../pdf/PdfProcessingService.js');
-            const extracted = await PdfProcessingService.extractPdfPagesText(pdfBuffer);
+            const extracted = preExtractedPageTexts || await PdfProcessingService.extractPdfPagesText(pdfBuffer);
             if (!extracted || extracted.hasCorruptedGlyphs) {
                 return null;
             }
 
-            const { pages, totalChars } = extracted;
-            if (pages.length === 0 || totalChars < 350) {
+            const { pages: allPages, totalChars } = extracted;
+            if (allPages.length === 0 || totalChars < 350) {
                 return null;
+            }
+
+            // Question-scoped slicing for partial homework uploads on long mark schemes (>= 8 pages).
+            // Never caches partial parses globally under Tier 0/1 so future full-paper uploads are unaffected.
+            const scopedIndices = (Array.isArray(targetQuestionNumbers) && targetQuestionNumbers.length > 0)
+                ? this.selectScopedMarkSchemePageIndices(allPages, targetQuestionNumbers)
+                : null;
+            const isScopedPartialParse = Boolean(scopedIndices && scopedIndices.length > 0);
+            const pages = isScopedPartialParse ? scopedIndices!.map(i => allPages[i]) : allPages;
+            if (isScopedPartialParse) {
+                console.log(
+                    `✂️ [MarkingSchemeParser] Scoped digital MS slice: parsing ${pages.length}/${allPages.length} page(s) [${scopedIndices!.map(i => i + 1).join(', ')}] for target Qs [${targetQuestionNumbers!.join(', ')}] (skipping global cache write).`
+                );
             }
 
             // Verify interior pages have clean digital text (reject scanned PDFs that only have a 1-page digital cover/watermark)
@@ -1612,9 +1822,13 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
             const attachedDiagramImages: string[] = [];
 
             if (diagramPageIndices.length > 0) {
+                // Map sliced page indices back to original PDF page indices when running a scoped partial parse
+                const originalDiagramPageIndices = isScopedPartialParse
+                    ? diagramPageIndices.map(i => scopedIndices![i])
+                    : diagramPageIndices;
                 const rasterizedDiagPages = await PdfProcessingService.convertPdfToImages(pdfBuffer, {
                     density: 120,
-                    selectedPageIndices: diagramPageIndices
+                    selectedPageIndices: originalDiagramPageIndices
                 });
                 const lightDiagImages = await Promise.all(
                     rasterizedDiagPages.map(p => ImageUtils.createLightweightCopy(p.imageData, 1200).catch(() => p.imageData))
@@ -1810,11 +2024,14 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                 return null;
             }
 
-            if (rawPdfCacheKey) {
-                void this.cacheSchemeByPdfBuffers(rawPdfCacheKey, parsedObj, pages.length);
+            if (isScopedPartialParse) {
+                parsedObj._isScopedPartialParse = true;
+            } else if (rawPdfCacheKey) {
+                const resolvedTextKey = normalizedTextCacheKey || this.computeCanonicalDigitalTextCacheKey(allPages);
+                void this.cacheSchemeByPdfBuffers(rawPdfCacheKey, parsedObj, allPages.length, resolvedTextKey);
             }
             console.log(
-                `✅ [MarkingSchemeParser] Digital-Text Fast-Path extracted ${qCount} question(s) cleanly from ${pages.length}-page PDF (${attachedDiagramImages.length} diagram image(s) rasterized, ${pages.length - attachedDiagramImages.length} text-only page(s) skipped rasterization).`
+                `✅ [MarkingSchemeParser] Digital-Text Fast-Path extracted ${qCount} question(s) cleanly from ${pages.length}${isScopedPartialParse ? `/${allPages.length}` : ''}-page PDF (${attachedDiagramImages.length} diagram image(s) rasterized, ${pages.length - attachedDiagramImages.length} text-only page(s) skipped rasterization).`
             );
             return parsedObj;
         } catch (err) {

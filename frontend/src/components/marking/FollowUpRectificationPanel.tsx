@@ -18,7 +18,7 @@ interface FollowUpRectificationPanelProps {
   isProcessing: boolean;
   onAttachFilesForRemark: (files: FileList) => void;
   onGradeWithGeneralRubric?: () => void;
-  onRemarkOfficialPaper: (payload: { paperTitle: string; questionNumber?: string | null }) => Promise<void>;
+  onRemarkOfficialPaper: (payload: { paperTitle: string; questionNumber?: string | null; customText?: string }) => Promise<void>;
   compactBananaBar?: boolean;
 }
 
@@ -39,6 +39,7 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
   const [paperQuestions, setPaperQuestions] = useState<PaperQuestionItem[]>([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [selectedQuestionNumber, setSelectedQuestionNumber] = useState<string>('ALL');
+  const [remarkInstruction, setRemarkInstruction] = useState<string>('');
   const [isSubmittingRemark, setIsSubmittingRemark] = useState(false);
 
   // 1. STRICT GUARD: Never show rectification on non-educational / junk / cover-page rejections
@@ -198,8 +199,10 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
     try {
       await onRemarkOfficialPaper({
         paperTitle: selectedPaper,
-        questionNumber: selectedQuestionNumber === 'ALL' ? null : selectedQuestionNumber
+        questionNumber: selectedQuestionNumber === 'ALL' ? null : selectedQuestionNumber,
+        ...(remarkInstruction.trim() ? { customText: remarkInstruction.trim() } : {})
       });
+      setRemarkInstruction('');
       setIsPaperDrawerOpen(false);
     } finally {
       setIsSubmittingRemark(false);
@@ -605,6 +608,25 @@ export const FollowUpRectificationPanel: React.FC<FollowUpRectificationPanelProp
               )}
             </div>
           )}
+
+          {/* Optional Re-mark Instructions */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <input
+              type="text"
+              value={remarkInstruction}
+              onChange={(e) => setRemarkInstruction(e.target.value)}
+              placeholder="Optional instructions for re-marking (e.g. 'Mark strictly', 'Ignore teacher notes')..."
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                background: 'rgba(15, 23, 42, 0.45)',
+                color: '#f8fafc',
+                fontSize: '12.5px'
+              }}
+            />
+          </div>
 
           {/* Action Footer */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>

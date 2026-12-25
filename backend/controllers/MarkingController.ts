@@ -63,9 +63,11 @@ export class MarkingController {
     public static async remarkSession(req: Request, res: Response, next: NextFunction): Promise<void> {
         const usageTracker = new UsageTracker();
 
-        const { sessionId, paperTitle, questionNumber, model, aiMessageId, uploadedSchemeFiles } = req.body || {};
-        if (!sessionId || (!paperTitle && (!Array.isArray(uploadedSchemeFiles) || uploadedSchemeFiles.length === 0))) {
-            res.status(400).json({ error: 'Missing required parameters: sessionId and either paperTitle or uploadedSchemeFiles are required.' });
+        const { sessionId, paperTitle, questionNumber, model, aiMessageId, uploadedSchemeFiles, customText, explicitMarkSchemeUpload } = req.body || {};
+        const hasSchemeFiles = Array.isArray(uploadedSchemeFiles) && uploadedSchemeFiles.length > 0;
+        const hasInstructionOnly = typeof customText === 'string' && customText.trim().length > 0;
+        if (!sessionId || (!paperTitle && !hasSchemeFiles && !hasInstructionOnly)) {
+            res.status(400).json({ error: 'Missing required parameters: sessionId and one of paperTitle, uploadedSchemeFiles, or customText are required.' });
             return;
         }
 
@@ -153,7 +155,11 @@ export class MarkingController {
                 uploadedSchemeFiles: Array.isArray(uploadedSchemeFiles) ? uploadedSchemeFiles : undefined,
                 model: requestedModel,
                 userId: (req as any).user?.uid,
-                aiMessageId: resolvedRemarkAiMessageId
+                aiMessageId: resolvedRemarkAiMessageId,
+                ...(typeof customText === 'string' && customText.trim() ? { customText: customText.trim() } : {}),
+                ...(explicitMarkSchemeUpload === true || explicitMarkSchemeUpload === 'true'
+                    ? { explicitMarkSchemeUpload: true }
+                    : {})
             };
 
             let completeEventSent = false;
@@ -622,6 +628,28 @@ export class MarkingController {
             const preInspectRejected =
                 req.body.preInspectRejected === true || req.body.preInspectRejected === 'true';
 
+            let fileRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> | undefined = undefined;
+            if (req.body.fileRoles) {
+                try {
+                    const parsedRoles = typeof req.body.fileRoles === 'string'
+                        ? JSON.parse(req.body.fileRoles)
+                        : req.body.fileRoles;
+                    if (parsedRoles && typeof parsedRoles === 'object') {
+                        const normalizedRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> = {};
+                        for (const [k, v] of Object.entries(parsedRoles)) {
+                            if (v === 'student_work' || v === 'mark_scheme' || v === 'question_paper') {
+                                normalizedRoles[String(k)] = v;
+                            }
+                        }
+                        if (Object.keys(normalizedRoles).length > 0) {
+                            fileRoles = normalizedRoles;
+                        }
+                    }
+                } catch {
+                    console.warn('⚠️ [MARKING] Ignoring invalid fileRoles payload');
+                }
+            }
+
             const options = {
                 userId: (req as any).user?.uid,
                 sessionId: sessionId,
@@ -630,12 +658,14 @@ export class MarkingController {
                 allowGenericSubjectMarking: req.body.allowGenericSubjectMarking === true || req.body.allowGenericSubjectMarking === 'true',
                 bypassDuplicateQuestionGuard: req.body.bypassDuplicateQuestionGuard === true || req.body.bypassDuplicateQuestionGuard === 'true',
                 bypassPreCheckPause: req.body.bypassPreCheckPause === true || req.body.bypassPreCheckPause === 'true',
+                forceUseUploadedScheme: req.body.forceUseUploadedScheme === true || req.body.forceUseUploadedScheme === 'true',
                 ...(typeof req.body.preInspectToken === 'string' && req.body.preInspectToken.trim()
                     ? { preInspectToken: req.body.preInspectToken.trim() }
                     : {}),
                 ...(userConfirmedPaper ? { userConfirmedPaper } : {}),
                 ...(preInspectRejected ? { preInspectRejected } : {}),
-                ...(selectedRawPageIndices ? { selectedRawPageIndices } : {})
+                ...(selectedRawPageIndices ? { selectedRawPageIndices } : {}),
+                ...(fileRoles ? { fileRoles } : {})
             };
 
             const userId = options.userId;

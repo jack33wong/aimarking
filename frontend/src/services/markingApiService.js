@@ -1042,6 +1042,9 @@ class SimpleSessionService {
       if (preInspectCtx.preInspectRejected && !formData.has('preInspectRejected')) {
         formData.append('preInspectRejected', 'true');
       }
+      if (preInspectCtx.fileRoles && !formData.has('fileRoles')) {
+        formData.append('fileRoles', JSON.stringify(preInspectCtx.fileRoles));
+      }
 
 
       const response = await fetch(`${API_CONFIG.BASE_URL}/api/marking/process`, {
@@ -1224,6 +1227,13 @@ class SimpleSessionService {
       if (extraParams?.submissionId) formData.append('submissionId', extraParams.submissionId);
       if (aiMessageId) formData.append('aiMessageId', aiMessageId);
       if (customText) formData.append('customText', customText);
+      if (extraParams && typeof extraParams === 'object') {
+        for (const [k, v] of Object.entries(extraParams)) {
+          if (v !== undefined && v !== null && !formData.has(k)) {
+            formData.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+          }
+        }
+      }
       const preInspectCtx = consumePendingPreInspectContext();
       if (preInspectCtx.preInspectToken && !formData.has('preInspectToken')) {
         formData.append('preInspectToken', preInspectCtx.preInspectToken);
@@ -1236,6 +1246,9 @@ class SimpleSessionService {
       }
       if (preInspectCtx.preInspectRejected && !formData.has('preInspectRejected')) {
         formData.append('preInspectRejected', 'true');
+      }
+      if (preInspectCtx.fileRoles && !formData.has('fileRoles')) {
+        formData.append('fileRoles', JSON.stringify(preInspectCtx.fileRoles));
       }
 
       const response = await fetch(`${API_CONFIG.BASE_URL}/api/marking/process`, {

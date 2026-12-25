@@ -209,24 +209,25 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
                 : [];
             const hasAlreadyMarked = sessionMsgs.some((m: any) => m?.role === 'assistant' && Boolean(m?.markingContext));
             if (!hasAlreadyMarked && sessionMsgs.length > 0) {
-                // Collect text-only user chat turns sent before marking started (ignoring pure file-upload messages)
+                // Recover prior pre-marking user instructions (including substantive original file-upload messages)
                 const priorChatInstructions = sessionMsgs
                     .filter((m: any) =>
                         m?.role === 'user' &&
                         typeof m.content === 'string' &&
                         m.content.trim().length >= 5 &&
-                        !(Array.isArray(m.pdfContexts) && m.pdfContexts.length > 0) &&
-                        !(Array.isArray(m.imageDataArray) && m.imageDataArray.length > 0) &&
-                        !m.imageLink &&
-                        !/^(?:attached\s+marking\s+scheme|marking\s+with\s+ai|grading\s+|retrying\s+upload|mark\s+paper\s+anyway|i\s+have\s+uploaded\s+\d+\s+file)/i.test(m.content.trim())
+                        !/^(?:attached\s+(?:marking\s+scheme|student\s+paper)|marking\s+with\s+ai|grading\s+|retrying\s+upload|mark\s+paper\s+anyway|i\s+have\s+uploaded\s+\d+\s+file|uploaded\s+document\s+for\s+(?:analysis|marking)|i\s+have\s+a\s+question\s+about\s+this\s+image)/i.test(m.content.trim())
                     )
                     .map((m: any) => m.content.trim());
 
                 if (priorChatInstructions.length > 0) {
                     effectiveIntentCustomText = priorChatInstructions.join('\n');
+                    // Also keep carried-forward instruction on options.customText so downstream marking/summary sees it
+                    if (isSystemOrEmptyCustomText) {
+                        options.customText = effectiveIntentCustomText;
+                    }
                     // Do not pause again for pre-check when the user is now submitting the mark scheme / starting grading
                     effectiveBypassPreCheckPause = true;
-                    console.log(`🧠 [SESSION-INSTRUCTIONS] Carrying forward ${priorChatInstructions.length} prior pre-marking chat instruction(s) from session ${options.sessionId} into grading scope.`);
+                    console.log(`🧠 [SESSION-INSTRUCTIONS] Carrying forward ${priorChatInstructions.length} prior pre-marking instruction(s) from session ${options.sessionId} into grading scope.`);
                 }
             }
         } catch (instErr) {
@@ -279,6 +280,9 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         if (intentResult.scope) {
             resolvedLlmMarkingScope = intentResult.scope;
             console.log(`🧠 [INTENT-SCOPE] Resolved marking scope from instruction: ${intentResult.scope.label} (type=${intentResult.scope.type})`);
+        }
+        if (intentResult.profile) {
+            ctx.userInstructionProfile = intentResult.profile;
         }
 
         if (intentResult.action === 'PAUSE_FOR_CHECK' && intentResult.checkReply) {
@@ -1510,7 +1514,8 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
         isUserSelectedPageChunk, pagesEjected, preUploadedOriginalFilesPromise, allPagesOcrData, markingTasks,
         pdfContext, pageDimensionsMap, earlyPrunedPdfMarkingScope, resolvedLlmMarkingScope, deferredSchemePdfFiles,
-        hasUploadedMarkingScheme, bypassDuplicateQuestionGuard, freeTierPartialMarkingInfo
+        hasUploadedMarkingScheme, bypassDuplicateQuestionGuard, freeTierPartialMarkingInfo,
+        userInstructionProfile: ctx.userInstructionProfile
     });
     return {};
 }

@@ -1563,6 +1563,7 @@ export class SessionManagementService {
       type: 'official' | 'user_uploaded' | 'modified' | 'general';
       label?: string;
       fileName?: string;
+      uncoveredQuestions?: string[];
     },
     handwritingAnalysis?: import('./marking/HandwritingQualityService.js').HandwritingAnalysisResult | null,
     customText?: string
@@ -1606,6 +1607,33 @@ export class SessionManagementService {
         label: 'General Mark Scheme'
       };
     })();
+
+    const buildAppliedInstructions = () => {
+      const raw = String(customText || '').trim();
+      if (!raw || raw.length < 3) return undefined;
+      if (
+        /^(?:Uploaded\s+(?:document|file|image|pdf)|I have uploaded\s+\d+\s+file|Attached\s+(?:Marking\s+Scheme|Student\s+Paper)|Marking\s+with\s+AI|Retrying\s+upload)/i.test(raw)
+      ) {
+        return undefined;
+      }
+      const tags: string[] = [];
+      if (/\b(?:strict(?:ly)?|harsh(?:ly)?|no\s+benefit\s+of\s+the\s+doubt)\b/i.test(raw)) tags.push('Strict');
+      const scopeMatch = raw.match(/\b((?:Q(?:uestions?)?\s*\d+(?:\s*[-–to,]+\s*Q?\d+)*)|(?:Pages?\s*\d+(?:\s*[-–to]+\s*\d+)?)|attempted\s+(?:questions?\s+)?only)\b/i);
+      if (scopeMatch) tags.push(scopeMatch[1].trim());
+      if (/\b(?:ignore|disregard)\s+(?:the\s+|any\s+)?(?:red|green|teacher)/i.test(raw)) tags.push('Ignore teacher marks');
+      if (/\b(?:detailed|thorough|step[\s-]by[\s-]step)\b/i.test(raw)) tags.push('Detailed');
+      if (/\b(?:hints?\s+only)\b/i.test(raw)) tags.push('Hints only');
+      const compactSummary = tags.length > 0
+        ? tags.join(' · ')
+        : (raw.replace(/\s+/g, ' ').length > 68 ? `${raw.replace(/\s+/g, ' ').slice(0, 65).trimEnd()}…` : raw.replace(/\s+/g, ' '));
+      return {
+        summary: compactSummary,
+        ...(tags.includes('Strict') ? { strictness: 'strict' } : {}),
+        ...(scopeMatch ? { scope: scopeMatch[1].trim() } : {}),
+        raw: raw.slice(0, 300)
+      };
+    };
+    const appliedInstructions = buildAppliedInstructions();
 
     // Build deterministic per-question breakdown (used by Compact/Standard tiers and to enrich Focus Next with marksLost)
     let quickFullMarksCount = 0;
@@ -1832,6 +1860,7 @@ export class SessionManagementService {
         tooDenseWarning: hasTooDenseWarning,
         examInfo: examInfo || null,
         markingSource: resolvedMarkingSource,
+        ...(appliedInstructions ? { appliedInstructions } : {}),
         questionBreakdown,
         pageScores,
         markChips: markChips.length > 0 ? markChips : undefined,
@@ -2354,6 +2383,7 @@ export class SessionManagementService {
         tooDenseWarning: hasTooDenseWarning,
         examInfo: examInfo || null,
         markingSource: resolvedMarkingSource,
+        ...(appliedInstructions ? { appliedInstructions } : {}),
         questionBreakdown,
         pageScores,
         score: {

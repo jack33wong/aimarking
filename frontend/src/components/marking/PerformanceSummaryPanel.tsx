@@ -126,6 +126,13 @@ interface SummaryV2Payload {
     type: 'official' | 'user_uploaded' | 'modified' | 'general';
     label?: string;
     fileName?: string;
+    uncoveredQuestions?: string[];
+  } | null;
+  appliedInstructions?: {
+    summary: string;
+    strictness?: string;
+    scope?: string;
+    raw?: string;
   } | null;
   questionBreakdown?: Array<{
     q: string;
@@ -1654,10 +1661,13 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
           ? `Marked against official scheme adapted for modified questions (${resolvedSource.label})`
           : 'Marked with AI General Mark Scheme';
 
+  const appliedInstructions = activeV2?.appliedInstructions || parsedV2?.appliedInstructions;
+
   // Nano Banana Compact Hero Lead-In for 1–3 image non-essay Science / Maths quick checks
   if (compactHeroMode && (!questionCoaching || questionCoaching.length === 0)) {
     const pct = score.percentage ?? (score.totalMarks > 0 ? Math.round((score.awardedMarks / score.totalMarks) * 100) : 0);
     const pillTone = pct >= 99 ? 'full' : pct >= 60 ? 'partial' : 'low';
+    const hasUncovered = Array.isArray(resolvedSource.uncoveredQuestions) && resolvedSource.uncoveredQuestions.length > 0;
     return (
       <div className="banana-lead-in">
         <span className={`banana-lead-score tone-${pillTone}`}>
@@ -1670,6 +1680,23 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
         {resolvedSource.type !== 'general' && schemeChipCode && (
           <span className="banana-lead-source" title={headerBadgeTooltip}>
             {schemeChipCode}
+          </span>
+        )}
+        {appliedInstructions?.summary && (
+          <span
+            className="banana-lead-source"
+            title={appliedInstructions.raw || appliedInstructions.summary}
+          >
+            {appliedInstructions.summary}
+          </span>
+        )}
+        {hasUncovered && (
+          <span
+            className="banana-lead-source"
+            style={{ color: '#fbbf24' }}
+            title={`Not in uploaded scheme (graded with AI rubric): ${resolvedSource.uncoveredQuestions!.map(q => `Q${q}`).join(', ')}`}
+          >
+            {resolvedSource.uncoveredQuestions!.map(q => `Q${q}`).join(', ')}: AI rubric
           </span>
         )}
       </div>
@@ -1722,6 +1749,38 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
           )}
         </div>
       </div>
+
+      {/* Marking Basis Trust Strip: Applied Instructions & Partial Uploaded Scheme Disclosure */}
+      {(appliedInstructions?.summary || (Array.isArray(resolvedSource.uncoveredQuestions) && resolvedSource.uncoveredQuestions.length > 0)) && (
+        <div
+          className="tmua-marking-basis-strip"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '6px 10px',
+            marginTop: '6px',
+            padding: '5px 10px',
+            borderRadius: '8px',
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            fontSize: '11.5px',
+            color: 'var(--text-secondary, #cbd5e1)'
+          }}
+        >
+          {appliedInstructions?.summary && (
+            <span title={appliedInstructions.raw || appliedInstructions.summary}>
+              <strong style={{ color: 'var(--text-primary, #f1f5f9)' }}>Instructions:</strong>{' '}
+              {appliedInstructions.summary}
+            </span>
+          )}
+          {Array.isArray(resolvedSource.uncoveredQuestions) && resolvedSource.uncoveredQuestions.length > 0 && (
+            <span style={{ color: '#fbbf24' }}>
+              Note: {resolvedSource.uncoveredQuestions.map(q => `Q${q}`).join(', ')} not in uploaded scheme (graded with AI rubric)
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Multi-Paper / Multi-Subject Switcher Pill Bar */}
       {summaryTabs.length > 1 && (

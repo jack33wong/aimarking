@@ -895,7 +895,7 @@ export class MarkingInstructionService {
     landmarks?: Array<{ label: string; y: number }>,
     customText?: string,
     precomputedRawAiResponse?: string,
-    studentInstructionOpts?: { isMultiPaperDeferred?: boolean; markedFileName?: string }
+    studentInstructionOpts?: { isMultiPaperDeferred?: boolean; markedFileName?: string; profile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null }
   ): Promise<MarkingInstructions & { usage?: { llmTokens: number }; cleanedOcrText?: string; markingScheme?: any; schemeTextForPrompt?: string; promptQuestionText?: string; taggedOcrBlocks?: any[] }> {
     const formattedOcrText = MarkingPromptService.formatOcrTextForPrompt(ocrText);
     const formattedGeneralGuidance = this.formatGeneralMarkingGuidance(generalMarkingGuidance);
@@ -1132,10 +1132,11 @@ export class MarkingInstructionService {
       userPrompt = basicPrompt.user(formattedOcrText, classificationStudentWork || 'No student work provided');
     }
 
-    // Append student submission instruction (e.g. "mark strictly", "focus on weaknesses") if present
+    // Inject Mandatory User Instructions prominently near the top of the user prompt with explicit precedence
     const studentInstructionBlock = MarkingPromptService.formatStudentInstruction(customText, studentInstructionOpts);
     if (studentInstructionBlock) {
-      userPrompt += studentInstructionBlock;
+      systemPrompt += `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme / official marking scheme criteria\n2. \`MANDATORY USER INSTRUCTIONS\` section (strictness, focus areas, language, detail level, ignoring teacher ink, custom rubric)\n3. Standard exam-board accuracy guardrails and JSON output schema`;
+      userPrompt = `${studentInstructionBlock.trim()}\n\n${userPrompt}`;
     }
 
     // Append Zero-False-Positive Vision Handwriting Risk instruction on all image-based marking calls
