@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import LandingPageHeader from '../components/layout/LandingPageHeader';
 import HeroAnimation from '../components/layout/HeroAnimation';
 import LandingFooter from '../components/layout/LandingFooter';
 import SeoHeader from '../components/common/SeoHeader';
 import SupportedPapers, { CatalogPaper } from '../components/landing/SupportedPapers';
 import { saveLandingExamContext } from '../utils/landingContext';
+import NotFoundPage from './NotFoundPage';
 import './AqaLandingPage.css';
 
 interface ExamPreset {
@@ -251,6 +252,19 @@ const ProgrammaticLandingPage: React.FC = () => {
     const location = useLocation();
 
     const preset = examSlug ? EXAM_PRESETS[examSlug.toLowerCase()] : undefined;
+    const isLegacyMathsRoute = location.pathname.toLowerCase().startsWith('/gcse-maths-marking/');
+    const legacyBoardSlug = (examBoard || '').toLowerCase();
+    const legacyRedirectTarget = isLegacyMathsRoute
+        ? (legacyBoardSlug === 'aqa'
+            ? '/mark-aqa-gcse-maths-past-papers'
+            : (legacyBoardSlug === 'edexcel' || legacyBoardSlug === 'pearson-edexcel')
+                ? '/mark-edexcel-gcse-maths-past-papers'
+                : legacyBoardSlug === 'ocr'
+                    ? '/mark-ocr-gcse-maths-past-papers'
+                    : null)
+        : null;
+    const isUnknownExamSlug = Boolean(examSlug && !preset);
+    const shouldNoIndex = !preset;
 
     const resolvedBoard = preset?.board || formatSlugLabel(examBoard, 'Official');
     const resolvedQual = preset?.qualification || formatSlugLabel(qualification, 'GCSE');
@@ -269,6 +283,7 @@ const ProgrammaticLandingPage: React.FC = () => {
     const [startAnimations, setStartAnimations] = useState(false);
 
     useEffect(() => {
+        if (isUnknownExamSlug || legacyRedirectTarget) return;
         saveLandingExamContext({
             board: preset?.multiBoard ? '' : resolvedBoard,
             subject: preset ? '' : resolvedSubject,
@@ -277,12 +292,20 @@ const ProgrammaticLandingPage: React.FC = () => {
             qualificationLabel: preset?.highlightText || resolvedQual,
             sourcePath: location.pathname + location.search,
         });
-    }, [preset, resolvedBoard, resolvedSubject, resolvedQual, location.pathname, location.search]);
+    }, [isUnknownExamSlug, legacyRedirectTarget, preset, resolvedBoard, resolvedSubject, resolvedQual, location.pathname, location.search]);
 
     useEffect(() => {
         const timer = setTimeout(() => setStartAnimations(true), 100);
         return () => clearTimeout(timer);
     }, []);
+
+    if (legacyRedirectTarget) {
+        return <Navigate to={legacyRedirectTarget} replace />;
+    }
+
+    if (isUnknownExamSlug) {
+        return <NotFoundPage />;
+    }
 
     const lockedBoard = preset
         ? (!preset.multiBoard ? preset.board : undefined)
@@ -303,6 +326,7 @@ const ProgrammaticLandingPage: React.FC = () => {
                 ogTitle={seoTitle}
                 ogDescription={heroSubtitle}
                 ogUrl={`https://aimarking.ai${location.pathname}`}
+                noIndex={shouldNoIndex}
             />
 
             <LandingPageHeader />

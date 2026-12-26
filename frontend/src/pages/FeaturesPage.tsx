@@ -108,7 +108,7 @@ const FeaturesPage: React.FC = () => {
         },
         {
             q: "What exam boards do you support?",
-            a: "We offer built-in support for Edexcel, AQA, and OCR past papers (2020–2025 series) across GCSE & A-Level Maths and GCSE English Language—plus you can upload papers from any exam board together with their mark scheme."
+            a: "We offer built-in support for Edexcel, AQA, and OCR past papers (2020–2026 series) across GCSE & A-Level Maths and GCSE English Language—plus you can upload papers from any exam board together with their mark scheme."
         },
         {
             q: "Can I use it for other subjects besides Maths and Eng Lang?",

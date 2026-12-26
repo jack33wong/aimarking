@@ -36,6 +36,7 @@ import CompareSaveMyExamsPage from './pages/CompareSaveMyExamsPage';
 import AqaLandingPage from './pages/AqaLandingPage';
 import EdexcelLandingPage from './pages/EdexcelLandingPage';
 import OcrLandingPage from './pages/OcrLandingPage';
+import NotFoundPage from './pages/NotFoundPage';
 import './App.css';
 
 // Define the type for the marking result prop
@@ -364,7 +365,7 @@ function AppContent() {
         <Route path="/about" element={<AboutPage />} />
         <Route path="/compare/vs-chatgpt" element={<CompareChatGPTPage />} />
         <Route path="/compare/vs-save-my-exams" element={<CompareSaveMyExamsPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
       <GuestLimitModal
         isOpen={isGuestLimitModalOpen}

@@ -24,7 +24,7 @@ const PrivacyPage: React.FC = () => {
                 </Link>
 
                 <h1>Privacy Policy</h1>
-                <span className="last-updated">Last Updated: January 11, 2026</span>
+                <span className="last-updated">Last Updated: December 26, 2026</span>
 
                 <div className="legal-content">
                     <p>At AI Marking, we take your privacy seriously. This Privacy Policy explains how we collect, use, and protect your personal information when you use our automated marking services.</p>
@@ -43,7 +43,7 @@ const PrivacyPage: React.FC = () => {
                     <ul>
                         <li>To provide and maintain our marking services.</li>
                         <li>To process your subscriptions and payments.</li>
-                        <li>To improve our AI models and handwriting recognition technology.</li>
+                        <li>To maintain platform reliability and marking accuracy (uploaded student papers are processed privately and are never used to train public AI models).</li>
                         <li>To communicate with you about service updates and support.</li>
                         <li>To ensure the security and integrity of our platform.</li>
                     </ul>

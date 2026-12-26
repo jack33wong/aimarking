@@ -14,12 +14,8 @@ const AboutPage: React.FC = () => {
         "@type": "Organization",
         "name": "AI Marking",
         "url": "https://aimarking.ai",
-        "logo": "https://aimarking.ai/logo.png",
-        "description": "AI Marking provides spatial logic and Levels of Response (LoR) assessment for GCSE & A-Level Maths, GCSE English Language, and any subject uploaded with its mark scheme.",
-        "sameAs": [
-            "https://twitter.com/aimarking",
-            "https://github.com/aimarking"
-        ]
+        "logo": "https://aimarking.ai/images/logo.png",
+        "description": "AI Marking provides spatial logic and Levels of Response (LoR) assessment for GCSE & A-Level Maths, GCSE English Language, and any subject uploaded with its mark scheme."
     };
 
     return (

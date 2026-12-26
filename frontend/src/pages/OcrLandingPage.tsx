@@ -51,8 +51,8 @@ export const OcrLandingPage: React.FC = () => {
                     ? "OCR GCSE English Language Model Answers & AI Marking | Spec J351"
                     : "OCR GCSE Maths Model Answers & AI Marking | Spec J560"}
                 description={isEnglishRoute
-                    ? "Get instant OCR GCSE English Language (J351/01 & J351/02) model answers and AI marking for past papers. Non-Fiction & Literary (2020-2025)."
-                    : "Get instant OCR GCSE Maths (J560) model answers and AI marking for past papers. Detailed mark schemes and step-by-step solutions (2020-2025)."}
+                    ? "Get instant OCR GCSE English Language (J351/01 & J351/02) model answers and AI marking for past papers. Non-Fiction & Literary (2020-2026)."
+                    : "Get instant OCR GCSE Maths (J560) model answers and AI marking for past papers. Detailed mark schemes and step-by-step solutions (2020-2026)."}
                 canonicalUrl={isEnglishRoute
                     ? "https://aimarking.ai/mark-ocr-gcse-english-language-past-papers"
                     : "https://aimarking.ai/mark-ocr-gcse-maths-past-papers"}
@@ -60,8 +60,8 @@ export const OcrLandingPage: React.FC = () => {
                     ? "OCR GCSE English Language Model Answers | Instant AI Marking"
                     : "OCR GCSE Maths Model Answers | Instant AI Marking"}
                 ogDescription={isEnglishRoute
-                    ? "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for OCR J351 English Language (2020-2025)."
-                    : "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for all OCR J560 GCSE Maths papers (2020-2025)."}
+                    ? "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for OCR J351 English Language (2020-2026)."
+                    : "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for all OCR J560 GCSE Maths papers (2020-2026)."}
                 ogUrl={isEnglishRoute
                     ? "https://aimarking.ai/mark-ocr-gcse-english-language-past-papers"
                     : "https://aimarking.ai/mark-ocr-gcse-maths-past-papers"}
@@ -76,8 +76,8 @@ export const OcrLandingPage: React.FC = () => {
                     </h1>
                     <p className="ocr-hero-subtitle">
                         {isEnglishRoute
-                            ? 'Stop staring at confusing OCR mark schemes. Scan your handwritten 2020-2025 past papers and let our AI instantly grade your essays like a real examiner. Supports GCSE English Language (J351/01 Non-Fiction & J351/02 Literary).'
-                            : 'Stop staring at confusing OCR mark schemes. Scan your handwritten 2020-2025 past papers and let our AI instantly grade your work like a real examiner. Supports GCSE Maths (J560).'}
+                            ? 'Stop staring at confusing OCR mark schemes. Scan your handwritten 2020-2026 past papers and let our AI instantly grade your essays like a real examiner. Supports GCSE English Language (J351/01 Non-Fiction & J351/02 Literary).'
+                            : 'Stop staring at confusing OCR mark schemes. Scan your handwritten 2020-2026 past papers and let our AI instantly grade your work like a real examiner. Supports GCSE Maths (J560).'}
                     </p>
                     {!isEnglishRoute && (
                         <p className="ocr-hero-subtitle">(Note: OCR A-Level Maths support is currently in training and launching soon!)</p>
@@ -101,8 +101,8 @@ export const OcrLandingPage: React.FC = () => {
 
                             <p className="hero-trust-microcopy">
                                 {isEnglishRoute
-                                    ? 'Supports OCR 2020-2025 GCSE English Language (J351). No credit card required.'
-                                    : 'Supports OCR 2020-2025 (GCSE Higher/Foundation Maths J560). No credit card required.'}
+                                    ? 'Supports OCR 2020-2026 GCSE English Language (J351). No credit card required.'
+                                    : 'Supports OCR 2020-2026 (GCSE Higher/Foundation Maths J560). No credit card required.'}
                             </p>
                         </div>
                     </div>

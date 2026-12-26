@@ -51,8 +51,8 @@ export const AqaLandingPage: React.FC = () => {
                     ? "AQA GCSE English Language Model Answers & AI Marking | Spec 8700"
                     : "AQA GCSE & A-Level Maths Model Answers & AI Marking | Spec 8300 & 7357"}
                 description={isEnglishRoute
-                    ? "Get instant AQA GCSE English Language (8700/1 & 8700/2) model answers and AI marking for past papers. Accurate marking schemes for Creative & Viewpoints (2020-2025)."
-                    : "Get instant AQA GCSE Maths (8300) and A-Level Maths (7357) model answers and AI marking for past papers. Accurate marking schemes and step-by-step solutions (2020-2025)."}
+                    ? "Get instant AQA GCSE English Language (8700/1 & 8700/2) model answers and AI marking for past papers. Accurate marking schemes for Creative & Viewpoints (2020-2026)."
+                    : "Get instant AQA GCSE Maths (8300) and A-Level Maths (7357) model answers and AI marking for past papers. Accurate marking schemes and step-by-step solutions (2020-2026)."}
                 canonicalUrl={isEnglishRoute
                     ? "https://aimarking.ai/mark-aqa-gcse-english-language-past-papers"
                     : "https://aimarking.ai/mark-aqa-gcse-maths-past-papers"}
@@ -60,8 +60,8 @@ export const AqaLandingPage: React.FC = () => {
                     ? "AQA GCSE English Language Model Answers | Instant AI Marking & Grades"
                     : "AQA GCSE & A-Level Maths Model Answers | Instant AI Marking & Grades"}
                 ogDescription={isEnglishRoute
-                    ? "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for AQA 8700 English Language (2020-2025)."
-                    : "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for all AQA 8300 GCSE & 7357 A-Level maths papers (2020-2025)."}
+                    ? "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for AQA 8700 English Language (2020-2026)."
+                    : "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for all AQA 8300 GCSE & 7357 A-Level maths papers (2020-2026)."}
                 ogUrl={isEnglishRoute
                     ? "https://aimarking.ai/mark-aqa-gcse-english-language-past-papers"
                     : "https://aimarking.ai/mark-aqa-gcse-maths-past-papers"}
@@ -76,8 +76,8 @@ export const AqaLandingPage: React.FC = () => {
                     </h1>
                     <p className="aqa-hero-subtitle">
                         {isEnglishRoute
-                            ? 'Stop staring at confusing AQA mark schemes. Scan your handwritten 2020-2025 past papers and let our AI instantly grade your essays like a real examiner. Supports GCSE English Language (8700/1 Creative & 8700/2 Viewpoints).'
-                            : 'Stop staring at confusing AQA mark schemes. Scan your handwritten 2020-2025 past papers and let our AI instantly grade your work like a real examiner. Supports GCSE Maths (8300) and A-Level Maths (7357).'}
+                            ? 'Stop staring at confusing AQA mark schemes. Scan your handwritten 2020-2026 past papers and let our AI instantly grade your essays like a real examiner. Supports GCSE English Language (8700/1 Creative & 8700/2 Viewpoints).'
+                            : 'Stop staring at confusing AQA mark schemes. Scan your handwritten 2020-2026 past papers and let our AI instantly grade your work like a real examiner. Supports GCSE Maths (8300) and A-Level Maths (7357).'}
                     </p>
 
                     <div className="hero-cta-group">
@@ -99,8 +99,8 @@ export const AqaLandingPage: React.FC = () => {
 
                             <p className="hero-trust-microcopy">
                                 {isEnglishRoute
-                                    ? 'Supports AQA 2020-2025 GCSE English Language (8700). No credit card required.'
-                                    : 'Supports AQA 2020-2025 (GCSE Higher/Foundation Maths & A-Level Maths). No credit card required.'}
+                                    ? 'Supports AQA 2020-2026 GCSE English Language (8700). No credit card required.'
+                                    : 'Supports AQA 2020-2026 (GCSE Higher/Foundation Maths & A-Level Maths). No credit card required.'}
                             </p>
                         </div>
                     </div>

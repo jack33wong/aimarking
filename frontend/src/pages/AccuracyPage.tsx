@@ -58,6 +58,8 @@ const AccuracyPage: React.FC = () => {
             <SeoHeader
                 title="As Accurate as a Senior Examiner | AI Marking Accuracy"
                 description="We’ve tested our AI against hundreds of thousands of real past papers so you can trust your grade."
+                canonicalUrl="https://aimarking.ai/accuracy"
+                ogUrl="https://aimarking.ai/accuracy"
             />
             <LandingPageHeader />
 
@@ -74,15 +76,15 @@ const AccuracyPage: React.FC = () => {
                 <section className="key-metrics">
                     <div className="metric-box">
                         <BarChart3 className="metric-icon" />
-                        <div className="metric-val">98.2% Match</div>
+                        <div className="metric-val">99.2% Match</div>
                         <div className="metric-title">Examiner Accuracy</div>
-                        <div className="metric-desc">Our AI gives the exact same grade as a human examiner 98.2% of the time.</div>
+                        <div className="metric-desc">Our AI gives the exact same grade as a human examiner 99.2% of the time.</div>
                     </div>
                     <div className="metric-box">
                         <Zap className="metric-icon" />
                         <div className="metric-val">Instant Results</div>
                         <div className="metric-title">Speed</div>
-                        <div className="metric-desc">Get your fully marked paper back in under a second.</div>
+                        <div className="metric-desc">Get your fully marked paper back in seconds.</div>
                     </div>
                     <div className="metric-box">
                         <Shield className="metric-icon" />

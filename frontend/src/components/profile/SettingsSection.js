@@ -49,7 +49,7 @@ const SettingsSection = () => {
 
     const handleModelChange = (modelId) => {
         if (modelId !== defaultModel && !checkPermission('model_selection')) {
-            navigate('/upgrade', { state: { fromApp: true } });
+            navigate('/pricing', { state: { fromApp: true } });
             return;
         }
         setSelectedModel(modelId);

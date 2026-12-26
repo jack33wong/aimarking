@@ -321,7 +321,8 @@ const Login = () => {
     >
       <SEO
         title={currentPage === 'email-signup' ? "Sign Up" : "Login"}
-        description="Access your AI marking account to grade GCSE Maths papers and view performance reports."
+        description="Access your AI Marking account to grade handwritten GCSE, IGCSE, A-Level, English, IB & AP® past papers and view performance reports."
+        noIndex={true}
       />
       <div className="auth-card-container">
         <button className="auth-close-button" onClick={() => handleClose('close_button')} aria-label="Close">

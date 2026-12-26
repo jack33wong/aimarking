@@ -36,6 +36,8 @@ export const LandingPageHeader: React.FC = () => {
                                 <Link to="/mark-edexcel-gcse-maths-past-papers" onClick={() => setIsMenuOpen(false)}>Edexcel GCSE &amp; A-Level Maths</Link>
                                 <Link to="/mark-ocr-gcse-maths-past-papers" onClick={() => setIsMenuOpen(false)}>OCR GCSE &amp; A-Level Maths</Link>
                                 <Link to="/mark-aqa-gcse-english-language-past-papers" onClick={() => setIsMenuOpen(false)}>AQA GCSE English Language</Link>
+                                <Link to="/mark-edexcel-gcse-english-language-past-papers" onClick={() => setIsMenuOpen(false)}>Edexcel GCSE English Language</Link>
+                                <Link to="/mark-ocr-gcse-english-language-past-papers" onClick={() => setIsMenuOpen(false)}>OCR GCSE English Language</Link>
                                 <Link to="/exams/cambridge-igcse" onClick={() => setIsMenuOpen(false)}>Cambridge IGCSE &amp; O Level</Link>
                                 <Link to="/exams/international-a-level" onClick={() => setIsMenuOpen(false)}>International A-Level (IAL)</Link>
                                 <Link to="/exams/sqa-national-5" onClick={() => setIsMenuOpen(false)}>SQA National 5</Link>

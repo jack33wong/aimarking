@@ -2,6 +2,7 @@ User-agent: *
 Disallow: /app
 Disallow: /library
 Disallow: /analysis
+Disallow: /search
 Disallow: /admin
 Disallow: /api/
 Disallow: /mobile-upload/

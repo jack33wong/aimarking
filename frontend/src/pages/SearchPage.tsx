@@ -171,6 +171,7 @@ const SearchPage: React.FC<SearchPageProps> = ({ setSidebarOpen, onNewChat }) =>
       <SEO 
         title="Search History" 
         description="Search through your past AI marking and chat history."
+        noIndex={true}
       />
       
       <div className="search-page-header">

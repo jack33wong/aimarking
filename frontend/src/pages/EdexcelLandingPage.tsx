@@ -51,8 +51,8 @@ export const EdexcelLandingPage: React.FC = () => {
                     ? "Edexcel GCSE English Language Model Answers & AI Marking | Spec 1EN0"
                     : "Edexcel GCSE & A-Level Maths Model Answers & AI Marking | Spec 1MA1 & 9MA0"}
                 description={isEnglishRoute
-                    ? "Get instant Pearson Edexcel GCSE English Language (1EN0/01 & 1EN0/02) model answers and AI marking for past papers. Fiction & Non-Fiction (2020-2025)."
-                    : "Get instant Pearson Edexcel GCSE Maths (1MA1) and A-Level Maths (9MA0) model answers and AI marking for past papers. Step-by-step solutions for Higher & Foundation (2020-2025)."}
+                    ? "Get instant Pearson Edexcel GCSE English Language (1EN0/01 & 1EN0/02) model answers and AI marking for past papers. Fiction & Non-Fiction (2020-2026)."
+                    : "Get instant Pearson Edexcel GCSE Maths (1MA1) and A-Level Maths (9MA0) model answers and AI marking for past papers. Step-by-step solutions for Higher & Foundation (2020-2026)."}
                 canonicalUrl={isEnglishRoute
                     ? "https://aimarking.ai/mark-edexcel-gcse-english-language-past-papers"
                     : "https://aimarking.ai/mark-edexcel-gcse-maths-past-papers"}
@@ -60,8 +60,8 @@ export const EdexcelLandingPage: React.FC = () => {
                     ? "Edexcel GCSE English Language Model Answers | Instant AI Marking"
                     : "Edexcel GCSE & A-Level Maths Model Answers | Instant AI Marking"}
                 ogDescription={isEnglishRoute
-                    ? "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for Edexcel 1EN0 English Language (2020-2025)."
-                    : "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for all Edexcel 1MA1 GCSE & 9MA0 A-Level maths papers (2020-2025)."}
+                    ? "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for Edexcel 1EN0 English Language (2020-2026)."
+                    : "Stop searching for mark schemes. Get instant examiner-grade model answers and AI marking for all Edexcel 1MA1 GCSE & 9MA0 A-Level maths papers (2020-2026)."}
                 ogUrl={isEnglishRoute
                     ? "https://aimarking.ai/mark-edexcel-gcse-english-language-past-papers"
                     : "https://aimarking.ai/mark-edexcel-gcse-maths-past-papers"}
@@ -76,8 +76,8 @@ export const EdexcelLandingPage: React.FC = () => {
                     </h1>
                     <p className="edexcel-hero-subtitle">
                         {isEnglishRoute
-                            ? 'Stop staring at confusing Pearson mark schemes. Scan your handwritten 2020-2025 past papers and let our AI instantly grade your essays like a real examiner. Supports GCSE English Language (1EN0/01 Fiction & 1EN0/02 Non-Fiction).'
-                            : 'Stop staring at confusing Pearson mark schemes. Scan your handwritten 2020-2025 past papers and let our AI instantly grade your work like a real examiner. Supports GCSE Maths (1MA1) and A-Level Maths (9MA0).'}
+                            ? 'Stop staring at confusing Pearson mark schemes. Scan your handwritten 2020-2026 past papers and let our AI instantly grade your essays like a real examiner. Supports GCSE English Language (1EN0/01 Fiction & 1EN0/02 Non-Fiction).'
+                            : 'Stop staring at confusing Pearson mark schemes. Scan your handwritten 2020-2026 past papers and let our AI instantly grade your work like a real examiner. Supports GCSE Maths (1MA1) and A-Level Maths (9MA0).'}
                     </p>
 
                     <div className="hero-cta-group">
@@ -99,8 +99,8 @@ export const EdexcelLandingPage: React.FC = () => {
 
                             <p className="hero-trust-microcopy">
                                 {isEnglishRoute
-                                    ? 'Supports Edexcel 2020-2025 GCSE English Language (1EN0). No credit card required.'
-                                    : 'Supports Edexcel 2020-2025 (GCSE Higher/Foundation Maths & A-Level Maths). No credit card required.'}
+                                    ? 'Supports Edexcel 2020-2026 GCSE English Language (1EN0). No credit card required.'
+                                    : 'Supports Edexcel 2020-2026 (GCSE Higher/Foundation Maths & A-Level Maths). No credit card required.'}
                             </p>
                         </div>
                     </div>

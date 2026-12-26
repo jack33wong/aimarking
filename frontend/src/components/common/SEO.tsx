@@ -24,28 +24,35 @@ const SEO: React.FC<SEOProps> = ({
     image,
     themeColor
 }) => {
-    const siteTitle = "AI Marking | GCSE Maths Past Paper Grading";
+    const siteTitle = "AI Marking | Instant Handwritten Exam Paper Grading & Feedback";
     const fullTitle = title ? `${title} | AI Marking` : siteTitle;
-    const defaultDescription = "Instantly mark GCSE Maths past papers with AI. Get accurate grades, step-by-step logic analysis, and personalized feedback.";
+    const defaultDescription = "Instantly mark handwritten GCSE, IGCSE, A-Level, IAL, O Level, National 5, IB & AP® past papers with AI. Get accurate grades, method marks, and examiner feedback.";
     const metaDescription = description || defaultDescription;
 
-    // ENFORCE NON-WWW CANONICAL & UNIQUE PER PAGE
-    // If canonical is provided, use it.
-    // If NOT provided, use the current window location (strip query params to avoid duplicates).
-    let url = canonical;
+    const isNonCanonicalHost =
+        typeof window !== 'undefined' &&
+        !['aimarking.ai', 'www.aimarking.ai', 'localhost', '127.0.0.1'].includes(
+            window.location.hostname.toLowerCase()
+        );
+    const shouldNoIndex = noIndex || isNonCanonicalHost;
 
+    // ENFORCE NON-WWW CANONICAL & UNIQUE PER PAGE
+    // Never leak window.location.origin (e.g. auth.aimarking.ai) into canonical or og:url.
+    let url = canonical;
     if (!url && typeof window !== 'undefined') {
-        url = window.location.origin + window.location.pathname;
+        url = `https://aimarking.ai${window.location.pathname}`;
+    }
+    url = url || "https://aimarking.ai/";
+    url = url.replace(/^https?:\/\/(?:(?:www|auth)\.)?aimarking\.ai/i, 'https://aimarking.ai');
+    if (/^https:\/\/aimarking\.ai\/.+/.test(url)) {
+        url = url.replace(/\/+$/, '');
+    } else if (url === 'https://aimarking.ai') {
+        url = 'https://aimarking.ai/';
     }
 
-    url = url || "https://aimarking.ai";
-
-    // Strip 'www.' to enforce non-www domain
-    url = url.replace(/https?:\/\/www\.aimarking\.ai/g, 'https://aimarking.ai');
-
-    // ENFORCE NON-WWW IMAGE
-    let ogImage = image || "https://aimarking.ai/og-image.png";
-    ogImage = ogImage.replace(/https?:\/\/www\.aimarking\.ai/g, 'https://aimarking.ai');
+    // ENFORCE NON-WWW IMAGE & VALID DEFAULT ASSET
+    let ogImage = image || "https://aimarking.ai/images/about/hero_v7.png";
+    ogImage = ogImage.replace(/^https?:\/\/(?:(?:www|auth)\.)?aimarking\.ai/i, 'https://aimarking.ai');
 
     return (
         <Helmet>
@@ -54,7 +61,7 @@ const SEO: React.FC<SEOProps> = ({
             <meta name="description" content={metaDescription} />
             {keywords && <meta name="keywords" content={keywords} />}
             <link rel="canonical" href={url} />
-            {noIndex && <meta name="robots" content="noindex, nofollow" />}
+            {shouldNoIndex && <meta name="robots" content="noindex, nofollow" />}
             {themeColor && <meta name="theme-color" content={themeColor} />}
 
             {/* Open Graph */}

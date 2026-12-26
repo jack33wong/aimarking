@@ -37,9 +37,13 @@ const SubscriptionPage: React.FC = () => {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
   const [currentSubscription, setCurrentSubscription] = useState<any>(null);
   const [internalLoading, setInternalLoading] = useState(true);
-  const [planCredits, setPlanCredits] = useState<{ free: number; pro: number; ultra: number; admin_test: number } | null>(null);
+  const [planCredits, setPlanCredits] = useState<{ free: number; pro: number; ultra: number; admin_test: number }>({
+    free: 10,
+    pro: 200,
+    ultra: 600,
+    admin_test: 10000
+  });
   const [dynamicPlans, setDynamicPlans] = useState<any>(null); // Store fetched pricing
-  const [creditError, setCreditError] = useState<string | null>(null);
 
   const { credits: userCredits } = useCredits();
   const { subscription: boundSubscription, loading: subLoading } = useSubscription();
@@ -119,17 +123,6 @@ const SubscriptionPage: React.FC = () => {
         setPlanCredits(data.planCredits);
       } catch (error) {
         console.error('Error fetching credit config:', error);
-        const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-        setCreditError(`Cannot connect to server to fetch credit configuration: ${errorMsg}`);
-        setConfirmationData({
-          isOpen: true,
-          title: 'Credit Configuration Error',
-          message: `Cannot fetch credit values from backend server.\n\nError: ${errorMsg}`,
-          confirmText: 'Understood',
-          variant: 'danger',
-          showCancel: false,
-          action: () => { }
-        });
       }
     };
 
@@ -216,7 +209,7 @@ const SubscriptionPage: React.FC = () => {
     "@context": "https://schema.org/",
     "@type": "Product",
     "name": "AI Marking Subscription",
-    "image": "https://aimarking.ai/logo-social-share.jpg",
+    "image": "https://aimarking.ai/images/about/hero_v7.png",
     "description": "Spatial AI-powered examiner for GCSE & A-Level Maths, GCSE English Language, and custom mark schemes. Get instant grades, method marks (M1/A1), and step-by-step feedback.",
     "brand": { "@type": "Brand", "name": "AI Marking" },
     "offers": [
@@ -262,32 +255,6 @@ const SubscriptionPage: React.FC = () => {
       }
     ]
   };
-
-  // Don't render plans if credits haven't loaded
-  if (!planCredits) {
-    return (
-      <div className="upgrade-page">
-        <SEO
-          title="Pricing & Plans"
-          description="Choose the perfect plan for your AI marking needs. From free trials to unlimited GCSE maths grading. Get instant grades and marks for your working out."
-          schemaData={productSchema}
-          canonical="https://aimarking.ai/pricing"
-          image="https://aimarking.ai/logo-social-share.jpg"
-          themeColor="#1a93fe"
-        />
-        <div className="upgrade-page-container">
-          <div className="upgrade-page-header">
-            <h1>Loading Credit Configuration...</h1>
-            {creditError && (
-              <p style={{ color: 'var(--function-error)' }}>
-                {creditError}
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   const adminTestPlan = {
     id: 'admin_test' as Plan,
@@ -838,10 +805,10 @@ const SubscriptionPage: React.FC = () => {
     <div className={`upgrade-page ${!isFromApp ? 'light-mode-forced' : ''}`}>
       <SEO
         title="Pricing & Plans"
-        description="Choose the perfect plan for your AI marking needs. From free trials to unlimited GCSE maths grading. Get instant grades, method marks (M1), and ECF logic analysis."
+        description="Choose the perfect plan for AI Marking across GCSE, IGCSE, A-Level, English Language, IB & AP® past papers. Start free with instant grades, method marks (M1/A1), and examiner feedback."
         schemaData={productSchema}
         canonical="https://aimarking.ai/pricing"
-        image="https://aimarking.ai/logo-social-share.jpg"
+        image="https://aimarking.ai/images/about/hero_v7.png"
         themeColor="#1a93fe"
       />
       {/* Close Button - Top Right */}

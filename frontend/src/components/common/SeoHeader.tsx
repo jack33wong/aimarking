@@ -11,7 +11,24 @@ interface SeoHeaderProps {
     ogTitle?: string;      // NEW
     ogDescription?: string;// NEW
     ogUrl?: string;        // NEW
+    ogImage?: string;
+    noIndex?: boolean;
 }
+
+const normalizeCanonicalUrl = (rawUrl?: string): string => {
+    let url = rawUrl;
+    if (!url && typeof window !== 'undefined') {
+        url = `https://aimarking.ai${window.location.pathname}`;
+    }
+    url = url || 'https://aimarking.ai/';
+    url = url.replace(/^https?:\/\/(?:(?:www|auth)\.)?aimarking\.ai/i, 'https://aimarking.ai');
+    if (/^https:\/\/aimarking\.ai\/.+/.test(url)) {
+        url = url.replace(/\/+$/, '');
+    } else if (url === 'https://aimarking.ai') {
+        url = 'https://aimarking.ai/';
+    }
+    return url;
+};
 
 export const SeoHeader: React.FC<SeoHeaderProps> = ({
     title,
@@ -22,11 +39,22 @@ export const SeoHeader: React.FC<SeoHeaderProps> = ({
     canonicalUrl,
     ogTitle,
     ogDescription,
-    ogUrl
+    ogUrl,
+    ogImage,
+    noIndex = false
 }) => {
-    // Enforce non-www for SEO parameters
-    const cleanCanonicalUrl = canonicalUrl ? canonicalUrl.replace(/https?:\/\/www\.aimarking\.ai/g, 'https://aimarking.ai') : undefined;
-    const cleanOgUrl = ogUrl ? ogUrl.replace(/https?:\/\/www\.aimarking\.ai/g, 'https://aimarking.ai') : undefined;
+    const isNonCanonicalHost =
+        typeof window !== 'undefined' &&
+        !['aimarking.ai', 'www.aimarking.ai', 'localhost', '127.0.0.1'].includes(
+            window.location.hostname.toLowerCase()
+        );
+    const shouldNoIndex = noIndex || isNonCanonicalHost;
+
+    // Enforce non-www, non-auth canonical URL on every page
+    const cleanCanonicalUrl = normalizeCanonicalUrl(canonicalUrl);
+    const cleanOgUrl = normalizeCanonicalUrl(ogUrl || cleanCanonicalUrl);
+    const cleanOgImage = (ogImage || 'https://aimarking.ai/images/about/hero_v7.png')
+        .replace(/^https?:\/\/(?:(?:www|auth)\.)?aimarking\.ai/i, 'https://aimarking.ai');
 
     // Generate optimized title
     const finalTitle = title || (examBoard
@@ -62,19 +90,22 @@ export const SeoHeader: React.FC<SeoHeaderProps> = ({
             <title>{finalTitle}</title>
             <meta name="description" content={finalDescription} />
             <meta name="keywords" content={keywords} />
+            {shouldNoIndex && <meta name="robots" content="noindex, nofollow" />}
 
-            {cleanCanonicalUrl && <link rel="canonical" href={cleanCanonicalUrl} data-rh="true" />}
+            <link rel="canonical" href={cleanCanonicalUrl} />
 
             {/* Open Graph / Facebook */}
             <meta property="og:type" content="website" />
             <meta property="og:title" content={ogTitle || finalTitle} />
             <meta property="og:description" content={ogDescription || finalDescription} />
-            {cleanOgUrl && <meta property="og:url" content={cleanOgUrl} />}
+            <meta property="og:url" content={cleanOgUrl} />
+            <meta property="og:image" content={cleanOgImage} />
 
             {/* Twitter */}
             <meta name="twitter:card" content="summary_large_image" />
             <meta name="twitter:title" content={ogTitle || finalTitle} />
             <meta name="twitter:description" content={ogDescription || finalDescription} />
+            <meta name="twitter:image" content={cleanOgImage} />
 
             {/* JSON-LD SoftwareApplication Schema */}
             <script type="application/ld+json">

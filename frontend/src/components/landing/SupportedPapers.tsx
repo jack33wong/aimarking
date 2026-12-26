@@ -110,7 +110,7 @@ const getBoardToolUrl = (board: string, qualification: string, subject: string):
     const qLower = qualification.toLowerCase();
     const sLower = subject.toLowerCase();
 
-    if (qLower === 'gcse' && sLower.includes('math')) {
+    if ((qLower === 'gcse' || qLower === 'a-level' || qLower === 'as-level') && sLower.includes('math')) {
         if (bLower.includes('edexcel')) return '/mark-edexcel-gcse-maths-past-papers';
         if (bLower === 'aqa') return '/mark-aqa-gcse-maths-past-papers';
         if (bLower === 'ocr') return '/mark-ocr-gcse-maths-past-papers';
@@ -120,6 +120,13 @@ const getBoardToolUrl = (board: string, qualification: string, subject: string):
         if (bLower === 'aqa') return '/mark-aqa-gcse-english-language-past-papers';
         if (bLower === 'ocr') return '/mark-ocr-gcse-english-language-past-papers';
     }
+    if (qLower === 'igcse') return '/exams/cambridge-igcse';
+    if (qLower === 'o level' || qLower === 'o-level') return '/exams/cambridge-o-level';
+    if (qLower === 'ial' || qLower === 'international as') return '/exams/international-a-level';
+    if (qLower === 'national 5' || bLower === 'sqa') return '/exams/sqa-national-5';
+    if (qLower === 'ib') return '/exams/ib-diploma';
+    if (qLower === 'ap' || bLower.includes('college board')) return '/exams/ap-stem-frq';
+
     const boardSlug = bLower.includes('edexcel') ? 'edexcel' : slugify(board);
     return `/exams/${slugify(qualification)}/${boardSlug}/${slugify(subject)}`;
 };

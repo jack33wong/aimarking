@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, ArrowDown } from 'lucide-react';
 import LandingPageHeader from '../components/layout/LandingPageHeader';
@@ -9,13 +9,13 @@ import SupportedPapers from '../components/landing/SupportedPapers';
 import BenefitBlocks from '../components/landing/BenefitBlocks';
 import LandingFooter from '../components/layout/LandingFooter';
 import SeoHeader from '../components/common/SeoHeader';
-import AntigravityTypewriter from '../components/common/AntigravityTypewriter';
 import './LandingPage.css';
 import './TutorChat.css';
 
 /* --- Helper Component: Image Magnifier --- */
 const ImageMagnifier = ({
     src,
+    alt = 'AI Marking sample',
     width,
     height,
     magnifierHeight = 150,
@@ -23,6 +23,7 @@ const ImageMagnifier = ({
     zoomLevel = 2.5
 }: {
     src: string;
+    alt?: string;
     width?: string;
     height?: string;
     magnifierHeight?: number;
@@ -61,7 +62,7 @@ const ImageMagnifier = ({
                     setXY([x, y]);
                 }}
                 onMouseLeave={() => setShowMagnifier(false)}
-                alt={"magnifier"}
+                alt={alt}
             />
 
             <div
@@ -89,12 +90,6 @@ const ImageMagnifier = ({
     );
 };
 
-/* --- Data --- */
-const HERO_SEGMENTS = [
-    { text: "Instantly Mark Your Handwritten Exam Papers" },
-    { text: "GCSE · IGCSE · A-Level · IB · AP®", className: "hero-highlight" }
-];
-
 const HANDWRITTEN_EXAM_LEVELS = [
     { label: 'GCSE', slug: 'gcse', to: null },
     { label: 'IGCSE', slug: 'igcse', to: '/exams/cambridge-igcse' },
@@ -113,7 +108,6 @@ const HANDWRITTEN_EXAM_LEVELS = [
 // Safe fallbacks to prevent runtime crashes if a component is undefined during HMR / bundling
 const SafeSeoHeader = SeoHeader || (() => null);
 const SafeLandingPageHeader = LandingPageHeader || (() => null);
-const SafeAntigravityTypewriter = AntigravityTypewriter || (() => null);
 const SafeHeroAnimation = HeroAnimation || (() => null);
 const SafeBenefitBlocks = BenefitBlocks || (() => null);
 const SafeUserSegmentation = UserSegmentation || (() => null);
@@ -130,13 +124,22 @@ export const LandingPage: React.FC = () => {
     const [startAnimations, setStartAnimations] = useState(false);
     const [showcaseSubject, setShowcaseSubject] = useState<'maths' | 'english' | 'science'>('maths');
 
+    useEffect(() => {
+        const timer = setTimeout(() => setStartAnimations(true), 100);
+        return () => clearTimeout(timer);
+    }, []);
+
     const handleCtaClick = () => {
         navigate('/app');
     };
 
     return (
         <div className="light-mode-forced">
-            <SafeSeoHeader isHome={true} />
+            <SafeSeoHeader
+                isHome={true}
+                canonicalUrl="https://aimarking.ai/"
+                ogUrl="https://aimarking.ai/"
+            />
             <SafeLandingPageHeader />
 
             <section className="landing-section landing-section-hero">
@@ -151,13 +154,10 @@ export const LandingPage: React.FC = () => {
                         <span className="pill-arrow">→</span>
                     </div>
 
-                    <SafeAntigravityTypewriter
-                        className="hero-main-title"
-                        segments={HERO_SEGMENTS}
-                        // Added cursorOffset to keep it tight to text
-                        cursorOffset={-2}
-                        onComplete={() => setTimeout(() => setStartAnimations(true), 150)}
-                    />
+                    <h1 className="hero-main-title">
+                        <span style={{ display: 'block' }}>Instantly Mark Your Handwritten Exam Papers</span>
+                        <span className="hero-highlight" style={{ display: 'block' }}>GCSE · IGCSE · A-Level · IB · AP®</span>
+                    </h1>
 
                     {/* BLOCK 1: Subtitle (Immediate start after typing) */}
                     <p className="hero-main-subtitle anim-item delay-1">
@@ -263,6 +263,13 @@ export const LandingPage: React.FC = () => {
                                             : showcaseSubject === 'science'
                                                 ? '/images/igcse_biology_marking.jpg'
                                                 : '/images/spatial_mapping_v3.png'
+                                    }
+                                    alt={
+                                        showcaseSubject === 'english'
+                                            ? 'AI Marking GCSE English Language essay marked with Levels-of-Response annotations'
+                                            : showcaseSubject === 'science'
+                                                ? 'AI Marking Cambridge IGCSE Biology 0610/41 diagram with B0 and B1 annotations'
+                                                : 'AI Marking GCSE Maths handwritten working marked with M1 method marks and examiner notes'
                                     }
                                     width="100%"
                                 />

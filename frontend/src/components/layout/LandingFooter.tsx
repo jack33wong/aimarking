@@ -26,6 +26,8 @@ export const LandingFooter: React.FC = () => {
                         <Link to="/mark-edexcel-gcse-maths-past-papers" className="footer-link">Edexcel Maths Marking</Link>
                         <Link to="/mark-ocr-gcse-maths-past-papers" className="footer-link">OCR Maths Marking</Link>
                         <Link to="/mark-aqa-gcse-english-language-past-papers" className="footer-link">AQA English Marking</Link>
+                        <Link to="/mark-edexcel-gcse-english-language-past-papers" className="footer-link">Edexcel English Marking</Link>
+                        <Link to="/mark-ocr-gcse-english-language-past-papers" className="footer-link">OCR English Marking</Link>
                         <Link to="/exams/sqa-national-5" className="footer-link">SQA National 5</Link>
                     </div>
 
