@@ -312,6 +312,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
   groupedQuestionsRef.current = groupedQuestions;
   const navigateToQuestionRef = React.useRef(navigateToQuestion);
   navigateToQuestionRef.current = navigateToQuestion;
+  const setActiveQuestionIdRef = React.useRef(setActiveQuestionId);
+  setActiveQuestionIdRef.current = setActiveQuestionId;
 
   // Setup Centralized Scroll-Spy (reading-line based, immune to tall-bubble/nested-header conflicts)
   useEffect(() => {
@@ -345,21 +347,93 @@ const MainLayout: React.FC<MainLayoutProps> = ({ noIndex = false }) => {
       const readingLine = containerRect.top + 140;
       const visibleBottom = containerRect.top + containerRect.height * 0.45;
 
-      // Collect all question anchors:
-      // 1. Specific question headers (`[id^="question-"]`)
-      // 2. Outer message bubbles (`[data-context-question-id]`) ONLY if they do NOT contain
-      //    internal `[id^="question-"]` headers (prevents an outer `data-context-question-id="2"`
-      //    wrapper on a multi-question "explain q2 and q3" reply from overriding `#question-3`).
-      const rawElements = Array.from(
-        containerElement.querySelectorAll<HTMLElement>('[id^="question-"], [data-context-question-id]')
-      );
-      const anchors = rawElements.filter(el => {
-        if (el.id && el.id.startsWith('question-')) return true;
-        if (el.hasAttribute('data-context-question-id')) {
-          return !el.querySelector('[id^="question-"]');
+      // Collect the active .chat-message first so general follow-up bubbles (without question
+      // headers or data-context-question-id) never reach back up into an earlier marking report.
+      const messageEls = Array.from(containerElement.querySelectorAll<HTMLElement>('.chat-message'));
+      let activeMessageEl: HTMLElement | null = null;
+
+      if (messageEls.length > 0) {
+        // On tall viewports scrolled to the bottom, a short general follow-up reply at the end
+        // may leave the previous marking message's footer touching readingLine. If we are at the
+        // bottom and the last visible message is a general (non-question-specific) bubble, treat
+        // that last message as active so we never latch onto a stale question above it.
+        const isNearBottom =
+          containerElement.scrollHeight > containerElement.clientHeight + 20 &&
+          containerElement.scrollTop + containerElement.clientHeight >= containerElement.scrollHeight - 24;
+        if (isNearBottom) {
+          const lastMsgEl = messageEls[messageEls.length - 1];
+          const lastRect = lastMsgEl.getBoundingClientRect();
+          const isLastVisible = lastRect.top < containerRect.bottom && lastRect.bottom > containerRect.top;
+          const lastHasInternalHeaders = Boolean(lastMsgEl.querySelector('[id^="question-"]'));
+          const lastHasContextAttr = Boolean(lastMsgEl.getAttribute('data-context-question-id')?.trim());
+          if (isLastVisible && !lastHasInternalHeaders && !lastHasContextAttr) {
+            activeMessageEl = lastMsgEl;
+          }
         }
-        return false;
-      });
+
+        if (!activeMessageEl) {
+          for (const msgEl of messageEls) {
+            const rect = msgEl.getBoundingClientRect();
+            if (rect.top <= readingLine && rect.bottom >= readingLine) {
+              activeMessageEl = msgEl;
+              break;
+            }
+          }
+        }
+
+        if (!activeMessageEl) {
+          let earliestTop = Infinity;
+          for (const msgEl of messageEls) {
+            const rect = msgEl.getBoundingClientRect();
+            if (rect.top > readingLine && rect.top <= visibleBottom && rect.top < earliestTop) {
+              earliestTop = rect.top;
+              activeMessageEl = msgEl;
+            }
+          }
+        }
+
+        if (!activeMessageEl) {
+          const lastMsgEl = messageEls[messageEls.length - 1];
+          if (lastMsgEl.getBoundingClientRect().top <= readingLine) {
+            activeMessageEl = lastMsgEl;
+          }
+        }
+      }
+
+      let anchors: HTMLElement[] = [];
+      if (activeMessageEl) {
+        const internalHeaders = Array.from(
+          activeMessageEl.querySelectorAll<HTMLElement>('[id^="question-"]')
+        );
+        const hasContextAttr = Boolean(activeMessageEl.getAttribute('data-context-question-id')?.trim());
+
+        if (internalHeaders.length === 0 && !hasContextAttr) {
+          // Active message is not related to a specific question: clear any stale focus chip
+          // without calling navigateToQuestion or changing activeImageIndex.
+          if (activeQuestionIdRef.current !== null && activeQuestionIdRef.current !== undefined) {
+            setActiveQuestionIdRef.current(null);
+          }
+          return;
+        }
+
+        anchors = internalHeaders.length > 0 ? internalHeaders : [activeMessageEl];
+      } else {
+        // Collect all question anchors:
+        // 1. Specific question headers (`[id^="question-"]`)
+        // 2. Outer message bubbles (`[data-context-question-id]`) ONLY if they do NOT contain
+        //    internal `[id^="question-"]` headers (prevents an outer `data-context-question-id="2"`
+        //    wrapper on a multi-question "explain q2 and q3" reply from overriding `#question-3`).
+        const rawElements = Array.from(
+          containerElement.querySelectorAll<HTMLElement>('[id^="question-"], [data-context-question-id]')
+        );
+        anchors = rawElements.filter(el => {
+          if (el.id && el.id.startsWith('question-')) return true;
+          if (el.hasAttribute('data-context-question-id')) {
+            return !el.querySelector('[id^="question-"]');
+          }
+          return false;
+        });
+      }
 
       if (anchors.length === 0) return;
 

@@ -19,6 +19,7 @@ import { trackFunnelEvent, getNavigationType } from '../utils/funnelTracker';
 import { getSessionModel } from '../utils/modelDisplay';
 import { validateSupportedUploadFiles } from '../utils/fileUtils';
 import { setPendingPreInspectContext } from '../services/preInspectService';
+import { isGlobalPaperQuery } from '../utils/globalPaperQuery';
 
 // --- INDEXEDDB AUTH STASH HELPERS ---
 const STASH_DB_NAME = 'IntelliMarkStashDB';
@@ -913,9 +914,14 @@ export const MarkingPageProvider = ({
         gradedQuestionNumbers.includes(String(explicitQuestionId))
       );
 
+      const isGlobalPaperFollowUp = Boolean(!isValidExplicitQuestion && isGlobalPaperQuery(trimmedText));
       const effectiveQuestionId = isValidExplicitQuestion
         ? explicitQuestionId
-        : (hasGradedQuestionsInSession ? activeQuestionId : null);
+        : (isGlobalPaperFollowUp ? null : (hasGradedQuestionsInSession ? activeQuestionId : null));
+
+      if (isGlobalPaperFollowUp && activeQuestionId !== null) {
+        dispatch({ type: 'SET_ACTIVE_QUESTION_ID', payload: null });
+      }
 
       // Only auto-focus activeQuestionId (and sync split-mode activeImageIndex) when the session actually has graded question results matching that question
       if (isValidExplicitQuestion) {

@@ -158,7 +158,11 @@ describe('User-uploaded mark scheme priority & strict instruction adherence', ()
       expect(isGlobalPaperQuery('How did I do on the whole paper?')).toBe(true);
       expect(isGlobalPaperQuery('What are all my mistakes overall?')).toBe(true);
       expect(isGlobalPaperQuery('What grade did I get?')).toBe(true);
+      expect(isGlobalPaperQuery('whats my UMS')).toBe(true);
+      expect(isGlobalPaperQuery("what's my UMS score?")).toBe(true);
+      expect(isGlobalPaperQuery('what is my raw score and estimated grade?')).toBe(true);
       expect(isGlobalPaperQuery('Why did I lose a mark on Q3(b)?')).toBe(false);
+      expect(isGlobalPaperQuery('Why did I lose a mark on Q4?')).toBe(false);
     });
 
     it('detectRemarkIntentFromChat ignores hypotheticals and matches imperative re-mark requests', () => {

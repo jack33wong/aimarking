@@ -55,7 +55,7 @@ export function detectExplicitFollowUpMode(message?: string, explicitMode?: stri
 export function isGlobalPaperQuery(message?: string): boolean {
   const text = String(message || '').trim();
   if (!text) return false;
-  return /\b(?:whole\s+paper|entire\s+paper|overall|total\s+(?:score|marks?)|all\s+(?:my\s+)?(?:questions?|mistakes?|errors?|answers?|marks?)|weakest|strongest|summary|grade\s+boundar\w*|what\s+grade|predicted\s+grade|across\s+the\s+paper|every\s+question|how\s+did\s+i\s+do|paper\s+feedback)\b/i.test(text);
+  return /\b(?:whole\s+paper|entire\s+paper|overall|total\s+(?:score|marks?)|raw\s+(?:score|marks?)|final\s+(?:score|marks?|grade)|ums(?:\s+(?:score|marks?|grade|points?|conversion|table))?|what(?:'s|s|\s+is)?\s+my\s+(?:ums|grade|score|mark|marks|percentage|final\s+mark)|my\s+(?:ums|overall\s+grade|final\s+grade|percentage)|all\s+(?:my\s+)?(?:questions?|mistakes?|errors?|answers?|marks?)|weakest|strongest|summary|grade\s+boundar\w*|what\s+grade|predicted\s+grade|estimated\s+grade|across\s+the\s+paper|every\s+question|how\s+did\s+i\s+do|paper\s+feedback)\b/i.test(text);
 }
 
 /**
@@ -325,6 +325,10 @@ router.post('/chat', optionalAuth, async (req, res) => {
     let currentSessionId = sessionId;
     let sessionTitle = 'Chat Session';
 
+    const hasExplicitQuestionInMessage = /(?:question|q)\s*\d+/i.test(String(message || ''));
+    const isGlobalPaperFollowUp = Boolean(message && !hasExplicitQuestionInMessage && isGlobalPaperQuery(message));
+    const persistedUserContextQuestionId = isGlobalPaperFollowUp ? undefined : contextQuestionId;
+
     // Create user message using factory (only for authenticated users)
     let userMessage = null;
     if (isAuthenticated) {
@@ -335,7 +339,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
         imageData: imageData, // For both authenticated and unauthenticated users
         sessionId: sessionId,
         model: resolvedModel,
-        contextQuestionId: contextQuestionId
+        contextQuestionId: persistedUserContextQuestionId
       });
 
     }
@@ -813,7 +817,9 @@ router.post('/chat', optionalAuth, async (req, res) => {
     const resolvedAIMessageId = handleAIMessageIdForEndpoint(req.body, aiResponse, 'chat');
 
     // Use the first extracted [SHOW_WORK_Q: X] question number, or the explicitly provided context ID
-    const aiContextQuestionId = showWorkQuestionNumbers[0] || contextQuestionId;
+    const aiContextQuestionId =
+      showWorkQuestionNumbers[0] ||
+      (isGlobalPaperFollowUp ? undefined : contextQuestionId);
 
     // --- NEW: Increment Guest Usage ---
     if (!isAuthenticated) {

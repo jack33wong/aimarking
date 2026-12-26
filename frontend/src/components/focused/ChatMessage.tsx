@@ -30,6 +30,7 @@ import ImageModeModal from '../common/ImageModeModal';
 import SimpleImageGallery from '../common/SimpleImageGallery';
 import { getSessionImages, findImageIndex } from '../../utils/imageCollectionUtils';
 import { engagementTracker } from '../../utils/engagementTracker';
+import { resolveEffectiveMessageContextQuestionId } from '../../utils/globalPaperQuery';
 import './ChatMessage.css';
 import '../common/SimpleImageGallery.css';
 import type { UnifiedMessage } from '../../types';
@@ -860,12 +861,19 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
     }
   }, [message.role, message.isProcessing, session, session?.id, session?.userId, user?.uid, getMultiImageData]);
 
-  const hasYourWork = (typeof content === 'string' && (content.includes(':::your-work') || content.includes('model-answer-block') || content.includes('step-title'))) ||
-    message.type === 'question_response' ||
-    !!(message as any).contextQuestionId;
+  const effectiveContextQuestionId = resolveEffectiveMessageContextQuestionId(
+    message,
+    session?.messages
+  );
 
-  const contextQuestionAttr = (message as any).contextQuestionId
-    ? String((message as any).contextQuestionId).toLowerCase()
+  const hasYourWork =
+    (typeof content === 'string' &&
+      (content.includes(':::your-work') || content.includes('model-answer-block') || content.includes('step-title'))) ||
+    message.type === 'question_response' ||
+    Boolean(effectiveContextQuestionId);
+
+  const contextQuestionAttr = effectiveContextQuestionId
+    ? String(effectiveContextQuestionId).toLowerCase()
     : undefined;
 
   return (
