@@ -1584,9 +1584,61 @@
 }
 
 .attachment-tile.paper-tile {
+  width: auto;
+  min-width: 196px;
+  max-width: 280px;
+  height: 88px;
+  padding: 8px 30px 8px 12px;
   cursor: pointer;
   touch-action: manipulation;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.attachment-tile.paper-tile .attachment-tile-badge {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: rgba(227, 227, 227, 0.55);
+}
+
+.attachment-tile.paper-tile .attachment-tile-footer {
+  gap: 2px;
+}
+
+.attachment-tile.paper-tile .attachment-tile-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+  line-height: 1.25;
+}
+
+.attachment-tile-board {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(227, 227, 227, 0.72);
+}
+
+.attachment-tile-code {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f3f4f6;
+}
+
+.attachment-tile.paper-tile .attachment-tile-sub {
+  font-size: 10.5px;
+  color: #93c5fd;
+  line-height: 1.25;
+}
+
+.attachment-tile-series {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(227, 227, 227, 0.85);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (hover: hover) {

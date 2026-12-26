@@ -16,6 +16,8 @@ import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
 import { UserFacingError } from '../utils/UserFacingError.js';
+import { runWithLogCapture } from '../utils/RequestLogCapture.js';
+import { aggregateSubQuestionMarkingSchemes, findMatchingSchemeEntriesForQuestion } from '../services/marking/MarkingHelpers.js';
 
 export class MarkingSchemeController {
     /**
@@ -34,6 +36,29 @@ export class MarkingSchemeController {
 
         sendSseUpdate(res, { type: 'connected', message: 'Retrieving marking scheme...' });
 
+        const submissionId = `marking-scheme-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const digestState: {
+            shouldNotify: boolean;
+            sessionId?: string;
+            sessionTitle?: string;
+            userId?: string;
+            userEmail?: string;
+            model?: string;
+            userInput?: string;
+            aiResponse?: string;
+            uploadedFiles: Array<{ filename: string; url: string; sizeBytes?: number }>;
+            catalogDispatched: boolean;
+            error?: any;
+            result?: any;
+        } = {
+            shouldNotify: false,
+            uploadedFiles: [],
+            catalogDispatched: false,
+        };
+
+        await runWithLogCapture(
+            submissionId,
+            async () => {
         try {
             let requestedModel = req.body.model;
             if (!requestedModel || requestedModel.toUpperCase() === 'AUTO') {
@@ -53,6 +78,9 @@ export class MarkingSchemeController {
             req.body.model = requestedModel; // Write back
             const model = requestedModel;
             const paper = typeof req.body.paper === 'string' ? req.body.paper.trim() : '';
+            const paperDocId = typeof req.body.paperDocId === 'string' ? req.body.paperDocId.trim() : '';
+            const schemeDocId = typeof req.body.schemeDocId === 'string' ? req.body.schemeDocId.trim() : '';
+            const preInspectToken = typeof req.body.preInspectToken === 'string' ? req.body.preInspectToken.trim() : '';
             const providedSessionId = typeof req.body.sessionId === 'string' ? req.body.sessionId : undefined;
             const providedAiMessageId = typeof req.body.aiMessageId === 'string' ? req.body.aiMessageId : undefined;
             const uploadedFiles = Array.isArray(req.files) ? (req.files as Express.Multer.File[]) : [];
@@ -60,7 +88,7 @@ export class MarkingSchemeController {
             const allSteps = hasUploadedFiles
                 ? ['Reading uploaded exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...']
                 : ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'];
-            console.log(`🚀 [MARKING_SCHEME] Controller HIT! Request for paper: "${paper}" (files: ${uploadedFiles.length})`);
+            console.log(`🚀 [MARKING_SCHEME] Controller HIT! Request for paper: "${paper}" (paperDocId: "${paperDocId}", schemeDocId: "${schemeDocId}", files: ${uploadedFiles.length})`);
             let sessionId: string | null | undefined = providedSessionId;
 
             // Sanitization: Silent handle temp- IDs from frontend
@@ -68,11 +96,23 @@ export class MarkingSchemeController {
                 sessionId = null;
             }
             const userId = (req as any).user?.uid || 'anonymous';
+            const userEmail = typeof (req as any).user?.email === 'string' ? (req as any).user.email : undefined;
             const isAuthenticated = userId !== 'anonymous';
             if (isAuthenticated) {
                 AdminAlertService.markUserActive(userId);
             }
             const userIP = req.ip || '0.0.0.0';
+
+            digestState.userId = userId;
+            digestState.userEmail = userEmail;
+            digestState.model = model;
+            digestState.sessionId = sessionId || undefined;
+            digestState.userInput = `Explain marking scheme for: ${paper || uploadedFiles[0]?.originalname || 'Uploaded paper'}`;
+            digestState.uploadedFiles = uploadedFiles.map((f) => ({
+                filename: f.originalname || 'upload',
+                url: '',
+                sizeBytes: f.size,
+            }));
 
             // 2. Guest limit check (overall sessions) / Credit check for authenticated users
             if (!isAuthenticated) {
@@ -102,6 +142,8 @@ export class MarkingSchemeController {
                 }
             }
 
+            digestState.shouldNotify = true;
+
             const db = getFirestore();
             let detectedQuestion: any = null;
             let metadataHeader = '';
@@ -109,7 +151,7 @@ export class MarkingSchemeController {
             let finalSessionTitle = `Marking Scheme: ${finalPaperLabel}`;
             let catalogDispatched = false;
 
-            if (paper || hasUploadedFiles) {
+            if (paper || paperDocId || schemeDocId || hasUploadedFiles) {
                 sendSseUpdate(res, {
                     type: 'progress',
                     step: 'retrieving_paper',
@@ -118,14 +160,58 @@ export class MarkingSchemeController {
                     currentStepIndex: 0
                 });
 
-                let paperDoc = paper ? await ExamReferenceService.findPaper(paper) : null;
+                let paperDoc: any = null;
                 let preResolvedSchemeData: any = null;
                 let preResolvedSchemeResult: { id: string; data: any } | null = null;
+
+                if (paperDocId) {
+                    paperDoc = await ExamReferenceService.getPaperById(paperDocId);
+                    if (paperDoc && schemeDocId) {
+                        preResolvedSchemeResult = await ExamReferenceService.getMarkingSchemeById(schemeDocId);
+                        if (preResolvedSchemeResult) preResolvedSchemeData = preResolvedSchemeResult.data;
+                    }
+                } else if (schemeDocId && !paperDocId) {
+                    if (hasUploadedFiles) {
+                        const resolved = await UploadedPaperResolverService.resolveUploadedPlainPaper({
+                            files: uploadedFiles,
+                            paperInput: paper,
+                            schemeDocId,
+                            preInspectToken,
+                            mode: 'marking-scheme',
+                            userId,
+                            sessionId: sessionId || undefined,
+                            tracker: usageTracker
+                        });
+                        if (!resolved.schemeData) {
+                            throw new UserFacingError({
+                                code: 'SYSTEM_ERROR',
+                                category: 'user_fixable',
+                                userMessage: "We couldn't find an official marking scheme for this paper in our library yet. Please upload your paper with its official mark scheme to mark it.",
+                                shouldAlertAdmin: false
+                            });
+                        }
+                        paperDoc = resolved.paperDoc;
+                        preResolvedSchemeData = resolved.schemeData;
+                        preResolvedSchemeResult = resolved.schemeResult;
+                        catalogDispatched = resolved.catalogDispatched;
+                    } else {
+                        sendSseUpdate(res, {
+                            type: 'error',
+                            error: "We have the official mark scheme for this paper, but the full question paper isn't in our library yet. Please upload the plain full exam paper (PDF or photos) to explain the marking scheme right away — we'll also add it to our library for next time."
+                        });
+                        res.end();
+                        return;
+                    }
+                } else {
+                    paperDoc = paper ? await ExamReferenceService.findPaper(paper) : null;
+                }
 
                 if (!paperDoc && hasUploadedFiles) {
                     const resolved = await UploadedPaperResolverService.resolveUploadedPlainPaper({
                         files: uploadedFiles,
                         paperInput: paper,
+                        schemeDocId,
+                        preInspectToken,
                         mode: 'marking-scheme',
                         userId,
                         sessionId: sessionId || undefined,
@@ -154,6 +240,8 @@ export class MarkingSchemeController {
                         return;
                     }
                 }
+
+                digestState.catalogDispatched = Boolean(catalogDispatched);
 
                 if (paperDoc) {
                     const meta = paperDoc.metadata;
@@ -237,31 +325,12 @@ export class MarkingSchemeController {
                                         // 1. Try exact match
                                         scheme = qData[qNum];
 
-                                        // 2. If not found, look for sub-questions (e.g., "5" -> "5a", "5b", "5a(i)")
+                                        // 2. If not found, aggregate matching sub-questions in canonical order across all numbering formats
                                         if (!scheme) {
-                                            // More relaxed filter for sub-questions: starts with qNum
-                                            // [FIX] Strict check: The character immediately following qNum MUST NOT be a digit
-                                            const subKeys = Object.keys(qData).filter(k => {
-                                                if (!k.startsWith(qNum)) return false;
-                                                if (k === qNum) return false;
-
-                                                const suffix = k.slice(qNum.length);
-                                                if (/^\d/.test(suffix)) return false;
-
-                                                // Allow letters, parens, Roman numerals in suffix
-                                                return /^[a-z0-9()\[\]]+$/i.test(suffix);
-                                            });
-
-                                            if (subKeys.length > 0) {
-                                                subKeys.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-                                                console.log(`[MARKING-SCHEME] Found sub-marks for ${qNum}: ${subKeys.join(', ')}`);
-
-                                                // Aggregate schemes
-                                                scheme = {
-                                                    answer: subKeys.map(k => `(${k.replace(qNum, '')}) ${qData[k].answer || qData[k].question_answer || ''}`).join('; '),
-                                                    marks: subKeys.flatMap(k => (qData[k].marks || qData[k].question_marks || []).map((m: any) => ({ ...m, question_part: k.replace(qNum, '') }))),
-                                                    guidance: subKeys.flatMap(k => qData[k].guidance || qData[k].generalMarkingGuidance || [])
-                                                };
+                                            const matchedEntries = findMatchingSchemeEntriesForQuestion(qData, qNum);
+                                            if (matchedEntries.length > 0) {
+                                                console.log(`[MARKING-SCHEME] Found sub-marks for ${qNum}: ${matchedEntries.map(e => e.key).join(', ')}`);
+                                                scheme = aggregateSubQuestionMarkingSchemes(matchedEntries);
                                             }
                                         }
                                     }
@@ -494,7 +563,12 @@ export class MarkingSchemeController {
                 }
             });
 
-            res.end(); // End ASAP to prevent hang
+            digestState.sessionId = sessionId;
+            digestState.sessionTitle = finalSessionTitle;
+            digestState.userInput = `Explain marking scheme for: ${finalPaperLabel}`;
+            digestState.aiResponse = finalResponse;
+            digestState.catalogDispatched = Boolean(catalogDispatched);
+            digestState.result = { sessionId, sessionTitle: finalSessionTitle, catalogDispatched: Boolean(catalogDispatched) };
 
             if (!isAuthenticated) {
                 // Increment guest usage in background
@@ -505,6 +579,8 @@ export class MarkingSchemeController {
             console.error('❌ [MARKING-SCHEME] Generation failed:', error);
             const isCreditExhausted = error.message?.includes('exhausted your credits');
             const isUserFacing = error instanceof UserFacingError;
+            digestState.error = error;
+            if (isCreditExhausted) digestState.shouldNotify = false;
             if (!isCreditExhausted && !(isUserFacing && !error.shouldAlertAdmin)) {
                 void AdminAlertService.notifyCrash('MARKING_SCHEME', req, error);
             }
@@ -513,6 +589,34 @@ export class MarkingSchemeController {
                 error: isUserFacing ? error.userMessage : (error.message || 'Failed to retrieve marking scheme.'),
                 ...(isCreditExhausted ? { credits_exhausted: true } : {})
             });
+        }
+            },
+            async (captured) => {
+                if (!digestState.shouldNotify) return;
+                const extraHeader = `catalogDispatched=${digestState.catalogDispatched}`;
+                await AdminAlertService.notifyMarkingLog({
+                    submissionId,
+                    sessionId: digestState.sessionId,
+                    userId: digestState.userId,
+                    userEmail: digestState.userEmail,
+                    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+                    model: digestState.model,
+                    turnType: 'MARKING_SCHEME',
+                    result: digestState.result,
+                    error: digestState.error,
+                    userInput: digestState.userInput ? `${digestState.userInput} (${extraHeader})` : extraHeader,
+                    aiResponse: digestState.aiResponse,
+                    uploadedFiles: digestState.uploadedFiles,
+                    logsText: captured.logsText,
+                    lineCount: captured.lineCount,
+                    durationMs: captured.durationMs,
+                    truncated: captured.truncated,
+                    flushImmediately: true,
+                });
+            }
+        );
+
+        if (!res.writableEnded) {
             res.end();
         }
     }

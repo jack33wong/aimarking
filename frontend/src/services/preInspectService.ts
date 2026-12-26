@@ -653,6 +653,29 @@ export function recomputePreInspectFromSummaries(
     };
   }
 
+  if (
+    !hasHandwriting &&
+    nonSchemeFiles.length > 0 &&
+    nonSchemeFiles.every((f) => f.role === 'question_paper')
+  ) {
+    return {
+      ...base,
+      overallStatus: 'ready',
+      docType: 'question_paper',
+      isWarning: false,
+      bannerTitle: hasCatalogedOfficialScheme
+        ? `${labelPrefix} · Official mark scheme found · Question paper detected`
+        : `${labelPrefix} · Question paper detected`,
+      suggestions: [
+        { id: 'qp-model-answer', label: 'Generate model answers for this paper', action: 'generate_model_answer' },
+        ...(hasMarkScheme
+          ? [{ id: 'qp-explain-ms', label: 'Explain the official marking scheme', action: 'explain_marking_scheme' as const }]
+          : []),
+        { id: 'attach-answers', label: 'Attach my handwritten answers to mark', action: 'attach_file' },
+      ],
+    };
+  }
+
   if (hasHandwriting || hasMarkScheme) {
     return {
       ...base,

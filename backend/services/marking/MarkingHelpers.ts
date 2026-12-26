@@ -25,7 +25,9 @@ import {
   hasUnofficialPaperIndicators,
   isArchiveHostWatermarkOnly,
   sanitizeUnofficialPaperFlag,
-  inferSubjectFromCode
+  inferSubjectFromCode,
+  normQuestionKey,
+  compareCanonicalQuestionKeys
 } from '../../domain/curriculum/index.js';
 
 export {
@@ -949,6 +951,163 @@ export function extractQuestionsFromClassification(
   return [];
 }
 /**
+ * Extracts a canonical base question key across worldwide exam numbering formats:
+ *  - Standalone / letter / nested Roman: "3" -> "3", "3ai" -> "3", "12(b)(ii)" -> "12", "Q1c" -> "1", "01d" -> "1"
+ *  - Decimal (AQA / IB): "04.1" -> "4", "4.5.1" -> "4"
+ *  - Section-prefixed: "A1a" -> "a1", "Section A Q1" -> "a1"
+ */
+export function extractCanonicalBaseKey(rawQuestionNumber: string | null | undefined): string {
+  const nk = normQuestionKey(rawQuestionNumber);
+  if (!nk) return '';
+  const digitMatch = nk.match(/^(\d+)/);
+  if (digitMatch) return digitMatch[1];
+  // Handle "Section A Q1" -> normQuestionKey produces "aq1"
+  const sectionQMatch = nk.match(/^([a-z])q(?:uestion)?(\d+)/i);
+  if (sectionQMatch) return `${sectionQMatch[1].toLowerCase()}${sectionQMatch[2].replace(/^0+(?=\d)/, '')}`;
+  const sectionMatch = nk.match(/^([a-z]\d+)/i);
+  if (sectionMatch) return sectionMatch[1].toLowerCase();
+  return nk;
+}
+
+/**
+ * Finds all entries in a marking scheme `questions` / `allQuestions` map that belong to
+ * `questionNumber` (by canonical base key), preventing digit-boundary collisions ("1" never
+ * matches "10"/"11"/"12", "A1" never matches "A10" or "B1") while supporting letter+Roman
+ * ("3ai", "3aii", "3aiii", "3aiv", "3b"), decimals ("4.1", "4.5.1"), "Q"-prefixes, leading
+ * zeros, and section prefixes. Sorted in canonical exam order.
+ */
+export function findMatchingSchemeEntriesForQuestion(
+  allQuestions: Record<string, any>,
+  questionNumber: string
+): Array<{ key: string; suffix: string; val: any }> {
+  if (!allQuestions || typeof allQuestions !== 'object') return [];
+  const normTarget = normQuestionKey(questionNumber);
+  const baseTarget = extractCanonicalBaseKey(questionNumber);
+  if (!normTarget && !baseTarget) return [];
+
+  const matched: Array<{ key: string; suffix: string; val: any }> = [];
+  for (const [k, v] of Object.entries(allQuestions)) {
+    const nk = normQuestionKey(k);
+    if (!nk) continue;
+    let isMatch = false;
+    let suffix = '';
+    if (nk === normTarget || (baseTarget && nk === baseTarget)) {
+      isMatch = true;
+      suffix = baseTarget && nk.startsWith(baseTarget) ? nk.slice(baseTarget.length).replace(/^[.\-_]+/, '') : '';
+    } else if (baseTarget && nk.startsWith(baseTarget)) {
+      const rawSuffix = nk.slice(baseTarget.length);
+      if (rawSuffix.length > 0 && !/^\d/.test(rawSuffix)) {
+        isMatch = true;
+        suffix = rawSuffix.replace(/^[.\-_]+/, '');
+      }
+    }
+    if (isMatch) {
+      matched.push({ key: k, suffix, val: v });
+    }
+  }
+
+  matched.sort((a, b) => compareCanonicalQuestionKeys(a.key, b.key));
+  return matched;
+}
+
+/**
+ * Aggregates matched sub-question marking scheme entries into a single parent scheme object
+ * while preserving per-part Level-of-Response (LoR) metadata (levels, indicativeContent,
+ * indicativeStandard, aoContentBullets, guidance, scoringType, SPaG/content mark splits).
+ */
+export function aggregateSubQuestionMarkingSchemes(
+  matchedEntries: Array<{ key: string; suffix: string; val: any }>
+): any {
+  const answerParts: string[] = [];
+  const marks: any[] = [];
+  const subQuestionMetadata: Record<string, any> = {};
+
+  const normalizeNonEmptyGuidance = (raw: any): string | string[] | undefined => {
+    if (Array.isArray(raw)) {
+      const cleaned = raw
+        .map((g) => (typeof g === 'string' ? g.trim() : g))
+        .filter((g) => g !== null && g !== undefined && String(g).trim() !== '');
+      return cleaned.length > 0 ? cleaned : undefined;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      return trimmed ? trimmed : undefined;
+    }
+    return undefined;
+  };
+
+  const hasNonEmptyValue = (v: any): boolean => {
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === 'string') return v.trim().length > 0;
+    return v !== null && v !== undefined;
+  };
+
+  for (const e of matchedEntries) {
+    const val = e.val || {};
+    const part = e.suffix || e.key;
+    const ans = String(val.answer ?? val.question_answer ?? '').trim();
+    if (ans) {
+      answerParts.push(`(${part}) ${ans}`);
+    }
+
+    const entryMarks = Array.isArray(val.marks)
+      ? val.marks
+      : Array.isArray(val.question_marks)
+        ? val.question_marks
+        : [];
+    for (const m of entryMarks) {
+      marks.push({
+        ...m,
+        question_part: part,
+      });
+    }
+
+    const levels = val.levels ?? val.levelDescriptors ?? val.level_descriptors ?? val.rubric?.levels;
+    const indicativeContent = val.indicativeContent ?? val.indicative_content;
+    const indicativeStandard = val.indicativeStandard ?? val.indicative_standard ?? val.exemplars;
+    const aoContentBullets = val.aoContentBullets ?? val.contentBullets;
+    const guidance = normalizeNonEmptyGuidance(
+      val.guidance ?? val.additional_guidance ?? val.generalMarkingGuidance
+    );
+    const scoringType = val.scoringType ?? val.paradigm;
+    const spagMaxMarks = Number(val.spagMaxMarks);
+    const contentMaxMarks = Number(val.contentMaxMarks);
+
+    const meta: Record<string, any> = {};
+    if (hasNonEmptyValue(levels)) meta.levels = levels;
+    if (hasNonEmptyValue(indicativeContent)) meta.indicativeContent = indicativeContent;
+    if (hasNonEmptyValue(indicativeStandard)) meta.indicativeStandard = indicativeStandard;
+    if (hasNonEmptyValue(aoContentBullets)) meta.aoContentBullets = aoContentBullets;
+    if (guidance !== undefined) meta.guidance = guidance;
+    if (scoringType) meta.scoringType = scoringType;
+    if (Number.isFinite(spagMaxMarks) && spagMaxMarks > 0) meta.spagMaxMarks = spagMaxMarks;
+    if (Number.isFinite(contentMaxMarks) && contentMaxMarks > 0) meta.contentMaxMarks = contentMaxMarks;
+
+    if (
+      meta.levels !== undefined ||
+      meta.indicativeContent !== undefined ||
+      meta.indicativeStandard !== undefined ||
+      meta.aoContentBullets !== undefined ||
+      meta.guidance !== undefined ||
+      meta.spagMaxMarks !== undefined
+    ) {
+      subQuestionMetadata[part] = meta;
+    }
+  }
+
+  const aggregated: Record<string, any> = {
+    answer: answerParts.join('; '),
+    marks,
+  };
+
+  if (Object.keys(subQuestionMetadata).length > 0) {
+    aggregated.subQuestionMetadata = subQuestionMetadata;
+  }
+
+  return aggregated;
+}
+
+/**
  * This ensures stored data matches what we send to AI
   */
 export function convertMarkingSchemeToPlainText(
@@ -982,24 +1141,10 @@ export function convertMarkingSchemeToPlainText(
       marksArray = markingScheme;
     }
 
-    // Support custom-uploaded / DB allQuestions map (e.g. SQA / Edexcel / CIE parsed mark schemes)
+    // Support custom-uploaded / DB allQuestions map (e.g. SQA / Edexcel / CIE / AQA / IB parsed mark schemes)
     if (marksArray.length === 0 && markingScheme.allQuestions && typeof markingScheme.allQuestions === 'object') {
       const allQ = markingScheme.allQuestions as Record<string, any>;
-      const normKey = (s: string) => String(s || '').trim().toLowerCase().replace(/^q\.?\s*/i, '').replace(/\s+/g, '');
-      const targetKey = normKey(questionNumber);
-      const baseTarget = targetKey.replace(/[a-z()]+$/i, '');
-
-      const matchedEntries: Array<{ key: string; val: any }> = [];
-      for (const [k, v] of Object.entries(allQ)) {
-        const nk = normKey(k);
-        if (
-          nk === targetKey ||
-          (baseTarget && nk === baseTarget) ||
-          (baseTarget && new RegExp(`^${baseTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[a-z]|\\([a-z0-9]+\\)|\\.[0-9]+)$`, 'i').test(nk))
-        ) {
-          matchedEntries.push({ key: k, val: v });
-        }
-      }
+      const matchedEntries = findMatchingSchemeEntriesForQuestion(allQ, questionNumber);
 
       if (matchedEntries.length > 0) {
         const lines: string[] = [];
@@ -1008,8 +1153,13 @@ export function convertMarkingSchemeToPlainText(
           const header = matchedEntries.length > 1 ? `Part ${key}:` : '';
           if (header) lines.push(header);
 
-          if (Array.isArray(val.marks) && val.marks.length > 0) {
-            for (const m of val.marks) {
+          const entryMarks = Array.isArray(val.marks)
+            ? val.marks
+            : Array.isArray(val.question_marks)
+              ? val.question_marks
+              : [];
+          if (entryMarks.length > 0) {
+            for (const m of entryMarks) {
               if (typeof m === 'string') {
                 lines.push(`- ${m}`);
               } else if (m && typeof m === 'object') {
@@ -1019,8 +1169,9 @@ export function convertMarkingSchemeToPlainText(
               }
             }
           }
-          if (typeof val.answer === 'string' && val.answer.trim()) {
-            lines.push(`Expected Answer: ${val.answer.trim()}`);
+          const ansText = String(val.answer ?? val.question_answer ?? '').trim();
+          if (ansText) {
+            lines.push(`Expected Answer: ${ansText}`);
           }
           if (typeof val.expected_response === 'string' && val.expected_response.trim()) {
             lines.push(`Expected Response: ${val.expected_response.trim()}`);
@@ -1028,11 +1179,19 @@ export function convertMarkingSchemeToPlainText(
           if (Array.isArray(val.possible_answers) && val.possible_answers.length > 0) {
             lines.push(`Possible Answers:\n${val.possible_answers.map((a: any) => `- ${typeof a === 'string' ? a : JSON.stringify(a)}`).join('\n')}`);
           }
-          if (Array.isArray(val.indicative_content) && val.indicative_content.length > 0) {
-            lines.push(`Indicative Content:\n${val.indicative_content.map((a: any) => `- ${typeof a === 'string' ? a : JSON.stringify(a)}`).join('\n')}`);
+          const icArr = Array.isArray(val.indicative_content)
+            ? val.indicative_content
+            : Array.isArray(val.indicativeContent)
+              ? val.indicativeContent
+              : [];
+          if (icArr.length > 0) {
+            lines.push(`Indicative Content:\n${icArr.map((a: any) => `- ${typeof a === 'string' ? a : JSON.stringify(a)}`).join('\n')}`);
           }
-          if (typeof val.guidance === 'string' && val.guidance.trim()) {
-            lines.push(`Guidance: ${val.guidance.trim()}`);
+          const guidRaw = val.guidance ?? val.additional_guidance;
+          if (typeof guidRaw === 'string' && guidRaw.trim()) {
+            lines.push(`Guidance: ${guidRaw.trim()}`);
+          } else if (Array.isArray(guidRaw) && guidRaw.length > 0) {
+            lines.push(`Guidance:\n${guidRaw.map((g: any) => `- ${typeof g === 'string' ? g : JSON.stringify(g)}`).join('\n')}`);
           }
           if (typeof val.notes === 'string' && val.notes.trim()) {
             lines.push(`Notes: ${val.notes.trim()}`);
@@ -1040,13 +1199,18 @@ export function convertMarkingSchemeToPlainText(
           if (Array.isArray(val.notes) && val.notes.length > 0) {
             lines.push(`Notes:\n${val.notes.map((n: any) => `- ${typeof n === 'string' ? n : JSON.stringify(n)}`).join('\n')}`);
           }
-          if (Array.isArray(val.level_descriptors) && val.level_descriptors.length > 0) {
-            lines.push(`Level Descriptors:\n${val.level_descriptors.map((l: any) => `- ${typeof l === 'string' ? l : JSON.stringify(l)}`).join('\n')}`);
+          const levelsArr = Array.isArray(val.level_descriptors)
+            ? val.level_descriptors
+            : Array.isArray(val.levels)
+              ? val.levels
+              : [];
+          if (levelsArr.length > 0) {
+            lines.push(`Level Descriptors:\n${levelsArr.map((l: any) => `- ${typeof l === 'string' ? l : JSON.stringify(l)}`).join('\n')}`);
           }
           if (lines.length === (header ? 1 : 0)) {
             // Fallback: serialize remaining non-empty fields on the question scheme object
             const fallbackSummary = Object.entries(val)
-              .filter(([fk, fv]) => !['totalMarks', 'maxMarks', 'marks', 'questionNumber'].includes(fk) && fv !== null && fv !== undefined && fv !== '')
+              .filter(([fk, fv]) => !['totalMarks', 'maxMarks', 'marks', 'question_marks', 'questionNumber'].includes(fk) && fv !== null && fv !== undefined && fv !== '')
               .map(([fk, fv]) => `${fk}: ${typeof fv === 'string' ? fv : JSON.stringify(fv)}`)
               .join('\n');
             if (fallbackSummary) lines.push(fallbackSummary);

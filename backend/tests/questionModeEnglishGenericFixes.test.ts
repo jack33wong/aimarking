@@ -4,7 +4,10 @@ import { getPrompt } from '../config/prompts.js';
 import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
 import { questionDetectionService } from '../services/marking/questionDetectionService.js';
 import { MarkingServiceLocator } from '../services/marking/MarkingServiceLocator.js';
-import { QuestionModeHandlerService } from '../services/marking/QuestionModeHandlerService.js';
+import {
+  QuestionModeHandlerService,
+  resolveQuestionModeThinkingOverride,
+} from '../services/marking/QuestionModeHandlerService.js';
 import { convertMarkingSchemeToPlainText } from '../services/marking/MarkingHelpers.js';
 import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
 import { ModelProvider } from '../utils/ModelProvider.js';
@@ -553,6 +556,290 @@ describe('Question Mode & Generic Mode English Subject-Awareness Fixes (Problems
       expect(userPrompt).toContain('Any two points.');
       expect(userPrompt).toContain('feeling worthless');
       expect(userPrompt).not.toContain('No marking scheme available.');
+    });
+
+    it('uses callGeminiText (never callGeminiChat) for plain text in QuestionMode and uses dbParentMarks instead of over-summing grouped sub-questions', async () => {
+      jest.spyOn(MarkingSchemeOrchestrationService, 'orchestrateMarkingSchemeLookup').mockResolvedValue({
+        detectionStats: { total: 4, found: 4 },
+        detectionResults: ['2a', '2b', '2c', '2d'].map((qn, idx) => ({
+          question: {
+            questionNumber: qn,
+            text: `Part ${qn} prompt text`,
+            parentText: 'Most Bengal tigers are orange.',
+            sourceImageIndex: 0
+          },
+          detectionResult: {
+            found: true,
+            match: {
+              board: 'Pearson Edexcel',
+              qualification: 'IAL',
+              paperCode: 'WBI11/01',
+              examSeries: 'October/November 2020',
+              subject: 'Biology',
+              questionNumber: '2',
+              subQuestionNumber: qn.slice(1),
+              marks: 6,
+              parentQuestionMarks: 6,
+              markingScheme: { questionMarks: { marks: [{ mark: '1', answer: `Answer ${idx + 1}` }] } }
+            }
+          }
+        }))
+      } as any);
+
+      const textSpy = jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValue({
+        content: '<span class="model_question">Q2</span><div class="model_answer"><p>Model answer.</p></div>',
+        usageTokens: 100,
+        inputTokens: 60,
+        outputTokens: 40
+      } as any);
+      const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat');
+      jest.spyOn(SessionManagementService, 'uploadOriginalFiles').mockResolvedValue({ originalImageLinks: [] } as any);
+      jest.spyOn(SessionManagementService, 'persistQuestionSession').mockResolvedValue({ sessionId: 'sess-wbi-q2', unifiedSession: {} } as any);
+
+      await QuestionModeHandlerService.handleQuestionMode({
+        classificationResult: {
+          category: 'questionOnly',
+          questions: [
+            {
+              questionNumber: '2',
+              text: 'Most Bengal tigers are orange.',
+              subQuestions: ['a', 'b', 'c', 'd'].map((p) => ({ part: p, text: `Part 2${p} prompt text` }))
+            }
+          ]
+        },
+        standardizedPages: [{ pageIndex: 0, imageData: 'base64', originalFileName: 'WBI11_01.pdf' } as any],
+        files: [{ originalname: 'WBI11_01.pdf', buffer: Buffer.from('') } as any],
+        actualModel: 'gemini-helium',
+        userId: 'user-1',
+        submissionId: 'sub-wbi-q2',
+        req: { body: {} },
+        res: { write: jest.fn(), end: jest.fn() } as any,
+        startTime: Date.now(),
+        logStep: () => () => {},
+        usageTracker: undefined as any,
+        suppressSseCompletion: true,
+        examPaperHint: 'WBI11/01 October/November 2020',
+        subjectProfile: SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+        coverMeta: { examBoard: 'Pearson Edexcel', paperCode: 'WBI11/01', examSeries: 'October/November 2020', qualification: 'IAL' }
+      });
+
+      expect(chatSpy).not.toHaveBeenCalled();
+      expect(textSpy).toHaveBeenCalledTimes(1);
+      expect(textSpy.mock.calls[0][1]).toContain('MAXIMUM MARKS: 6');
+      expect(textSpy.mock.calls[0][1]).not.toContain('MAXIMUM MARKS: 24');
+      // Preserves sub-part labels instead of clobbering to bare "2"
+      expect(textSpy.mock.calls[0][1]).toContain('(a) Part 2a prompt text');
+      expect(textSpy.mock.calls[0][1]).toContain('(b) Part 2b prompt text');
+      expect(textSpy.mock.calls[0][1]).toContain('(c) Part 2c prompt text');
+      expect(textSpy.mock.calls[0][1]).toContain('(d) Part 2d prompt text');
+
+      // Verify diagram-referencing question attaches valid page image even when official mark scheme exists
+      chatSpy.mockResolvedValue({
+        content: '<span class="model_question">Q3</span><div class="model_answer"><p>Diagram answer.</p></div>',
+        usageTokens: 120,
+        inputTokens: 70,
+        outputTokens: 50
+      } as any);
+      jest.spyOn(MarkingSchemeOrchestrationService, 'orchestrateMarkingSchemeLookup').mockResolvedValueOnce({
+        detectionStats: { total: 1, found: 1 },
+        detectionResults: [
+          {
+            question: {
+              questionNumber: '3a',
+              text: 'The diagram illustrates the cardiac cycle. Calculate duration.',
+              parentText: 'Cardiac cycle stem.',
+              sourceImageIndex: 0
+            },
+            detectionResult: {
+              found: true,
+              match: {
+                board: 'Pearson Edexcel',
+                qualification: 'IAL',
+                paperCode: 'WBI11/01',
+                examSeries: 'October/November 2020',
+                subject: 'Biology',
+                questionNumber: '3',
+                marks: 2,
+                parentQuestionMarks: 2,
+                markingScheme: { questionMarks: { marks: [{ mark: '1', answer: '0.32 s' }] } }
+              }
+            }
+          }
+        ]
+      } as any);
+
+      await QuestionModeHandlerService.handleQuestionMode({
+        classificationResult: {
+          category: 'questionOnly',
+          questions: [{ questionNumber: '3', text: 'Cardiac cycle stem.', subQuestions: [{ part: 'a', text: 'The diagram illustrates the cardiac cycle. Calculate duration.' }] }]
+        },
+        standardizedPages: [{ pageIndex: 0, imageData: 'data:image/jpeg;base64,DIAGRAMPAGE', originalFileName: 'WBI11_01.pdf' } as any],
+        files: [{ originalname: 'WBI11_01.pdf', buffer: Buffer.from('') } as any],
+        actualModel: 'gemini-helium',
+        userId: 'user-1',
+        submissionId: 'sub-wbi-q3',
+        req: { body: {} },
+        res: { write: jest.fn(), end: jest.fn() } as any,
+        startTime: Date.now(),
+        logStep: () => () => {},
+        usageTracker: undefined as any,
+        suppressSseCompletion: true,
+        examPaperHint: 'WBI11/01 October/November 2020',
+        subjectProfile: SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+        coverMeta: { examBoard: 'Pearson Edexcel', paperCode: 'WBI11/01', examSeries: 'October/November 2020', qualification: 'IAL' }
+      });
+
+      expect(chatSpy).toHaveBeenCalledTimes(1);
+      expect(chatSpy.mock.calls[0][2]).toEqual(['data:image/jpeg;base64,DIAGRAMPAGE']);
+      chatSpy.mockClear();
+
+      // Verify BYOMS/custom scheme without parentQuestionMarks still caps grouped sub-questions at parent marks (9, not 45)
+      textSpy.mockClear();
+      jest.spyOn(MarkingSchemeOrchestrationService, 'orchestrateMarkingSchemeLookup').mockResolvedValueOnce({
+        detectionStats: { total: 5, found: 5 },
+        detectionResults: ['3a', '3ai', '3aii', '3aiii', '3aiv'].map((qn) => ({
+          question: {
+            questionNumber: qn,
+            text: `Part ${qn} prompt`,
+            parentText: 'Cardiac cycle stem.',
+            sourceImageIndex: 0
+          },
+          detectionResult: {
+            found: true,
+            match: {
+              board: 'Pearson Edexcel',
+              qualification: 'IAL',
+              paperCode: 'WBI11/01',
+              examSeries: 'October/November 2020',
+              subject: 'Biology',
+              questionNumber: '3',
+              marks: 9,
+              // parentQuestionMarks intentionally undefined (BYOMS/custom scheme shape)
+              markingScheme: { questionMarks: { marks: [{ mark: '1', answer: 'ans' }] } }
+            }
+          }
+        }))
+      } as any);
+
+      await QuestionModeHandlerService.handleQuestionMode({
+        classificationResult: {
+          category: 'questionOnly',
+          questions: [{ questionNumber: '3', text: 'Cardiac cycle stem.', subQuestions: ['a', 'ai', 'aii', 'aiii', 'aiv'].map((p) => ({ part: p, text: `Part 3${p} prompt` })) }]
+        },
+        standardizedPages: [{ pageIndex: 0, imageData: 'base64', originalFileName: 'WBI11_01.pdf' } as any],
+        files: [{ originalname: 'WBI11_01.pdf', buffer: Buffer.from('') } as any],
+        actualModel: 'gemini-helium',
+        userId: 'user-1',
+        submissionId: 'sub-wbi-q3-byoms',
+        req: { body: {} },
+        res: { write: jest.fn(), end: jest.fn() } as any,
+        startTime: Date.now(),
+        logStep: () => () => {},
+        usageTracker: undefined as any,
+        suppressSseCompletion: true,
+        examPaperHint: 'WBI11/01 October/November 2020',
+        subjectProfile: SUBJECT_PROFILES.UNIVERSAL_BYOMS,
+        coverMeta: { examBoard: 'Pearson Edexcel', paperCode: 'WBI11/01', examSeries: 'October/November 2020', qualification: 'IAL' }
+      });
+
+      expect(textSpy).toHaveBeenCalledTimes(1);
+      expect(textSpy.mock.calls[0][1]).toContain('MAXIMUM MARKS: 9');
+      expect(textSpy.mock.calls[0][1]).not.toContain('MAXIMUM MARKS: 45');
+
+      // Also verify direct call to generateChatResponse with useOcrText=false and plain text does not route to callGeminiChat
+      textSpy.mockClear();
+      await MarkingServiceLocator.generateChatResponse(
+        'Lead-in Context:\nPlain question text only',
+        'Lead-in Context:\nPlain question text only',
+        'gemini-helium' as any,
+        'questionOnly',
+        false,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        SUBJECT_PROFILES.UNIVERSAL_BYOMS
+      );
+      expect(chatSpy).not.toHaveBeenCalled();
+      expect(textSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolveQuestionModeThinkingOverride keeps MEDIUM for essays/LoR/no-scheme/non-fast and drops structured official point-based Qs to LOW', () => {
+      // Keeps MEDIUM: English Language / Literature LoR paradigm
+      expect(
+        resolveQuestionModeThinkingOverride({
+          hasOfficialScheme: true,
+          combinedMarkingScheme: 'AO5/AO6 guidance',
+          combinedQuestionText: 'Write an article',
+          paradigm: 'LEVEL_OF_RESPONSE',
+          isFastTier: true,
+        }).thinkingLevel
+      ).toBeUndefined();
+
+      // Keeps MEDIUM: Biology 6-mark LoR (Indicative Content / Level Descriptors)
+      expect(
+        resolveQuestionModeThinkingOverride({
+          hasOfficialScheme: true,
+          combinedMarkingScheme: 'Indicative Content: triplet code, degenerate, non-overlapping. Level Descriptors: L3 (5-6m)',
+          combinedQuestionText: 'Explain the nature of the genetic code.',
+          paradigm: 'POINT_BASED',
+          maxSubQuestionMarks: 6,
+          isFastTier: true,
+        }).thinkingLevel
+      ).toBeUndefined();
+
+      // Keeps MEDIUM: Printed QWC asterisk *(a)
+      expect(
+        resolveQuestionModeThinkingOverride({
+          hasOfficialScheme: true,
+          combinedMarkingScheme: '- [1 mark] point',
+          combinedQuestionText: '*(a) Explain the nature of the genetic code.',
+          paradigm: 'POINT_BASED',
+          maxSubQuestionMarks: 4,
+          isFastTier: true,
+        }).thinkingLevel
+      ).toBeUndefined();
+
+      // Keeps MEDIUM: No official mark scheme (solving from first principles)
+      expect(
+        resolveQuestionModeThinkingOverride({
+          hasOfficialScheme: false,
+          combinedMarkingScheme: '',
+          combinedQuestionText: 'State the probability.',
+          paradigm: 'POINT_BASED',
+          maxSubQuestionMarks: 1,
+          isFastTier: true,
+        }).thinkingLevel
+      ).toBeUndefined();
+
+      // Keeps MEDIUM/HIGH: Non-fast tier (thinking / pro)
+      expect(
+        resolveQuestionModeThinkingOverride({
+          hasOfficialScheme: true,
+          combinedMarkingScheme: '- [1 mark] combination of alleles',
+          combinedQuestionText: 'State what is meant by genotype. (1)',
+          paradigm: 'POINT_BASED',
+          maxSubQuestionMarks: 1,
+          isFastTier: false,
+        }).thinkingLevel
+      ).toBeUndefined();
+
+      // Drops to LOW: Structured point-based official scheme on fast tier (e.g. Bio Q1-Q5, Q7, short Maths)
+      const lowDecision = resolveQuestionModeThinkingOverride({
+        hasOfficialScheme: true,
+        combinedMarkingScheme: 'Part 2a: - [1 mark] combination of alleles\nPart 2b: - [1 mark] 1 in 2',
+        combinedQuestionText: 'State what is meant by genotype. (1)',
+        paradigm: 'POINT_BASED',
+        maxSubQuestionMarks: 3,
+        standaloneTotalMarks: 6,
+        isGrouped: true,
+        isFastTier: true,
+      });
+      expect(lowDecision).toEqual({
+        thinkingLevel: 'LOW',
+        forceThinkingLevel: true,
+        reason: 'official_point_based_scheme',
+      });
     });
   });
 });

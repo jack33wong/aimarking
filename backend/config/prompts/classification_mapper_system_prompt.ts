@@ -2,7 +2,7 @@ export default `Fast exam-page mapper. Return minified JSON ONLY with exact leng
 
 SCHEMA:
 {"p":[{"c":"qa","q":[["4",["bi","bii"]]]}]}
-- "c": "qa" (handwriting/student work/drawing prompt: draw,plot,sketch,complete+graph/diagram/curve/shape), "qo" (printed Q + blank answer space only), "fp" (exam front cover metadata ONLY), "m" (blank/interior filler/"BLANK PAGE"/unwritten "Extra space"/pure Reading Insert Source A/B; "q":[]).
+- "c": "qa" (visible student handwriting, ticked/crossed MCQ boxes, or visibly drawn student marks/lines/curves/bars/circles on a grid or diagram — NEVER from printed "draw/sketch/plot/complete" wording or blank printed diagrams alone), "qo" (printed Q + blank answer space/blank printed diagram only), "fp" (exam front cover metadata ONLY), "m" (blank/interior filler/"BLANK PAGE"/unwritten "Extra space"/pure Reading Insert Source A/B; "q":[]).
 - "q": array of items in visual top-to-bottom order:
   * standalone question: "1"
   * question with sub-parts: ["3",["b","c"]] or ["4",["bi","bii"]]

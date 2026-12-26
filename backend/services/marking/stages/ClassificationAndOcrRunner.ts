@@ -1651,7 +1651,11 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             const qmSeriesConflict = Boolean(
                 coverMeta?.examSeries &&
                 questionModeCustomScheme?.examDetails?.exam_series &&
-                hasSeriesConflict(coverMeta.examSeries, questionModeCustomScheme.examDetails.exam_series)
+                hasSeriesConflict(
+                    coverMeta.examSeries,
+                    questionModeCustomScheme.examDetails.exam_series,
+                    coverMeta.examBoard || questionModeCustomScheme.examDetails.board
+                )
             );
             if (!qmSeriesConflict) {
                 const paperStatedTotal = resolveCoverPriorityPaperTotal(geometryResults);

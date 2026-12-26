@@ -1,7 +1,8 @@
 import { getFirestore } from '../config/firebase.js';
 import { detectCanonicalQualification, getShortExamBoard, getShortSubjectName } from './marking/MarkingHelpers.js';
 import { sanitizePaperCodeForTitle } from '../utils/TextNormalizationUtils.js';
-import { inferSubjectFromCode } from '../domain/curriculum/index.js';
+import { inferSubjectFromCode, normalizeFullPaperCode } from '../domain/curriculum/index.js';
+import { hasSeriesConflict } from './marking/questionDetectionService.js';
 
 export class ExamReferenceService {
     private static db = getFirestore();
@@ -24,8 +25,9 @@ export class ExamReferenceService {
             variations.push(spaceVariation, slashVariation);
         }
 
-        // 2. Aggressively Handle MonthYear concatenation (e.g. "nov2024" -> "nov 2024", "november2020" -> "november 2020", "jun25" -> "jun 2025")
-        const monthYearRegex = /([a-z]{3,})(\d{2,4})/i;
+        // 2. Handle real MonthYear concatenation ONLY (e.g. "nov2024" -> "nov 2024", "november2020" -> "november 2020", "jun25" -> "jun 2025")
+        // Never match arbitrary paper codes such as "wbi11" -> "wbi 2011".
+        const monthYearRegex = /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|summer|winter|autumn|spring)((?:19|20)?\d{2})$/i;
         const expandedVariations = [...variations];
 
         variations.forEach(v => {
@@ -105,8 +107,32 @@ export class ExamReferenceService {
     }
 
     /**
+     * Extracts an explicit exam paper code (e.g. "WBI11/01", "9MA0/01", "1MA1/2H", "9701/22")
+     * from a user or dropdown paper string, normalized via `normalizeFullPaperCode`.
+     */
+    public static extractExplicitPaperCode(input: string): string | null {
+        const upper = String(input || '').toUpperCase();
+        if (!upper.trim()) return null;
+        const patterns = [
+            /\b([A-Z]\d{3}\s*[/\-]\s*\d{1,2}[A-Z]{0,2})\b/,
+            /\b([A-Z]{3}\d{2}\s*[/\-]\s*\d{1,2}[A-Z]{0,2})\b/,
+            /\b(\d[A-Z]{2}\d\s*[/\-]\s*\d{1,2}[A-Z]{0,2})\b/,
+            /\b(\d{4}\s*[/\-]\s*\d{1,2}[A-Z]{0,2})\b/,
+        ];
+        for (const re of patterns) {
+            const m = upper.match(re);
+            if (!m) continue;
+            const candidate = m[1].replace(/\s+/g, '').replace(/-/g, '/');
+            if (/^(19|20)\d{2}\//.test(candidate)) continue;
+            return normalizeFullPaperCode(candidate) || candidate;
+        }
+        return null;
+    }
+
+    /**
      * Scores a normalized exam metadata entry against search variations.
      * Shared by `findPaper` and `findMarkingSchemeByPaper`.
+     * Hard-rejects (score 0) when `rawInput` specifies a conflicting paper code or sitting.
      */
     private static scoreMetadataMatch(meta: {
         exam_board?: string;
@@ -115,8 +141,19 @@ export class ExamReferenceService {
         subject?: string;
         qualification?: string;
         tier?: string;
-    }, searchVariations: string[]): number {
+    }, searchVariations: string[], rawInput?: string): number {
         if (!meta || !meta.exam_code || !meta.exam_series) return 0;
+
+        if (rawInput && rawInput.trim()) {
+            const explicitInputCode = this.extractExplicitPaperCode(rawInput);
+            const normalizedMetaCode = normalizeFullPaperCode(meta.exam_code);
+            if (explicitInputCode && normalizedMetaCode && explicitInputCode !== normalizedMetaCode) {
+                return 0;
+            }
+            if (hasSeriesConflict(rawInput, meta.exam_series, meta.exam_board)) {
+                return 0;
+            }
+        }
 
         // Common "fluff" words that users type but aren't strictly in the database metadata
         const stopWords = new Set(['gcse', 'igcse', 'alevel', 'a-level', 'ial', 'as', 'olevel', 'o-level', 'ib', 'ap', 'national', 'level', 'tier', 'paper', 'exam', 'the', 'for']);
@@ -197,6 +234,40 @@ export class ExamReferenceService {
     }
 
     /**
+     * Direct Firestore doc lookup for a `fullExamPapers` document by ID (no fuzzy search).
+     */
+    public static async getPaperById(docId: string): Promise<any | null> {
+        const trimmed = String(docId || '').trim();
+        if (!trimmed || trimmed.includes('/')) return null;
+        try {
+            const doc = await this.db.collection('fullExamPapers').doc(trimmed).get();
+            if (doc.exists) {
+                return { id: doc.id, ...doc.data() };
+            }
+        } catch (err) {
+            console.warn(`[EXAM-REF] getPaperById("${trimmed}") failed:`, err instanceof Error ? err.message : String(err));
+        }
+        return null;
+    }
+
+    /**
+     * Direct Firestore doc lookup for a `markingSchemes` document by ID (no fuzzy search).
+     */
+    public static async getMarkingSchemeById(docId: string): Promise<{ id: string; data: any } | null> {
+        const trimmed = String(docId || '').trim();
+        if (!trimmed || trimmed.includes('/')) return null;
+        try {
+            const doc = await this.db.collection('markingSchemes').doc(trimmed).get();
+            if (doc.exists) {
+                return { id: doc.id, data: doc.data() };
+            }
+        } catch (err) {
+            console.warn(`[EXAM-REF] getMarkingSchemeById("${trimmed}") failed:`, err instanceof Error ? err.message : String(err));
+        }
+        return null;
+    }
+
+    /**
      * Finds an exam paper by ID or by searching with simplified fallbacks
      */
     public static async findPaper(paperInput: string): Promise<any | null> {
@@ -222,7 +293,7 @@ export class ExamReferenceService {
         let bestScore = 0;
 
         papers.forEach((p: any) => {
-            const score = this.scoreMetadataMatch(p.metadata, searchVariations);
+            const score = this.scoreMetadataMatch(p.metadata, searchVariations, paperInput);
             if (score > bestScore) {
                 bestScore = score;
                 bestPaper = p;
@@ -279,7 +350,7 @@ export class ExamReferenceService {
                 qualification: meta.qualification || '',
                 tier: meta.tier || '',
             };
-            const score = this.scoreMetadataMatch(normalizedMeta, searchVariations);
+            const score = this.scoreMetadataMatch(normalizedMeta, searchVariations, trimmed);
             if (score > bestScore) {
                 bestScore = score;
                 bestScheme = doc;
@@ -294,6 +365,27 @@ export class ExamReferenceService {
         const bestMeta = bestScheme.examDetails || bestScheme.metadata || {};
         console.log(`✅ [EXAM-REF] Best marking scheme match: ${bestMeta.paperCode || bestMeta.exam_code} (${bestMeta.exam_series || bestMeta.series}) with score ${bestScore}`);
         return { id: bestScheme.id, data: bestScheme };
+    }
+
+    /**
+     * Returns up to `limit` marking schemes sharing the same normalized paper code
+     * (used by LLM sitting disambiguation for undated papers or sitting mismatches).
+     */
+    public static async findMarkingSchemesByCode(paperCode: string, limit = 8): Promise<Array<{ id: string; data: any }>> {
+        const normTarget = normalizeFullPaperCode(paperCode);
+        if (!normTarget) return [];
+        const schemeSnapshot = await this.db.collection('markingSchemes').get();
+        const matches: Array<{ id: string; data: any }> = [];
+        for (const doc of schemeSnapshot.docs) {
+            const data = doc.data();
+            const meta = data?.examDetails || data?.metadata || {};
+            const rawCode = String(meta.paperCode || meta.exam_code || meta.code || '').trim();
+            if (normalizeFullPaperCode(rawCode) === normTarget) {
+                matches.push({ id: doc.id, data });
+            }
+            if (matches.length >= limit) break;
+        }
+        return matches;
     }
 
     /**

@@ -10,6 +10,8 @@ export interface PaperMetaItem {
     tier: string;
     hasFullPaper?: boolean;
     hasMarkScheme?: boolean;
+    paperDocId?: string;
+    schemeDocId?: string;
 }
 
 export interface ExamMetadata {

@@ -269,10 +269,13 @@ export function resolveExecutionPlan(
   if (
     phase === 'preInspect' ||
     phase === 'preFlight' ||
-    phase === 'blankPageCatalog' ||
     (phase === 'performanceSummary' && process.env.ENABLE_LITE_PERF_SUMMARY !== 'false')
   ) {
     tierId = 'lite';
+  } else if (phase === 'blankPageCatalog') {
+    // Default blank-page / digital structure cataloging to 'lite' (never burn user Pro/Thinking credits),
+    // while allowing explicit 'fast' / 'gemini-helium' escalation (checksum mismatch retry & diagram vision extraction).
+    tierId = (normalizedReq === 'fast' || normalizedReq === 'gemini-helium') ? 'fast' : 'lite';
   } else if (phase === 'mapper') {
     // Vision Mapper defaults to 'fast' (gemini-helium) for reliable upstream numbering;
     // explicit 'lite' callers (e.g., digital text-only mapper) stay on gemini-3.5-flash-lite.

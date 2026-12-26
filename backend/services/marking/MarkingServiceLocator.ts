@@ -171,7 +171,11 @@ export class MarkingServiceLocator {
     tracker?: UsageTracker,  // UsageTracker (optional)
     markingScheme?: string,  // NEW: Marking scheme for model answer generation
     subjectProfile?: SubjectProfile,
-    referenceImages?: string[] // Optional source/passage or visual question page images for multimodal Question Mode
+    referenceImages?: string[], // Optional source/passage or visual question page images for multimodal Question Mode
+    thinkingOptions?: {
+      thinkingLevelOverride?: 'NONE' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+      forceThinkingLevel?: boolean;
+    }
   ): Promise<{ response: string; apiUsed: string; confidence: number; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
 
     // Debug mode: Return mock response
@@ -235,11 +239,20 @@ export class MarkingServiceLocator {
       console.log('==================================================================\n');
     }
 
+    const isImagePayload = (val: unknown): val is string => {
+      if (typeof val !== 'string') return false;
+      const trimmed = val.trim();
+      if (!trimmed) return false;
+      if (/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) return true;
+      return /^[A-Za-z0-9+/]{64,}={0,2}$/.test(trimmed);
+    };
+
     const validRefImagesForCall = Array.isArray(referenceImages)
-      ? referenceImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
+      ? referenceImages.filter(isImagePayload)
       : [];
     // Ensure single image uploads (`compressedImage`) are actually forwarded to multimodal calls
-    if (compressedImage && !validRefImagesForCall.includes(compressedImage)) {
+    // without ever treating plain question/OCR text as base64 image bytes.
+    if (isImagePayload(compressedImage) && !validRefImagesForCall.includes(compressedImage)) {
       validRefImagesForCall.unshift(compressedImage);
     }
 
@@ -273,7 +286,8 @@ export class MarkingServiceLocator {
         validatedModel,
         tracker,
         category,
-        validRefImagesForCall
+        validRefImagesForCall,
+        thinkingOptions
       );
     } catch (error) {
       // Check if this is our validation error (fail fast)
@@ -375,7 +389,11 @@ export class MarkingServiceLocator {
     model: ModelType = 'gemini-2.5-flash',
     tracker?: any,
     category?: "questionOnly" | "questionAnswer" | "metadata" | "frontPage",
-    referenceImages?: string[]
+    referenceImages?: string[],
+    thinkingOptions?: {
+      thinkingLevelOverride?: 'NONE' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+      forceThinkingLevel?: boolean;
+    }
   ): Promise<{ response: string; apiUsed: string; confidence: number; usageTokens: number; inputTokens?: number; outputTokens?: number }> {
     try {
       const validRefImages = Array.isArray(referenceImages)
@@ -419,9 +437,33 @@ export class MarkingServiceLocator {
       const isQuestionOnly = category === "questionOnly";
       const phase = isQuestionOnly ? 'questionMode' : 'marking';
 
+      const hasThinkingOverride = Boolean(thinkingOptions?.thinkingLevelOverride);
       const result = validRefImages.length > 0
-        ? await ModelProvider.callGeminiChat(systemPrompt, userPrompt, validRefImages, model, false, tracker, phase)
-        : await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, phase);
+        ? (hasThinkingOverride
+            ? await ModelProvider.callGeminiChat(
+                systemPrompt,
+                userPrompt,
+                validRefImages,
+                model,
+                false,
+                tracker,
+                phase,
+                thinkingOptions!.thinkingLevelOverride,
+                thinkingOptions?.forceThinkingLevel ? { forceThinkingLevel: true } : undefined
+              )
+            : await ModelProvider.callGeminiChat(systemPrompt, userPrompt, validRefImages, model, false, tracker, phase))
+        : (hasThinkingOverride
+            ? await ModelProvider.callGeminiText(
+                systemPrompt,
+                userPrompt,
+                model,
+                false,
+                tracker,
+                phase,
+                thinkingOptions!.thinkingLevelOverride,
+                thinkingOptions?.forceThinkingLevel ? { forceThinkingLevel: true } : undefined
+              )
+            : await ModelProvider.callGeminiText(systemPrompt, userPrompt, model, false, tracker, phase));
 
       if (process.env.LOG_AI_MARKING_RESPONSE === 'true') {
         console.log('\n========================================');

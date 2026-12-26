@@ -9,6 +9,7 @@ import { MarkingPromptService } from './MarkingPromptService.js';
 import { ProgressTracker, getStepsForMode } from '../../utils/progressTracker.js';
 import { getSuggestedFollowUpConfig, isValidSuggestedFollowUpMode } from '../../config/suggestedFollowUpConfig.js';
 import { UsageTracker } from '../../utils/UsageTracker.js';
+import { compareCanonicalQuestionKeys } from '../../domain/curriculum/index.js';
 
 export interface SuggestedFollowUpRequest {
   mode: string;
@@ -196,77 +197,161 @@ export class SuggestedFollowUpService {
     if (!scheme) return '';
     if (typeof scheme === 'string') return scheme;
 
-    let lorOutput = '';
+    const formatLevelLine = (lvl: any): string => {
+      if (typeof lvl === 'string') return `- ${lvl}`;
+      const label =
+        lvl?.level !== undefined && lvl?.level !== null && String(lvl.level) !== ''
+          ? `Level ${lvl.level}`
+          : lvl?.levelNumber !== undefined && lvl?.levelNumber !== null && String(lvl.levelNumber) !== ''
+            ? `Level ${lvl.levelNumber}`
+            : (lvl?.label || 'Level');
 
-    // Check for Level-of-Response (LoR) fields
-    if (typeof scheme === 'object') {
-      const parts: string[] = [];
-
-      // 1. Levels / Descriptors
-      const levels = scheme.levels || scheme.levelDescriptors || scheme.rubric?.levels;
-      if (Array.isArray(levels) && levels.length > 0) {
-        parts.push('### MARK SCHEME LEVELS & DESCRIPTORS:');
-        levels.forEach((lvl: any) => {
-          const lNum = lvl.level || lvl.levelNumber || '';
-          const lMarks = lvl.marks || lvl.markRange || '';
-          const lDesc = lvl.descriptor || lvl.description || lvl.skills || '';
-          parts.push(`- Level ${lNum} (${lMarks}): ${lDesc}`);
-        });
-      } else if (typeof levels === 'string') {
-        parts.push(`### MARK SCHEME LEVELS:\n${levels}`);
+      let range = '';
+      if (lvl?.minMarks !== undefined && lvl?.maxMarks !== undefined) {
+        range = lvl.minMarks === lvl.maxMarks ? `${lvl.minMarks} marks` : `${lvl.minMarks}–${lvl.maxMarks} marks`;
+      } else if (Array.isArray(lvl?.markRange) && lvl.markRange.length >= 2) {
+        range = `${lvl.markRange[0]}–${lvl.markRange[1]} marks`;
+      } else if (lvl?.markRange || lvl?.marks) {
+        range = String(lvl.markRange || lvl.marks).trim();
       }
 
-      // 2. Indicative Standard / Content Exemplars
-      const indicative = scheme.indicativeStandard || scheme.indicativeContent || scheme.exemplars;
-      if (indicative) {
-        if (Array.isArray(indicative)) {
-          parts.push('### INDICATIVE STANDARD & CONTENT:');
-          indicative.forEach((item: any) => parts.push(`- ${typeof item === 'string' ? item : JSON.stringify(item)}`));
-        } else if (typeof indicative === 'string') {
-          parts.push(`### INDICATIVE STANDARD:\n${indicative}`);
-        } else if (typeof indicative === 'object') {
-          parts.push(`### INDICATIVE STANDARD:\n${JSON.stringify(indicative, null, 2)}`);
-        }
+      const descList = Array.isArray(lvl?.descriptors)
+        ? lvl.descriptors
+        : Array.isArray(lvl?.skillsDescriptors)
+          ? lvl.skillsDescriptors
+          : [];
+      const desc = descList.length > 0
+        ? descList.map((d: any) => String(d || '').trim()).filter(Boolean).join('; ')
+        : String(
+            lvl?.descriptor ||
+            lvl?.description ||
+            lvl?.skills ||
+            (lvl?.label && lvl.label !== label ? lvl.label : '')
+          ).trim();
+
+      const header = range ? `${label} (${range})` : label;
+      return desc ? `- ${header}: ${desc}` : `- ${header}`;
+    };
+
+    const hasNonEmptyList = (val: any): boolean =>
+      Array.isArray(val) && val.some((x) => x !== null && x !== undefined && String(x).trim() !== '');
+
+    const hasNonEmptyText = (val: any): boolean =>
+      typeof val === 'string' && val.trim().length > 0;
+
+    const formatListOrTextSection = (header: string, value: any): string | null => {
+      if (!value) return null;
+      if (Array.isArray(value)) {
+        const cleaned = value
+          .map((item: any) => (typeof item === 'string' ? item.trim() : JSON.stringify(item)))
+          .filter((s: string) => s.length > 0);
+        if (cleaned.length === 0) return null;
+        return `${header}\n${cleaned.map((s) => `- ${s}`).join('\n')}`;
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed ? `${header}\n${trimmed}` : null;
+      }
+      if (typeof value === 'object') {
+        return `${header}\n${JSON.stringify(value, null, 2)}`;
+      }
+      return null;
+    };
+
+    const hasRealLorDetails = (obj: any): boolean => {
+      if (!obj || typeof obj !== 'object') return false;
+      const levels = obj.levels ?? obj.levelDescriptors ?? obj.level_descriptors ?? obj.rubric?.levels;
+      const indicativeStandard = obj.indicativeStandard ?? obj.indicative_standard ?? obj.exemplars;
+      const indicativeContent = obj.indicativeContent ?? obj.indicative_content;
+      const aoBullets = obj.aoContentBullets ?? obj.contentBullets;
+      return (
+        hasNonEmptyList(levels) ||
+        hasNonEmptyText(levels) ||
+        hasNonEmptyList(indicativeStandard) ||
+        hasNonEmptyText(indicativeStandard) ||
+        hasNonEmptyList(indicativeContent) ||
+        hasNonEmptyText(indicativeContent) ||
+        hasNonEmptyList(aoBullets) ||
+        hasNonEmptyText(aoBullets)
+      );
+    };
+
+    const formatLorDetails = (obj: any, mode: 'top' | 'part'): string => {
+      if (!obj || typeof obj !== 'object') return '';
+      const parts: string[] = [];
+
+      const levelsHeader = mode === 'top' ? '### MARK SCHEME LEVELS & DESCRIPTORS:' : '[LEVEL DESCRIPTORS]';
+      const indStdHeader = mode === 'top' ? '### INDICATIVE STANDARD:' : '[INDICATIVE STANDARD]';
+      const indContentHeader = mode === 'top' ? '### INDICATIVE CONTENT:' : '[INDICATIVE CONTENT]';
+      const aoHeader = mode === 'top' ? '### AO CONTENT POINTS:' : '[AO CONTENT POINTS]';
+      const guidanceHeader = mode === 'top' ? '### MARKING GUIDANCE:' : '[GUIDANCE]';
+
+      // 1. Levels / Descriptors
+      const levels = obj.levels ?? obj.levelDescriptors ?? obj.level_descriptors ?? obj.rubric?.levels;
+      if (Array.isArray(levels) && levels.length > 0) {
+        parts.push(`${levelsHeader}\n${levels.map(formatLevelLine).join('\n')}`);
+      } else if (hasNonEmptyText(levels)) {
+        parts.push(`${levelsHeader}\n${levels.trim()}`);
+      }
+
+      // 2. Indicative Standard & Indicative Content (render both if distinct and non-empty)
+      const indicativeStandard = obj.indicativeStandard ?? obj.indicative_standard ?? obj.exemplars;
+      const indicativeContent = obj.indicativeContent ?? obj.indicative_content;
+      const stdSection = formatListOrTextSection(indStdHeader, indicativeStandard);
+      if (stdSection) parts.push(stdSection);
+      if (indicativeContent !== indicativeStandard) {
+        const contentSection = formatListOrTextSection(indContentHeader, indicativeContent);
+        if (contentSection) parts.push(contentSection);
       }
 
       // 3. AO Content Bullets
-      const aoBullets = scheme.aoContentBullets || scheme.contentBullets;
-      if (aoBullets) {
-        if (Array.isArray(aoBullets)) {
-          parts.push('### AO CONTENT POINTS:');
-          aoBullets.forEach((item: any) => parts.push(`- ${typeof item === 'string' ? item : JSON.stringify(item)}`));
-        } else if (typeof aoBullets === 'string') {
-          parts.push(`### AO CONTENT POINTS:\n${aoBullets}`);
+      const aoBullets = obj.aoContentBullets ?? obj.contentBullets;
+      const aoSection = formatListOrTextSection(aoHeader, aoBullets);
+      if (aoSection) parts.push(aoSection);
+
+      // 4. General / Specific Marking Guidance (strictly omit when empty)
+      const guidance = obj.guidance ?? obj.additional_guidance ?? obj.generalMarkingGuidance;
+      const guidanceSection = formatListOrTextSection(guidanceHeader, guidance);
+      if (guidanceSection) parts.push(guidanceSection);
+
+      // 5. Examiner Report Insights (top-level only)
+      if (mode === 'top') {
+        const report = obj.examinerReport;
+        if (report) {
+          const reportSection = formatListOrTextSection('### EXAMINER REPORT:', report);
+          if (reportSection) parts.push(reportSection);
+        }
+
+        // 6. Raw text / schemeText fallback
+        if (parts.length === 0 && (obj.rawText || obj.schemeText || obj.text)) {
+          const fallback = String(obj.rawText || obj.schemeText || obj.text).trim();
+          if (fallback) parts.push(fallback);
         }
       }
 
-      // 4. General / Specific Marking Guidance
-      const guidance = scheme.guidance || scheme.generalMarkingGuidance;
-      if (guidance) {
-        if (Array.isArray(guidance)) {
-          parts.push('### MARKING GUIDANCE:');
-          guidance.forEach((g: any) => parts.push(`- ${typeof g === 'string' ? g : JSON.stringify(g)}`));
-        } else if (typeof guidance === 'string') {
-          parts.push(`### MARKING GUIDANCE:\n${guidance}`);
-        }
-      }
+      return parts.join(mode === 'top' ? '\n\n' : '\n').trim();
+    };
 
-      // 5. Examiner Report Insights if present on scheme
-      const report = scheme.examinerReport;
-      if (report) {
-        if (typeof report === 'string') {
-          parts.push(`### EXAMINER REPORT:\n${report}`);
-        } else if (typeof report === 'object') {
-          parts.push(`### EXAMINER REPORT:\n${JSON.stringify(report, null, 2)}`);
-        }
-      }
+    const isPlaceholderLorSummaryMark = (m: any): boolean => {
+      const mk = String(m?.mark || '').trim();
+      const ans = String(m?.answer || m?.text || '').trim();
+      return (
+        /^level\s+of\s+response$/i.test(mk) &&
+        (/level\s+of\s+response\s+summary/i.test(ans) || /holistic\s+rubric\s+band\s+assessment/i.test(ans))
+      );
+    };
 
-      // 6. Raw text / schemeText fallback
-      if (parts.length === 0 && (scheme.rawText || scheme.schemeText || scheme.text)) {
-        parts.push(scheme.rawText || scheme.schemeText || scheme.text);
-      }
+    let lorOutput = '';
+    let hasTopLevelLor = false;
+    let subMetaMap: Record<string, any> = {};
 
-      lorOutput = parts.join('\n\n').trim();
+    // Check for Level-of-Response (LoR) fields
+    if (typeof scheme === 'object' && !Array.isArray(scheme)) {
+      hasTopLevelLor = hasRealLorDetails(scheme);
+      lorOutput = formatLorDetails(scheme, 'top');
+      if (scheme.subQuestionMetadata && typeof scheme.subQuestionMetadata === 'object') {
+        subMetaMap = scheme.subQuestionMetadata;
+      }
     }
 
     // Handle Object Wrapper (Sanitized Scheme) - extract the marks array
@@ -276,12 +361,14 @@ export class SuggestedFollowUpService {
     }
 
     let marksOutput = '';
-    if (Array.isArray(marksArray)) {
+    const hasSubMeta = Object.keys(subMetaMap).length > 0;
+    if (Array.isArray(marksArray) || hasSubMeta) {
+      const entries = Array.isArray(marksArray) ? marksArray : [];
       // Grouping Logic: Check if marks have sub-question identifiers
       const groups: Record<string, any[]> = {};
       const ungrouped: any[] = [];
 
-      marksArray.forEach((m: any) => {
+      entries.forEach((m: any) => {
         // Handle various sub-question identifiers (question_part from ModelAnswerController, subQuestion from others)
         const part = m.question_part || m.subQuestion;
         if (part) {
@@ -300,27 +387,47 @@ export class SuggestedFollowUpService {
         return `- ${s.mark || 'Mark'}: ${s.answer || s.text || ''} ${comment}`.trim();
       };
 
-      const sortedParts = Object.keys(groups).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const sortedParts = Array.from(new Set([...Object.keys(groups), ...Object.keys(subMetaMap)])).sort(
+        compareCanonicalQuestionKeys
+      );
 
       if (sortedParts.length > 0) {
         let output = '';
         sortedParts.forEach(part => {
+          const subMeta = subMetaMap[part];
+          const partLor = subMeta ? formatLorDetails(subMeta, 'part') : '';
+          const partHasRealLor = subMeta ? hasRealLorDetails(subMeta) : false;
+          const partMarks = (groups[part] || []).filter(
+            (m) => !(partHasRealLor && isPlaceholderLorSummaryMark(m))
+          );
+
+          if (partMarks.length === 0 && !partLor) return;
+
           output += `[Part ${part}]\n`;
-          groups[part].forEach(m => {
+          partMarks.forEach(m => {
             output += `${formatMark(m)}\n`;
           });
+          if (partLor) {
+            output += `${partLor}\n`;
+          }
           output += '\n';
         });
 
-        if (ungrouped.length > 0) {
+        const filteredUngrouped = hasTopLevelLor
+          ? ungrouped.filter((m) => !isPlaceholderLorSummaryMark(m))
+          : ungrouped;
+        if (filteredUngrouped.length > 0) {
           output += `[General]\n`;
-          ungrouped.forEach(m => {
+          filteredUngrouped.forEach(m => {
             output += `${formatMark(m)}\n`;
           });
         }
         marksOutput = output.trim();
       } else {
-        marksOutput = marksArray.map(formatMark).join('\n');
+        const filteredEntries = hasTopLevelLor
+          ? entries.filter((m) => !isPlaceholderLorSummaryMark(m))
+          : entries;
+        marksOutput = filteredEntries.map(formatMark).join('\n');
       }
     }
 

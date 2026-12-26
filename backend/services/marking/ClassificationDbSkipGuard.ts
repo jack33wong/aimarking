@@ -20,6 +20,7 @@
  */
 
 import { getBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
+import { normQuestionKey } from '../../domain/curriculum/index.js';
 import { isEvalColdCache } from '../../utils/EvalEnvironment.js';
 import { hasUnofficialPaperIndicators, hasVerifiedUnofficialGeometryFlag } from './MarkingHelpers.js';
 import { normalizeFullPaperCode } from './PreFlightRules.js';
@@ -55,6 +56,7 @@ export interface LockedDbPaperCandidate {
   board?: string;
   paperCode: string;
   examSeries?: string;
+  parentStemByBaseQ: Map<string, string>;
   questionTextByBaseQ: Map<string, string>;
   subQuestionTextByKey: Map<string, string>;
   normalizedCorpus: string;
@@ -123,23 +125,27 @@ function extractQuestionTextAndSubs(
   qData: any,
   baseQ: string,
   subTextMap: Map<string, string>
-): string {
+): { parentStem: string; combined: string } {
   const parentText = String(
     qData?.question_text || qData?.text || qData?.question || qData?.questionText || ''
   ).trim();
   const contextText = String(qData?.context || '').trim();
-  const parts: string[] = [];
-  if (contextText) parts.push(contextText);
-  if (parentText) parts.push(parentText);
+  const stemParts: string[] = [];
+  if (contextText) stemParts.push(contextText);
+  if (parentText) stemParts.push(parentText);
+  const parentStem = stemParts.join('\n').trim();
+  const parts: string[] = [...stemParts];
 
   const walkSubs = (subs: any[], prefix: string) => {
     if (!Array.isArray(subs)) return;
     for (const sq of subs) {
       if (!sq || typeof sq !== 'object') continue;
-      const rawPart = String(sq.part || sq.sub_question_number || sq.subQuestion || sq.label || '')
-        .trim()
-        .replace(/[().\s]+/g, '')
-        .toLowerCase();
+      let rawPart = normQuestionKey(
+        sq.question_part || sq.part || sq.sub_question_number || sq.subQuestion || sq.label || ''
+      );
+      if (baseQ && rawPart.startsWith(baseQ.toLowerCase()) && rawPart.length > baseQ.length) {
+        rawPart = rawPart.slice(baseQ.length).replace(/^[.\-_]+/, '');
+      }
       const fullPart = rawPart ? `${prefix}${rawPart}` : prefix;
       const sqText = String(
         sq.question_text || sq.text || sq.question || sq.questionText || sq.sub_question || ''
@@ -148,7 +154,6 @@ function extractQuestionTextAndSubs(
         parts.push(sqText);
         if (fullPart) {
           subTextMap.set(`${baseQ}${fullPart}`, sqText);
-          if (!subTextMap.has(fullPart)) subTextMap.set(fullPart, sqText);
         }
       }
       const nested = sq.sub_questions || sq.subQuestions || sq.parts;
@@ -160,7 +165,7 @@ function extractQuestionTextAndSubs(
 
   const subs = qData?.sub_questions || qData?.subQuestions || qData?.parts;
   if (Array.isArray(subs)) walkSubs(subs, '');
-  return parts.join('\n').trim();
+  return { parentStem, combined: parts.join('\n').trim() };
 }
 
 function buildLockedCandidate(paper: any): LockedDbPaperCandidate | null {
@@ -171,6 +176,7 @@ function buildLockedCandidate(paper: any): LockedDbPaperCandidate | null {
   const paperId = String(paper?.id || `${board || ''}|${paperCode}|${examSeries || ''}`).trim();
   const displayLabel = [board, paperCode, examSeries].filter(Boolean).join(' ') || paperId;
 
+  const parentStemByBaseQ = new Map<string, string>();
   const questionTextByBaseQ = new Map<string, string>();
   const subQuestionTextByKey = new Map<string, string>();
   const questionIndexByBaseQ = new Map<string, QuestionTokenIndex>();
@@ -190,8 +196,12 @@ function buildLockedCandidate(paper: any): LockedDbPaperCandidate | null {
     if (!qData || typeof qData !== 'object') continue;
     const baseQ = getBaseQuestionNumber(String(qData.question_number || qData.questionNumber || rawKey)) || String(rawKey).trim();
     if (!baseQ) continue;
-    const combined = extractQuestionTextAndSubs(qData, baseQ, subQuestionTextByKey);
+    const { parentStem, combined } = extractQuestionTextAndSubs(qData, baseQ, subQuestionTextByKey);
     if (!combined) continue;
+    if (parentStem) {
+      const existingStem = parentStemByBaseQ.get(baseQ);
+      parentStemByBaseQ.set(baseQ, existingStem ? `${existingStem}\n${parentStem}` : parentStem);
+    }
     const existing = questionTextByBaseQ.get(baseQ);
     const merged = existing ? `${existing}\n${combined}` : combined;
     questionTextByBaseQ.set(baseQ, merged);
@@ -210,6 +220,7 @@ function buildLockedCandidate(paper: any): LockedDbPaperCandidate | null {
     board,
     paperCode,
     examSeries,
+    parentStemByBaseQ,
     questionTextByBaseQ,
     subQuestionTextByKey,
     normalizedCorpus: corpusIndex.norm,
@@ -516,7 +527,10 @@ export function backfillSkippedPrintedTextFromDb(
       if (!baseQ || /^none$/i.test(baseQ)) {
         missingSet.add('none');
       } else {
-        const dbText = lockedPaper.questionTextByBaseQ.get(baseQ);
+        const hasSubs = Array.isArray(q.subQuestions) && q.subQuestions.length > 0;
+        const dbText = hasSubs
+          ? (lockedPaper.parentStemByBaseQ.get(baseQ) || lockedPaper.questionTextByBaseQ.get(baseQ))
+          : lockedPaper.questionTextByBaseQ.get(baseQ);
         if (dbText) {
           q.text = dbText;
           hydratedCount++;
@@ -531,13 +545,34 @@ export function backfillSkippedPrintedTextFromDb(
         if (!sq || typeof sq !== 'object') continue;
         const sqHasText = typeof sq.text === 'string' && sq.text.trim().length >= 3;
         if (!sqHasText) {
-          const part = String(sq.part || '').trim().replace(/[().\s]+/g, '').toLowerCase();
+          const rawNormPart = normQuestionKey(sq.part || '');
+          const cleanPart =
+            baseQ && rawNormPart.startsWith(baseQ.toLowerCase()) && rawNormPart.length > baseQ.length
+              ? rawNormPart.slice(baseQ.length).replace(/^[.\-_]+/, '')
+              : rawNormPart;
+          const scopedKey = baseQ && cleanPart ? `${baseQ}${cleanPart}` : '';
+          const rawStartsWithBase = Boolean(baseQ && rawNormPart.startsWith(baseQ.toLowerCase()));
           const dbSubText =
-            (baseQ && part ? lockedPaper.subQuestionTextByKey.get(`${baseQ}${part}`) : undefined) ||
-            (part ? lockedPaper.subQuestionTextByKey.get(part) : undefined);
+            (scopedKey ? lockedPaper.subQuestionTextByKey.get(scopedKey) : undefined) ||
+            (rawStartsWithBase ? lockedPaper.subQuestionTextByKey.get(rawNormPart) : undefined);
           if (dbSubText) {
             sq.text = dbSubText;
             hydratedCount++;
+          } else {
+            // Check whether this is a bare parent container stub (e.g. "4b" when "4bi"/"4bii" exist in DB).
+            // Never borrow text from another question (like Q1b/Q2c/Q3aii) and don't self-heal container stubs.
+            let hasChildInDb = false;
+            if (scopedKey) {
+              for (const k of lockedPaper.subQuestionTextByKey.keys()) {
+                if (k !== scopedKey && k.startsWith(scopedKey)) {
+                  hasChildInDb = true;
+                  break;
+                }
+              }
+            }
+            if (!hasChildInDb) {
+              missingSet.add(baseQ || 'none');
+            }
           }
         }
       }

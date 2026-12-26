@@ -1611,7 +1611,45 @@ export class PreInspectService {
         ? 'user_attached'
         : 'none';
 
-    // 9. Ready — Student work detected (Maths/Eng Lang or Any Subject + Mark Scheme)
+    // 9. Ready — Blank question paper (no handwriting detected yet; checked before student_work
+    // so blank QPs with an official DB mark scheme still surface Model Answer / Explain MS actions)
+    if (
+      !hasHandwriting &&
+      nonSchemeFiles.length > 0 &&
+      nonSchemeFiles.every((f) => f.role === 'question_paper')
+    ) {
+      return {
+        decision: {
+          overallStatus: 'ready',
+          docType: 'question_paper',
+          isWarning: false,
+          examBoard,
+          subject,
+          paperCode,
+          examSeries,
+          markSchemeSource: resolvedSource,
+          matchedPaper,
+          hasMarkScheme,
+          requiresMarkScheme: false,
+          hasHandwriting: false,
+          looksLikePastPaper,
+          bannerTitle: hasCatalogedOfficialScheme
+            ? `${labelPrefix} · Official mark scheme found · Question paper detected`
+            : `${labelPrefix} · Question paper detected`,
+          bannerMessage: '',
+          suggestions: [
+            { id: 'qp-model-answer', label: 'Generate model answers for this paper', action: 'generate_model_answer' },
+            ...(hasMarkScheme
+              ? [{ id: 'qp-explain-ms', label: 'Explain the official marking scheme', action: 'explain_marking_scheme' as const }]
+              : []),
+            { id: 'attach-answers', label: 'Attach my handwritten answers to mark', action: 'attach_file' },
+          ],
+        },
+        catalogedScheme: matchedCatalogedScheme || undefined,
+      };
+    }
+
+    // 10. Ready — Student work detected (Maths/Eng Lang or Any Subject + Mark Scheme)
     if (hasHandwriting || hasMarkScheme) {
       return {
         decision: {

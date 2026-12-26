@@ -7,7 +7,13 @@ import type { Response } from 'express';
 import type { ModelType } from '../../types/index.js';
 import type { StandardizedPage } from '../../types/markingRouter.js';
 
-import { extractQuestionsFromClassification, convertMarkingSchemeToPlainText, getShortSubjectName, getShortExamBoard } from './MarkingHelpers.js';
+import {
+  extractQuestionsFromClassification,
+  convertMarkingSchemeToPlainText,
+  extractCanonicalBaseKey,
+  getShortSubjectName,
+  getShortExamBoard
+} from './MarkingHelpers.js';
 import { MarkingSchemeOrchestrationService } from './MarkingSchemeOrchestrationService.js';
 import { getSuggestedFollowUps } from './MarkingHelpers.js';
 import { createAIMessage } from '../../utils/messageUtils.js';
@@ -19,7 +25,12 @@ import type { QuestionSessionContext } from '../../types/sessionManagement.js';
 import type { Express } from 'express-serve-static-core';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { resolveSubjectProfile, type SubjectProfile } from '../../config/subjectProfiles.js';
-import type { CoverExamMetadata } from '../../domain/curriculum/index.js';
+import { resolveExecutionPlan } from '../../config/aiModels.js';
+import {
+  normQuestionKey,
+  compareCanonicalQuestionKeys,
+  type CoverExamMetadata
+} from '../../domain/curriculum/index.js';
 import type { UserInstructionProfile } from './MarkingScopeUtils.js';
 
 const MULTI_IMAGE_STEPS = [
@@ -39,6 +50,65 @@ export interface QuestionModeResult {
   sessionId: string;
   mode: 'Question';
   unifiedSession: any;
+}
+
+export interface QuestionModeThinkingDecision {
+  thinkingLevel?: 'LOW';
+  forceThinkingLevel?: boolean;
+  reason: string;
+}
+
+/**
+ * Selects question-aware thinking budget for Question Mode on the default `fast` tier:
+ * - Keeps `MEDIUM` (or higher on `thinking`/`pro`) for essays, Level-of-Response rubrics
+ *   (English Language/Lit, Biology 6-mark `*`, Humanities), `>= 6`-mark sub-questions, and
+ *   no-scheme first-principles questions.
+ * - Drops structured point-based questions backed by an official mark scheme to `LOW`
+ *   to avoid unnecessary thought-token burn without sacrificing accuracy.
+ */
+export function resolveQuestionModeThinkingOverride(params: {
+  hasOfficialScheme: boolean;
+  combinedMarkingScheme: string;
+  combinedQuestionText: string;
+  paradigm?: string;
+  maxSubQuestionMarks?: number;
+  standaloneTotalMarks?: number;
+  isGrouped?: boolean;
+  isFastTier: boolean;
+}): QuestionModeThinkingDecision {
+  if (!params.isFastTier) {
+    return { reason: 'non_fast_tier' };
+  }
+  if (!params.hasOfficialScheme) {
+    return { reason: 'no_official_scheme' };
+  }
+  if (params.paradigm === 'LEVEL_OF_RESPONSE') {
+    return { reason: 'lor_paradigm' };
+  }
+  if (
+    /\b(level\s+of\s+response|level\s+descriptors?|indicative\s+content|ao[1-6]|band\s+\d)\b/i.test(
+      params.combinedMarkingScheme || ''
+    )
+  ) {
+    return { reason: 'lor_or_essay_scheme' };
+  }
+  const qText = params.combinedQuestionText || '';
+  if (
+    /\*\s*\([a-z0-9]+\)/i.test(qText) ||
+    (params.maxSubQuestionMarks || 0) >= 6 ||
+    (!params.isGrouped &&
+      (params.standaloneTotalMarks || 0) >= 6 &&
+      /\b(evaluate|assess|discuss|to\s+what\s+extent|justify|analyse|analyze|compare\s+and\s+contrast|write\s+(?:an?\s+)?(?:essay|article|speech|letter|story|report))\b/i.test(
+        qText
+      ))
+  ) {
+    return { reason: 'extended_or_essay_question' };
+  }
+  return {
+    thinkingLevel: 'LOW',
+    forceThinkingLevel: true,
+    reason: 'official_point_based_scheme',
+  };
 }
 
 export class QuestionModeHandlerService {
@@ -116,7 +186,7 @@ export class QuestionModeHandlerService {
       coverMeta
     );
 
-    const { detectionStats, detectionResults } = orchestrationResult;
+    const { detectionStats, detectionResults, markingSchemesMap } = orchestrationResult;
 
     const firstMatch = detectionResults.find((dr: any) => dr?.detectionResult?.found && dr?.detectionResult?.match)?.detectionResult?.match;
     const rawQuestionTextHint = individualQuestions.map(q => q.text || '').join(' ').slice(0, 2000);
@@ -159,13 +229,38 @@ export class QuestionModeHandlerService {
     const comparisonMap = new Map<string, { dbParentMarks: number; calculatedMarks: number; detections: any[] }>();
 
     detectionResults.forEach((dr: any) => {
-      const baseNum = String(dr.question.questionNumber).replace(/[a-z()]+$/i, '');
+      const baseNum = extractCanonicalBaseKey(dr.question.questionNumber) || String(dr.question.questionNumber);
+      const match = dr.detectionResult.match;
+      let schemeMapParentMarks = 0;
+      if (markingSchemesMap instanceof Map) {
+        const directEntry = markingSchemesMap.get(baseNum);
+        if (directEntry) {
+          schemeMapParentMarks = Number(directEntry.parentQuestionMarks || directEntry.totalMarks || 0);
+        } else {
+          for (const entry of markingSchemesMap.values()) {
+            if (entry && extractCanonicalBaseKey(entry.questionNumber) === baseNum) {
+              schemeMapParentMarks = Math.max(
+                schemeMapParentMarks,
+                Number(entry.parentQuestionMarks || entry.totalMarks || 0)
+              );
+            }
+          }
+        }
+      }
+      const matchLevelParentMarks =
+        Number(match?.parentQuestionMarks) ||
+        schemeMapParentMarks ||
+        (!match?.subQuestionNumber && Number(match?.marks) > 0 ? Number(match.marks) : 0);
+
       if (!comparisonMap.has(baseNum)) {
         comparisonMap.set(baseNum, {
-          dbParentMarks: dr.detectionResult.match?.parentQuestionMarks || 0,
+          dbParentMarks: matchLevelParentMarks,
           calculatedMarks: 0,
           detections: []
         });
+      } else {
+        const existing = comparisonMap.get(baseNum)!;
+        existing.dbParentMarks = Math.max(existing.dbParentMarks, matchLevelParentMarks);
       }
       comparisonMap.get(baseNum)!.detections.push(dr);
     });
@@ -201,7 +296,7 @@ export class QuestionModeHandlerService {
     // Group questions by base number
     const questionsByBaseNumber = new Map<string, typeof allQuestionDetections>();
     allQuestionDetections.forEach(qd => {
-      const baseNumber = qd.classificationQuestionNumber?.replace(/[a-z]+$/i, '') || 'unknown';
+      const baseNumber = extractCanonicalBaseKey(qd.classificationQuestionNumber) || 'unknown';
       if (!questionsByBaseNumber.has(baseNumber)) {
         questionsByBaseNumber.set(baseNumber, []);
       }
@@ -296,10 +391,21 @@ export class QuestionModeHandlerService {
         let effectiveQuestionNumber = qd.classificationQuestionNumber || metadata.questionNumber || `${qd.questionIndex + 1}`;
 
         if (qd.detection.match?.questionNumber) {
-          effectiveQuestionNumber = qd.detection.match.questionNumber;
-          // Append sub-question number if matched (e.g. "a")
+          const matchBase = extractCanonicalBaseKey(qd.detection.match.questionNumber);
+          const classBase = extractCanonicalBaseKey(qd.classificationQuestionNumber);
           if (qd.detection.match.subQuestionNumber) {
-            effectiveQuestionNumber += qd.detection.match.subQuestionNumber;
+            effectiveQuestionNumber = `${qd.detection.match.questionNumber}${qd.detection.match.subQuestionNumber}`;
+          } else if (
+            qd.classificationQuestionNumber &&
+            classBase &&
+            matchBase &&
+            classBase === matchBase &&
+            normQuestionKey(qd.classificationQuestionNumber) !== normQuestionKey(qd.detection.match.questionNumber)
+          ) {
+            // Preserve sub-part suffix from classification (e.g. "2a", "3ai", "4.1") when DB match only carries base Q#
+            effectiveQuestionNumber = qd.classificationQuestionNumber;
+          } else {
+            effectiveQuestionNumber = qd.detection.match.questionNumber;
           }
         }
 
@@ -338,8 +444,8 @@ export class QuestionModeHandlerService {
 
     const groupedQuestions = new Map<string, typeof questionDetection.questions>();
     questionDetection.questions.forEach(q => {
-      // Extract base number (e.g., "9i" → "9", "19ai" → "19")
-      const baseNumber = q.questionNumber.toString().replace(/[a-z()]+$/i, '');
+      // Extract canonical base key (e.g., "9i" -> "9", "19ai" -> "19", "4.5.1" -> "4", "A1a" -> "a1")
+      const baseNumber = extractCanonicalBaseKey(q.questionNumber) || String(q.questionNumber);
 
       if (!groupedQuestions.has(baseNumber)) {
         groupedQuestions.set(baseNumber, []);
@@ -352,25 +458,27 @@ export class QuestionModeHandlerService {
     // Generate AI responses for each MAIN question (with all sub-parts combined)
     const aiResponses = await Promise.all(
       Array.from(groupedQuestions.entries()).map(async ([baseNumber, subQuestions], groupIndex) => {
-        const isGrouped = subQuestions.length > 1;
+        const orderedSubQuestions = [...subQuestions].sort((a, b) =>
+          compareCanonicalQuestionKeys(String(a.questionNumber), String(b.questionNumber))
+        );
+        const isGrouped = orderedSubQuestions.length > 1;
+        const extractSubPartLabel = (rawQNum: string): string => {
+          const nk = normQuestionKey(rawQNum);
+          const normBase = normQuestionKey(baseNumber);
+          if (normBase && nk.startsWith(normBase)) {
+            return nk.slice(normBase.length).replace(/^[.\-_]+/, '');
+          }
+          return '';
+        };
 
         // Combine question texts and marking schemes for grouped questions
         const subTexts = isGrouped
-          ? subQuestions.map((sq, idx) => {
-            // Extract sub-part label (e.g., "9i" → "i", "19ai" → "ai")
-            const subPart = sq.questionNumber.toString().replace(baseNumber, '');
+          ? orderedSubQuestions.map((sq) => {
+            const subPart = extractSubPartLabel(String(sq.questionNumber));
             const label = subPart ? `(${subPart})` : '';
-
-            // DEBUG: Check for parentText
-            /*
-            if (idx === 0) {
-              console.log(`[GENERATOR DEBUG] Question ${baseNumber} grouping start. ParentText detected: ${sq.parentText ? 'YES' : 'NO'}`);
-            }
-            */
-
             return `${label ? label + ' ' : ''}${sq.questionText}`;
           }).join('\n\n')
-          : subQuestions[0].questionText;
+          : orderedSubQuestions[0].questionText;
 
 
         let combinedMarkingScheme = '';
@@ -404,7 +512,10 @@ export class QuestionModeHandlerService {
         });
         const combinedGuidance = Array.from(guidanceSet).join('\n\n');
 
-        const totalMarks = subQuestions.reduce((sum, sq) => sum + (sq.marks || 0), 0);
+        const dbParentMarks = comparisonMap.get(baseNumber)?.dbParentMarks || 0;
+        const totalMarks = dbParentMarks > 0
+          ? dbParentMarks
+          : subQuestions.reduce((sum, sq) => sum + (sq.marks || 0), 0);
 
         // Prepend explicit total marks to guide AI (prevents hallucination/miscalculation)
         // INSTRUCTION: Explicitly state this is the ceiling/limit
@@ -414,9 +525,12 @@ export class QuestionModeHandlerService {
         // - If grouped (Q9i, Q9ii, Q9iii), show as "9(i, ii, iii)"
         // - If single question with suffix (Q1a alone), strip suffix to show "1" (mapper error)
         // - If single question without suffix (Q2), keep as "2"
-        const mainQuestionNumber = isGrouped
-          ? `${baseNumber}(${subQuestions.map(sq => sq.questionNumber.toString().replace(baseNumber, '')).join(', ')})`
-          : baseNumber; // Use base number without suffix for single questions
+        const distinctSubParts = orderedSubQuestions
+          .map((sq) => extractSubPartLabel(String(sq.questionNumber)))
+          .filter(Boolean);
+        const mainQuestionNumber = isGrouped && distinctSubParts.length > 0
+          ? `${baseNumber}(${Array.from(new Set(distinctSubParts)).join(', ')})`
+          : baseNumber; // Use base number without suffix for single questions or empty sub-part labels
 
         // Determine if there's a lead-in text to repeat once
         const mainLeadIn = subQuestions[0].parentText || '';
@@ -451,12 +565,21 @@ export class QuestionModeHandlerService {
           hasAttachedPassage = attachedRefImages.length > 0;
         }
 
-        if (referencesVisualElement && !combinedMarkingScheme) {
-          const srcIdx = subQuestions[0]?.sourceImageIndex;
-          const matchingPage = standardizedPages.find(
-            (p) => p.pageIndex === srcIdx || (p as any).originalPageIndex === srcIdx
-          ) || (typeof srcIdx === 'number' ? standardizedPages[srcIdx] : undefined);
-          pushUniqueImage(matchingPage?.imageData);
+        if (referencesVisualElement) {
+          const visualSrcIndices = Array.from(
+            new Set(
+              orderedSubQuestions
+                .map((sq) => sq?.sourceImageIndex)
+                .filter((idx): idx is number => typeof idx === 'number')
+            )
+          ).slice(0, 3);
+          for (const srcIdx of visualSrcIndices) {
+            if (attachedRefImages.length >= 6) break;
+            const matchingPage = standardizedPages.find(
+              (p) => p.pageIndex === srcIdx || (p as any).originalPageIndex === srcIdx
+            ) || standardizedPages[srcIdx];
+            pushUniqueImage(matchingPage?.imageData);
+          }
         }
 
         const attachedContextDirective = hasAttachedPassage
@@ -533,6 +656,46 @@ ${effectiveInstructionBlock}`;
         console.log('----------------------------\n');
         */
 
+        const hasOfficialScheme = Boolean(
+          combinedMarkingScheme &&
+          !orderedSubQuestions.every((sq) => Boolean(sq.detection?.match?.isGeneric))
+        );
+        let maxSubQuestionMarks = 0;
+        for (const sq of orderedSubQuestions) {
+          const rawKey = String(sq.questionNumber || '');
+          const normKey = normQuestionKey(rawKey);
+          const subScoresMap = sq.detection?.match?.subQuestionMaxScores;
+          let partMarks = 0;
+          if (subScoresMap && typeof subScoresMap === 'object') {
+            for (const [sk, sv] of Object.entries(subScoresMap)) {
+              if (normQuestionKey(sk) === normKey) {
+                const n = Number(sv);
+                if (Number.isFinite(n) && n > partMarks) partMarks = n;
+              }
+            }
+          }
+          if (partMarks === 0) {
+            const printedMatch = String(sq.questionText || '').match(/(?:[\[(]\s*(\d{1,2})\s*marks?\s*[\])]|(?:\s|^)[\[(]\s*(\d{1,2})\s*[\])]\s*$)/i);
+            const parsed = parseInt(printedMatch?.[1] || printedMatch?.[2] || '0', 10);
+            if (Number.isFinite(parsed) && parsed > 0 && parsed <= 50) partMarks = parsed;
+          }
+          if (!isGrouped && partMarks === 0) {
+            partMarks = Number(sq.marks) || 0;
+          }
+          if (partMarks > maxSubQuestionMarks) maxSubQuestionMarks = partMarks;
+        }
+        const isFastTier = resolveExecutionPlan(actualModel, 'questionMode').tierId === 'fast';
+        const thinkingDecision = resolveQuestionModeThinkingOverride({
+          hasOfficialScheme,
+          combinedMarkingScheme,
+          combinedQuestionText: combinedQuestionBlob,
+          paradigm: resolvedProfile.paradigm,
+          maxSubQuestionMarks,
+          standaloneTotalMarks: totalMarks,
+          isGrouped,
+          isFastTier,
+        });
+
         const response = await MarkingServiceLocator.generateChatResponse(
           questionTextWithInstruction, // Use instructed text
           questionTextWithInstruction,
@@ -540,11 +703,17 @@ ${effectiveInstructionBlock}`;
           "questionOnly",
           false, // debug DISABLED (Restore Real AI)
           undefined, // onProgress
-          false, // useOcrText
+          true, // useOcrText (first arg is plain text; visual/passage images go via attachedRefImages)
           usageTracker,
           finalMarkingScheme, // ✅ Use final scheme with total marks
           resolvedProfile,
-          attachedRefImages.length > 0 ? attachedRefImages : undefined
+          attachedRefImages.length > 0 ? attachedRefImages : undefined,
+          thinkingDecision.thinkingLevel
+            ? {
+                thinkingLevelOverride: thinkingDecision.thinkingLevel,
+                forceThinkingLevel: thinkingDecision.forceThinkingLevel,
+              }
+            : undefined
         );
 
         // Reuse parent marks from comparison table (already calculated correctly)

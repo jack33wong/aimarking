@@ -152,7 +152,7 @@ export class ClassificationService {
             .slice(0, 16)
         : 'none';
     const hash = crypto.createHash('sha256');
-    hash.update(`cls_v3:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${pageMapsSig}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}${inkExclusionKey ? `:inkExcl=${inkExclusionKey}` : ''}:`);
+    hash.update(`cls_v5:${modelKey}:${images.length}:verbatim=${isVerbatimProse}:maps=${pageMapsSig}:scope=${scopeLabel}:dupScope=${allowDuplicateQuestionScoping}${inkExclusionKey ? `:inkExcl=${inkExclusionKey}` : ''}:`);
     for (let i = 0; i < images.length; i++) {
       const img = images[i]?.imageData || '';
       hash.update(`${i}:${img.length}:`);
@@ -160,6 +160,51 @@ export class ClassificationService {
       hash.update('|');
     }
     return hash.digest('hex');
+  }
+
+  /**
+   * Rejects cached classification entries that contain unhydrated DB-skip sub-questions
+   * (empty printed text AND zero student work), which would otherwise silently drop
+   * questions in Question Mode.
+   */
+  public static isCachedClassificationHealthy(
+    entries: Array<{ pageIndex: number; mapperCategory?: string; result: ClassificationResult }>
+  ): boolean {
+    if (!Array.isArray(entries)) return false;
+    for (const entry of entries) {
+      const cat = entry?.result?.category;
+      if (cat !== 'questionOnly' && cat !== 'questionAnswer') continue;
+      const qs = entry?.result?.questions;
+      if (!Array.isArray(qs)) continue;
+      for (const q of qs) {
+        const subs = q?.subQuestions;
+        if (!Array.isArray(subs)) continue;
+        for (const sq of subs) {
+          if (!sq || typeof sq !== 'object') continue;
+          const hasText = Boolean(String(sq.text || '').trim());
+          const sqAny = sq as any;
+          const hasWork = Boolean(
+            sqAny.hasStudentDrawing ||
+            (Array.isArray(sqAny.studentWorkLines) && sqAny.studentWorkLines.length > 0) ||
+            (sqAny.studentWork && String(sqAny.studentWork).trim().length > 0 && sqAny.studentWork !== 'null')
+          );
+          if (!hasText && !hasWork) {
+            // Allow bare parent container stubs (e.g. "4b" when sibling "4bi" exists on the same question)
+            const normPart = String(sq.part || '').trim().toLowerCase().replace(/[().\s]+/g, '');
+            const hasSiblingChild = Boolean(
+              normPart &&
+              subs.some((other) => {
+                if (!other || other === sq) return false;
+                const otherNorm = String(other.part || '').trim().toLowerCase().replace(/[().\s]+/g, '');
+                return otherNorm !== normPart && otherNorm.startsWith(normPart);
+              })
+            );
+            if (!hasSiblingChild) return false;
+          }
+        }
+      }
+    }
+    return true;
   }
 
   private static readonly SAFETY_SETTINGS = [
@@ -220,7 +265,11 @@ export class ClassificationService {
     if (!isEvalColdCache()) {
       const memEntry = this.classificationMemoryCache.get(memCacheKey);
       if (memEntry) {
-        if (Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS && memEntry.data.length === images.length) {
+        if (
+          Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS &&
+          memEntry.data.length === images.length &&
+          this.isCachedClassificationHealthy(memEntry.data)
+        ) {
           console.log(`⚡ [CLASSIFICATION] In-memory retry cache HIT (${cacheKey.slice(0, 12)}) for ${images.length} page(s).`);
           return JSON.parse(JSON.stringify(memEntry.data));
         }
@@ -238,7 +287,11 @@ export class ClassificationService {
             const isFresh = expiresAtMs > Date.now();
             if (isFresh && typeof cached?.resultsJson === 'string') {
               const parsedResults = JSON.parse(cached.resultsJson);
-              if (Array.isArray(parsedResults) && parsedResults.length === images.length) {
+              if (
+                Array.isArray(parsedResults) &&
+                parsedResults.length === images.length &&
+                this.isCachedClassificationHealthy(parsedResults)
+              ) {
                 console.log(`⚡ [CLASSIFICATION] Firestore SHA-256 cache HIT (${cacheKey.slice(0, 12)}, col=${firestoreCollection}) for ${images.length} page(s) — skipped LLM classification!`);
                 if (this.classificationMemoryCache.size >= this.MEMORY_CACHE_MAX_ENTRIES) {
                   const oldestKey = this.classificationMemoryCache.keys().next().value;
@@ -249,6 +302,9 @@ export class ClassificationService {
                   data: JSON.parse(JSON.stringify(parsedResults))
                 });
                 return parsedResults;
+              }
+              if (Array.isArray(parsedResults) && parsedResults.length === images.length && !this.isCachedClassificationHealthy(parsedResults)) {
+                console.warn(`⚠️ [CLASSIFICATION] Ignoring unhealthy Firestore cache entry (${cacheKey.slice(0, 12)}) containing unhydrated empty sub-question(s).`);
               }
             }
           }

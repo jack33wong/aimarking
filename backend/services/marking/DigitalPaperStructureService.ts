@@ -337,7 +337,8 @@ Rules:
           if (!pCode || pCode !== normCode) return false;
           if (examSeries) {
             const pSeries = String(p?.metadata?.exam_series || p?.examDetails?.exam_series || p?.metadata?.date || '');
-            return isStrictSeriesMatch(examSeries, pSeries);
+            const pBoard = String(p?.metadata?.exam_board || p?.examDetails?.board || board || '');
+            return isStrictSeriesMatch(examSeries, pSeries, pBoard);
           }
           return true;
         });

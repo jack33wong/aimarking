@@ -1058,10 +1058,11 @@ export const MarkingPageProvider = ({
     graceFollowUpUsedBySession
   ]);
 
-  const onGenerateModelAnswer = useCallback(async (input, displayLabel, files = []) => {
+  const onGenerateModelAnswer = useCallback(async (input, displayLabel, files = [], extraOpts = {}) => {
     const trimmedInput = typeof input === 'string' ? input.trim() : '';
     const uploadFiles = Array.isArray(files) && files.length > 0 ? files : [];
-    if (!trimmedInput && uploadFiles.length === 0) return;
+    const { paperDocId, schemeDocId, preInspectToken } = extraOpts || {};
+    if (!trimmedInput && uploadFiles.length === 0 && !paperDocId && !schemeDocId) return;
     const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
       ? displayLabel.trim()
       : (trimmedInput || uploadFiles[0]?.name || 'Uploaded exam paper');
@@ -1144,6 +1145,9 @@ export const MarkingPageProvider = ({
           model: selectedModel || 'fast',
           sessionId: clientSubmissionId,
           aiMessageId: aiMessageId,
+          ...(paperDocId ? { paperDocId } : {}),
+          ...(schemeDocId ? { schemeDocId } : {}),
+          ...(preInspectToken ? { preInspectToken } : {}),
           ...(uploadFiles.length > 0 ? { files: uploadFiles } : {})
         },
         // Step mapping
@@ -1214,10 +1218,11 @@ export const MarkingPageProvider = ({
     }
   }, [user, isNegative, checkNegativeCredits, selectedModel, currentSession, routeSessionId, navigate, addMessage, clearSession, startProcessing, stopProcessing, startAIThinking, stopAIThinking, handleError, apiProcessor, registerJob, updateJobProgress, completeJob, failJob, startPollingJob, refreshCredits]);
 
-  const onExplainMarkingScheme = useCallback(async (input, displayLabel, files = []) => {
+  const onExplainMarkingScheme = useCallback(async (input, displayLabel, files = [], extraOpts = {}) => {
     const trimmedInput = typeof input === 'string' ? input.trim() : '';
     const uploadFiles = Array.isArray(files) && files.length > 0 ? files : [];
-    if (!trimmedInput && uploadFiles.length === 0) return;
+    const { paperDocId, schemeDocId, preInspectToken } = extraOpts || {};
+    if (!trimmedInput && uploadFiles.length === 0 && !paperDocId && !schemeDocId) return;
     const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
       ? displayLabel.trim()
       : (trimmedInput || uploadFiles[0]?.name || 'Uploaded exam paper');
@@ -1299,6 +1304,9 @@ export const MarkingPageProvider = ({
           model: selectedModel || 'fast',
           sessionId: clientSubmissionId,
           aiMessageId: aiMessageId,
+          ...(paperDocId ? { paperDocId } : {}),
+          ...(schemeDocId ? { schemeDocId } : {}),
+          ...(preInspectToken ? { preInspectToken } : {}),
           ...(uploadFiles.length > 0 ? { files: uploadFiles } : {})
         },
         // Step mapping

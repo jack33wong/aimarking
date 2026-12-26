@@ -70,14 +70,42 @@ export function extractExamSeriesHint(text: string): { year: string | null; seas
   return { year, season };
 }
 
+const COVID_2020_UK_BOARD_REGEX =
+  /^(?:pearson(?:\s+edexcel)?|edexcel|oxford\s*aqa|aqa|ocr|wjec(?:\s+eduqas)?|eduqas|ccea)\b/i;
+
+/**
+ * Returns true for the 2020 COVID-19 rescheduled UK exam sitting where May/June 2020 printed
+ * question papers were reused verbatim for the October/November 2020 autumn exam series.
+ * Strictly limited to year 2020 and affected UK boards (excludes Cambridge CIE, IB, AP, SQA, etc.).
+ */
+export function isCovid2020RescheduledSeriesMatch(
+  seriesA?: string | null,
+  seriesB?: string | null,
+  board?: string | null
+): boolean {
+  if (!seriesA || !seriesB || !board) return false;
+  if (!COVID_2020_UK_BOARD_REGEX.test(String(board).trim())) return false;
+  const a = extractExamSeriesHint(seriesA);
+  const b = extractExamSeriesHint(seriesB);
+  if (a.year !== '2020' || b.year !== '2020') return false;
+  if (!a.season || !b.season) return false;
+  const autumnSeasons = new Set(['october', 'november', 'oct_nov']);
+  return (
+    (a.season === 'summer' && autumnSeasons.has(b.season)) ||
+    (b.season === 'summer' && autumnSeasons.has(a.season))
+  );
+}
+
 /**
  * Returns true if two exam series strings explicitly conflict on year OR season
  * (e.g. "October 2024" vs "January 2024" -> true; "October 2024" vs "Oct/Nov 2024" -> false).
  * Missing/unspecified year or season on either side never counts as a conflict.
+ * Optionally accepts `board` to allow the 2020 COVID May/June ↔ October/November UK sitting reuse.
  */
 export function hasSeriesConflict(
   hintSeriesText?: string | null,
-  dbSeriesText?: string | null
+  dbSeriesText?: string | null,
+  board?: string | null
 ): boolean {
   if (!hintSeriesText || !dbSeriesText) return false;
   const a = extractExamSeriesHint(hintSeriesText);
@@ -91,6 +119,9 @@ export function hasSeriesConflict(
       (pair.has('oct_nov') && (pair.has('october') || pair.has('november'))) ||
       (pair.has('october') && pair.has('november'))
     ) {
+      return false;
+    }
+    if (isCovid2020RescheduledSeriesMatch(hintSeriesText, dbSeriesText, board)) {
       return false;
     }
     return true;
@@ -314,7 +345,8 @@ export class QuestionDetectionService {
       if (requiredSeriesHint) {
         allExamPapers = allExamPapers.filter(p => {
           const dbSeries = String(p?.metadata?.exam_series || p?.metadata?.series || p?.exam_series || '');
-          return !hasSeriesConflict(requiredSeriesHint, dbSeries);
+          const dbBoard = String(p?.metadata?.exam_board || p?.metadata?.board || '');
+          return !hasSeriesConflict(requiredSeriesHint, dbSeries, dbBoard);
         });
       }
       const primaryPapers = cleanPaperHint

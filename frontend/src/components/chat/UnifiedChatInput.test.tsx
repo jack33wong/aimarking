@@ -1209,7 +1209,7 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await waitFor(() => {
         expect(screen.getByText('PAPER')).toBeInTheDocument();
       });
-      expect(screen.getByText('CIE 9701/22')).toBeInTheDocument();
+      expect(container.querySelector('.attachment-tile.paper-tile')).toHaveTextContent('CIE 9701/22');
       const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
       expect(textarea.value).toBe('');
 
@@ -1311,6 +1311,7 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
           tier: '',
           hasFullPaper: false,
           hasMarkScheme: true,
+          schemeDocId: 'official_wbi11_01_jan_2020',
         },
       },
     });
@@ -1346,6 +1347,10 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await waitFor(() => {
         expect(screen.getByText('PAPER')).toBeInTheDocument();
       });
+      const paperTile = container.querySelector('.attachment-tile.paper-tile') as HTMLElement;
+      expect(paperTile).toHaveTextContent('WBI11/01');
+      expect(paperTile).toHaveTextContent('IAL Biology');
+      expect(paperTile).toHaveTextContent('January 2020');
 
       // Clicking "Generate model answers for this paper" enters Model Answer mode and shows the encouraging upload prompt
       mockSetIsModelAnswerMode.mockClear();
@@ -1359,9 +1364,18 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
         screen.getByText(/We have the official mark scheme for this paper, but the full question paper isn't in our library yet/i)
       ).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Upload plain paper/i })).toBeInTheDocument();
+      expect(
+        screen.queryByText(/^Full question paper isn't in our library yet/i)
+      ).not.toBeInTheDocument();
       expect(screen.getByTestId('send-button')).toBeDisabled();
 
-      // Attaching the plain PDF clears the prompt banner and enables Send
+      // Dismissing the top amber banner falls back to the inline warning
+      fireEvent.click(screen.getByRole('button', { name: /Dismiss error/i }));
+      expect(
+        screen.getByText(/^Full question paper isn't in our library yet/i)
+      ).toBeInTheDocument();
+
+      // Attaching the plain PDF clears the inline warning and enables Send
       const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
       const pdf = createMockFile('WBI11_01_que.pdf', 'application/pdf', 4096);
       await act(async () => {
@@ -1371,6 +1385,9 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await waitFor(() => {
         expect(screen.getByTestId('send-button')).not.toBeDisabled();
       });
+      expect(
+        screen.queryByText(/^Full question paper isn't in our library yet/i)
+      ).not.toBeInTheDocument();
 
       // Clicking Send calls onGenerateModelAnswer with (paper, displayLabel, [pdf]) instead of onAnalyzeImage
       await act(async () => {
@@ -1380,10 +1397,14 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await waitFor(() => {
         expect(mockOnGenerateModelAnswer).toHaveBeenCalledTimes(1);
       });
-      const [calledPaper, calledLabel, calledFiles] = mockOnGenerateModelAnswer.mock.calls[0];
+      const [calledPaper, calledLabel, calledFiles, calledExtraOpts] = mockOnGenerateModelAnswer.mock.calls[0];
       expect(calledPaper).toBe(paperKey);
       expect(calledLabel).toContain('WBI11/01');
       expect(calledFiles).toEqual([pdf]);
+      expect(calledExtraOpts).toEqual({
+        schemeDocId: 'official_wbi11_01_jan_2020',
+        preInspectToken: 'tok-qp-1',
+      });
       expect(props.onAnalyzeImage).not.toHaveBeenCalled();
 
       // Also verify Explain Marking Scheme path
@@ -1408,6 +1429,10 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
         expect(mockOnExplainMarkingScheme).toHaveBeenCalledTimes(1);
       });
       expect(mockOnExplainMarkingScheme.mock.calls[0][2]).toEqual([pdf]);
+      expect(mockOnExplainMarkingScheme.mock.calls[0][3]).toEqual({
+        schemeDocId: 'official_wbi11_01_jan_2020',
+        preInspectToken: 'tok-qp-1',
+      });
     } finally {
       mockInitialInput = '';
       mockPendingModelAnswerPaper = null;
@@ -1415,6 +1440,114 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       mockIsMarkingSchemeMode = false;
       mockOnGenerateModelAnswer.mockReset();
       mockOnExplainMarkingScheme.mockReset();
+    }
+  });
+
+  test('shows mismatch banner with 1-click switch button when uploaded paper conflicts with selected paper', async () => {
+    const ConfigService = require('../../services/configService').default;
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    const janKey = 'IAL Pearson Edexcel - WBI11/01 - January 2020';
+    const octKey = 'IAL Pearson Edexcel - WBI11/01 - October 2020';
+
+    ConfigService.getExamMetadata.mockResolvedValue({
+      boards: ['Pearson Edexcel'],
+      qualifications: ['IAL'],
+      tiers: [],
+      papers: [janKey, octKey],
+      codes: ['WBI11/01'],
+      subjects: ['Biology'],
+      paperSubjects: { [janKey]: 'Biology', [octKey]: 'Biology' },
+      paperMeta: {
+        [janKey]: {
+          qualification: 'IAL',
+          board: 'Pearson Edexcel',
+          subject: 'Biology',
+          code: 'WBI11/01',
+          series: 'January 2020',
+          tier: '',
+          hasFullPaper: false,
+          hasMarkScheme: true,
+          schemeDocId: 'scheme-jan-2020',
+        },
+        [octKey]: {
+          qualification: 'IAL',
+          board: 'Pearson Edexcel',
+          subject: 'Biology',
+          code: 'WBI11/01',
+          series: 'October 2020',
+          tier: '',
+          hasFullPaper: false,
+          hasMarkScheme: true,
+          schemeDocId: 'scheme-oct-2020',
+        },
+      },
+    });
+    preInspectUploadedFiles.mockResolvedValue({
+      preInspectToken: 'tok-mismatch',
+      overallStatus: 'ready',
+      docType: 'question_paper',
+      isWarning: false,
+      markSchemeSource: 'db_official',
+      hasMarkScheme: true,
+      examBoard: 'Pearson Edexcel',
+      paperCode: 'WBI11/01',
+      examSeries: 'October 2020',
+      matchedPaper: {
+        board: 'Pearson Edexcel',
+        paperCode: 'WBI11/01',
+        examSeries: 'October 2020',
+        subject: 'Biology',
+        displayLabel: 'Pearson Edexcel · WBI11/01 · October 2020',
+      },
+      bannerTitle: 'WBI11/01 · Question paper detected',
+      suggestions: [],
+      perFileRoles: [
+        {
+          fileName: 'WBI11_01_oct.pdf',
+          role: 'question_paper',
+          pageCount: 16,
+          sampledPages: [0],
+          hasHandwriting: false,
+          hasPrintedQuestions: true,
+        },
+      ],
+    });
+
+    mockInitialInput = 'WBI11/01 January 2020';
+    mockPendingModelAnswerPaper = 'WBI11/01 January 2020';
+    mockIsModelAnswerMode = true;
+
+    try {
+      const { container } = renderInput();
+
+      await waitFor(() => {
+        expect(screen.getByText('PAPER')).toBeInTheDocument();
+      });
+
+      const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+      const pdf = createMockFile('WBI11_01_oct.pdf', 'application/pdf', 4096);
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [pdf] } });
+      });
+
+      const switchBtn = await screen.findByRole('button', {
+        name: /Switch to Pearson Edexcel · WBI11\/01 · October 2020/i,
+      });
+      expect(switchBtn).toBeInTheDocument();
+
+      fireEvent.click(switchBtn);
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('button', { name: /Switch to Pearson Edexcel · WBI11\/01 · October 2020/i })
+        ).not.toBeInTheDocument();
+      });
+      const paperTile = container.querySelector('.attachment-tile.paper-tile') as HTMLElement;
+      expect(paperTile).toHaveTextContent('October 2020');
+    } finally {
+      mockInitialInput = '';
+      mockPendingModelAnswerPaper = null;
+      mockIsModelAnswerMode = false;
+      mockIsMarkingSchemeMode = false;
     }
   });
 });

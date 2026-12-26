@@ -68,8 +68,14 @@ describe('Gemini Helium/Carbon Migration, Cost Reduction & Zero-Regression Guard
       expect(liteMapperPlan.modelId).toBe('gemini-3.5-flash-lite');
       expect(liteMapperPlan.thinkingLevel).toBe('LOW');
 
-      const blankCatalogPlan = resolveExecutionPlan('fast', 'blankPageCatalog');
-      expect(blankCatalogPlan.modelId).toBe('gemini-3.5-flash-lite');
+      const blankCatalogLite = resolveExecutionPlan('lite', 'blankPageCatalog');
+      expect(blankCatalogLite.modelId).toBe('gemini-3.5-flash-lite');
+
+      const blankCatalogPro = resolveExecutionPlan('pro', 'blankPageCatalog');
+      expect(blankCatalogPro.modelId).toBe('gemini-3.5-flash-lite');
+
+      const blankCatalogEscalated = resolveExecutionPlan('fast', 'blankPageCatalog');
+      expect(blankCatalogEscalated.modelId).toBe('gemini-helium');
 
       const classifyFast = resolveExecutionPlan('fast', 'classification');
       expect(classifyFast.modelId).toBe('gemini-helium');

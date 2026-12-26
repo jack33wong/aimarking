@@ -2,6 +2,8 @@ import { describe, it, expect } from '@jest/globals';
 import { MarkingPromptAdapter } from '../services/marking/core/MarkingPromptAdapter.js';
 import { SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE } from '../services/marking/ClassificationDbSkipGuard.js';
 import classificationSystemPrompt from '../config/prompts/classification_system_prompt.js';
+import classificationMapperSystemPrompt from '../config/prompts/classification_mapper_system_prompt.js';
+import worksheetFallbackPrompt from '../config/prompts/worksheet_fallback_prompt.js';
 import markingSchemeSystemPrompt from '../config/prompts/marking_scheme_system_prompt.js';
 import { englishLoRSystemPrompt } from '../config/prompts/english_lor_marking_prompt.js';
 
@@ -62,6 +64,20 @@ describe('Phase 3 Cost Refactor: Slim Non-DB Classification, Coverage-Aware [QT]
       expect(classificationSystemPrompt).toContain('"dp"');
       expect(classificationSystemPrompt).toContain('`og`');
       expect(classificationSystemPrompt).toContain('Double-escape');
+    });
+
+    it('requires visual evidence for drawings across all three classification prompts (no blind text heuristics)', () => {
+      expect(classificationSystemPrompt).toContain('VISUAL EVIDENCE REQUIRED');
+      expect(classificationSystemPrompt).toContain('NEVER force');
+      expect(classificationSystemPrompt).not.toContain('ALWAYS set `"d":true`');
+
+      expect(classificationMapperSystemPrompt).toContain('visibly drawn');
+      expect(classificationMapperSystemPrompt).not.toContain('drawing prompt:');
+
+      expect(worksheetFallbackPrompt).toContain('VISUAL EVIDENCE REQUIRED');
+      expect(worksheetFallbackPrompt).toContain('NEVER force');
+      expect(worksheetFallbackPrompt).not.toContain("Even if you cannot visually see a student's drawing");
+      expect(worksheetFallbackPrompt).not.toContain('STEP 1 - QUESTION TEXT HEURISTIC');
     });
 
     it('keeps marking_scheme_system_prompt compact (< 7,000 chars) with all gates and test-asserted guardrails', () => {

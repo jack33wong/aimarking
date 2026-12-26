@@ -238,6 +238,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       tier: string;
       hasFullPaper?: boolean;
       hasMarkScheme?: boolean;
+      paperDocId?: string;
+      schemeDocId?: string;
     }>;
   }
   const [metadata, setMetadata] = useState<LocalExamMetadata>({
@@ -325,11 +327,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     const pm = metadata.paperMeta?.[paperStr];
     if (pm) {
       const subjectLabel = normalizeSubjectName(pm.subject || getPaperSubject(paperStr));
-      const title = `${pm.board} ${pm.code}`.trim();
-      const leftMeta = `${pm.qualification} ${subjectLabel}`.trim();
+      const board = (pm.board || '').trim();
+      const code = (pm.code || '').trim();
+      const title = `${board} ${code}`.trim();
+      const subjectLine = `${pm.qualification} ${subjectLabel}`.trim();
+      const seriesLine = [pm.series, pm.tier].filter(Boolean).join(' · ');
       const seriesWithTier = pm.tier ? `${pm.series}, ${pm.tier}` : pm.series;
-      const subtitle = seriesWithTier ? `${leftMeta} · ${seriesWithTier}` : leftMeta;
-      return { title, subtitle };
+      const subtitle = seriesWithTier ? `${subjectLine} · ${seriesWithTier}` : subjectLine;
+      return { title, subtitle, board, code, subjectLine, seriesLine };
     }
 
     const subjectLabel = getPaperSubject(paperStr);
@@ -344,14 +349,19 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       const code = parts[1];
       const series = parts.slice(2).join(' - ');
       const title = `${board} ${code}`.trim();
-      const leftMeta = qual ? `${qual} ${subjectLabel}` : subjectLabel;
-      const subtitle = series ? `${leftMeta} · ${series}` : leftMeta;
-      return { title, subtitle };
+      const subjectLine = qual ? `${qual} ${subjectLabel}` : subjectLabel;
+      const seriesLine = series.replace(/,\s*/g, ' · ');
+      const subtitle = series ? `${subjectLine} · ${series}` : subjectLine;
+      return { title, subtitle, board, code, subjectLine, seriesLine };
     }
 
     return {
       title: paperStr,
       subtitle: subjectLabel,
+      board: '',
+      code: '',
+      subjectLine: subjectLabel,
+      seriesLine: '',
     };
   }, [metadata.paperMeta, normalizeSubjectName, getPaperSubject, getPaperQualification]);
 
@@ -1079,8 +1089,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [isModelAnswerMode, isMarkingSchemeMode, chatInput, combinedInput, selectedPaper, canSend, isFollowUp, getMatchingPapers, metadata.paperMeta, imageFile, imageFiles.length]);
 
   const showValidationWarning = useMemo(() => {
-    return !!validationMessageType;
-  }, [validationMessageType]);
+    if (!validationMessageType) return false;
+    if (validationMessageType === 'missing_full_paper' && paperActionError) return false;
+    return true;
+  }, [validationMessageType, paperActionError]);
 
   useEffect(() => {
     if ((!selectedPaper && !chatInput.trim()) || Boolean(imageFile || imageFiles.length > 0) || mode !== 'first-time') {
@@ -1955,13 +1967,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     let success = true;
 
     if (mode === 'first-time' && (isModelAnswerMode || isMarkingSchemeMode) && attachedFilesList.length > 0) {
+      const resolvedKey = selectedPaper || matchedPaper || '';
+      const pm = resolvedKey ? metadata.paperMeta?.[resolvedKey] : undefined;
       const targetPaper = selectedPaper || matchedPaper || preInspectResult?.matchedPaper?.displayLabel || textToSend;
       const displayLabel = selectedPaper
         ? formatPaperDisplayLabel(selectedPaper)
         : (targetPaper || attachedFilesList[0]?.name || 'Uploaded exam paper');
+      const extraOpts = {
+        ...(pm?.paperDocId ? { paperDocId: pm.paperDocId } : {}),
+        ...(pm?.schemeDocId ? { schemeDocId: pm.schemeDocId } : {}),
+        ...(lastPreInspectTokenRef.current ? { preInspectToken: lastPreInspectTokenRef.current } : {}),
+      };
       const result = isModelAnswerMode
-        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList)
-        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList);
+        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList, extraOpts)
+        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList, extraOpts);
       if (result === false) success = false;
     } else if (isMultiImage && filesToSend.length > 0) {
       // Multi-image mode
@@ -1993,10 +2012,22 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
         const result = await (onSendMessage as any)(textToSend);
         if (result === false) success = false;
       } else if (isModelAnswerMode) {
-        const result = await (onGenerateModelAnswer as any)(textToSend);
+        const pm = (selectedPaper || matchedPaper) ? metadata.paperMeta?.[selectedPaper || matchedPaper || ''] : undefined;
+        const extraOpts = {
+          ...(pm?.paperDocId ? { paperDocId: pm.paperDocId } : {}),
+          ...(pm?.schemeDocId ? { schemeDocId: pm.schemeDocId } : {}),
+          ...(lastPreInspectTokenRef.current ? { preInspectToken: lastPreInspectTokenRef.current } : {}),
+        };
+        const result = await (onGenerateModelAnswer as any)(textToSend, undefined, [], extraOpts);
         if (result === false) success = false;
       } else if (isMarkingSchemeMode) {
-        const result = await (onExplainMarkingScheme as any)(textToSend);
+        const pm = (selectedPaper || matchedPaper) ? metadata.paperMeta?.[selectedPaper || matchedPaper || ''] : undefined;
+        const extraOpts = {
+          ...(pm?.paperDocId ? { paperDocId: pm.paperDocId } : {}),
+          ...(pm?.schemeDocId ? { schemeDocId: pm.schemeDocId } : {}),
+          ...(lastPreInspectTokenRef.current ? { preInspectToken: lastPreInspectTokenRef.current } : {}),
+        };
+        const result = await (onExplainMarkingScheme as any)(textToSend, undefined, [], extraOpts);
         if (result === false) success = false;
       } else {
         const result = await (onSendMessage as any)(textToSend);
@@ -2054,7 +2085,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     canSend, isNegative, isTextSendBlocked, isProcessing, combinedInput, imageFile, imageFiles, isMultiImage, mode,
     onAnalyzeImage, onFollowUpImage, onAnalyzeMultiImage, onFollowUpMultiImage, onSendMessage,
     onGenerateModelAnswer, onExplainMarkingScheme, isModelAnswerMode, isMarkingSchemeMode, handleNegativeCreditsRedirect,
-    user, preInspectResult, userConfirmedPaper, preInspectRejected, attachedFilesList, formatPaperDisplayLabel, selectedPaper, matchedPaper
+    user, preInspectResult, userConfirmedPaper, preInspectRejected, attachedFilesList, formatPaperDisplayLabel, selectedPaper, matchedPaper, metadata.paperMeta
   ]);
 
   const selectedPaperAsMatched = useMemo<PreInspectMatchedPaper | null>(() => {
@@ -2257,13 +2288,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
         handleNegativeCreditsRedirect(`pre_inspect_${suggestion.action}`);
         return;
       }
+      const resolvedKey = selectedPaper || matchedPaper || '';
+      const pm = resolvedKey ? metadata.paperMeta?.[resolvedKey] : undefined;
       const targetPaper = selectedPaper || matchedPaper || effectiveMatchedPaper?.displayLabel || '';
       const displayLabel = selectedPaper
         ? formatPaperDisplayLabel(selectedPaper)
         : (effectiveMatchedPaper?.displayLabel || attachedFilesList[0]?.name || 'Uploaded exam paper');
+      const extraOpts = {
+        ...(pm?.paperDocId ? { paperDocId: pm.paperDocId } : {}),
+        ...(pm?.schemeDocId ? { schemeDocId: pm.schemeDocId } : {}),
+        ...(lastPreInspectTokenRef.current ? { preInspectToken: lastPreInspectTokenRef.current } : {}),
+      };
       const result = suggestion.action === 'generate_model_answer'
-        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList)
-        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList);
+        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList, extraOpts)
+        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList, extraOpts);
       if (result !== false) {
         clearLandingExamContext();
         landingContextAppliedRef.current = true;
@@ -2576,6 +2614,88 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     !isNegative &&
     !chatInput.includes('\n') &&
     chatInput.length < 44;
+  const preInspectSelectedPaperMismatch = useMemo(() => {
+    if (mode !== 'first-time' || !(isModelAnswerMode || isMarkingSchemeMode)) return null;
+    if (!selectedPaper || attachedFilesList.length === 0) return null;
+    const detected =
+      preInspectResult?.matchedPaper ||
+      (preInspectResult?.paperCode || preInspectResult?.examSeries
+        ? {
+            board: preInspectResult.examBoard,
+            paperCode: preInspectResult.paperCode,
+            examSeries: preInspectResult.examSeries,
+            displayLabel: [preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.examSeries]
+              .filter(Boolean)
+              .join(' · '),
+          }
+        : null);
+    if (!detected?.paperCode && !detected?.examSeries) return null;
+    const selectedMeta = metadata.paperMeta?.[selectedPaper];
+    if (!selectedMeta) return null;
+
+    const normCode = (c?: string) => String(c || '').trim().toUpperCase().replace(/[\s\-_]+/g, '/');
+    const selCode = normCode(selectedMeta.code);
+    const detCode = normCode(detected.paperCode);
+    const codeDiffers = Boolean(selCode && detCode && selCode !== detCode);
+
+    const parseSeries = (s?: string) => {
+      const str = String(s || '').toLowerCase();
+      const yr = str.match(/\b(20\d{2})\b/)?.[1] || '';
+      const isJan = /\bjan(?:uary)?\b/.test(str);
+      const isMayJun = /\b(?:may|june?|summer)\b/.test(str);
+      const isOctNov = /\b(?:oct(?:ober)?|nov(?:ember)?|autumn|winter)\b/.test(str);
+      const season = isJan ? 'jan' : isMayJun ? 'mayjun' : isOctNov ? 'octnov' : '';
+      return { yr, season };
+    };
+    const selS = parseSeries(selectedMeta.series);
+    const detS = parseSeries(detected.examSeries);
+    const isUkBoard = /edexcel|aqa|ocr|wjec|eduqas|ccea/i.test(selectedMeta.board || detected.board || '');
+    const isCovid2020Pair =
+      isUkBoard &&
+      selS.yr === '2020' &&
+      detS.yr === '2020' &&
+      ((selS.season === 'mayjun' && detS.season === 'octnov') ||
+        (selS.season === 'octnov' && detS.season === 'mayjun'));
+    const seriesConflicts =
+      !isCovid2020Pair &&
+      (Boolean(selS.yr && detS.yr && selS.yr !== detS.yr) ||
+        Boolean(selS.season && detS.season && selS.season !== detS.season));
+
+    if (!codeDiffers && !seriesConflicts) return null;
+
+    const matchingCatalogKey =
+      (metadata.papers || []).find((pKey) => {
+        const pm = metadata.paperMeta?.[pKey];
+        if (!pm) return false;
+        if (detCode && normCode(pm.code) !== detCode) return false;
+        if (detS.yr || detS.season) {
+          const pmS = parseSeries(pm.series);
+          if (detS.yr && pmS.yr !== detS.yr) return false;
+          if (detS.season && pmS.season !== detS.season) return false;
+        }
+        return true;
+      }) || null;
+
+    const detectedLabel =
+      [detected.board, detected.paperCode, detected.examSeries].filter(Boolean).join(' · ') ||
+      detected.displayLabel;
+    const selectedLabel = [selectedMeta.board, selectedMeta.code, selectedMeta.series].filter(Boolean).join(' · ');
+
+    return { detectedLabel, selectedLabel, matchingCatalogKey };
+  }, [
+    mode,
+    isModelAnswerMode,
+    isMarkingSchemeMode,
+    selectedPaper,
+    attachedFilesList.length,
+    preInspectResult?.matchedPaper,
+    preInspectResult?.paperCode,
+    preInspectResult?.examSeries,
+    preInspectResult?.examBoard,
+    metadata.paperMeta,
+    metadata.papers,
+  ]);
+
   const showColdStarterList =
     mode === 'first-time' &&
     !showAutocomplete &&
@@ -3280,6 +3400,33 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
+          {preInspectSelectedPaperMismatch && (
+            <div
+              className="paper-action-error-banner paper-action-error-banner--prompt"
+              role="alert"
+              aria-live="polite"
+            >
+              <AlertTriangle size={15} className="paper-action-error-icon" />
+              <div className="paper-action-error-body">
+                <span className="paper-action-error-text">
+                  Uploaded file looks like <strong>{preInspectSelectedPaperMismatch.detectedLabel}</strong>, which doesn&apos;t match your selected paper ({preInspectSelectedPaperMismatch.selectedLabel}).
+                </span>
+                {preInspectSelectedPaperMismatch.matchingCatalogKey && (
+                  <button
+                    type="button"
+                    className="paper-action-upload-btn"
+                    onClick={() => {
+                      setSelectedPaper(preInspectSelectedPaperMismatch.matchingCatalogKey);
+                      setPaperActionError(null);
+                    }}
+                  >
+                    <span>Switch to {preInspectSelectedPaperMismatch.detectedLabel}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {paperActionError && (() => {
             const activeTargetPaper = selectedPaper || matchedPaper;
             const isMissingFullPaperPrompt = Boolean(
@@ -3433,8 +3580,20 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                   >
                     <span className="attachment-tile-badge">PAPER</span>
                     <div className="attachment-tile-footer">
-                      <span className="attachment-tile-title">{selectedPaperMeta.title}</span>
-                      <span className="attachment-tile-sub">{selectedPaperMeta.subtitle}</span>
+                      <span className="attachment-tile-title">
+                        {selectedPaperMeta.board && selectedPaperMeta.code ? (
+                          <>
+                            <span className="attachment-tile-board">{selectedPaperMeta.board}</span>{' '}
+                            <span className="attachment-tile-code">{selectedPaperMeta.code}</span>
+                          </>
+                        ) : (
+                          selectedPaperMeta.title
+                        )}
+                      </span>
+                      <span className="attachment-tile-sub">{selectedPaperMeta.subjectLine || selectedPaperMeta.subtitle}</span>
+                      {selectedPaperMeta.seriesLine && (
+                        <span className="attachment-tile-series">{selectedPaperMeta.seriesLine}</span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -4307,10 +4466,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             }}
             onConfirm={() => {
               if (pendingModelAnswerPaper) {
+                const extraOpts = {
+                  ...(modalPm?.paperDocId ? { paperDocId: modalPm.paperDocId } : {}),
+                  ...(modalPm?.schemeDocId ? { schemeDocId: modalPm.schemeDocId } : {}),
+                };
                 if (isMarkScheme) {
-                  (onExplainMarkingScheme as any)(pendingModelAnswerPaper, modalCleanLabel);
+                  (onExplainMarkingScheme as any)(pendingModelAnswerPaper, modalCleanLabel, [], extraOpts);
                 } else {
-                  (onGenerateModelAnswer as any)(pendingModelAnswerPaper, modalCleanLabel);
+                  (onGenerateModelAnswer as any)(pendingModelAnswerPaper, modalCleanLabel, [], extraOpts);
                 }
               }
               setSelectedPaper(null);

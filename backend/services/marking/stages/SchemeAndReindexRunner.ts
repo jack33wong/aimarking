@@ -426,7 +426,11 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         schemeForPersistence &&
         coverMeta?.examSeries &&
         (schemeForPersistence as any)?.examDetails?.exam_series &&
-        hasSeriesConflict(coverMeta.examSeries, (schemeForPersistence as any).examDetails.exam_series)
+        hasSeriesConflict(
+            coverMeta.examSeries,
+            (schemeForPersistence as any).examDetails.exam_series,
+            coverMeta.examBoard || (schemeForPersistence as any).examDetails.board
+        )
     );
     const isScopedPartialScheme = Boolean((schemeForPersistence as any)?._isScopedPartialParse);
     const resolveArtifactForFile = (targetFile?: Express.Multer.File) =>

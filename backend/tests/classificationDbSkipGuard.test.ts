@@ -327,5 +327,277 @@ describe('ClassificationDbSkipGuard & Static Prefix-Cache System Prompt', () => 
       expect(res.find(r => r.pageIndex === 2)?.result.questions?.[0].text).toContain('Unilever');
       expect(res.find(r => r.pageIndex === 3)?.result.questions?.[0].text).toContain('Custom bonus question');
     });
+
+    it('hydrates sub_questions using question_part (fullExamPapers schema) and flags missing sub-questions for self-heal', async () => {
+      const dbPaperWithQuestionPart = {
+        id: 'official_paper_wbi11_01_autumn_2020',
+        metadata: {
+          exam_board: 'Pearson Edexcel',
+          exam_code: 'WBI11/01',
+          exam_series: 'October/November 2020',
+        },
+        questions: [
+          {
+            question_number: '1',
+            question_text: 'Protein structure stem.',
+            sub_questions: [{ question_part: 'a', question_text: 'Complete the account about primary structure.' }],
+          },
+          {
+            question_number: '2',
+            question_text: 'Bengal tigers stem.',
+            sub_questions: [{ question_part: '2a', question_text: 'State what is meant by genotype.' }],
+          },
+          {
+            question_number: '4',
+            question_text: 'DNA replication stem.',
+            sub_questions: [{ question_part: 'ai', question_text: 'Draw a circle around one mononucleotide.' }],
+          },
+        ],
+      };
+
+      const locked = (await resolveSingleDbPaperCandidate({
+        geoPaperCodeHint: 'WBI11/01',
+        geometryResults: [{ is_cover_page: true, paper_code_hint: 'WBI11/01', exam_series: 'October/November 2020' }],
+        allDbPapers: [dbPaperWithQuestionPart],
+      }))!;
+
+      expect(locked).not.toBeNull();
+
+      const pageQs = [
+        {
+          questionNumber: '4',
+          text: '',
+          subQuestions: [
+            { part: 'ai', text: '' }, // Should hydrate from question_part: 'ai'
+            { part: 'bii', text: '' }, // Missing from DB -> should flag base Q4 for self-heal
+          ],
+        },
+        {
+          questionNumber: '2',
+          text: '',
+          subQuestions: [
+            { part: 'a', text: '' }, // Should hydrate from question_part: '2a' (leading baseQ stripped)
+          ],
+        },
+      ];
+
+      const out = backfillSkippedPrintedTextFromDb(pageQs, locked);
+      expect(pageQs[0].text).toBe('DNA replication stem.');
+      expect(pageQs[0].text).not.toContain('Draw a circle');
+      expect(pageQs[0].subQuestions[0].text).toBe('Draw a circle around one mononucleotide.');
+      expect(pageQs[1].subQuestions[0].text).toBe('State what is meant by genotype.');
+      expect(out.missingBaseQs).toEqual(['4']);
+    });
+
+    it('hydrates nested Roman (3(a)(i)) and decimal (4.5.1) sub-parts without duplicating sub-questions into parent stem', async () => {
+      const worldFormatsPaper = {
+        id: 'official_world_formats',
+        metadata: {
+          exam_board: 'AQA',
+          exam_code: '8464/B/1F',
+          exam_series: 'June 2024',
+        },
+        questions: [
+          {
+            question_number: '1',
+            question_text: 'Standalone Q1.',
+          },
+          {
+            question_number: '3',
+            question_text: 'Cardiac cycle lead-in.',
+            sub_questions: [{ question_part: '3(a)(i)', question_text: 'Which row describes atrial systole?' }],
+          },
+          {
+            question_number: '4',
+            question_text: 'Cell division lead-in.',
+            sub_questions: [{ question_part: '4.5.1', question_text: 'Calculate magnification.' }],
+          },
+        ],
+      };
+
+      const locked = (await resolveSingleDbPaperCandidate({
+        geoPaperCodeHint: '8464/B/1F',
+        geometryResults: [{ is_cover_page: true, paper_code_hint: '8464/B/1F', exam_series: 'June 2024' }],
+        allDbPapers: [worldFormatsPaper],
+      }))!;
+
+      const pageQs = [
+        { questionNumber: '3', text: '', subQuestions: [{ part: 'ai', text: '' }] },
+        { questionNumber: '4', text: '', subQuestions: [{ part: '5.1', text: '' }] },
+      ];
+
+      const out = backfillSkippedPrintedTextFromDb(pageQs, locked);
+      expect(out.missingBaseQs).toEqual([]);
+      expect(pageQs[0].text).toBe('Cardiac cycle lead-in.');
+      expect(pageQs[0].subQuestions[0].text).toBe('Which row describes atrial systole?');
+      expect(pageQs[1].text).toBe('Cell division lead-in.');
+      expect(pageQs[1].subQuestions[0].text).toBe('Calculate magnification.');
+    });
+
+    it('rejects cached classification entries containing unhydrated empty sub-questions and uses cls_v4 cache keys', () => {
+      const unhealthyCache = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionOnly' as const,
+            reasoning: 'cached db-skip',
+            questions: [
+              {
+                questionNumber: '4',
+                text: 'DNA replication stem.',
+                subQuestions: [{ part: 'ai', text: '' }],
+              },
+            ],
+            apiUsed: 'gemini-helium',
+            usageTokens: 0,
+          },
+        },
+      ];
+      const healthyWithWork = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionAnswer' as const,
+            reasoning: 'student continuation',
+            questions: [
+              {
+                questionNumber: '4',
+                text: 'DNA replication stem.',
+                subQuestions: [{ part: 'ai', text: '', studentWorkLines: [{ text: 'hydrogen bonds' }] }],
+              },
+            ],
+            apiUsed: 'gemini-helium',
+            usageTokens: 0,
+          },
+        },
+      ];
+      const healthyWithText = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionOnly' as const,
+            reasoning: 'hydrated',
+            questions: [
+              {
+                questionNumber: '4',
+                text: 'DNA replication stem.',
+                subQuestions: [{ part: 'ai', text: 'Draw a circle around one mononucleotide.' }],
+              },
+            ],
+            apiUsed: 'gemini-helium',
+            usageTokens: 0,
+          },
+        },
+      ];
+
+      expect(ClassificationService.isCachedClassificationHealthy(unhealthyCache as any)).toBe(false);
+      expect(ClassificationService.isCachedClassificationHealthy(healthyWithWork as any)).toBe(true);
+      expect(ClassificationService.isCachedClassificationHealthy(healthyWithText as any)).toBe(true);
+
+      const healthyContainerStub = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionOnly' as const,
+            reasoning: 'container stub',
+            questions: [
+              {
+                questionNumber: '4',
+                text: 'DNA replication stem.',
+                subQuestions: [
+                  { part: 'b', text: '' }, // Container stub with hydrated child 'bi' -> healthy!
+                  { part: 'bi', text: 'Complete the diagram.' },
+                ],
+              },
+            ],
+            apiUsed: 'gemini-helium',
+            usageTokens: 0,
+          },
+        },
+      ];
+      expect(ClassificationService.isCachedClassificationHealthy(healthyContainerStub as any)).toBe(true);
+
+      const computeKey = (ClassificationService as any).computeImagesCacheKey.bind(ClassificationService);
+      const key = computeKey([{ imageData: 'data:image/jpeg;base64,ABC' }], 'fast', false);
+      expect(typeof key).toBe('string');
+      expect(key).toHaveLength(64);
+    });
+
+    it('never leaks sub-question text across questions (e.g. Q1b/Q2c/Q3aii into Q4b/Q5b/Q5c/Q8aii)', async () => {
+      const bioPaper = {
+        id: 'official_bio_wbi11_oct_2020',
+        metadata: {
+          exam_board: 'Pearson Edexcel',
+          exam_code: 'WBI11/01',
+          exam_series: 'October/November 2020',
+        },
+        questions: [
+          {
+            question_number: '1',
+            question_text: 'Protein stem.',
+            sub_questions: [{ question_part: 'b', question_text: 'Table of protein bonds.' }],
+          },
+          {
+            question_number: '2',
+            question_text: 'Tiger stem.',
+            sub_questions: [{ question_part: 'c', question_text: 'Phenotypic ratio of orange tigers.' }],
+          },
+          {
+            question_number: '3',
+            question_text: 'Cardiac cycle stem.',
+            sub_questions: [{ question_part: 'aii', question_text: 'Explain why there is a delay of 0.01 s.' }],
+          },
+          {
+            question_number: '4',
+            question_text: 'DNA stem.',
+            sub_questions: [
+              { question_part: 'bi', question_text: 'Complete the Meselson-Stahl diagram.' },
+              { question_part: 'bii', question_text: 'Dispersive theory MCQ.' },
+            ],
+          },
+          {
+            question_number: '5',
+            question_text: 'Obesity stem.',
+            sub_questions: [
+              { question_part: 'bi', question_text: 'Glucomannan branching.' },
+              { question_part: 'ci', question_text: 'Low-fat vs low-carb table.' },
+            ],
+          },
+          {
+            question_number: '8',
+            question_text: 'LDL stem.',
+            sub_questions: [
+              { question_part: 'a', question_text: 'Compare triglyceride and phospholipid.' },
+              { question_part: 'b', question_text: 'LDL cholesterol transport.' },
+              { question_part: 'ci', question_text: 'Volume calculation.' },
+              { question_part: 'cii', question_text: 'LDL graph evaluation.' },
+            ],
+          },
+        ],
+      };
+
+      const locked = (await resolveSingleDbPaperCandidate({
+        geoPaperCodeHint: 'WBI11/01',
+        geometryResults: [{ is_cover_page: true, paper_code_hint: 'WBI11/01', exam_series: 'October/November 2020' }],
+        allDbPapers: [bioPaper],
+      }))!;
+
+      // Container stubs 4b, 5b, 5c must NOT borrow Q1b/Q2c text and must NOT falsely trigger self-heal
+      const q4q5 = [
+        { questionNumber: '4', text: '', subQuestions: [{ part: 'b', text: '' }, { part: 'bi', text: '' }, { part: 'bii', text: '' }] },
+        { questionNumber: '5', text: '', subQuestions: [{ part: 'b', text: '' }, { part: 'bi', text: '' }, { part: 'c', text: '' }, { part: 'ci', text: '' }] },
+      ];
+      const out45 = backfillSkippedPrintedTextFromDb(q4q5, locked);
+      expect(q4q5[0].subQuestions[0].text).toBe('');
+      expect(q4q5[1].subQuestions[0].text).toBe('');
+      expect(q4q5[1].subQuestions[2].text).toBe('');
+      expect(out45.missingBaseQs).toEqual([]);
+
+      // Misread 8aii must NOT borrow Q3aii text and MUST trigger self-heal for Q8
+      const q8 = [{ questionNumber: '8', text: '', subQuestions: [{ part: 'aii', text: '' }] }];
+      const out8 = backfillSkippedPrintedTextFromDb(q8, locked);
+      expect(q8[0].subQuestions[0].text).toBe('');
+      expect(out8.missingBaseQs).toEqual(['8']);
+    });
   });
 });

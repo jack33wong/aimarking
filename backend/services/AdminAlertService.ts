@@ -12,7 +12,14 @@ export interface FunnelEventLog {
 
 export type AlertFeature = 'MARKING' | 'FOLLOW_UP_CHAT' | 'MODEL_ANSWER' | 'MARKING_SCHEME';
 
-export type SessionTurnType = 'PRE_INSPECT' | 'MARKING' | 'QUESTION_MODE' | 'REMARK' | 'FOLLOW_UP_CHAT';
+export type SessionTurnType =
+  | 'PRE_INSPECT'
+  | 'MARKING'
+  | 'QUESTION_MODE'
+  | 'REMARK'
+  | 'FOLLOW_UP_CHAT'
+  | 'MODEL_ANSWER'
+  | 'MARKING_SCHEME';
 
 export interface SessionDigestUploadedFile {
   filename: string;
@@ -1120,7 +1127,10 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
         (Boolean(userEmail) && entry.userEmail === userEmail);
 
       if (
-        (turnType === 'MARKING' || turnType === 'QUESTION_MODE') &&
+        (turnType === 'MARKING' ||
+          turnType === 'QUESTION_MODE' ||
+          turnType === 'MODEL_ANSWER' ||
+          turnType === 'MARKING_SCHEME') &&
         !resolvedSessionId.startsWith('pre-inspect-')
       ) {
         // Compare against job start time (not completion time) so multi-minute marking jobs still merge their PRE_INSPECT turn

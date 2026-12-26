@@ -433,7 +433,8 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
               continue;
             }
             const paperSeries = String(meta.exam_series || meta.series || '').trim();
-            if (examSeriesHint && paperSeries && hasSeriesConflict(examSeriesHint, paperSeries)) {
+            const paperBoard = String(meta.exam_board || meta.board || '').trim();
+            if (examSeriesHint && paperSeries && hasSeriesConflict(examSeriesHint, paperSeries, paperBoard)) {
               continue;
             }
             if (hintYear && paperSeries && !paperSeries.includes(hintYear)) {
@@ -533,7 +534,9 @@ export async function lookupCatalogedOfficialSchemeIfEligible(params: {
         const matchConfidence = detectRes.match?.confidence || 0;
         const hintYearTier3 = examSeriesHint?.match(/\b(20\d{2})\b/)?.[1];
         const tier3SeriesConflict = Boolean(
-          (examSeriesHint && detectRes?.match?.examSeries && hasSeriesConflict(examSeriesHint, String(detectRes.match.examSeries))) ||
+          (examSeriesHint &&
+            detectRes?.match?.examSeries &&
+            hasSeriesConflict(examSeriesHint, String(detectRes.match.examSeries), detectRes?.match?.board)) ||
           (hintYearTier3 &&
             detectRes?.match?.examSeries &&
             !String(detectRes.match.examSeries).includes(hintYearTier3))
@@ -620,7 +623,8 @@ export async function verifyCandidatePaperAgainstExtractedQuestions(params: {
       const code = normCode(meta.exam_code || meta.code || '');
       if (code !== targetCode) return false;
       const pSeries = String(meta.exam_series || meta.series || '').trim();
-      if (targetSeries && pSeries && hasSeriesConflict(targetSeries, pSeries)) return false;
+      const pBoard = String(meta.exam_board || meta.board || candidatePaper?.board || '').trim();
+      if (targetSeries && pSeries && hasSeriesConflict(targetSeries, pSeries, pBoard)) return false;
       if (targetYear && pSeries && !pSeries.includes(targetYear)) return false;
       return true;
     });

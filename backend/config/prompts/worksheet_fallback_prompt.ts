@@ -84,31 +84,15 @@ You must ONLY extract the following two types of content:
      * **Do NOT shrink-wrap excessively.** Ensure all trailing strokes, indices, and punctuation are inside the box.
    - **IMPORTANT**: Each line gets its own position. Split on natural line breaks (new lines of handwriting).
 3. **Drawings**:
-   - **STEP 1 - QUESTION TEXT HEURISTIC (CHECK FIRST - HIGHEST PRIORITY)**: BEFORE attempting visual detection, check if the question text contains ANY of these patterns. If YES, you MUST set THREE things:
-     * **"hasStudentDrawing": true**
-     * **"hasStudentWork": true** 
-     * **"category": "questionAnswer"** (NOT "questionOnly" - the student's drawing IS their work, even if you can't see it visually)
-     * Patterns to check:
-       - "draw" + ("graph" OR "transformation" OR "curve" OR "line" OR "shape")
-       - "sketch" + ("graph" OR "diagram" OR "histogram")
-       - "plot" + ("graph" OR "points" OR "coordinates")
-       - "complete" + ("histogram" OR "table" OR "graph")
-       - "construct" + ("triangle" OR "diagram" OR "perpendicular")
-       - "on the grid" OR "on the same grid" OR "coordinate grid"
-     * Examples that MUST trigger this: "On the grid, draw the graph of y=...", "Draw the transformation", "Complete the histogram"
-     * **CRITICAL**: Even if you cannot visually see a student's drawing, if the question text matches these patterns, assume the student HAS drawn something (it may be very faint) and set category to "questionAnswer"
-   - **STEP 2 - VISUAL DETECTION**: Set "hasStudentDrawing": true if you can visually detect hand-drawn graphs/shapes.
-   - **IGNORE**: Printed diagrams alone are NOT student drawings.
-   - **MODIFICATIONS TO PRINTED DIAGRAMS**: If you see multiple curves/graphs on the same grid, shapes drawn ON a printed grid, new bars ON a histogram, or any handwritten additions to printed graphs, set "hasStudentDrawing": true.
-   - **NEAT DRAWINGS (CRITICAL)**: Be extremely vigilant for student drawings that are very neat and mathematically accurate (e.g. transformations of graphs). These may look like they are printed, but if they match the "Draw..." instruction in the question text, they ARE student work. Look for subtle differences in line weight, style, or the presence of multiple curves where only one is described as "shown".
-   - **RULE OF THUMB**: If unsure whether a diagram element is printed or student-drawn, assume it is STUDENT WORK and set "hasStudentDrawing": true. Better to mark for review than miss student work.
+   - **VISUAL EVIDENCE REQUIRED**: Set \`"hasStudentDrawing": true\` and \`"category": "questionAnswer"\` ONLY when you can visually see actual student-drawn ink or pencil marks on the page (hand-drawn circles/arrows/shading, plotted points/crosses, ruler-drawn lines/curves/bars, or neat student additions to a printed grid/diagram).
+   - **NEVER force \`"hasStudentDrawing": true\` or \`"category": "questionAnswer"\` from question wording alone** (such as \`draw\`, \`sketch\`, \`plot\`, \`complete\`, \`construct\`, or \`on the grid\`). Purely printed diagrams, empty grids/axes, dotted answer boxes, and pre-printed *"first one has been done for you"* example shapes are NOT student drawings — leave \`"hasStudentDrawing": false\` and keep \`"category": "questionOnly"\` when no student marks are visible.
+   - **FAINT & NEAT STUDENT WORK**: Inspect grids, graphs, histograms, and diagrams closely for faint pencil strokes, ruler-drawn transformations/bars, or multiple curves where only one is described as *"shown"*. Look for subtle differences in line weight, color, or hand-drawn style. Set \`"hasStudentDrawing": true\` ONLY when you genuinely observe student-added marks.
    
 4. **Drawing Position (CRITICAL)**:
    - **CONDITION**: If "hasStudentDrawing": true, you MUST populate a "studentDrawingPosition" object.
    - **BOUNDING BOX STRATEGY**: Identify the full extent of the visual drawing (graph, shape, diagram, or table).
    - **INCLUDE**: The axes, the curve/lines drawn, and any immediate labels attached to the drawing.
    - **EXCLUDE**: The printed question text or unrelated calculations nearby.
-   - **FALLBACK**: If hasStudentDrawing is true (due to heuristics) but the drawing is faint/invisible, return the position of the blank grid/space provided for the answer.
 
 **RULES: ORIENTATION**
 1. **Detect Rotation**: Check if the page is rotated (0, 90, 180, 270 degrees).

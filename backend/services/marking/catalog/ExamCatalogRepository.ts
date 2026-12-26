@@ -1,6 +1,6 @@
 import { getFirestore } from '../../../config/firebase.js';
 import { isEvalColdCache, isEvalReadOnlyCatalog } from '../../../utils/EvalEnvironment.js';
-import { QuestionDetectionService, hasSeriesConflict } from '../questionDetectionService.js';
+import { QuestionDetectionService, hasSeriesConflict, isCovid2020RescheduledSeriesMatch } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import {
   cleanSubjectAndQualification,
@@ -43,12 +43,14 @@ export interface AutoPersistenceAuditContext {
  */
 export function isStrictSeriesMatch(
   requestedSeries?: string | null,
-  dbSeries?: string | null
+  dbSeries?: string | null,
+  board?: string | null
 ): boolean {
   const reqRaw = String(requestedSeries || '').trim();
   if (!reqRaw) return true;
   const dbRaw = String(dbSeries || '').trim();
-  if (hasSeriesConflict(reqRaw, dbRaw)) return false;
+  if (hasSeriesConflict(reqRaw, dbRaw, board)) return false;
+  if (isCovid2020RescheduledSeriesMatch(reqRaw, dbRaw, board)) return true;
 
   const reqCanon = canonicalizeExamSeries(reqRaw);
   const dbCanon = canonicalizeExamSeries(dbRaw);
@@ -129,7 +131,8 @@ export class ExamCatalogRepository {
           if (msDoc.exists) {
             const data = msDoc.data();
             const docSeries = String(data?.examDetails?.exam_series || data?.examDetails?.date || '').trim();
-            if (examSeries && !isStrictSeriesMatch(examSeries, docSeries)) {
+            const docBoard = String(data?.examDetails?.board || data?.metadata?.exam_board || board || '').trim();
+            if (examSeries && !isStrictSeriesMatch(examSeries, docSeries, docBoard)) {
               continue;
             }
             if (data?.questions && Object.keys(data.questions).length > 0) {
@@ -148,7 +151,8 @@ export class ExamCatalogRepository {
         }
         if (examSeries) {
           const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || s?.metadata?.exam_series || '');
-          if (!isStrictSeriesMatch(examSeries, sSeries)) return false;
+          const sBoard = String(s?.examDetails?.board || s?.metadata?.exam_board || board || '');
+          if (!isStrictSeriesMatch(examSeries, sSeries, sBoard)) return false;
         }
         return s?.questions && Object.keys(s.questions).length > 0;
       });
@@ -215,7 +219,8 @@ export class ExamCatalogRepository {
           if (snap.exists) {
             const docData = snap.data();
             const docSeries = String(docData?.metadata?.exam_series || docData?.examDetails?.exam_series || docData?.metadata?.date || '').trim();
-            if ((!examSeries || isStrictSeriesMatch(examSeries, docSeries)) && isBlockingDoc(docData)) {
+            const docBoard = String(docData?.metadata?.exam_board || docData?.examDetails?.board || board || '').trim();
+            if ((!examSeries || isStrictSeriesMatch(examSeries, docSeries, docBoard)) && isBlockingDoc(docData)) {
               return true;
             }
           }
@@ -230,7 +235,8 @@ export class ExamCatalogRepository {
         }
         if (examSeries) {
           const pSeries = String(p?.metadata?.exam_series || p?.examDetails?.exam_series || p?.metadata?.date || '');
-          if (!isStrictSeriesMatch(examSeries, pSeries)) return false;
+          const pBoard = String(p?.metadata?.exam_board || p?.examDetails?.board || board || '');
+          if (!isStrictSeriesMatch(examSeries, pSeries, pBoard)) return false;
         }
         return isBlockingDoc(p);
       });
@@ -965,7 +971,8 @@ export class ExamCatalogRepository {
         const hintStr = String(examSeriesHint).trim();
         filtered = filtered.filter((s: any) => {
           const sSeries = String(s?.examDetails?.exam_series || s?.examDetails?.date || '').trim();
-          return isStrictSeriesMatch(hintStr, sSeries);
+          const sBoard = String(s?.examDetails?.board || s?.metadata?.exam_board || '').trim();
+          return isStrictSeriesMatch(hintStr, sSeries, sBoard);
         });
         if (filtered.length === 0) return null;
       }

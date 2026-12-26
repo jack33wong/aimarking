@@ -85,6 +85,8 @@ router.get('/exam-metadata', async (req, res) => {
             tier: string;
             hasFullPaper: boolean;
             hasMarkScheme: boolean;
+            paperDocId?: string;
+            schemeDocId?: string;
         }> = {};
         const canonicalKeyToDescription = new Map<string, string>();
 
@@ -103,7 +105,7 @@ router.get('/exam-metadata', async (req, res) => {
                 .replace(/(^|[\s:\-\/(])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`);
         };
 
-        const collectMetadataEntry = (metadata: any, source: 'fullExamPapers' | 'markingSchemes') => {
+        const collectMetadataEntry = (metadata: any, source: 'fullExamPapers' | 'markingSchemes', docId?: string) => {
             if (!metadata) return;
             const rawBoard = String(metadata.exam_board || metadata.board || '').trim();
             const isValidBoard = Boolean(rawBoard) && !/^(custom|unknown|n\/a|none)$/i.test(rawBoard);
@@ -177,8 +179,14 @@ router.get('/exam-metadata', async (req, res) => {
 
                     const existingDesc = canonicalKeyToDescription.get(canonicalKey);
                     if (existingDesc && paperMeta[existingDesc]) {
-                        if (source === 'fullExamPapers') paperMeta[existingDesc].hasFullPaper = true;
-                        if (source === 'markingSchemes') paperMeta[existingDesc].hasMarkScheme = true;
+                        if (source === 'fullExamPapers') {
+                            paperMeta[existingDesc].hasFullPaper = true;
+                            if (docId) paperMeta[existingDesc].paperDocId = docId;
+                        }
+                        if (source === 'markingSchemes') {
+                            paperMeta[existingDesc].hasMarkScheme = true;
+                            if (docId) paperMeta[existingDesc].schemeDocId = docId;
+                        }
                     } else {
                         papers.add(fullDescription);
                         if (resolvedSubject && !paperSubjects[fullDescription]) {
@@ -192,7 +200,9 @@ router.get('/exam-metadata', async (req, res) => {
                             series: normalizedSeries,
                             tier: formattedTier,
                             hasFullPaper: source === 'fullExamPapers',
-                            hasMarkScheme: source === 'markingSchemes'
+                            hasMarkScheme: source === 'markingSchemes',
+                            ...(source === 'fullExamPapers' && docId ? { paperDocId: docId } : {}),
+                            ...(source === 'markingSchemes' && docId ? { schemeDocId: docId } : {}),
                         };
                         canonicalKeyToDescription.set(canonicalKey, fullDescription);
                     }
@@ -202,12 +212,12 @@ router.get('/exam-metadata', async (req, res) => {
 
         papersSnapshot.forEach((doc: any) => {
             const data = doc.data();
-            collectMetadataEntry(data.metadata, 'fullExamPapers');
+            collectMetadataEntry(data.metadata, 'fullExamPapers', doc.id);
         });
 
         schemesSnapshot.forEach((doc: any) => {
             const data = doc.data();
-            collectMetadataEntry(data.examDetails || data.metadata, 'markingSchemes');
+            collectMetadataEntry(data.examDetails || data.metadata, 'markingSchemes', doc.id);
         });
 
         const boardSubjects: Record<string, string[]> = {};

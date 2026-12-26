@@ -671,7 +671,8 @@ export class MarkingSchemeOrchestrationService {
         const match = dr.detectionResult?.match;
         if (!dr.detectionResult?.found || !match || match.isGeneric) continue;
         const dbSeries = String(match.examSeries || match.examPaper?.metadata?.exam_series || '').trim();
-        if (dbSeries && hasSeriesConflict(requiredSeriesHint, dbSeries)) {
+        const dbBoard = String(match.board || match.examPaper?.metadata?.exam_board || '').trim();
+        if (dbSeries && hasSeriesConflict(requiredSeriesHint, dbSeries, dbBoard)) {
           console.log(
             `🛡️ [SERIES-GATE] Dropped Q${dr.question.questionNumber} match "${match.paperTitle || match.paperCode}" (DB series "${dbSeries}" conflicts with cover series "${requiredSeriesHint}")`
           );

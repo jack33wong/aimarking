@@ -40,7 +40,7 @@ export interface VerifySchemeAlignmentOptions {
 
 const MAX_EXCERPT_CHARS = 500;
 const MAX_QUESTION_CHARS = 550;
-const MIN_QUESTION_CHARS = 20;
+const MIN_QUESTION_CHARS = 8;
 
 function truncateClean(text: string, maxChars: number): string {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
@@ -137,6 +137,19 @@ function buildSchemeExcerptFromEntry(entry: any): string {
     snippets.push(entry.subQuestionAnswers.slice(0, 5).map((x: any) => String(x || '').trim()).filter(Boolean).join(' | '));
   }
 
+  // Fallback to top-level raw scheme fields (e.g. legacy curated Firestore docs)
+  if (snippets.length === 0) {
+    const topAnswer = String(entry.answer ?? entry.question_answer ?? '').trim();
+    if (topAnswer) snippets.push(`ans: ${topAnswer}`);
+    const topGuidanceRaw = entry.guidance ?? entry.additional_guidance;
+    if (Array.isArray(topGuidanceRaw) && topGuidanceRaw.length > 0) {
+      const gText = topGuidanceRaw.slice(0, 4).map((x: any) => String(x || '').trim()).filter(Boolean).join('; ');
+      if (gText) snippets.push(`notes: ${gText}`);
+    } else if (typeof topGuidanceRaw === 'string' && topGuidanceRaw.trim()) {
+      snippets.push(`notes: ${topGuidanceRaw.trim()}`);
+    }
+  }
+
   // Deduplicate exact repeated snippets and never include `databaseQuestionText`
   const seen = new Set<string>();
   const deduped: string[] = [];
@@ -209,6 +222,45 @@ export function selectAlignmentSampleQuestions(params: {
       isMcq,
       richnessScore,
     });
+  }
+
+  // Fallback: when base-number pairing yields zero matches (e.g. mismatched numbering formats
+  // such as "1(a)" vs "Q1"), pair non-empty questions with non-generic scheme entries in order
+  // so `requirePositiveConfirmation` can still run an LLM check instead of silently skipping.
+  if (candidates.length === 0) {
+    const orderedQuestions = Array.from(questionTextByBase.entries())
+      .map(([baseNum, pieces]) => ({
+        baseNum,
+        text: truncateClean(pieces.join(' | '), MAX_QUESTION_CHARS),
+      }))
+      .filter((q) => q.text.length >= MIN_QUESTION_CHARS);
+
+    const orderedSchemes = Array.from(markingSchemesMap.entries())
+      .filter(([, entry]) => entry && !entry.isGeneric)
+      .map(([key, entry]) => {
+        const rawQNum = String(entry.questionNumber || key.split('_')[0] || '').trim();
+        const baseNum = getBaseQuestionNumber(rawQNum) || rawQNum;
+        return {
+          baseNum,
+          entry,
+          schemeExcerpt: buildSchemeExcerptFromEntry(entry),
+        };
+      })
+      .filter((s) => Boolean(s.schemeExcerpt));
+
+    const pairCount = Math.min(orderedQuestions.length, orderedSchemes.length, maxSamples);
+    for (let i = 0; i < pairCount; i++) {
+      const q = orderedQuestions[i];
+      const s = orderedSchemes[i];
+      const hasSubstantiveNotes = s.schemeExcerpt.replace(/\b(?:only\s+correct\s+answer\s+is\s+[A-H]|[A-H])\b/gi, '').trim().length >= 30;
+      candidates.push({
+        questionNumber: `QP Q${q.baseNum} vs MS Q${s.baseNum}`,
+        questionText: q.text,
+        schemeExcerpt: s.schemeExcerpt,
+        isMcq: false,
+        richnessScore: (hasSubstantiveNotes ? 1000 : 0) + Math.min(s.schemeExcerpt.length, 500),
+      });
+    }
   }
 
   if (candidates.length === 0) return [];
