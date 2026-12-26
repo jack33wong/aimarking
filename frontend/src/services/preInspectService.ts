@@ -405,6 +405,20 @@ export async function preInspectUploadedFiles(
     signal: options?.signal,
   });
 
+  if (response.status === 403) {
+    const errData = await response.json().catch(() => null);
+    if (errData?.credits_exhausted) {
+      const creditError: Error & { credits_exhausted?: boolean; remaining?: number } = new Error(
+        errData.error || 'You have exhausted your credits. Please top up to continue.'
+      );
+      creditError.credits_exhausted = true;
+      if (typeof errData.remaining === 'number') {
+        creditError.remaining = errData.remaining;
+      }
+      throw creditError;
+    }
+  }
+
   if (!response.ok) {
     return null;
   }

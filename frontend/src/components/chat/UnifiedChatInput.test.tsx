@@ -16,6 +16,9 @@ let mockIsModelAnswerMode = false;
 let mockInitialInput = '';
 let mockPendingModelAnswerPaper: string | null = null;
 const mockSetIsModelAnswerMode = jest.fn();
+let mockCreditsLoading = false;
+const mockRefreshCredits = jest.fn();
+const mockSetShowCreditsModal = jest.fn();
 
 jest.mock('../../contexts/MarkingPageContext', () => ({
   useMarkingPage: () => ({
@@ -35,6 +38,9 @@ jest.mock('../../contexts/MarkingPageContext', () => ({
     setPendingModelAnswerPaper: jest.fn(),
     pendingConfirmationMode: null,
     setPendingConfirmationMode: jest.fn(),
+    creditsLoading: mockCreditsLoading,
+    refreshCredits: mockRefreshCredits,
+    setShowCreditsModal: mockSetShowCreditsModal,
   }),
 }));
 
@@ -137,6 +143,9 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
   let originalFileReader: typeof FileReader;
 
   beforeEach(() => {
+    mockCreditsLoading = false;
+    mockRefreshCredits.mockClear();
+    mockSetShowCreditsModal.mockClear();
     const ConfigService = require('../../services/configService').default;
     ConfigService.getExamMetadata.mockResolvedValue({
       boards: [],
@@ -1222,5 +1231,56 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       mockPendingModelAnswerPaper = null;
       mockIsModelAnswerMode = false;
     }
+  });
+
+  test('defers pre-inspect while creditsLoading is true for logged-in user and skips if resolved as exhausted', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockClear();
+    mockCreditsLoading = true;
+
+    const { container, rerender, props } = renderInput({ isNegative: false });
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const pdf = createMockFile('Zeyad Mock 4.pdf', 'application/pdf', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [pdf] } });
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect(preInspectUploadedFiles).not.toHaveBeenCalled();
+
+    // Credits finish loading as exhausted -> pre-inspect must still never run
+    mockCreditsLoading = false;
+    await act(async () => {
+      rerender(<UnifiedChatInput {...props} isNegative={true} />);
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect(preInspectUploadedFiles).not.toHaveBeenCalled();
+  });
+
+  test('refreshes credits and opens credits modal when pre-inspect rejects with credits_exhausted', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockReset();
+    preInspectUploadedFiles.mockRejectedValueOnce(
+      Object.assign(new Error('Credits exhausted'), {
+        credits_exhausted: true,
+        remaining: -33.1,
+      })
+    );
+
+    const { container } = renderInput({ isNegative: false });
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const pdf = createMockFile('Zeyad Mock 4.pdf', 'application/pdf', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [pdf] } });
+    });
+
+    await waitFor(() => {
+      expect(mockRefreshCredits).toHaveBeenCalledTimes(1);
+      expect(mockSetShowCreditsModal).toHaveBeenCalledWith(true);
+    });
+    expect(screen.queryByText(/Ready to mark/i)).not.toBeInTheDocument();
   });
 });

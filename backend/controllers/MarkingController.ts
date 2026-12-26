@@ -1217,6 +1217,29 @@ export class MarkingController {
         const userEmail = (req as any).user?.email;
         const userAgent = req.get('user-agent') || undefined;
 
+        if (isAuthenticated && userId !== 'anonymous') {
+            try {
+                const creditCheck = await checkCredits(
+                    userId,
+                    0.005,
+                    userPlan as 'free' | 'pro' | 'ultra' | 'admin_test'
+                );
+                if (!creditCheck.canProceed) {
+                    console.log(
+                        `🔒 [PRE-INSPECT CREDIT GATE] Blocked user ${userId} (${userPlan}, remaining=${creditCheck.remaining.toFixed(2)}) — skipping rasterization & LLM calls`
+                    );
+                    res.status(403).json({
+                        error: creditCheck.warning || 'You have exhausted your credits. Please top up to continue.',
+                        credits_exhausted: true,
+                        remaining: creditCheck.remaining,
+                    });
+                    return;
+                }
+            } catch (creditErr: any) {
+                console.warn('⚠️ [PRE-INSPECT] Credit check failed, proceeding fail-open:', creditErr?.message || creditErr);
+            }
+        }
+
         let rawSessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
         if (rawSessionId.startsWith('temp-')) rawSessionId = '';
         const digestSessionId = rawSessionId || `pre-inspect-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

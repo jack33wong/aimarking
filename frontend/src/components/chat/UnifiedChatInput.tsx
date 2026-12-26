@@ -85,6 +85,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     pendingConfirmationMode,
     setPendingConfirmationMode,
     graceFollowUpStatus,
+    creditsLoading = false,
+    refreshCredits,
+    setShowCreditsModal,
   } = useMarkingPage();
 
   // [FIX] Priority: Context State (User Toggles) should determine active mode.
@@ -1160,6 +1163,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (newFiles.length === 0) return;
     // Block file selection while processing
     if (isProcessing) return;
+    if (isNegative) {
+      handleNegativeCreditsRedirect('file_attach_blocked');
+      return;
+    }
 
     const totalIncoming = newFiles.length;
     setIsExpanded(true);
@@ -1434,7 +1441,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     } finally {
       setAttachingProgress(null);
     }
-  }, [imageFiles, imageFile, previewImage, previewImages, isMultiImage, isProcessing, mode, user?.uid, createPreviewUrlForFile]);
+  }, [imageFiles, imageFile, previewImage, previewImages, isMultiImage, isProcessing, isNegative, handleNegativeCreditsRedirect, mode, user?.uid, createPreviewUrlForFile]);
 
   // Restore stashed files when a guest cancels /login and returns to /app
   useEffect(() => {
@@ -1734,7 +1741,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       preInspectAbortRef.current = null;
     }
 
-    if (mode !== 'first-time' || attachedFilesList.length === 0 || isProcessing) {
+    if (mode !== 'first-time' || attachedFilesList.length === 0 || isProcessing || isNegative) {
       setPreInspectResult(null);
       setLatestPreInspectSessionId(null);
       setIsPreInspecting(false);
@@ -1756,6 +1763,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
           preInspectRejected: false,
         });
       }
+      return;
+    }
+
+    // Wait for returning authenticated users' credit balance to resolve before firing pre-inspect
+    // so credit-exhausted accounts don't trigger a wasted call during the initial credits fetch.
+    if (Boolean(user) && creditsLoading) {
       return;
     }
 
@@ -1856,6 +1869,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
           setPreInspectResult(null);
           setIsPreInspecting(false);
           setPreInspectTimedOut(false);
+          if (err?.credits_exhausted) {
+            refreshCredits?.();
+            setShowCreditsModal?.(true);
+          }
         }
       }
     }, 50);
@@ -1865,7 +1882,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       window.clearTimeout(failOpenTimer);
       controller.abort();
     };
-  }, [attachedFilesSignature, mode, isProcessing]);
+  }, [attachedFilesSignature, mode, isProcessing, isNegative, creditsLoading, user?.uid, refreshCredits, setShowCreditsModal]);
 
   const handleSendClick = useCallback(async (overrideText?: string, bypassInvalidGuard = false) => {
     const hasAttachedFiles = Boolean(imageFile || imageFiles.length > 0);
