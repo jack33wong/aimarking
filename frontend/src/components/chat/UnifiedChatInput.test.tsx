@@ -13,21 +13,25 @@ jest.mock('../../contexts/AuthContext', () => ({
 }));
 
 let mockIsModelAnswerMode = false;
+let mockIsMarkingSchemeMode = false;
 let mockInitialInput = '';
 let mockPendingModelAnswerPaper: string | null = null;
 const mockSetIsModelAnswerMode = jest.fn();
+const mockSetIsMarkingSchemeMode = jest.fn();
+const mockOnGenerateModelAnswer = jest.fn();
+const mockOnExplainMarkingScheme = jest.fn();
 let mockCreditsLoading = false;
 const mockRefreshCredits = jest.fn();
 const mockSetShowCreditsModal = jest.fn();
 
 jest.mock('../../contexts/MarkingPageContext', () => ({
   useMarkingPage: () => ({
-    onGenerateModelAnswer: jest.fn(),
+    onGenerateModelAnswer: mockOnGenerateModelAnswer,
     isModelAnswerMode: mockIsModelAnswerMode,
     setIsModelAnswerMode: mockSetIsModelAnswerMode,
-    isMarkingSchemeMode: false,
-    setIsMarkingSchemeMode: jest.fn(),
-    onExplainMarkingScheme: jest.fn(),
+    isMarkingSchemeMode: mockIsMarkingSchemeMode,
+    setIsMarkingSchemeMode: mockSetIsMarkingSchemeMode,
+    onExplainMarkingScheme: mockOnExplainMarkingScheme,
     initialInput: mockInitialInput,
     setInitialInput: jest.fn(() => {
       mockInitialInput = '';
@@ -1282,5 +1286,135 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       expect(mockSetShowCreditsModal).toHaveBeenCalledWith(true);
     });
     expect(screen.queryByText(/Ready to mark/i)).not.toBeInTheDocument();
+  });
+
+  test('encourages uploading plain full exam paper for MS-only DB paper and submits to model-answer / marking-scheme handler with files', async () => {
+    const ConfigService = require('../../services/configService').default;
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    const paperKey = 'IAL Pearson Edexcel - WBI11/01 - January 2020';
+
+    ConfigService.getExamMetadata.mockResolvedValue({
+      boards: ['Pearson Edexcel'],
+      qualifications: ['IAL'],
+      tiers: [],
+      papers: [paperKey],
+      codes: ['WBI11/01'],
+      subjects: ['Biology'],
+      paperSubjects: { [paperKey]: 'Biology' },
+      paperMeta: {
+        [paperKey]: {
+          qualification: 'IAL',
+          board: 'Pearson Edexcel',
+          subject: 'Biology',
+          code: 'WBI11/01',
+          series: 'January 2020',
+          tier: '',
+          hasFullPaper: false,
+          hasMarkScheme: true,
+        },
+      },
+    });
+    preInspectUploadedFiles.mockResolvedValue({
+      preInspectToken: 'tok-qp-1',
+      overallStatus: 'ready',
+      docType: 'question_paper',
+      isWarning: false,
+      markSchemeSource: 'db_official',
+      hasMarkScheme: true,
+      bannerTitle: 'WBI11/01 · Question paper detected',
+      suggestions: [],
+      perFileRoles: [
+        {
+          fileName: 'WBI11_01_que.pdf',
+          role: 'question_paper',
+          pageCount: 16,
+          sampledPages: [0],
+          hasHandwriting: false,
+          hasPrintedQuestions: true,
+        },
+      ],
+    });
+
+    mockOnGenerateModelAnswer.mockResolvedValue(true);
+    mockOnExplainMarkingScheme.mockResolvedValue(true);
+    mockInitialInput = 'WBI11/01 January 2020';
+    mockPendingModelAnswerPaper = 'WBI11/01 January 2020';
+
+    try {
+      const { container, rerender, props } = renderInput();
+
+      await waitFor(() => {
+        expect(screen.getByText('PAPER')).toBeInTheDocument();
+      });
+
+      // Clicking "Generate model answers for this paper" enters Model Answer mode and shows the encouraging upload prompt
+      mockSetIsModelAnswerMode.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: /Generate model answers for this paper/i }));
+      expect(mockSetIsModelAnswerMode).toHaveBeenCalledWith(true);
+
+      mockIsModelAnswerMode = true;
+      rerender(<UnifiedChatInput {...props} />);
+
+      expect(
+        screen.getByText(/We have the official mark scheme for this paper, but the full question paper isn't in our library yet/i)
+      ).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Upload plain paper/i })).toBeInTheDocument();
+      expect(screen.getByTestId('send-button')).toBeDisabled();
+
+      // Attaching the plain PDF clears the prompt banner and enables Send
+      const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+      const pdf = createMockFile('WBI11_01_que.pdf', 'application/pdf', 4096);
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [pdf] } });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('send-button')).not.toBeDisabled();
+      });
+
+      // Clicking Send calls onGenerateModelAnswer with (paper, displayLabel, [pdf]) instead of onAnalyzeImage
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('send-button'));
+      });
+
+      await waitFor(() => {
+        expect(mockOnGenerateModelAnswer).toHaveBeenCalledTimes(1);
+      });
+      const [calledPaper, calledLabel, calledFiles] = mockOnGenerateModelAnswer.mock.calls[0];
+      expect(calledPaper).toBe(paperKey);
+      expect(calledLabel).toContain('WBI11/01');
+      expect(calledFiles).toEqual([pdf]);
+      expect(props.onAnalyzeImage).not.toHaveBeenCalled();
+
+      // Also verify Explain Marking Scheme path
+      mockIsModelAnswerMode = false;
+      mockIsMarkingSchemeMode = true;
+      mockInitialInput = 'WBI11/01 January 2020';
+      rerender(<UnifiedChatInput {...props} />);
+
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [pdf] } });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('send-button')).not.toBeDisabled();
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('send-button'));
+      });
+
+      await waitFor(() => {
+        expect(mockOnExplainMarkingScheme).toHaveBeenCalledTimes(1);
+      });
+      expect(mockOnExplainMarkingScheme.mock.calls[0][2]).toEqual([pdf]);
+    } finally {
+      mockInitialInput = '';
+      mockPendingModelAnswerPaper = null;
+      mockIsModelAnswerMode = false;
+      mockIsMarkingSchemeMode = false;
+      mockOnGenerateModelAnswer.mockReset();
+      mockOnExplainMarkingScheme.mockReset();
+    }
   });
 });

@@ -34,6 +34,10 @@ class ConfigService {
     private pricingCache: any = null;
     private pricingPromise: Promise<any> | null = null;
 
+    invalidateExamMetadataCache(): void {
+        this.metadataCache = null;
+    }
+
     async getExamMetadata(): Promise<ExamMetadata> {
         if (this.metadataCache) return this.metadataCache;
         if (this.metadataPromise) return this.metadataPromise;

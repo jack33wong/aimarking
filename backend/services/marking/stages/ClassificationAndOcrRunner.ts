@@ -40,7 +40,7 @@ import { backfillSchemeExamDetailsFromCover, parseUploadedMarkScheme } from './S
 import { dispatchAutoCatalogJob } from '../catalog/AutoCatalogEngine.js';
 import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
-import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
+import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
@@ -1646,8 +1646,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         // 2b. Backfill missing/placeholder examDetails (e.g. paperCode="Uploaded" on SQA MS covers) from coverMeta
         backfillSchemeExamDetailsFromCover(questionModeCustomScheme, coverMeta);
 
-        // 3. Background Auto-Catalog for official mark scheme uploaded in Question Mode
-        if (questionModeCustomScheme && !inputMarkingSchemeCameFromDb) {
+        // 3. Background Auto-Catalog for official mark scheme / QP backfill in Question Mode
+        if (questionModeCustomScheme) {
             const qmSeriesConflict = Boolean(
                 coverMeta?.examSeries &&
                 questionModeCustomScheme?.examDetails?.exam_series &&
@@ -1666,6 +1666,21 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
 
                 const qmMsFile = deferredSchemePdfFiles[0];
                 const qmMsArtifact = resolveArtifactForFile(qmMsFile, ctx);
+                const msSourceIsDigitalPdf = deferredSchemePdfFiles.some((f) =>
+                    isDigitalPdfForAutoCatalog(resolveArtifactForFile(f, ctx))
+                );
+                const candidateQpFiles = (files || []).filter(
+                    (f: Express.Multer.File) =>
+                        f?.mimetype === 'application/pdf' &&
+                        !deferredSchemePdfFiles.includes(f) &&
+                        !(ctx.deferredExaminerReportPdfFiles || []).includes(f)
+                );
+                const qpFile =
+                    candidateQpFiles.find((f) => isDigitalPdfForAutoCatalog(resolveArtifactForFile(f, ctx))) ||
+                    candidateQpFiles[0];
+                const qpArtifact = resolveArtifactForFile(qpFile, ctx);
+                const qpSourceIsDigitalPdf = isDigitalPdfForAutoCatalog(qpArtifact);
+                const digitalQpPageTexts = qpArtifact?.isDigitalTextRich ? qpArtifact.pageTexts : undefined;
 
                 void dispatchAutoCatalogJob(
                     {
@@ -1685,6 +1700,16 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                             imageData: p.imageData
                         })).filter(p => p.questionNumbers.length > 0 && Boolean(p.imageData)),
                         hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
+                        sourceIsDigitalPdf: msSourceIsDigitalPdf,
+                        msAlreadyInDb: Boolean(inputMarkingSchemeCameFromDb),
+                        qpSourceIsDigitalPdf,
+                        digitalQpPageTexts,
+                        preExtractedDigitalQuestions:
+                            ctx.digitalPaperStructure &&
+                            ctx.digitalPaperStructure.source !== 'db_qp' &&
+                            ctx.digitalPaperStructure.questions.length > 0
+                                ? ctx.digitalPaperStructure.questions
+                                : undefined,
                         auditContext: {
                             userId: userId || 'anonymous',
                             sessionId: options.sessionId || submissionId,

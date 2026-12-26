@@ -11,9 +11,11 @@ import { checkCredits, deductCredits } from '../services/creditService.js';
 import { normalizeMarkingScheme } from '../services/marking/MarkingInstructionService.js';
 import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
 import { ExamReferenceService } from '../services/ExamReferenceService.js';
+import { UploadedPaperResolverService } from '../services/UploadedPaperResolverService.js';
 import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
+import { UserFacingError } from '../utils/UserFacingError.js';
 
 export class ModelAnswerController {
     /**
@@ -50,9 +52,16 @@ export class ModelAnswerController {
 
             req.body.model = requestedModel; // Write back
             const model = requestedModel;
-            const { paper, sessionId: providedSessionId, aiMessageId: providedAiMessageId } = req.body;
-            console.log(`🚀 [MODEL-ANSWER] Controller HIT! Request for paper: ${paper}`);
-            let sessionId = providedSessionId;
+            const paper = typeof req.body.paper === 'string' ? req.body.paper.trim() : '';
+            const providedSessionId = typeof req.body.sessionId === 'string' ? req.body.sessionId : undefined;
+            const providedAiMessageId = typeof req.body.aiMessageId === 'string' ? req.body.aiMessageId : undefined;
+            const uploadedFiles = Array.isArray(req.files) ? (req.files as Express.Multer.File[]) : [];
+            const hasUploadedFiles = uploadedFiles.length > 0;
+            const allSteps = hasUploadedFiles
+                ? ['Reading uploaded exam paper...', 'Loading marking schemes...', 'AI is writing model answers...']
+                : ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'];
+            console.log(`🚀 [MODEL-ANSWER] Controller HIT! Request for paper: "${paper}" (files: ${uploadedFiles.length})`);
+            let sessionId: string | null | undefined = providedSessionId;
 
             // Sanitization: Silent handle temp- IDs from frontend
             if (sessionId && sessionId.startsWith('temp-')) {
@@ -65,7 +74,7 @@ export class ModelAnswerController {
             }
             const userIP = req.ip || '0.0.0.0';
 
-            // 2. Guest limit check (overall sessions)
+            // 2. Guest limit check (overall sessions) / Credit check for authenticated users
             if (!isAuthenticated) {
                 const limitInfo = await GuestUsageService.checkLimit(userIP);
                 if (!limitInfo.allowed) {
@@ -80,24 +89,63 @@ export class ModelAnswerController {
                     res.end();
                     return;
                 }
+            } else {
+                const creditCheck = await checkCredits(userId, 0.02, userPlan);
+                if (!creditCheck.canProceed) {
+                    sendSseUpdate(res, {
+                        type: 'error',
+                        error: creditCheck.warning || 'You have exhausted your credits. Please top up to continue.',
+                        credits_exhausted: creditCheck.errorCode === 'CREDITS_EXHAUSTED'
+                    });
+                    res.end();
+                    return;
+                }
             }
 
             const db = getFirestore();
             let detectedQuestion: any = null;
             let metadataHeader = '';
-            let finalPaperLabel = paper || '';
-            let finalSessionTitle = `Model Answer: ${paper}`;
+            let finalPaperLabel = paper || uploadedFiles[0]?.originalname || '';
+            let finalSessionTitle = `Model Answer: ${finalPaperLabel}`;
+            let catalogDispatched = false;
 
-            if (paper) {
+            if (paper || hasUploadedFiles) {
                 sendSseUpdate(res, {
                     type: 'progress',
                     step: 'retrieving_paper',
-                    currentStepDescription: 'Finding exam paper...',
-                    allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'],
+                    currentStepDescription: allSteps[0],
+                    allSteps,
                     currentStepIndex: 0
                 });
 
-                const paperDoc = await ExamReferenceService.findPaper(paper);
+                let paperDoc = paper ? await ExamReferenceService.findPaper(paper) : null;
+                let preResolvedSchemeData: any = null;
+                let preResolvedSchemeResult: { id: string; data: any } | null = null;
+
+                if (!paperDoc && hasUploadedFiles) {
+                    const resolved = await UploadedPaperResolverService.resolveUploadedPlainPaper({
+                        files: uploadedFiles,
+                        paperInput: paper,
+                        mode: 'model-answer',
+                        userId,
+                        sessionId: sessionId || undefined,
+                        tracker: usageTracker
+                    });
+                    paperDoc = resolved.paperDoc;
+                    preResolvedSchemeData = resolved.schemeData;
+                    preResolvedSchemeResult = resolved.schemeResult;
+                    catalogDispatched = resolved.catalogDispatched;
+                } else if (!paperDoc && !hasUploadedFiles && paper) {
+                    const existingScheme = await ExamReferenceService.findMarkingSchemeByPaper(paper);
+                    if (existingScheme) {
+                        sendSseUpdate(res, {
+                            type: 'error',
+                            error: "We have the official mark scheme for this paper, but the full question paper isn't in our library yet. Please upload the plain full exam paper (PDF or photos) to generate model answers right away — we'll also add it to our library for next time."
+                        });
+                        res.end();
+                        return;
+                    }
+                }
 
                 if (paperDoc) {
                     const meta = paperDoc.metadata;
@@ -106,8 +154,8 @@ export class ModelAnswerController {
                         sessionTitle: canonicalSessionTitle,
                         subject: resolvedSubject
                     } = ExamReferenceService.formatCanonicalPaperTitle(meta, 'Model Answer');
-                    finalPaperLabel = canonicalPaperLabel || paper;
-                    finalSessionTitle = canonicalSessionTitle || `Model Answer: ${paper}`;
+                    finalPaperLabel = canonicalPaperLabel || finalPaperLabel;
+                    finalSessionTitle = canonicalSessionTitle || `Model Answer: ${finalPaperLabel}`;
 
                     // Build metadata header HTML
                     const { series: formattedSeries, tier: formattedTier, qualification: qualName } = ExamReferenceService.formatMetadataDisplay(meta);
@@ -126,21 +174,24 @@ export class ModelAnswerController {
                         }
                     }
 
-                    // Retrieve Marking Schemes - Using Metadata Match ONLY (ID lookup is unreliable)
+                    // Retrieve Marking Schemes - reuse pre-resolved scheme from uploaded-paper path when available
                     sendSseUpdate(res, {
                         type: 'progress',
                         step: 'retrieving_schemes',
-                        currentStepDescription: 'Loading marking schemes...',
-                        allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'],
+                        currentStepDescription: allSteps[1],
+                        allSteps,
                         currentStepIndex: 1
                     });
 
-                    let schemeData = null;
+                    let schemeData = preResolvedSchemeData;
+                    let schemeResult = preResolvedSchemeResult;
 
-                    // Strategy: Metadata Match (Board + Code + Series)
-                    const schemeResult = await ExamReferenceService.findMarkingScheme(meta);
-                    if (schemeResult) {
-                        schemeData = schemeResult.data;
+                    if (!schemeData) {
+                        // Strategy: Metadata Match (Board + Code + Series)
+                        schemeResult = await ExamReferenceService.findMarkingScheme(meta);
+                        if (schemeResult) {
+                            schemeData = schemeResult.data;
+                        }
                     }
 
                     detectedQuestion = {
@@ -269,8 +320,8 @@ export class ModelAnswerController {
                 startedAt: startTime,
                 progressData: {
                     type: 'model-answer',
-                    currentStepDescription: 'AI is writing model answers...',
-                    allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'],
+                    currentStepDescription: allSteps[2],
+                    allSteps,
                     currentStepIndex: 2,
                     isComplete: false
                 }
@@ -300,8 +351,8 @@ export class ModelAnswerController {
             sendSseUpdate(res, {
                 type: 'progress',
                 step: 'generating',
-                currentStepDescription: 'AI is writing model answers...',
-                allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'],
+                currentStepDescription: allSteps[2],
+                allSteps,
                 currentStepIndex: 2
             });
 
@@ -334,11 +385,7 @@ export class ModelAnswerController {
                 progressData: {
                     type: 'model-answer',
                     currentStepDescription: 'Model answers written',
-                    allSteps: [
-                        'Finding exam paper...',
-                        'Loading marking schemes...',
-                        'AI is writing model answers...'
-                    ],
+                    allSteps,
                     currentStepIndex: 2,
                     isComplete: true
                 },
@@ -374,7 +421,8 @@ export class ModelAnswerController {
                     success: true,
                     sessionId,
                     sessionTitle: finalSessionTitle,
-                    aiMessage
+                    aiMessage,
+                    catalogDispatched: Boolean(catalogDispatched)
                 }
             });
 
@@ -388,12 +436,13 @@ export class ModelAnswerController {
         } catch (error: any) {
             console.error('❌ [MODEL-ANSWER] Generation failed:', error);
             const isCreditExhausted = error.message?.includes('exhausted your credits');
-            if (!isCreditExhausted) {
+            const isUserFacing = error instanceof UserFacingError;
+            if (!isCreditExhausted && !(isUserFacing && !error.shouldAlertAdmin)) {
                 void AdminAlertService.notifyCrash('MODEL_ANSWER', req, error);
             }
             sendSseUpdate(res, {
                 type: 'error',
-                error: error.message || 'Failed to generate model answers.',
+                error: isUserFacing ? error.userMessage : (error.message || 'Failed to generate model answers.'),
                 ...(isCreditExhausted ? { credits_exhausted: true } : {})
             });
             res.end();

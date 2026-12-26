@@ -105,6 +105,98 @@ export class ExamReferenceService {
     }
 
     /**
+     * Scores a normalized exam metadata entry against search variations.
+     * Shared by `findPaper` and `findMarkingSchemeByPaper`.
+     */
+    private static scoreMetadataMatch(meta: {
+        exam_board?: string;
+        exam_code?: string;
+        exam_series?: string;
+        subject?: string;
+        qualification?: string;
+        tier?: string;
+    }, searchVariations: string[]): number {
+        if (!meta || !meta.exam_code || !meta.exam_series) return 0;
+
+        // Common "fluff" words that users type but aren't strictly in the database metadata
+        const stopWords = new Set(['gcse', 'igcse', 'alevel', 'a-level', 'ial', 'as', 'olevel', 'o-level', 'ib', 'ap', 'national', 'level', 'tier', 'paper', 'exam', 'the', 'for']);
+        const normalize = (t: string) => t.toLowerCase()
+            .replace(/\bmathematics\b/g, 'maths')
+            .replace(/\benglish language\b/g, 'englang')
+            .replace(/\beng lang\b/g, 'englang')
+            .replace(/\benglish literature\b/g, 'englit')
+            .replace(/\beng lit\b/g, 'englit')
+            .replace(/[-,/]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const pCode = normalize(meta.exam_board || '') + ' ' +
+            normalize(meta.subject || meta.qualification || '') + ' ' +
+            normalize(meta.exam_code || '') + ' ' +
+            normalize(meta.exam_series || '') +
+            (meta.tier ? ' ' + normalize(meta.tier) : '');
+        const pTokens = pCode.split(/\s+/);
+
+        // Clean exam code for exact substring matching (e.g., "8300/1f" -> "83001f")
+        const exactCode = (meta.exam_code || '').toLowerCase().replace(/[\s\-\/]/g, '');
+        const exactYearMatch = (meta.exam_series || '').match(/(?:19|20)\d{2}/);
+        const exactYear = exactYearMatch ? exactYearMatch[0] : null;
+
+        let paperBestScore = 0;
+
+        searchVariations.forEach(v => {
+            const nv = normalize(v);
+            const rawInputTokens = nv.split(/\s+/).filter(t => t.length > 0 && /[a-z0-9]/i.test(t));
+            if (rawInputTokens.length === 0) return;
+
+            // Remove fluff words before scoring
+            const inputTokens = rawInputTokens.filter(t => !stopWords.has(t));
+
+            let matchScore = 0;
+            let matchedTokens = 0;
+
+            // 1. Calculate Token Overlap
+            inputTokens.forEach(it => {
+                const matched = pTokens.some(pt => {
+                    if (pt === it) return true;
+                    if (/^\d+$/.test(pt) && /^\d+$/.test(it)) return parseInt(pt) === parseInt(it);
+                    // Allow partial overlap only for longer strings to avoid false positives
+                    return (pt.length > 3 && it.length > 3) && (pt.includes(it) || it.includes(pt));
+                });
+
+                if (matched) {
+                    matchedTokens++;
+                    matchScore += 1;
+                }
+            });
+
+            // 2. Heavy Bonus for Exact Exam Code Match (Crucial for disambiguation)
+            const rawInputNoSpaces = v.toLowerCase().replace(/[\s\-\/]/g, '');
+            if (exactCode && exactCode.length > 2 && rawInputNoSpaces.includes(exactCode)) {
+                matchScore += 10;
+            }
+
+            // 3. Heavy Bonus for Exact Year Match
+            if (exactYear && rawInputNoSpaces.includes(exactYear)) {
+                matchScore += 5;
+            }
+
+            // 4. Heavy Penalty for Year Contradiction (Prevents grabbing 2024 when asking for 2025)
+            const inputYearMatch = v.match(/(?:19|20)\d{2}/);
+            if (inputYearMatch && exactYear && inputYearMatch[0] !== exactYear) {
+                matchScore -= 20;
+            }
+
+            // Only consider it a valid candidate if it matched the exam code OR matched at least 2 strong tokens
+            if (matchScore > 0 && (matchScore >= 10 || matchedTokens >= 2)) {
+                paperBestScore = Math.max(paperBestScore, matchScore);
+            }
+        });
+
+        return paperBestScore;
+    }
+
+    /**
      * Finds an exam paper by ID or by searching with simplified fallbacks
      */
     public static async findPaper(paperInput: string): Promise<any | null> {
@@ -126,90 +218,13 @@ export class ExamReferenceService {
         const searchVariations = this.generateFallbacks(normalizedInput);
         console.log(`ℹ️ [EXAM-REF] Searching papers with variations: ${JSON.stringify(searchVariations)}`);
 
-        // Common "fluff" words that users type but aren't strictly in the database metadata
-        const stopWords = new Set(['gcse', 'igcse', 'alevel', 'a-level', 'ial', 'as', 'olevel', 'o-level', 'ib', 'ap', 'national', 'level', 'tier', 'paper', 'exam', 'the', 'for']);
-        const normalize = (t: string) => t.toLowerCase()
-            .replace(/\bmathematics\b/g, 'maths')
-            .replace(/\benglish language\b/g, 'englang')
-            .replace(/\beng lang\b/g, 'englang')
-            .replace(/\benglish literature\b/g, 'englit')
-            .replace(/\beng lit\b/g, 'englit')
-            .replace(/[-,/]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-
         let bestPaper: any = null;
         let bestScore = 0;
 
         papers.forEach((p: any) => {
-            const meta = p.metadata;
-            if (!meta || !meta.exam_code || !meta.exam_series) return;
-
-            const pCode = normalize(meta.exam_board || '') + ' ' +
-                normalize(meta.subject || meta.qualification || '') + ' ' +
-                normalize(meta.exam_code || '') + ' ' +
-                normalize(meta.exam_series || '') +
-                (meta.tier ? ' ' + normalize(meta.tier) : '');
-            const pTokens = pCode.split(/\s+/);
-
-            // Clean exam code for exact substring matching (e.g., "8300/1f" -> "83001f")
-            const exactCode = (meta.exam_code || '').toLowerCase().replace(/[\s\-\/]/g, '');
-            const exactYearMatch = (meta.exam_series || '').match(/(?:19|20)\d{2}/);
-            const exactYear = exactYearMatch ? exactYearMatch[0] : null;
-
-            let paperBestScore = 0;
-
-            searchVariations.forEach(v => {
-                const nv = normalize(v);
-                const rawInputTokens = nv.split(/\s+/).filter(t => t.length > 0 && /[a-z0-9]/i.test(t));
-                if (rawInputTokens.length === 0) return;
-
-                // Remove fluff words before scoring
-                const inputTokens = rawInputTokens.filter(t => !stopWords.has(t));
-
-                let matchScore = 0;
-                let matchedTokens = 0;
-
-                // 1. Calculate Token Overlap
-                inputTokens.forEach(it => {
-                    const matched = pTokens.some(pt => {
-                        if (pt === it) return true;
-                        if (/^\d+$/.test(pt) && /^\d+$/.test(it)) return parseInt(pt) === parseInt(it);
-                        // Allow partial overlap only for longer strings to avoid false positives
-                        return (pt.length > 3 && it.length > 3) && (pt.includes(it) || it.includes(pt));
-                    });
-
-                    if (matched) {
-                        matchedTokens++;
-                        matchScore += 1;
-                    }
-                });
-
-                // 2. Heavy Bonus for Exact Exam Code Match (Crucial for disambiguation)
-                const rawInputNoSpaces = v.toLowerCase().replace(/[\s\-\/]/g, '');
-                if (exactCode && exactCode.length > 2 && rawInputNoSpaces.includes(exactCode)) {
-                    matchScore += 10;
-                }
-
-                // 3. Heavy Bonus for Exact Year Match
-                if (exactYear && rawInputNoSpaces.includes(exactYear)) {
-                    matchScore += 5;
-                }
-
-                // 4. Heavy Penalty for Year Contradiction (Prevents grabbing 2024 when asking for 2025)
-                const inputYearMatch = v.match(/(?:19|20)\d{2}/);
-                if (inputYearMatch && exactYear && inputYearMatch[0] !== exactYear) {
-                    matchScore -= 20;
-                }
-
-                // Only consider it a valid candidate if it matched the exam code OR matched at least 2 strong tokens
-                if (matchScore > 0 && (matchScore >= 10 || matchedTokens >= 2)) {
-                    paperBestScore = Math.max(paperBestScore, matchScore);
-                }
-            });
-
-            if (paperBestScore > bestScore) {
-                bestScore = paperBestScore;
+            const score = this.scoreMetadataMatch(p.metadata, searchVariations);
+            if (score > bestScore) {
+                bestScore = score;
                 bestPaper = p;
             }
         });
@@ -224,6 +239,61 @@ export class ExamReferenceService {
         }
 
         return paperDoc || null;
+    }
+
+    /**
+     * Finds a marking scheme in `markingSchemes` by document ID or by searching with the same
+     * fallback + scoring rules as `findPaper` (handles mark-scheme-only DB entries missing from `fullExamPapers`).
+     */
+    public static async findMarkingSchemeByPaper(paperInput: string): Promise<{ id: string; data: any } | null> {
+        const trimmed = String(paperInput || '').trim();
+        if (!trimmed) return null;
+
+        // 1. Try direct doc ID lookup first
+        try {
+            const directDoc = await this.db.collection('markingSchemes').doc(trimmed).get();
+            if (directDoc.exists) {
+                return { id: directDoc.id, data: directDoc.data() };
+            }
+        } catch (err) {
+            console.log(`[EXAM-REF] Scheme input "${trimmed}" is not a valid doc ID, proceeding to search.`);
+        }
+
+        console.log(`ℹ️ [EXAM-REF] Looking for marking scheme via paper search: ${trimmed}`);
+        const schemeSnapshot = await this.db.collection('markingSchemes').get();
+        const schemes = schemeSnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+
+        const normalizedInput = trimmed.toLowerCase();
+        const searchVariations = this.generateFallbacks(normalizedInput);
+
+        let bestScheme: any = null;
+        let bestScore = 0;
+
+        schemes.forEach((doc: any) => {
+            const meta = doc.examDetails || doc.metadata || {};
+            const normalizedMeta = {
+                exam_board: meta.exam_board || meta.board || '',
+                exam_code: meta.exam_code || meta.paperCode || meta.code || '',
+                exam_series: meta.exam_series || meta.series || meta.date || '',
+                subject: meta.subject || '',
+                qualification: meta.qualification || '',
+                tier: meta.tier || '',
+            };
+            const score = this.scoreMetadataMatch(normalizedMeta, searchVariations);
+            if (score > bestScore) {
+                bestScore = score;
+                bestScheme = doc;
+            }
+        });
+
+        if (!bestScheme) {
+            console.log(`❌ [EXAM-REF] No marking scheme found for request: "${trimmed}"`);
+            return null;
+        }
+
+        const bestMeta = bestScheme.examDetails || bestScheme.metadata || {};
+        console.log(`✅ [EXAM-REF] Best marking scheme match: ${bestMeta.paperCode || bestMeta.exam_code} (${bestMeta.exam_series || bestMeta.series}) with score ${bestScore}`);
+        return { id: bestScheme.id, data: bestScheme };
     }
 
     /**

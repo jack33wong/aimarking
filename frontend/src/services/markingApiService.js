@@ -814,24 +814,60 @@ class SimpleSessionService {
     let isTransportDisconnect = false;
     try {
       const authToken = await this.getAuthToken();
-      const headers = { 'Content-Type': 'application/json' };
-      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+      const uploadFiles = Array.isArray(extraBody?.files) && extraBody.files.length > 0 ? extraBody.files : null;
 
-      const requestPayload = {
-        paper,
-        paperTitle: extraBody?.paperTitle || paper,
-        questionNumber: extraBody?.questionNumber || null,
-        model,
-        sessionId: targetSessionId || null,
-        aiMessageId,
-        ...extraBody
-      };
+      let response;
+      if (uploadFiles) {
+        const headers = {};
+        const formData = new FormData();
+        if (authToken) {
+          headers['Authorization'] = `Bearer ${authToken}`;
+          formData.append('token', authToken);
+        }
+        await this._appendFilesOrUploadLargeBatch(formData, uploadFiles);
 
-      const response = await fetch(`${API_CONFIG.BASE_URL}${endpoint}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestPayload)
-      });
+        const scalarFields = {
+          paper: paper || '',
+          paperTitle: extraBody?.paperTitle || paper || '',
+          questionNumber: extraBody?.questionNumber || '',
+          model: model || 'fast',
+          sessionId: targetSessionId || '',
+          aiMessageId: aiMessageId || '',
+          ...extraBody
+        };
+        delete scalarFields.files;
+        Object.entries(scalarFields).forEach(([k, v]) => {
+          if (v !== undefined && v !== null && v !== '') {
+            formData.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+          }
+        });
+
+        response = await fetch(`${API_CONFIG.BASE_URL}${endpoint}`, {
+          method: 'POST',
+          headers,
+          body: formData
+        });
+      } else {
+        const headers = { 'Content-Type': 'application/json' };
+        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+
+        const requestPayload = {
+          paper,
+          paperTitle: extraBody?.paperTitle || paper,
+          questionNumber: extraBody?.questionNumber || null,
+          model,
+          sessionId: targetSessionId || null,
+          aiMessageId,
+          ...extraBody
+        };
+        delete requestPayload.files;
+
+        response = await fetch(`${API_CONFIG.BASE_URL}${endpoint}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(requestPayload)
+        });
+      }
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 

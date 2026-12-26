@@ -11,9 +11,11 @@ import { checkCredits, deductCredits } from '../services/creditService.js';
 import { normalizeMarkingScheme } from '../services/marking/MarkingInstructionService.js';
 import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
 import { ExamReferenceService } from '../services/ExamReferenceService.js';
+import { UploadedPaperResolverService } from '../services/UploadedPaperResolverService.js';
 import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
+import { UserFacingError } from '../utils/UserFacingError.js';
 
 export class MarkingSchemeController {
     /**
@@ -50,9 +52,16 @@ export class MarkingSchemeController {
 
             req.body.model = requestedModel; // Write back
             const model = requestedModel;
-            const { paper, sessionId: providedSessionId, aiMessageId: providedAiMessageId } = req.body;
-            console.log(`🚀 [MARKING_SCHEME] Controller HIT! Request for paper: ${paper}`);
-            let sessionId = providedSessionId;
+            const paper = typeof req.body.paper === 'string' ? req.body.paper.trim() : '';
+            const providedSessionId = typeof req.body.sessionId === 'string' ? req.body.sessionId : undefined;
+            const providedAiMessageId = typeof req.body.aiMessageId === 'string' ? req.body.aiMessageId : undefined;
+            const uploadedFiles = Array.isArray(req.files) ? (req.files as Express.Multer.File[]) : [];
+            const hasUploadedFiles = uploadedFiles.length > 0;
+            const allSteps = hasUploadedFiles
+                ? ['Reading uploaded exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...']
+                : ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'];
+            console.log(`🚀 [MARKING_SCHEME] Controller HIT! Request for paper: "${paper}" (files: ${uploadedFiles.length})`);
+            let sessionId: string | null | undefined = providedSessionId;
 
             // Sanitization: Silent handle temp- IDs from frontend
             if (sessionId && sessionId.startsWith('temp-')) {
@@ -65,7 +74,7 @@ export class MarkingSchemeController {
             }
             const userIP = req.ip || '0.0.0.0';
 
-            // 2. Guest limit check (overall sessions)
+            // 2. Guest limit check (overall sessions) / Credit check for authenticated users
             if (!isAuthenticated) {
                 const limitInfo = await GuestUsageService.checkLimit(userIP);
                 if (!limitInfo.allowed) {
@@ -80,24 +89,71 @@ export class MarkingSchemeController {
                     res.end();
                     return;
                 }
+            } else {
+                const creditCheck = await checkCredits(userId, 0.02, userPlan);
+                if (!creditCheck.canProceed) {
+                    sendSseUpdate(res, {
+                        type: 'error',
+                        error: creditCheck.warning || 'You have exhausted your credits. Please top up to continue.',
+                        credits_exhausted: creditCheck.errorCode === 'CREDITS_EXHAUSTED'
+                    });
+                    res.end();
+                    return;
+                }
             }
 
             const db = getFirestore();
             let detectedQuestion: any = null;
             let metadataHeader = '';
-            let finalPaperLabel = paper || '';
-            let finalSessionTitle = `Marking Scheme: ${paper}`;
+            let finalPaperLabel = paper || uploadedFiles[0]?.originalname || '';
+            let finalSessionTitle = `Marking Scheme: ${finalPaperLabel}`;
+            let catalogDispatched = false;
 
-            if (paper) {
+            if (paper || hasUploadedFiles) {
                 sendSseUpdate(res, {
                     type: 'progress',
                     step: 'retrieving_paper',
-                    currentStepDescription: 'Finding exam paper...',
-                    allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'],
+                    currentStepDescription: allSteps[0],
+                    allSteps,
                     currentStepIndex: 0
                 });
 
-                const paperDoc = await ExamReferenceService.findPaper(paper);
+                let paperDoc = paper ? await ExamReferenceService.findPaper(paper) : null;
+                let preResolvedSchemeData: any = null;
+                let preResolvedSchemeResult: { id: string; data: any } | null = null;
+
+                if (!paperDoc && hasUploadedFiles) {
+                    const resolved = await UploadedPaperResolverService.resolveUploadedPlainPaper({
+                        files: uploadedFiles,
+                        paperInput: paper,
+                        mode: 'marking-scheme',
+                        userId,
+                        sessionId: sessionId || undefined,
+                        tracker: usageTracker
+                    });
+                    if (!resolved.schemeData) {
+                        throw new UserFacingError({
+                            code: 'SYSTEM_ERROR',
+                            category: 'user_fixable',
+                            userMessage: "We couldn't find an official marking scheme for this paper in our library yet. Please upload your paper with its official mark scheme to mark it.",
+                            shouldAlertAdmin: false
+                        });
+                    }
+                    paperDoc = resolved.paperDoc;
+                    preResolvedSchemeData = resolved.schemeData;
+                    preResolvedSchemeResult = resolved.schemeResult;
+                    catalogDispatched = resolved.catalogDispatched;
+                } else if (!paperDoc && !hasUploadedFiles && paper) {
+                    const existingScheme = await ExamReferenceService.findMarkingSchemeByPaper(paper);
+                    if (existingScheme) {
+                        sendSseUpdate(res, {
+                            type: 'error',
+                            error: "We have the official mark scheme for this paper, but the full question paper isn't in our library yet. Please upload the plain full exam paper (PDF or photos) to explain the marking scheme right away — we'll also add it to our library for next time."
+                        });
+                        res.end();
+                        return;
+                    }
+                }
 
                 if (paperDoc) {
                     const meta = paperDoc.metadata;
@@ -106,8 +162,8 @@ export class MarkingSchemeController {
                         sessionTitle: canonicalSessionTitle,
                         subject: resolvedSubject
                     } = ExamReferenceService.formatCanonicalPaperTitle(meta, 'Marking Scheme');
-                    finalPaperLabel = canonicalPaperLabel || paper;
-                    finalSessionTitle = canonicalSessionTitle || `Marking Scheme: ${paper}`;
+                    finalPaperLabel = canonicalPaperLabel || finalPaperLabel;
+                    finalSessionTitle = canonicalSessionTitle || `Marking Scheme: ${finalPaperLabel}`;
 
                     // Build metadata header HTML
                     const { series: formattedSeries, tier: formattedTier, qualification: qualName } = ExamReferenceService.formatMetadataDisplay(meta);
@@ -129,20 +185,23 @@ export class MarkingSchemeController {
                         }
                     }
 
-                    // Retrieve Marking Schemes - Using Centralized Service
+                    // Retrieve Marking Schemes - reuse pre-resolved scheme from uploaded-paper path when available
                     sendSseUpdate(res, {
                         type: 'progress',
                         step: 'retrieving_schemes',
-                        currentStepDescription: 'Loading marking schemes...',
-                        allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'],
+                        currentStepDescription: allSteps[1],
+                        allSteps,
                         currentStepIndex: 1
                     });
 
-                    let schemeData = null;
-                    const schemeResult = await ExamReferenceService.findMarkingScheme(meta);
+                    let schemeData = preResolvedSchemeData;
+                    let schemeResult = preResolvedSchemeResult;
 
-                    if (schemeResult) {
-                        schemeData = schemeResult.data;
+                    if (!schemeData) {
+                        schemeResult = await ExamReferenceService.findMarkingScheme(meta);
+                        if (schemeResult) {
+                            schemeData = schemeResult.data;
+                        }
                     }
 
                     if (!schemeData) {
@@ -331,8 +390,8 @@ export class MarkingSchemeController {
                 startedAt: startTime,
                 progressData: {
                     type: 'marking-scheme',
-                    currentStepDescription: 'AI is explaining marking scheme...',
-                    allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'],
+                    currentStepDescription: allSteps[2],
+                    allSteps,
                     currentStepIndex: 2,
                     isComplete: false
                 }
@@ -360,8 +419,8 @@ export class MarkingSchemeController {
             sendSseUpdate(res, {
                 type: 'progress',
                 step: 'generating',
-                currentStepDescription: 'AI is explaining marking scheme...',
-                allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'],
+                currentStepDescription: allSteps[2],
+                allSteps,
                 currentStepIndex: 2
             });
 
@@ -395,11 +454,8 @@ export class MarkingSchemeController {
                 progressData: {
                     type: 'marking-scheme',
                     currentStepDescription: 'Marking schemes retrieved',
-                    allSteps: [
-                        'Finding exam paper...',
-                        'Loading marking schemes...'
-                    ],
-                    currentStepIndex: 1,
+                    allSteps,
+                    currentStepIndex: 2,
                     isComplete: true
                 },
                 processingStats: {
@@ -433,7 +489,8 @@ export class MarkingSchemeController {
                     success: true,
                     sessionId,
                     sessionTitle: finalSessionTitle,
-                    aiMessage
+                    aiMessage,
+                    catalogDispatched: Boolean(catalogDispatched)
                 }
             });
 
@@ -447,12 +504,13 @@ export class MarkingSchemeController {
         } catch (error: any) {
             console.error('❌ [MARKING-SCHEME] Generation failed:', error);
             const isCreditExhausted = error.message?.includes('exhausted your credits');
-            if (!isCreditExhausted) {
+            const isUserFacing = error instanceof UserFacingError;
+            if (!isCreditExhausted && !(isUserFacing && !error.shouldAlertAdmin)) {
                 void AdminAlertService.notifyCrash('MARKING_SCHEME', req, error);
             }
             sendSseUpdate(res, {
                 type: 'error',
-                error: error.message || 'Failed to retrieve marking scheme.',
+                error: isUserFacing ? error.userMessage : (error.message || 'Failed to retrieve marking scheme.'),
                 ...(isCreditExhausted ? { credits_exhausted: true } : {})
             });
             res.end();

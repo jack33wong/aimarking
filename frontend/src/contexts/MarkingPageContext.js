@@ -19,6 +19,7 @@ import { trackFunnelEvent, getNavigationType } from '../utils/funnelTracker';
 import { getSessionModel } from '../utils/modelDisplay';
 import { validateSupportedUploadFiles } from '../utils/fileUtils';
 import { setPendingPreInspectContext } from '../services/preInspectService';
+import ConfigService from '../services/configService';
 import { isGlobalPaperQuery } from '../utils/globalPaperQuery';
 
 // --- INDEXEDDB AUTH STASH HELPERS ---
@@ -1057,21 +1058,22 @@ export const MarkingPageProvider = ({
     graceFollowUpUsedBySession
   ]);
 
-  const onGenerateModelAnswer = useCallback(async (input, displayLabel) => {
-    const trimmedInput = input.trim();
-    if (!trimmedInput) return;
+  const onGenerateModelAnswer = useCallback(async (input, displayLabel, files = []) => {
+    const trimmedInput = typeof input === 'string' ? input.trim() : '';
+    const uploadFiles = Array.isArray(files) && files.length > 0 ? files : [];
+    if (!trimmedInput && uploadFiles.length === 0) return;
     const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
       ? displayLabel.trim()
-      : trimmedInput;
+      : (trimmedInput || uploadFiles[0]?.name || 'Uploaded exam paper');
 
     if (!user) {
-      pendingUploadRef.current = { type: 'model_answer', paper: trimmedInput };
+      pendingUploadRef.current = { type: 'model_answer', paper: trimmedInput || visiblePaperLabel };
       setGuestLimitInfo({ usageCount: 0, usageLimit: 0, resetAt: null });
       setShowGuestLimitModal(true);
       trackFunnelEvent('guest_limit_modal_shown', {
         trigger: 'feature_client_gate',
         usageCount: 0,
-        paper: trimmedInput
+        paper: trimmedInput || visiblePaperLabel
       }, null);
       return false;
     }
@@ -1083,6 +1085,9 @@ export const MarkingPageProvider = ({
     const liveSession = simpleSessionService.getCurrentSession() || currentSession;
     const existingStableSessionId = liveSession?.id && !liveSession.id.startsWith('temp-') ? liveSession.id : null;
     const clientSubmissionId = existingStableSessionId || `session-model-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const modelAnswerSteps = uploadFiles.length > 0
+      ? ['Reading uploaded exam paper...', 'Loading marking schemes...', 'AI is writing model answers...']
+      : ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'];
 
     try {
       const initializedSession = simpleSessionService.initClientSession(
@@ -1108,12 +1113,12 @@ export const MarkingPageProvider = ({
       dispatch({ type: 'SET_PAGE_MODE', payload: 'chat' });
 
       // Generate AI message ID
-      const aiMessageId = createAIMessageId(`model-${trimmedInput}-${Date.now()}`);
+      const aiMessageId = createAIMessageId(`model-${trimmedInput || 'upload'}-${Date.now()}`);
 
       const progressData = {
         isComplete: false,
-        currentStepDescription: 'Finding exam paper...',
-        allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is writing model answers...'],
+        currentStepDescription: modelAnswerSteps[0],
+        allSteps: modelAnswerSteps,
         currentStepIndex: 0,
       };
 
@@ -1138,7 +1143,8 @@ export const MarkingPageProvider = ({
           paper: trimmedInput,
           model: selectedModel || 'fast',
           sessionId: clientSubmissionId,
-          aiMessageId: aiMessageId
+          aiMessageId: aiMessageId,
+          ...(uploadFiles.length > 0 ? { files: uploadFiles } : {})
         },
         // Step mapping
         {
@@ -1148,6 +1154,9 @@ export const MarkingPageProvider = ({
         },
         (nextProgress) => updateJobProgress(clientSubmissionId, nextProgress)
       ).then((result) => {
+        if (uploadFiles.length > 0) {
+          ConfigService.invalidateExamMetadataCache();
+        }
         const liveAfter = simpleSessionService.getCurrentSession();
         const resolvedTitle =
           result?.sessionTitle ||
@@ -1205,21 +1214,22 @@ export const MarkingPageProvider = ({
     }
   }, [user, isNegative, checkNegativeCredits, selectedModel, currentSession, routeSessionId, navigate, addMessage, clearSession, startProcessing, stopProcessing, startAIThinking, stopAIThinking, handleError, apiProcessor, registerJob, updateJobProgress, completeJob, failJob, startPollingJob, refreshCredits]);
 
-  const onExplainMarkingScheme = useCallback(async (input, displayLabel) => {
-    const trimmedInput = input.trim();
-    if (!trimmedInput) return;
+  const onExplainMarkingScheme = useCallback(async (input, displayLabel, files = []) => {
+    const trimmedInput = typeof input === 'string' ? input.trim() : '';
+    const uploadFiles = Array.isArray(files) && files.length > 0 ? files : [];
+    if (!trimmedInput && uploadFiles.length === 0) return;
     const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
       ? displayLabel.trim()
-      : trimmedInput;
+      : (trimmedInput || uploadFiles[0]?.name || 'Uploaded exam paper');
 
     if (!user) {
-      pendingUploadRef.current = { type: 'marking_scheme', paper: trimmedInput };
+      pendingUploadRef.current = { type: 'marking_scheme', paper: trimmedInput || visiblePaperLabel };
       setGuestLimitInfo({ usageCount: 0, usageLimit: 0, resetAt: null });
       setShowGuestLimitModal(true);
       trackFunnelEvent('guest_limit_modal_shown', {
         trigger: 'feature_client_gate',
         usageCount: 0,
-        paper: trimmedInput
+        paper: trimmedInput || visiblePaperLabel
       }, null);
       return false;
     }
@@ -1231,6 +1241,9 @@ export const MarkingPageProvider = ({
     const liveSession = simpleSessionService.getCurrentSession() || currentSession;
     const existingStableSessionId = liveSession?.id && !liveSession.id.startsWith('temp-') ? liveSession.id : null;
     const clientSubmissionId = existingStableSessionId || `session-marking-scheme-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const markSchemeSteps = uploadFiles.length > 0
+      ? ['Reading uploaded exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...']
+      : ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'];
 
     try {
       const initializedSession = simpleSessionService.initClientSession(
@@ -1256,12 +1269,12 @@ export const MarkingPageProvider = ({
       dispatch({ type: 'SET_PAGE_MODE', payload: 'chat' });
 
       // Generate AI message ID
-      const aiMessageId = createAIMessageId(`marking-scheme-${trimmedInput}-${Date.now()}`);
+      const aiMessageId = createAIMessageId(`marking-scheme-${trimmedInput || 'upload'}-${Date.now()}`);
 
       const progressData = {
         isComplete: false,
-        currentStepDescription: 'Finding exam paper...',
-        allSteps: ['Finding exam paper...', 'Loading marking schemes...', 'AI is explaining marking scheme...'],
+        currentStepDescription: markSchemeSteps[0],
+        allSteps: markSchemeSteps,
         currentStepIndex: 0,
       };
 
@@ -1285,7 +1298,8 @@ export const MarkingPageProvider = ({
           paper: trimmedInput,
           model: selectedModel || 'fast',
           sessionId: clientSubmissionId,
-          aiMessageId: aiMessageId
+          aiMessageId: aiMessageId,
+          ...(uploadFiles.length > 0 ? { files: uploadFiles } : {})
         },
         // Step mapping
         {
@@ -1295,6 +1309,9 @@ export const MarkingPageProvider = ({
         },
         (nextProgress) => updateJobProgress(clientSubmissionId, nextProgress)
       ).then((result) => {
+        if (uploadFiles.length > 0) {
+          ConfigService.invalidateExamMetadataCache();
+        }
         const liveAfter = simpleSessionService.getCurrentSession();
         const resolvedTitle =
           result?.sessionTitle ||

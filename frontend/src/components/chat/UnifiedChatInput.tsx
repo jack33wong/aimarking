@@ -259,9 +259,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     const pm = metadata.paperMeta?.[paper];
     if (pm?.hasFullPaper === false) {
       if (action === 'model_answer') {
-        return "Model answers aren't available for this paper yet (full question paper is not in our library). You can still upload or scan your completed paper to mark it with the official mark scheme.";
+        return "We have the official mark scheme for this paper, but the full question paper isn't in our library yet. Upload the plain full exam paper (PDF or photos) to generate model answers right away — we'll also add it to our library for next time.";
       }
-      return "Marking scheme explanation isn't available for this paper yet (full question paper is not in our library). You can still upload or scan your completed paper to mark it with the official mark scheme.";
+      return "We have the official mark scheme for this paper, but the full question paper isn't in our library yet. Upload the plain full exam paper (PDF or photos) to explain the marking scheme right away — we'll also add it to our library for next time.";
     }
     return null;
   }, [metadata.paperMeta]);
@@ -988,8 +988,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (isModelAnswerMode || isMarkingSchemeMode) {
       if (isNegative) return false;
       if (mode === 'follow-up') return !!combinedInput.trim();
+      const hasFiles = !!(imageFile || imageFiles.length > 0);
       if (selectedPaper) {
-        return metadata.paperMeta?.[selectedPaper]?.hasFullPaper !== false;
+        return (
+          metadata.paperMeta?.[selectedPaper]?.hasFullPaper !== false ||
+          (hasFiles && !isInvalidPreInspect && !isWaitingForPreInspect)
+        );
+      }
+      if (hasFiles) {
+        return !isInvalidPreInspect && !isWaitingForPreInspect;
       }
 
       const trimmedInput = combinedInput.trim();
@@ -1007,7 +1014,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       if (!/\d/.test(trimmedInput)) return false;
       const matches = getMatchingPapers(trimmedInput);
       if (matches.length !== 1) return false;
-      return metadata.paperMeta?.[matches[0]]?.hasFullPaper !== false;
+      return metadata.paperMeta?.[matches[0]]?.hasFullPaper !== false || (hasFiles && !isInvalidPreInspect && !isWaitingForPreInspect);
     }
 
     // 2. Standard Marking Mode Check
@@ -1045,6 +1052,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
   const validationMessageType = useMemo(() => {
     if (!(isModelAnswerMode || isMarkingSchemeMode) || isFollowUp) return null;
+    const hasFiles = !!(imageFile || imageFiles.length > 0);
+    if (hasFiles) return null;
     if (selectedPaper && metadata.paperMeta?.[selectedPaper]?.hasFullPaper === false) return 'missing_full_paper';
     if (!chatInput.trim() || canSend) return null;
 
@@ -1067,7 +1076,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (matches.length > 1) return 'ambiguous_both';
 
     return 'not_found';
-  }, [isModelAnswerMode, isMarkingSchemeMode, chatInput, combinedInput, selectedPaper, canSend, isFollowUp, getMatchingPapers, metadata.paperMeta]);
+  }, [isModelAnswerMode, isMarkingSchemeMode, chatInput, combinedInput, selectedPaper, canSend, isFollowUp, getMatchingPapers, metadata.paperMeta, imageFile, imageFiles.length]);
 
   const showValidationWarning = useMemo(() => {
     return !!validationMessageType;
@@ -1095,9 +1104,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     setShowAutocomplete(false);
     setPaperSuggestionDismissed(false);
 
-    if (missingErr) {
-      setIsModelAnswerMode(false);
-      setIsMarkingSchemeMode(false);
+    if (missingErr && !(imageFile || imageFiles.length > 0)) {
       setPaperActionError(missingErr);
     } else {
       setPaperActionError(null);
@@ -1522,8 +1529,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     }
   }, [processFiles, isProcessing, isNegative]);
 
-  const isDragDropDisabled =
-    isProcessing || isNegative || (mode === 'first-time' && (isModelAnswerMode || isMarkingSchemeMode));
+  const isDragDropDisabled = isProcessing || isNegative;
 
   const handleDragEnter = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -1948,7 +1954,16 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
     let success = true;
 
-    if (isMultiImage && filesToSend.length > 0) {
+    if (mode === 'first-time' && (isModelAnswerMode || isMarkingSchemeMode) && attachedFilesList.length > 0) {
+      const targetPaper = selectedPaper || matchedPaper || preInspectResult?.matchedPaper?.displayLabel || textToSend;
+      const displayLabel = selectedPaper
+        ? formatPaperDisplayLabel(selectedPaper)
+        : (targetPaper || attachedFilesList[0]?.name || 'Uploaded exam paper');
+      const result = isModelAnswerMode
+        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList)
+        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList);
+      if (result === false) success = false;
+    } else if (isMultiImage && filesToSend.length > 0) {
       // Multi-image mode
       const handler = mode === 'first-time' ? onAnalyzeMultiImage : onFollowUpMultiImage;
       if (handler) {
@@ -2039,7 +2054,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     canSend, isNegative, isTextSendBlocked, isProcessing, combinedInput, imageFile, imageFiles, isMultiImage, mode,
     onAnalyzeImage, onFollowUpImage, onAnalyzeMultiImage, onFollowUpMultiImage, onSendMessage,
     onGenerateModelAnswer, onExplainMarkingScheme, isModelAnswerMode, isMarkingSchemeMode, handleNegativeCreditsRedirect,
-    user, preInspectResult, userConfirmedPaper, preInspectRejected
+    user, preInspectResult, userConfirmedPaper, preInspectRejected, attachedFilesList, formatPaperDisplayLabel, selectedPaper, matchedPaper
   ]);
 
   const selectedPaperAsMatched = useMemo<PreInspectMatchedPaper | null>(() => {
@@ -2208,7 +2223,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     setShowAutocomplete(true);
   }, [preInspectResult?.subject, metadata.subjects]);
 
-  const handlePreInspectAction = useCallback((suggestion: PreInspectSuggestionAction) => {
+  const handlePreInspectAction = useCallback(async (suggestion: PreInspectSuggestionAction) => {
     if (suggestion.action === 'select_paper') {
       if (mode === 'first-time') {
         handleOpenPastPapersGalleryFromPreInspect();
@@ -2237,6 +2252,52 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       inputRef.current?.focus();
       return;
     }
+    if (suggestion.action === 'generate_model_answer' || suggestion.action === 'explain_marking_scheme') {
+      if (isNegative) {
+        handleNegativeCreditsRedirect(`pre_inspect_${suggestion.action}`);
+        return;
+      }
+      const targetPaper = selectedPaper || matchedPaper || effectiveMatchedPaper?.displayLabel || '';
+      const displayLabel = selectedPaper
+        ? formatPaperDisplayLabel(selectedPaper)
+        : (effectiveMatchedPaper?.displayLabel || attachedFilesList[0]?.name || 'Uploaded exam paper');
+      const result = suggestion.action === 'generate_model_answer'
+        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList)
+        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList);
+      if (result !== false) {
+        clearLandingExamContext();
+        landingContextAppliedRef.current = true;
+        setChatInput('');
+        setSelectedPaper(null);
+        setSelectedTags([]);
+        setShowAutocomplete(false);
+        setPaperSuggestionDismissed(false);
+        setIsModelAnswerMode(false);
+        setIsMarkingSchemeMode(false);
+        revokeAllCreatedObjectUrls();
+        setPreviewImage(null);
+        setImageFile(null);
+        setPreviewImages([]);
+        setImageFiles([]);
+        setIsMultiImage(false);
+        setIsExpanded(false);
+        setFileSizeWarning(null);
+        setPreInspectResult(null);
+        setLatestPreInspectSessionId(null);
+        setIsPreInspecting(false);
+        setPreInspectTimedOut(false);
+        setPreInspectDismissed(false);
+        setUserConfirmedPaper(null);
+        setPreInspectRejected(false);
+        setFileRolesByKey({});
+        setHasUserEditedFileRoles(false);
+        setIsPaperPickerOpen(false);
+        setPaperPickerQuery('');
+        const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
+        if (fileInput) fileInput.value = '';
+      }
+      return;
+    }
     if (suggestion.action === 'submit_generic_rubric') {
       setPendingPreInspectContext({
         preInspectToken: preInspectResult?.preInspectToken || null,
@@ -2248,7 +2309,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (suggestion.action === 'submit') {
       void handleSendClick(typeof suggestion.prompt === 'string' ? suggestion.prompt : combinedInput);
     }
-  }, [mode, handleOpenPastPapersGalleryFromPreInspect, handleOpenPaperPicker, removePreview, preInspectResult, handleSendClick, combinedInput]);
+  }, [
+    mode, handleOpenPastPapersGalleryFromPreInspect, handleOpenPaperPicker, removePreview, preInspectResult,
+    handleSendClick, combinedInput, isNegative, handleNegativeCreditsRedirect, selectedPaper, matchedPaper,
+    effectiveMatchedPaper, formatPaperDisplayLabel, attachedFilesList, onGenerateModelAnswer,
+    onExplainMarkingScheme, setIsModelAnswerMode, setIsMarkingSchemeMode, revokeAllCreatedObjectUrls
+  ]);
 
   useEffect(() => {
     if (matchedPaper || showAutocomplete || unmatchedLandingExamLabel) {
@@ -2312,10 +2378,25 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     if (!matchedPaper || isProcessing) return;
 
     const missingErr = getMissingFullPaperError(action, matchedPaper);
-    if (missingErr) {
-      setIsModelAnswerMode(false);
-      setIsMarkingSchemeMode(false);
+    if (missingErr && attachedFilesList.length === 0) {
+      if (!selectedPaper) {
+        setSelectedPaper(matchedPaper);
+        setChatInput('');
+      }
+      if (action === 'model_answer') {
+        setIsMarkingSchemeMode(false);
+        setIsModelAnswerMode(true);
+      } else {
+        setIsModelAnswerMode(false);
+        setIsMarkingSchemeMode(true);
+      }
       setPaperActionError(missingErr);
+      trackFunnelEvent('paper_suggestion_action_clicked', {
+        action,
+        paper: matchedPaper,
+        source: panelSource,
+        missingFullPaper: true,
+      }, user?.uid || null);
       return;
     }
 
@@ -2363,6 +2444,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     selectedQualification,
     isProcessing,
     user?.uid,
+    attachedFilesList.length,
+    selectedPaper,
   ]);
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2698,7 +2781,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 const isIncompleteResources = Boolean(pm && (pm.hasFullPaper === false || pm.hasMarkScheme === false));
                 const resourceTitle = isIncompleteResources
                   ? (pm?.hasFullPaper === false
-                    ? 'Mark scheme only (no full question paper — upload or scan your work to mark)'
+                    ? 'Official mark scheme ready — upload the plain full question paper to generate model answers or explain the mark scheme, or upload your completed answers to mark'
                     : 'Question paper only (mark scheme not yet in library)')
                   : undefined;
 
@@ -3027,6 +3110,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       ) {
                         return false;
                       }
+                      if (
+                        (isModelAnswerMode || isMarkingSchemeMode) &&
+                        (suggestion.action === 'attach_file' ||
+                          suggestion.action === 'generate_model_answer' ||
+                          suggestion.action === 'explain_marking_scheme')
+                      ) {
+                        return false;
+                      }
                       if (suggestion.action === 'select_paper' && !hasCatalogSubjectMatch) {
                         return false;
                       }
@@ -3189,21 +3280,51 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
-          {paperActionError && (
-            <div className="paper-action-error-banner" role="alert" aria-live="assertive">
-              <AlertCircle size={15} className="paper-action-error-icon" />
-              <span className="paper-action-error-text">{paperActionError}</span>
-              <button
-                type="button"
-                className="paper-action-error-dismiss"
-                onClick={() => setPaperActionError(null)}
-                title="Dismiss"
-                aria-label="Dismiss error"
+          {paperActionError && (() => {
+            const activeTargetPaper = selectedPaper || matchedPaper;
+            const isMissingFullPaperPrompt = Boolean(
+              mode === 'first-time' &&
+              (isModelAnswerMode || isMarkingSchemeMode) &&
+              activeTargetPaper &&
+              metadata.paperMeta?.[activeTargetPaper]?.hasFullPaper === false &&
+              attachedFilesList.length === 0
+            );
+            return (
+              <div
+                className={`paper-action-error-banner${isMissingFullPaperPrompt ? ' paper-action-error-banner--prompt' : ''}`}
+                role={isMissingFullPaperPrompt ? 'status' : 'alert'}
+                aria-live={isMissingFullPaperPrompt ? 'polite' : 'assertive'}
               >
-                <X size={14} />
-              </button>
-            </div>
-          )}
+                {isMissingFullPaperPrompt ? (
+                  <UploadCloud size={15} className="paper-action-error-icon" />
+                ) : (
+                  <AlertCircle size={15} className="paper-action-error-icon" />
+                )}
+                <div className="paper-action-error-body">
+                  <span className="paper-action-error-text">{paperActionError}</span>
+                  {isMissingFullPaperPrompt && (
+                    <button
+                      type="button"
+                      className="paper-action-upload-btn"
+                      onClick={() => handleUploadClick()}
+                    >
+                      <Paperclip size={13} />
+                      <span>Upload plain paper</span>
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="paper-action-error-dismiss"
+                  onClick={() => setPaperActionError(null)}
+                  title="Dismiss"
+                  aria-label="Dismiss error"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            );
+          })()}
 
           <div
             className={`followup-single-line-container ${isCompactPill ? 'compact-pill' : ''} ${isExpanded ? 'expanded' : ''} ${isTextSendBlocked ? 'negative-credits' : ''} ${isDragging ? 'drag-over' : ''}`}
@@ -3532,21 +3653,27 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       ? "AI is processing..."
                       : mode === 'follow-up'
                         ? "Ask a follow-up question about your marks..."
-                        : selectedPaper && isModelAnswerMode
-                          ? "Press Enter or click ↑ to generate model answer..."
-                          : selectedPaper && isMarkingSchemeMode
-                            ? "Press Enter or click ↑ to explain mark scheme..."
-                            : selectedPaper && !(imageFile || imageFiles.length > 0)
-                              ? (paperSuggestionDismissed
-                                  ? "Upload your answers to mark, or choose an action below..."
-                                  : "Upload your answers to mark, or choose an action above...")
-                              : isModelAnswerMode
-                                ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
-                                : isMarkingSchemeMode
-                                  ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
-                                  : (imageFile || imageFiles.length > 0)
-                                    ? "Optional: add instructions (e.g. 'Mark strictly', 'Only Q1–Q5', 'Ignore teacher notes') or paste a marking scheme..."
-                                    : "Drop a paper or enter a code..."
+                        : (isModelAnswerMode || isMarkingSchemeMode) && attachedFilesList.length > 0
+                          ? "Plain paper attached — press Enter or click ↑..."
+                          : (isModelAnswerMode || isMarkingSchemeMode) &&
+                              (selectedPaper || matchedPaper) &&
+                              metadata.paperMeta?.[selectedPaper || matchedPaper || '']?.hasFullPaper === false
+                            ? "Upload or drop the plain full exam paper (PDF or photos)..."
+                            : selectedPaper && isModelAnswerMode
+                              ? "Press Enter or click ↑ to generate model answer..."
+                              : selectedPaper && isMarkingSchemeMode
+                                ? "Press Enter or click ↑ to explain mark scheme..."
+                                : selectedPaper && !(imageFile || imageFiles.length > 0)
+                                  ? (paperSuggestionDismissed
+                                      ? "Upload your answers to mark, or choose an action below..."
+                                      : "Upload your answers to mark, or choose an action above...")
+                                  : isModelAnswerMode
+                                    ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
+                                    : isMarkingSchemeMode
+                                      ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
+                                      : (imageFile || imageFiles.length > 0)
+                                        ? "Optional: add instructions (e.g. 'Mark strictly', 'Only Q1–Q5', 'Ignore teacher notes') or paste a marking scheme..."
+                                        : "Drop a paper or enter a code..."
                   }
                   disabled={isProcessing}
                   className="followup-text-input"
@@ -3601,7 +3728,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           case 'ambiguous_both':
                             return 'Multiple papers found. Please select a specific paper from Past Papers.';
                           case 'missing_full_paper':
-                            return 'Full question paper not in library yet — upload or scan your completed paper to mark it with the official mark scheme.';
+                            return "Full question paper isn't in our library yet — upload the plain full exam paper (PDF or photos) to generate model answers or explain the official mark scheme.";
                           case 'not_found':
                           default:
                             return 'Please select a valid exam paper to continue';
@@ -3654,8 +3781,10 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             role="menuitem"
                             onClick={() => {
                               setShowPlusMenu(false);
-                              setIsModelAnswerMode(false);
-                              setIsMarkingSchemeMode(false);
+                              if (!(isModelAnswerMode || isMarkingSchemeMode)) {
+                                setIsModelAnswerMode(false);
+                                setIsMarkingSchemeMode(false);
+                              }
                               handleUploadClick();
                             }}
                           >
@@ -3721,9 +3850,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                               const newVal = !isModelAnswerMode;
                               if (newVal) {
                                 const missingErr = getMissingFullPaperError('model_answer', selectedPaper || matchedPaper);
-                                if (missingErr) {
-                                  setIsModelAnswerMode(false);
+                                if (missingErr && attachedFilesList.length === 0) {
+                                  if (!selectedPaper && matchedPaper) {
+                                    setSelectedPaper(matchedPaper);
+                                    setChatInput('');
+                                  }
                                   setIsMarkingSchemeMode(false);
+                                  setIsModelAnswerMode(true);
                                   setPaperActionError(missingErr);
                                   return;
                                 }
@@ -3753,9 +3886,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                               const newVal = !isMarkingSchemeMode;
                               if (newVal) {
                                 const missingErr = getMissingFullPaperError('marking_scheme', selectedPaper || matchedPaper);
-                                if (missingErr) {
+                                if (missingErr && attachedFilesList.length === 0) {
+                                  if (!selectedPaper && matchedPaper) {
+                                    setSelectedPaper(matchedPaper);
+                                    setChatInput('');
+                                  }
                                   setIsModelAnswerMode(false);
-                                  setIsMarkingSchemeMode(false);
+                                  setIsMarkingSchemeMode(true);
                                   setPaperActionError(missingErr);
                                   return;
                                 }
@@ -3882,9 +4019,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             const newVal = !isModelAnswerMode;
                             if (newVal) {
                               const missingErr = getMissingFullPaperError('model_answer', selectedPaper || matchedPaper);
-                              if (missingErr) {
-                                setIsModelAnswerMode(false);
+                              if (missingErr && attachedFilesList.length === 0) {
+                                if (!selectedPaper && matchedPaper) {
+                                  setSelectedPaper(matchedPaper);
+                                  setChatInput('');
+                                }
                                 setIsMarkingSchemeMode(false);
+                                setIsModelAnswerMode(true);
                                 setPaperActionError(missingErr);
                                 return;
                               }
@@ -3913,9 +4054,13 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             const newVal = !isMarkingSchemeMode;
                             if (newVal) {
                               const missingErr = getMissingFullPaperError('marking_scheme', selectedPaper || matchedPaper);
-                              if (missingErr) {
+                              if (missingErr && attachedFilesList.length === 0) {
+                                if (!selectedPaper && matchedPaper) {
+                                  setSelectedPaper(matchedPaper);
+                                  setChatInput('');
+                                }
                                 setIsModelAnswerMode(false);
-                                setIsMarkingSchemeMode(false);
+                                setIsMarkingSchemeMode(true);
                                 setPaperActionError(missingErr);
                                 return;
                               }
@@ -4040,10 +4185,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
             </div>
           )}
 
-          {mode === 'first-time' && !showAutocomplete && matchedPaper && (isModelAnswerMode || isMarkingSchemeMode) && (
+          {mode === 'first-time' && !showAutocomplete && (isModelAnswerMode || isMarkingSchemeMode) && canSend && (
             <div className="composer-below-section">
               <p className="composer-capability-note">
-                {`Ready — press Enter or click ↑ to ${isModelAnswerMode ? 'generate model answer' : 'explain mark scheme'}`}
+                {attachedFilesList.length > 0
+                  ? `Ready — press Enter or click ↑ to ${isModelAnswerMode ? 'generate model answers' : 'explain mark scheme'} (we'll also add this paper to our library)`
+                  : `Ready — press Enter or click ↑ to ${isModelAnswerMode ? 'generate model answer' : 'explain mark scheme'}`}
               </p>
             </div>
           )}

@@ -2920,21 +2920,27 @@ Strict Rules:
             report.warnings.forEach(w => console.warn(`⚠️ [AUTO-CATALOG] ${label}: ${w}`));
 
             if (!schemeReport.isComplete) {
-                console.log(`🚫 [AUTO-CATALOG] Skipped persisting ${label} — mark scheme is incomplete:`);
-                schemeReport.reasons.forEach(r => console.log(`     • [scheme] ${r}`));
-                AdminAlertService.recordAutoCatalogRecovery({
-                    sessionId: auditContext?.sessionId,
-                    artifactType: 'marking_scheme',
-                    label,
-                    docId: msDocId,
-                    reasons: schemeReport.reasons,
-                    payload: parsedScheme,
-                    sourceFileName: auditContext?.sourceFileName,
-                });
-                console.log(
-                    `📊 [CATALOG-AUDIT] docId=${msDocId} | qp=SKIPPED(ms_incomplete) | ms=RECOVERY_EMITTED | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:${sourceIsDigitalPdf ?? 'unknown'})`
-                );
-                return { persisted: false, schemePersisted: false, paperPersisted: false, report };
+                if (msAlreadyInDb) {
+                    console.warn(
+                        `⚠️ [AUTO-CATALOG] ${label}: existing DB mark scheme reported completeness warning(s) (${schemeReport.reasons.join('; ')}) — scheme is already in DB, proceeding to QP backfill.`
+                    );
+                } else {
+                    console.log(`🚫 [AUTO-CATALOG] Skipped persisting ${label} — mark scheme is incomplete:`);
+                    schemeReport.reasons.forEach(r => console.log(`     • [scheme] ${r}`));
+                    AdminAlertService.recordAutoCatalogRecovery({
+                        sessionId: auditContext?.sessionId,
+                        artifactType: 'marking_scheme',
+                        label,
+                        docId: msDocId,
+                        reasons: schemeReport.reasons,
+                        payload: parsedScheme,
+                        sourceFileName: auditContext?.sourceFileName,
+                    });
+                    console.log(
+                        `📊 [CATALOG-AUDIT] docId=${msDocId} | qp=SKIPPED(ms_incomplete) | ms=RECOVERY_EMITTED | digital=(qp:${Boolean(qpSourceIsDigitalPdf)},ms:${sourceIsDigitalPdf ?? 'unknown'})`
+                    );
+                    return { persisted: false, schemePersisted: false, paperPersisted: false, report };
+                }
             }
 
             // 1. Persist complete official Mark Scheme to `markingSchemes` (decoupled from Question Paper completeness)

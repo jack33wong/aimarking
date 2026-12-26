@@ -72,7 +72,15 @@ export type PreInspectFileRole =
 export interface PreInspectSuggestionAction {
   id: string;
   label: string;
-  action: 'submit' | 'prefill' | 'attach_file' | 'replace_file' | 'submit_generic_rubric' | 'select_paper';
+  action:
+    | 'submit'
+    | 'prefill'
+    | 'attach_file'
+    | 'replace_file'
+    | 'submit_generic_rubric'
+    | 'select_paper'
+    | 'generate_model_answer'
+    | 'explain_marking_scheme';
   prompt?: string;
 }
 
@@ -1654,6 +1662,10 @@ export class PreInspectService {
           : `${labelPrefix} · Question paper detected`,
         bannerMessage: '',
         suggestions: [
+          { id: 'qp-model-answer', label: 'Generate model answers for this paper', action: 'generate_model_answer' },
+          ...(hasMarkScheme
+            ? [{ id: 'qp-explain-ms', label: 'Explain the official marking scheme', action: 'explain_marking_scheme' as const }]
+            : []),
           { id: 'attach-answers', label: 'Attach my handwritten answers to mark', action: 'attach_file' },
         ],
       },
