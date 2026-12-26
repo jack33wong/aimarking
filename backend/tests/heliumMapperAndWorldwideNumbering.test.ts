@@ -13,6 +13,8 @@ import {
   mergeSubPartLabels as mergeTextUtil,
 } from '../utils/TextNormalizationUtils.js';
 import { UserFacingError } from '../utils/UserFacingError.js';
+import { detectCanonicalQualification, cleanSubjectAndQualification } from '../services/marking/MarkingHelpers.js';
+import { resolvePaperIdentity } from '../domain/curriculum/PaperIdentity.js';
 
 describe('Helium Mapper, Compact Wire JSON, Worldwide Numbering & Guard Verification', () => {
   afterEach(() => {
@@ -437,6 +439,44 @@ describe('Helium Mapper, Compact Wire JSON, Worldwide Numbering & Guard Verifica
       expect(caught).toBeInstanceOf(UserFacingError);
       expect(caught.code).toBe('COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED');
       expect(caught.shouldAlertAdmin).toBe(false);
+    });
+  });
+
+  describe('5. Qualification & Subject Standardization (International AS -> IAL)', () => {
+    it('standardizes International AS / IAS / International Advanced Subsidiary and W/9xxx codes to IAL', () => {
+      expect(detectCanonicalQualification({ rawQual: 'International AS', board: 'Pearson Edexcel', paperCode: 'WBI11/01' })).toBe('IAL');
+      expect(detectCanonicalQualification({ rawQual: 'International Advanced Subsidiary', board: 'Pearson Edexcel', paperCode: 'WBI11/01' })).toBe('IAL');
+      expect(detectCanonicalQualification({ rawQual: 'IAS', board: 'Pearson Edexcel', paperCode: 'WMA14/01' })).toBe('IAL');
+      expect(detectCanonicalQualification({ rawQual: 'International AS', board: 'CIE', paperCode: '9701/22' })).toBe('IAL');
+      expect(detectCanonicalQualification({ rawQual: 'AS Level', board: 'CIE', paperCode: '9701/22' })).toBe('IAL');
+      expect(detectCanonicalQualification({ rawQual: 'International AS' })).toBe('IAL');
+    });
+
+    it('canonicalizes subject and qualification for known official paper codes in cleanSubjectAndQualification and resolvePaperIdentity', () => {
+      expect(
+        cleanSubjectAndQualification('Pure Mathematics P4', 'International AS', {
+          board: 'Pearson Edexcel',
+          paperCode: 'WMA14/01',
+        })
+      ).toEqual({ subject: 'Mathematics', qualification: 'IAL' });
+
+      const wbi = resolvePaperIdentity({
+        board: 'Pearson Edexcel',
+        paperCodeHints: ['WBI11/01'],
+        subject: 'Biology',
+        qualification: 'International AS',
+      });
+      expect(wbi.qualification).toBe('IAL');
+      expect(wbi.subject).toBe('Biology');
+
+      const wma = resolvePaperIdentity({
+        board: 'Pearson Edexcel',
+        paperCodeHints: ['WMA14/01'],
+        subject: 'Pure Mathematics P4',
+        qualification: 'International AS',
+      });
+      expect(wma.qualification).toBe('IAL');
+      expect(wma.subject).toBe('Mathematics');
     });
   });
 });

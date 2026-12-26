@@ -15,7 +15,6 @@ const QUALIFICATION_ORDER = [
   'A-Level',
   'IAL',
   'AS-Level',
-  'International AS',
   'O Level',
   'National 5',
   'Level 3',
@@ -89,8 +88,7 @@ export const normalizeAdminQualification = (rawQual) => {
   if (!trimmed || INVALID_VALUE_REGEX.test(trimmed)) return '';
 
   const lower = trimmed.toLowerCase();
-  if (/\b(?:international\s+a[- ]?level|ial)\b/i.test(lower)) return 'IAL';
-  if (/\b(?:international\s+as(?:\s+level)?|ias)\b/i.test(lower)) return 'International AS';
+  if (/\b(?:international\s+a(?:[- ]?level|dvanced\s+level)|international\s+as(?:\s+level)?|international\s+advanced\s+subsidiary|ial|ias)\b/i.test(lower)) return 'IAL';
   if (/\b(?:international\s+gcse|igcse)\b/i.test(lower)) return 'IGCSE';
   if (/\b(?:gce\s+)?as[- ]?level\b/i.test(lower)) return 'AS-Level';
   if (/\b(?:gce\s+)?a[- ]?level\b|\balevel\b/i.test(lower)) return 'A-Level';

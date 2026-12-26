@@ -24,7 +24,8 @@ import {
   isWhitelistedOfficialExamBoard,
   hasUnofficialPaperIndicators,
   isArchiveHostWatermarkOnly,
-  sanitizeUnofficialPaperFlag
+  sanitizeUnofficialPaperFlag,
+  inferSubjectFromCode
 } from '../../domain/curriculum/index.js';
 
 export {
@@ -135,8 +136,8 @@ export function detectCanonicalQualification(params: {
   const combined = `${qual} ${subj}`;
 
   // 1. Explicit international / global qualifications first (highest specificity)
-  if (/\b(?:international\s+a[- ]?level|ial)\b/i.test(combined)) return 'IAL';
-  if (/\b(?:international\s+as(?:\s+level)?|ias)\b/i.test(combined)) return 'International AS';
+  // Standardize International AS / IAS / International Advanced Subsidiary under canonical 'IAL'
+  if (/\b(?:international\s+a(?:[- ]?level|dvanced\s+level)|international\s+as(?:\s+level)?|international\s+advanced\s+subsidiary|ial|ias)\b/i.test(combined)) return 'IAL';
   if (/\b(?:international\s+gcse|igcse)\b/i.test(combined)) return 'IGCSE';
   if (/\b(?:gce\s+)?o[- ]?level\b/i.test(combined)) return 'O Level';
   if (/\b(?:national\s*5|nat\s*5)\b/i.test(combined)) return 'National 5';
@@ -157,7 +158,7 @@ export function detectCanonicalQualification(params: {
 
   // Edexcel International A-Level / IAS codes (WMA, WME, WST, WFM, WDM, WPH, WCH, WBI, WEC, WEN...)
   if (/^w[a-z]{2}\d/i.test(code)) {
-    return /\bas\b/i.test(combined) ? 'International AS' : 'IAL';
+    return 'IAL';
   }
   // Edexcel International GCSE codes (4MA1, 4BI1, 4CH1, 4PH1, 4EA1, 4ET1, etc.)
   if (isEdexcel && /^4[a-z]{2}\d/i.test(code)) return 'IGCSE';
@@ -168,7 +169,7 @@ export function detectCanonicalQualification(params: {
     if (['04', '05', '06', '09'].includes(prefix2)) return 'IGCSE';
     if (['11', '20', '21', '22', '32', '40', '50', '51', '71'].includes(prefix2)) return 'O Level';
     if (['90', '92', '93', '94', '96', '97', '99'].includes(prefix2)) {
-      return /\bas\b/i.test(combined) ? 'International AS' : 'IAL';
+      return 'IAL';
     }
   }
 
@@ -233,6 +234,12 @@ export function cleanSubjectAndQualification(
     .replace(/[\s:\-,–|/]+$/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+
+  // Prefer canonical subject for known official paper codes (e.g. WMA14 "Pure Mathematics P4" -> "Mathematics")
+  const inferredSubject = inferSubjectFromCode(context?.paperCode);
+  if (inferredSubject) {
+    subject = inferredSubject;
+  }
 
   return { subject, qualification };
 }

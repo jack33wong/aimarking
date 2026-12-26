@@ -1005,7 +1005,7 @@ Output JSON Schema:
   "examDetails": {
     "board": "AQA | Pearson Edexcel | OCR | WJEC | WJEC Eduqas | CIE | SQA | IB | College Board | Custom",
     "subject": "Exact academic subject name ONLY, WITHOUT any qualification prefix or suffix (e.g. 'Combined Science: Trilogy', 'Biology', 'Chemistry', 'Physics', 'Geography', 'History', 'Computer Science', 'Calculus AB'). NEVER include 'GCSE', 'A-Level', 'IGCSE', 'IAL', 'O Level', 'IB', 'AP', 'National 5', or '(9-1)' in subject.",
-    "qualification": "GCSE | IGCSE | A-Level | IAL | AS-Level | International AS | O Level | National 5 | Level 3 | IB | AP",
+    "qualification": "GCSE | IGCSE | A-Level | IAL | AS-Level | O Level | National 5 | Level 3 | IB | AP",
     "paperCode": "Paper code if visible, else 'Uploaded'",
     "tier": "Higher | Foundation | Extended | Core | HL | SL | FRQ | N/A",
     "exam_series": "Exam series if visible, else 'N/A'",

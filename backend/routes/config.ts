@@ -10,6 +10,7 @@ import { ExamReferenceService } from '../services/ExamReferenceService.js';
 import { NormalizationService } from '../services/marking/NormalizationService.js';
 import { AI_MODELS, getDefaultModel, MODEL_TIER_DEFINITIONS } from '../config/aiModels.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
+import { inferSubjectFromCode } from '../domain/curriculum/index.js';
 
 const router = express.Router();
 
@@ -109,7 +110,8 @@ router.get('/exam-metadata', async (req, res) => {
             const board = isValidBoard ? NormalizationService.normalizeExamBoard(rawBoard) : '';
             const code = String(metadata.exam_code || metadata.paperCode || metadata.code || '').trim();
             const rawSubject = typeof metadata.subject === 'string' ? normalizeSubjectName(metadata.subject) : '';
-            const resolvedSubject = rawSubject || (/\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b|english/i.test(code) ? 'English Language' : 'Mathematics');
+            const inferredSubject = inferSubjectFromCode(code);
+            const resolvedSubject = inferredSubject || rawSubject || (/\b(8700|8702|1EN0|1ET0|J351|J352|C700|C720)\b|english/i.test(code) ? 'English Language' : 'Mathematics');
 
             // Normalize metadata shape for ExamReferenceService
             const normalizedMeta = {
@@ -227,7 +229,7 @@ router.get('/exam-metadata', async (req, res) => {
         });
 
         const QUAL_ORDER = [
-            'GCSE', 'IGCSE', 'A-Level', 'IAL', 'AS-Level', 'International AS',
+            'GCSE', 'IGCSE', 'A-Level', 'IAL', 'AS-Level',
             'O Level', 'National 5', 'Level 3', 'IB', 'AP'
         ];
         const sortedQualifications = Array.from(qualifications).sort((a, b) => {

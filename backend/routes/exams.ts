@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { getFirestore } from '../config/firebase.js';
 import { ExamReferenceService } from '../services/ExamReferenceService.js';
 import { NormalizationService } from '../services/marking/NormalizationService.js';
+import { inferSubjectFromCode } from '../domain/curriculum/index.js';
 
 const router = express.Router();
 const db = getFirestore();
@@ -69,7 +70,7 @@ router.get('/public-list', async (req: Request, res: Response) => {
             const code = (meta.exam_code || meta.code || '').toLowerCase();
             const rawCode = meta.code || meta.exam_code || '';
             const name = meta.paper || meta.name || '';
-            const subjectLabel = normalizeSubjectLabel(meta.subject || '', rawCode);
+            const subjectLabel = inferSubjectFromCode(rawCode) || normalizeSubjectLabel(meta.subject || '', rawCode);
 
             // Extract Calculator info if present
             const paperName = meta.paper || meta.paper_title || meta.name || '';
@@ -149,7 +150,7 @@ router.get('/public-list', async (req: Request, res: Response) => {
         });
 
         const QUAL_ORDER = [
-            'GCSE', 'IGCSE', 'A-Level', 'IAL', 'AS-Level', 'International AS',
+            'GCSE', 'IGCSE', 'A-Level', 'IAL', 'AS-Level',
             'O Level', 'National 5', 'Level 3', 'IB', 'AP'
         ];
         const qualifications = Array.from(new Set(dynamicCatalog.map(p => p.qualification))).sort((a, b) => {

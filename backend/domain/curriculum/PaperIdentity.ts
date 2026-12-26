@@ -327,9 +327,14 @@ export function resolvePaperIdentity(params: {
   const board =
     normalizeExamBoardName(params.board) ||
     inferExamBoardFromCode(normalizedCode || fullPaperCode);
-  const subject = params.subject?.trim() || inferSubjectFromCode(normalizedCode || fullPaperCode);
+  const subject = inferSubjectFromCode(normalizedCode || fullPaperCode) || params.subject?.trim();
+  const rawQualification = params.qualification?.trim();
+  const normalizedRawQualification = rawQualification &&
+    /\b(?:international\s+a(?:[- ]?level|dvanced\s+level)|international\s+as(?:\s+level)?|international\s+advanced\s+subsidiary|ial|ias)\b/i.test(rawQualification)
+    ? 'IAL'
+    : rawQualification;
   const qualification =
-    params.qualification?.trim() || inferQualificationFromCode(normalizedCode || fullPaperCode);
+    inferQualificationFromCode(normalizedCode || fullPaperCode) || normalizedRawQualification;
 
   const seriesInfo = canonicalizeExamSeries(params.examSeries);
 

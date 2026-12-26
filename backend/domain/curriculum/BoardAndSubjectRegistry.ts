@@ -231,13 +231,13 @@ const GCSE_TIER_SUFFIX_REGEX =
   /\b(?:1MA1|8300|8461|8462|8463|8464|J560|1BI0|1CH0|1PH0|1SC0)[\/-](?:[A-Z][\/-])?[1-6]([HF])\b/i;
 
 const QUALIFICATION_REGEX =
-  /\b(IGCSE|GCSE|IAL|International\s+A-?Level|AS-?Level|A-?Level|O[\s-]Level|National\s*5)\b/i;
+  /\b(IGCSE|GCSE|IAL|International\s+A-?Level|International\s+Advanced\s+Level|International\s+AS(?:\s+Level)?|International\s+Advanced\s+Subsidiary|IAS|AS-?Level|A-?Level|O[\s-]Level|National\s*5)\b/i;
 
 function normalizeExtractedQualification(raw: string): CanonicalQualification {
   const lower = raw.trim().toLowerCase();
   if (lower === 'igcse') return 'IGCSE';
   if (lower === 'gcse') return 'GCSE';
-  if (lower === 'ial' || /international\s+a/.test(lower)) return 'IAL';
+  if (lower === 'ial' || lower === 'ias' || /international\s+a/.test(lower)) return 'IAL';
   if (/^as/.test(lower)) return 'AS-Level';
   if (/^a/.test(lower)) return 'A-Level';
   if (/^o[\s-]level/.test(lower)) return 'O Level';
