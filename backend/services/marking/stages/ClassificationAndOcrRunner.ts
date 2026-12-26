@@ -694,13 +694,14 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         req.body?.bypassDuplicateQuestionGuard === 'true'
     );
 
-    PaperSplitterService.assertSinglePaperClassification(allClassificationResults, {
+    await PaperSplitterService.verifySinglePaperClassification(allClassificationResults, {
         isPdf: standardizedPages.length > 0 && standardizedPages.every(p => /\.pdf$/i.test(p.originalFileName || '')),
         pageCount: standardizedPages.length,
         fileName: standardizedPages[0]?.originalFileName,
         isUserSelectedPageChunk,
         hasUploadedMarkingScheme: hasMarkingSchemeForGuard,
-        bypassDuplicateQuestionGuard: bypassDupGuardForClassification
+        bypassDuplicateQuestionGuard: bypassDupGuardForClassification,
+        usageTracker
     });
 
     // Apply explicit user marking scope (parsed above) and blank-page preservation before meta-page filtering

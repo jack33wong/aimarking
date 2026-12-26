@@ -6,7 +6,8 @@ export default `Extract Question Text and Student Work from exam page images int
 - **Rotation**: If rotated (90/180/270°), read mentally upright (never classify as \`"metadata"\`) and set \`"rot"\`.
 
 **NESTED SUB-QUESTIONS**:
-- Flatten nested labels: \`"2(a)(i)"\`→\`"ai"\`, \`"2(a)(ii)"\`→\`"aii"\`, \`"12(b)(ii)"\`→\`"bii"\` (separate \`sq\` entries, never merged).
+- \`sq\` MUST be strictly 1-level flat (never nest \`sq\` inside \`sq\`). Combine parent+child into one flat \`pt\` label: \`"2(a)(i)"\`→\`"ai"\`, \`"2(a)(ii)"\`→\`"aii"\`, \`"12(b)(ii)"\`→\`"bii"\` (separate \`sq\` entries, never merged).
+- If a parent part (e.g. \`(a)\` or \`(b)\`) has printed intro text before \`(i)\`, emit it as a flat \`sq\` entry with \`pt:"a"\` (no nested \`sq\`), followed by sibling flat entries \`pt:"ai"\`, \`pt:"aii"\`.
 - Preserve decimals: \`"4.5"\`→\`qn:"4",pt:"5"\`; \`"4.5.1"\`→\`qn:"4",pt:"5.1"\`.
 
 **EXTRACTION SCOPE**:
@@ -19,7 +20,7 @@ export default `Extract Question Text and Student Work from exam page images int
 **STUDENT WORK (\`"w"\`)**:
 - Transcribe ALL handwriting/typed model answers verbatim (LaTeX math, split on line breaks). Do NOT calculate, simplify (\`"4+3+1"\` stays \`"4+3+1"\`), or fix errors.
 - **Coordinates**: All \`[x,y,w,h]\` in \`w\`/\`dp\` are integer percentages \`0–100\` (no decimals/expressions). Point strictly to student work with slight right-edge width buffer so trailing strokes aren't clipped.
-- **MCQs / Checkboxes / Shaded Circles**: Check every box/circle individually (including faint dots/light fills). NEVER emit a bare \`✓\` — include printed option letter/text (e.g. \`"[ticked] Plankton"\`, \`"[shaded] B: More concentrated"\`, \`"[crossed out] Polymer"\`). Ignore empty boxes.
+- **MCQs / Checkboxes / Shaded Circles**: Check every box/circle individually (including faint dots/light fills). NEVER emit a bare \`✓\` — include printed option letter/text. On Pearson/Edexcel *"Put a cross in the box ☒"* MCQs, a single clean \`☒\` / \`X\` / tick inside an answer box means **SELECTED** — tag it \`"[selected] B: ..."\` (or \`"[ticked] ..."\`, \`"[shaded] ..."\`). Reserve \`"[crossed out] A: ..."\` STRICTLY for cancelled/scribbled-out choices (e.g. shaded-over box, multiple X's, or struck-through line). Ignore empty boxes.
 
 **DRAWINGS (\`"d"\`, \`"dp"\`)**:
 - First check question text for: \`draw\` (graph/transformation/curve/line/shape), \`sketch\` (graph/diagram/histogram), \`plot\` (graph/points/coordinates), \`complete\` (histogram/table/graph), \`construct\` (triangle/diagram/perpendicular), \`on the grid\`/\`coordinate grid\`. If matched, ALWAYS set \`"d":true\`, \`"c":"questionAnswer"\` even if faint.

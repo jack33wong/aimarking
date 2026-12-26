@@ -50,8 +50,69 @@ export function extractBaseQuestionNumber(questionNumber: string | null | undefi
 }
 
 /**
+ * Merges a parent sub-part label with a child sub-part label into one canonical flat token
+ * without double-prefixing (e.g. "a" + "ai" -> "ai", "b" + "bii" -> "bii", "(1)" + "(1)①" -> "(1)①").
+ * Handles worldwide numbering formats (letter+Roman, decimal, circled/bracketed).
+ */
+export function mergeSubPartLabels(parentPart: string, childPart: string): string {
+  const cleanPart = (s: string) =>
+    String(s || '')
+      .trim()
+      .replace(/^q/i, '')
+      .replace(/[().\s]/g, '')
+      .replace(/^0+(?=\d)/, '');
+
+  const rawParent = String(parentPart || '').trim();
+  const rawChild = String(childPart || '').trim();
+  if (!rawParent) return rawChild;
+  if (!rawChild) return rawParent;
+
+  // Preserve non-ASCII circled/bracketed prefixes like "(1)" + "(1)①"
+  const normRawParent = rawParent.replace(/\s+/g, '');
+  const normRawChild = rawChild.replace(/\s+/g, '');
+  if (normRawParent.length >= 2 && normRawChild.toLowerCase().startsWith(normRawParent.toLowerCase())) {
+    return rawChild;
+  }
+
+  const p = cleanPart(rawParent);
+  const c = cleanPart(rawChild);
+  if (!p) return c || rawChild;
+  if (!c) return p || rawParent;
+
+  const pLower = p.toLowerCase();
+  const cLower = c.toLowerCase();
+
+  // Exact duplicate (e.g. "a" + "a")
+  if (pLower === cLower) return c;
+
+  // Single letter [a-h] + same letter followed by Roman numeral (e.g. "a" + "ai" -> "ai", "b" + "bii" -> "bii")
+  if (/^[a-h]$/.test(pLower) && new RegExp(`^${pLower}(?:i{1,3}|iv|vi{0,3}|ix|x)$`).test(cLower)) {
+    return c;
+  }
+
+  // Multi-char parent prefix already included in child (e.g. "ai" + "ai1" -> "ai1")
+  if (pLower.length >= 2 && cLower.startsWith(pLower)) {
+    return c;
+  }
+
+  // Decimal child already prefixed with parent (e.g. "1" + "1.2" -> "1.2")
+  if (/^\d/.test(rawChild.replace(/^[().\s]+/, '')) && rawChild.includes('.')) {
+    const cleanDecChild = rawChild.trim().replace(/^0+(?=\d)/, '');
+    if (cleanDecChild.startsWith(`${p}.`)) return cleanDecChild;
+  }
+
+  // Pure digit + digit -> decimal sub-part (e.g. "1" + "2" -> "1.2")
+  if (/^\d+$/.test(p) && /^\d+$/.test(c)) {
+    return `${p}.${c}`;
+  }
+
+  return `${p}${c}`;
+}
+
+/**
  * Safely combines a base question number with a sub-question part.
  * Preserves AQA decimal parts (`combineQuestionAndPart("1", "1") === "1.1"`) when explicitly combining a parent + sub-part.
+ * Deduplicates single-letter parent + same-letter Roman child (`"4a" + "ai" -> "4ai"`, `"4b" + "bii" -> "4bii"`).
  * For annotation `subQuestion` fields that may echo a standalone parent question number ("6" on Q6),
  * use `resolveAnnotationSubQuestionLabel` instead.
  */
@@ -74,6 +135,15 @@ export function combineQuestionAndPart(base: string, part: string): string {
 
   if (p.toLowerCase().startsWith(b.toLowerCase()) && /^[a-z(]/i.test(p.slice(b.length))) {
     return `${b}${p.slice(b.length)}`;
+  }
+
+  // Deduplicate single-letter parent + same-letter Roman child (e.g. "4a" + "ai" -> "4ai", "4b" + "bii" -> "4bii")
+  const trailingLetterMatch = b.match(/^(\d+)([a-h])$/i);
+  if (trailingLetterMatch) {
+    const letter = trailingLetterMatch[2].toLowerCase();
+    if (new RegExp(`^${letter}(?:i{1,3}|iv|vi{0,3}|ix|x)$`, 'i').test(p)) {
+      return `${trailingLetterMatch[1]}${p}`;
+    }
   }
 
   if (/^\d/.test(p)) return `${b}.${p}`;

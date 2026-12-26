@@ -269,11 +269,14 @@ export function resolveExecutionPlan(
   if (
     phase === 'preInspect' ||
     phase === 'preFlight' ||
-    phase === 'mapper' ||
     phase === 'blankPageCatalog' ||
     (phase === 'performanceSummary' && process.env.ENABLE_LITE_PERF_SUMMARY !== 'false')
   ) {
     tierId = 'lite';
+  } else if (phase === 'mapper') {
+    // Vision Mapper defaults to 'fast' (gemini-helium) for reliable upstream numbering;
+    // explicit 'lite' callers (e.g., digital text-only mapper) stay on gemini-3.5-flash-lite.
+    tierId = (normalizedReq === 'lite' || normalizedReq === 'gemini-3.5-flash-lite') ? 'lite' : 'fast';
   } else if (phase === 'classification') {
     // Classification is permanently locked to 'fast' (gemini-helium) — never downgrade to Lite
     tierId = 'fast';
@@ -312,11 +315,11 @@ export function resolveExecutionPlan(
 
   // Question Mode generates authoritative model answers / mark schemes from scratch;
   // ensure at least MEDIUM thinking so fast-tier runs don't emit minimal thought tokens on multi-step maths.
-  // Classification on gemini-helium uses MINIMAL thinking to eliminate hidden LOW thought-token burn.
+  // Classification and Mapper on gemini-helium use MINIMAL thinking to eliminate hidden LOW thought-token burn.
   const effectiveThinkingLevel: ExecutionPlan['thinkingLevel'] =
     phase === 'preInspect' || phase === 'preFlight' || (tierId === 'lite' && phase === 'markingScheme')
       ? 'NONE'
-      : phase === 'classification' && modelId === 'gemini-helium'
+      : (phase === 'classification' || phase === 'mapper') && modelId === 'gemini-helium'
         ? 'MINIMAL'
         : phase === 'questionMode' && (tierDef.thinkingLevel === 'LOW' || tierDef.thinkingLevel === 'MINIMAL')
           ? 'MEDIUM'

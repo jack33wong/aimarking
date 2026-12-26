@@ -32,7 +32,7 @@ export const AI_PROMPTS = {
   classification: {
     mapper: {
       system: (imageCount: number) => classification_mapper_system_prompt.replace('{{IMAGE_COUNT}}', imageCount.toString()),
-      user: (imageCount: number) => `Please scan these ${imageCount} pages and list out every printed question number you see (e.g. 1a, 1b, 2, 3...) in the order they appear.`
+      user: (imageCount: number) => `Map these ${imageCount} page(s) in exact order ("p" array length MUST be ${imageCount}).`
     },
     light: {
       system: classification_light_system_prompt,

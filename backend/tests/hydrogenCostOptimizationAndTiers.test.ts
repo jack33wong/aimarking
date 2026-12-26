@@ -61,8 +61,12 @@ describe('Gemini Helium/Carbon Migration, Cost Reduction & Zero-Regression Guard
       expect(preFlightPlan.thinkingLevel).toBe('NONE');
 
       const mapperPlan = resolveExecutionPlan('pro', 'mapper');
-      expect(mapperPlan.modelId).toBe('gemini-3.5-flash-lite');
-      expect(mapperPlan.thinkingLevel).toBe('LOW');
+      expect(mapperPlan.modelId).toBe('gemini-helium');
+      expect(mapperPlan.thinkingLevel).toBe('MINIMAL');
+
+      const liteMapperPlan = resolveExecutionPlan('lite', 'mapper');
+      expect(liteMapperPlan.modelId).toBe('gemini-3.5-flash-lite');
+      expect(liteMapperPlan.thinkingLevel).toBe('LOW');
 
       const blankCatalogPlan = resolveExecutionPlan('fast', 'blankPageCatalog');
       expect(blankCatalogPlan.modelId).toBe('gemini-3.5-flash-lite');
@@ -154,11 +158,11 @@ describe('Gemini Helium/Carbon Migration, Cost Reduction & Zero-Regression Guard
     });
   });
 
-  describe('3. Pass-1 Mapper Lite Routing & Half-Cataloged DB Scheme Pre-Check', () => {
-    it('routes ClassificationMapper to phase="mapper" (lite tier) instead of "classification"', async () => {
+  describe('3. Pass-1 Mapper Helium Routing & Half-Cataloged DB Scheme Pre-Check', () => {
+    it('routes ClassificationMapper to phase="mapper" (gemini-helium @ MINIMAL) by default while preserving explicit lite override', async () => {
       const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
         content: JSON.stringify({
-          pages: [{ questions: ['1', '2'], category: 'questionAnswer' }],
+          p: [{ c: 'qa', q: ['1', '2'] }],
         }),
         usageTokens: 1200,
         inputTokens: 1000,
@@ -172,8 +176,17 @@ describe('Gemini Helium/Carbon Migration, Cost Reduction & Zero-Regression Guard
       );
 
       expect(chatSpy).toHaveBeenCalledTimes(1);
-      expect(chatSpy.mock.calls[0][3]).toBe('gemini-3.5-flash-lite');
+      expect(chatSpy.mock.calls[0][3]).toBe('gemini-helium');
       expect(chatSpy.mock.calls[0][6]).toBe('mapper');
+      expect(chatSpy.mock.calls[0][7]).toBe('MINIMAL');
+
+      await ClassificationMapper.mapQuestionsToPages(
+        [{ imageData: 'data:image/jpeg;base64,abc', pageIndex: 0 }],
+        undefined,
+        'lite'
+      );
+      expect(chatSpy).toHaveBeenCalledTimes(2);
+      expect(chatSpy.mock.calls[1][3]).toBe('gemini-3.5-flash-lite');
     });
 
     it('rescues half-cataloged official schemes in runFastDbPreCheck when markingSchemes/ exists without fullExamPapers/', async () => {

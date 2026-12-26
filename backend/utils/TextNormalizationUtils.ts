@@ -175,6 +175,15 @@ export function combineQuestionAndPart(base: string, part: string): string {
   // Part already fully qualified in letter/roman style (e.g. base "5", part "5a" / "5(a)")
   if (p.startsWith(b) && /^[a-z(]/i.test(p.slice(b.length))) return p;
 
+  // Deduplicate single-letter parent + same-letter Roman child (e.g. "4a" + "ai" -> "4ai", "4b" + "bii" -> "4bii")
+  const trailingLetterMatch = b.match(/^(\d+)([a-h])$/i);
+  if (trailingLetterMatch) {
+    const letter = trailingLetterMatch[2].toLowerCase();
+    if (new RegExp(`^${letter}(?:i{1,3}|iv|vi{0,3}|ix|x)$`, 'i').test(p)) {
+      return `${trailingLetterMatch[1]}${p}`;
+    }
+  }
+
   // Numeric sub-part (e.g. base "5", part "1" or ".1") -> "5.1".
   // NOTE: This intentionally also applies when p === b ("1" + "1" -> "1.1").
   if (/^\d/.test(p)) return `${b}.${p}`;
@@ -182,6 +191,8 @@ export function combineQuestionAndPart(base: string, part: string): string {
   // Standard GCSE letter/roman format (e.g. base "5", part "a") -> "5a"
   return `${b}${p}`;
 }
+
+export { mergeSubPartLabels } from '../domain/curriculum/CanonicalQuestionId.js';
 
 /**
  * Extract base question number from a question number string

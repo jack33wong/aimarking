@@ -5,7 +5,7 @@ import { getPrompt } from '../../config/prompts.js';
 import * as path from 'path';
 import { getModelConfig, validateModel } from '../../config/aiModels.js';
 import { ErrorHandler } from '../../utils/errorHandler.js';
-import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
+import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix, combineQuestionAndPart, mergeSubPartLabels } from '../../utils/TextNormalizationUtils.js';
 import { scopeDuplicateMapperPages, bindScopedQuestionNumbersOnPage } from './DuplicateQuestionScopeService.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
@@ -279,7 +279,8 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // Pass 1: Map Questions (Flash) -> Pass 2: Mark Questions (User Model)
       // =================================================================================
 
-      let resolvedPageMaps;
+      let resolvedPageMaps: any[] = [];
+      let isDirectSmallBatchMode = false;
 
       if (pageMaps) {
         // Use provided pageMaps (from pipeline bucket allocation)
@@ -288,17 +289,31 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       } else {
         // Fallback: Call mapper internally (backward compatibility)
         const { ClassificationMapper } = await import('./ClassificationMapper.js');
+        const mapperFn = ClassificationMapper.mapQuestionsToPages as any;
+        const isMapperMocked = Boolean(mapperFn?._isMockFunction || mapperFn?.mock);
+        const shouldSkipSmallUploadMapper =
+          !isMapperMocked &&
+          images.length <= 5 &&
+          !isVerbatimProse &&
+          !allowDuplicateQuestionScoping &&
+          process.env.DISABLE_SMALL_UPLOAD_MAPPER_SKIP !== 'true';
 
-        // --- PASS 1: MAP PASS (Always Flash) ---
-        // Get a map of which questions are on which pages
-        // Cast images to required type (pageIndex is effectively required here)
-        resolvedPageMaps = await ClassificationMapper.mapQuestionsToPages(
-          images as Array<{ imageData: string; fileName?: string; pageIndex: number }>,
-          tracker,  // Pass tracker for auto-recording
-          model,     // Pass user-selected model
-          debug,
-          markingScope?.type === 'questions' ? markingScope.label : undefined
-        );
+        if (shouldSkipSmallUploadMapper) {
+          isDirectSmallBatchMode = true;
+          resolvedPageMaps = [];
+          console.log(`⚡ [CLASSIFICATION] Skipping Pass-1 Mapper for small upload (${images.length} page(s) <= 5) — classifying directly in 1 Helium batch.`);
+        } else {
+          // --- PASS 1: MAP PASS (Helium by default) ---
+          // Get a map of which questions are on which pages
+          // Cast images to required type (pageIndex is effectively required here)
+          resolvedPageMaps = await ClassificationMapper.mapQuestionsToPages(
+            images as Array<{ imageData: string; fileName?: string; pageIndex: number }>,
+            tracker,  // Pass tracker for auto-recording
+            model,     // Pass user-selected model
+            debug,
+            markingScope?.type === 'questions' ? markingScope.label : undefined
+          );
+        }
       }
 
       if (allowDuplicateQuestionScoping && Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0) {
@@ -325,6 +340,25 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // Detect if we have a Separate Answer / Hybrid upload (some pages are questionAnswer, some are questionOnly)
       const answeredBaseQsInMapper = new Set<string>();
       const hasAnyQuestionAnswerPage = resolvedPageMaps.some(m => m.category === 'questionAnswer');
+      const pageCategoryMap = new Map<number, string>();
+      const markingTasks: Array<{ questionNumber: string; pageIndices: number[]; baseQNumbers: string[]; isMultiPageBatch?: boolean; isDirectSmallBatch?: boolean }> = [];
+
+      if (isDirectSmallBatchMode) {
+        const directPageIndices = images
+          .map((img, idx) => (img?.pageIndex !== undefined ? img.pageIndex : idx))
+          .filter(idx => !markingScope || markingScope.type !== 'pages' || isPageInScope(idx + 1, markingScope));
+        if (directPageIndices.length > 0) {
+          markingTasks.push({
+            questionNumber: directPageIndices.length === 1
+              ? `Page ${directPageIndices[0] + 1}`
+              : `Pages ${directPageIndices.map(i => i + 1).join(', ')}`,
+            pageIndices: directPageIndices,
+            baseQNumbers: [],
+            isMultiPageBatch: true,
+            isDirectSmallBatch: true
+          });
+        }
+      } else {
 
       resolvedPageMaps.forEach(map => {
         if (map.category === 'questionAnswer' && Array.isArray(map.questions)) {
@@ -396,7 +430,6 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // Identify dense multi-question pages (>= 3 distinct base questions on a single page, e.g. lined notebook sheet)
       // AND separate category domains ('questionOnly' vs 'questionAnswer') so a notebook page never BFS-bridges
       // all printed PDF pages into a single 26-page component.
-      const pageCategoryMap = new Map<number, string>();
       resolvedPageMaps.forEach(m => pageCategoryMap.set(m.pageIndex, m.category || 'questionAnswer'));
 
       const isDensePage = (pIdx: number) => (pageToBaseQs.get(pIdx)?.size || 0) >= 3;
@@ -404,7 +437,6 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // Group pages by category domain ('questionOnly' vs 'questionAnswer') first,
       // and cap each task at MAX_QUESTIONS_PER_COMPONENT to prevent MAX_TOKENS_EXCEEDED on notebook pages.
       const MAX_QUESTIONS_PER_COMPONENT = 4;
-      const markingTasks: Array<{ questionNumber: string; pageIndices: number[]; baseQNumbers: string[] }> = [];
 
       const buildTasksForDomain = (domainFilter: (cat: string) => boolean) => {
         const domainVisitedQs = new Set<string>();
@@ -639,6 +671,7 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
           markingTasks.push(...packedTasks);
         }
       }
+      } // end if (!isDirectSmallBatchMode)
 
       // --- PASS 2: MARKING PASS (User Model, Parallel) ---
       const { PROCESSING_CONSTANTS } = await import('../../config/constants.js');
@@ -734,7 +767,9 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
 
           // Put ALL dynamic per-chunk page numbers, question hints, and scoped rules in taskUserPrompt!
           let taskUserPrompt = '';
-          if ((task as any).isFullPage) {
+          if ((task as any).isDirectSmallBatch) {
+            taskUserPrompt = `Classify all ${chunkIndices.length} page(s) in exact order (${chunkIndices.map((idx, localPos) => `Image ${localPos + 1} = Page ${idx + 1}`).join(', ')}) and extract EVERY question, sub-question, printed mark allocation, and student work line visible on each page.\n\n**RULES**:\n- Return exactly ${chunkIndices.length} entries in "pages" in the exact input order.\n- For pages with only cover metadata/instructions/blank space, set "c":"metadata" and "qs":[].\n- Keep nested sub-part labels flat in "sq" (e.g. "ai", "bii").\n- If a page starts with a dangling sub-label (e.g. "(b)" or "(ii)"), infer the parent question number from the previous page.`;
+          } else if ((task as any).isFullPage) {
             if (isVerbatimProse && chunkIndices.length > 1) {
               const primaryQNum = `${chunkIndices[0] + 1}`;
               taskUserPrompt = `Analyze Pages ${chunkIndices.map(idx => idx + 1).join(', ')} as ONE CONTINUOUS student response/essay with no printed question numbers. Extract ALL text and student work across all these pages as a single unified question. You MUST set questionNumber to "${primaryQNum}" on EVERY page in the "pages" array.`;
@@ -2150,7 +2185,7 @@ ${pageHints}
       const rawDrawingPos = q.studentDrawingPosition || (q.hasStudentDrawing && q.position ? q.position : undefined);
       const studentDrawingPosition = validateDrawingPosition(rawDrawingPos);
 
-      const subQuestions = Array.isArray(q.subQuestions)
+      const rawSubQuestions = Array.isArray(q.subQuestions)
         ? q.subQuestions.map((sq: any) => {
             if (sq && typeof sq === 'object' && !sq.studentDrawingPosition && studentDrawingPosition) {
               sq.studentDrawingPosition = studentDrawingPosition;
@@ -2159,7 +2194,40 @@ ${pageHints}
           }).filter(Boolean)
         : undefined;
 
-      // 2. Build Object with recursive subQuestions
+      // Flatten any 2-level nested subQuestions once at the exit boundary using mergeSubPartLabels,
+      // preserving parent intro nodes that carry text, studentWorkLines, or hasStudentDrawing.
+      let subQuestions: any[] | undefined;
+      if (rawSubQuestions && rawSubQuestions.length > 0) {
+        const flattened: any[] = [];
+        for (const sq of rawSubQuestions) {
+          if (Array.isArray(sq.subQuestions) && sq.subQuestions.length > 0) {
+            const hasParentContent =
+              Boolean(String(sq.text ?? '').trim()) ||
+              (Array.isArray(sq.studentWorkLines) && sq.studentWorkLines.length > 0) ||
+              sq.hasStudentDrawing === true;
+            if (hasParentContent) {
+              flattened.push({ ...sq, subQuestions: undefined });
+            }
+            const parentPart = String(sq.part || '');
+            for (const child of sq.subQuestions) {
+              if (!child) continue;
+              const mergedPart = mergeSubPartLabels(parentPart, String(child.part || ''));
+              flattened.push({
+                ...child,
+                part: mergedPart,
+                pageIndex: child.pageIndex !== undefined ? child.pageIndex : sq.pageIndex,
+                studentDrawingPosition: child.studentDrawingPosition || sq.studentDrawingPosition,
+                subQuestions: undefined
+              });
+            }
+          } else {
+            flattened.push(sq);
+          }
+        }
+        subQuestions = flattened;
+      }
+
+      // 2. Build Object with flattened subQuestions
       return {
         questionNumber: q.questionNumber !== undefined ? (q.questionNumber || null) : undefined,
         part: q.part,

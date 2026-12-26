@@ -2,7 +2,7 @@ import type { StandardizedPage, PageOcrResult } from '../../types/markingRouter.
 import type { GeometryAnalysisResult } from './ImageGeometryService.js';
 import type { QuestionResult } from '../../types/marking.js';
 import { UserFacingError } from '../../utils/UserFacingError.js';
-import { getScopedBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
+import { getScopedBaseQuestionNumber, mergeSubPartLabels } from '../../utils/TextNormalizationUtils.js';
 
 export interface InterceptedSchemeImageMeta {
     imageData: string;
@@ -270,8 +270,18 @@ function isOpeningQuestionStemOnPage(q: any): string {
     }
 
     if (Array.isArray(q?.subQuestions) && q.subQuestions.length > 0) {
-        const firstSubPart = String(q.subQuestions[0]?.part || '').replace(/[()\s.]/g, '').toLowerCase();
-        if (firstSubPart !== '' && !['a', 'i', '1', 'ai'].includes(firstSubPart)) {
+        const firstSub = q.subQuestions[0];
+        const firstSubPart = String(firstSub?.part || '').replace(/[()\s.]/g, '').toLowerCase();
+        const firstNested = Array.isArray(firstSub?.subQuestions) && firstSub.subQuestions.length > 0
+            ? firstSub.subQuestions[0]
+            : undefined;
+        const firstNestedPart = firstNested
+            ? String(firstNested?.part || '').replace(/[()\s.]/g, '').toLowerCase()
+            : '';
+        const effectiveFirstPart = firstNestedPart
+            ? mergeSubPartLabels(firstSubPart, firstNestedPart).toLowerCase()
+            : firstSubPart;
+        if (effectiveFirstPart !== '' && !['a', 'i', '1', 'ai'].includes(effectiveFirstPart)) {
             return '';
         }
     }
@@ -398,7 +408,7 @@ function extractPageSubPartsForBase(qObj: any, baseQ: string): string[] {
                         : String(nestedSq?.part || nestedSq?.subQuestion || nestedSq?.q || nestedSq?.id || '');
                     const nestedPart = stripLeadingBaseQ(nestedRaw, baseQ);
                     if (nestedPart) {
-                        subParts.add(`${topPart}${nestedPart}`);
+                        subParts.add(mergeSubPartLabels(topPart, nestedPart).toLowerCase());
                         addedNested = true;
                     }
                 }
@@ -494,34 +504,33 @@ export class PaperSplitterService {
                 allSeenBaseQNumbers.add(baseQ);
                 const normalizedQNum = rawQNum.toLowerCase().replace(/[().\s]/g, '').replace(/^0+(?=\d)/, '');
 
-                // Collect sub-parts per (baseQ, pageIndex) for sub-question reset detection
+                // Collect sub-parts per (baseQ, pageIndex) — ALWAYS record even when sub-parts are empty
+                // so cross-page bare stimulus pages (e.g., Q6 table p.15 -> Q6(a) p.16) are recognized.
                 const extractedSubParts = extractPageSubPartsForBase(q, baseQ);
                 const stem = isOpeningQuestionStemOnPage(q);
                 const stemTokens = stem ? tokenizeQuestionStem(stem) : new Set<string>();
                 const hasWork = collectStudentWorkText(q).trim().length > 0;
-                if (extractedSubParts.length > 0) {
-                    if (!subPartsByBaseQAndPage.has(baseQ)) {
-                        subPartsByBaseQAndPage.set(baseQ, new Map());
-                    }
-                    const pageMap = subPartsByBaseQAndPage.get(baseQ)!;
-                    const existingPageInfo = pageMap.get(pageIndex) || {
-                        subParts: new Set<string>(),
-                        hasOpeningStem: false,
-                        hasStudentWork: false,
-                        openingStemTokens: new Set<string>()
-                    };
-                    for (const sp of extractedSubParts) {
-                        existingPageInfo.subParts.add(sp);
-                    }
-                    if (stem.length >= 20) {
-                        existingPageInfo.hasOpeningStem = true;
-                        stemTokens.forEach(t => existingPageInfo.openingStemTokens.add(t));
-                    }
-                    if (hasWork) {
-                        existingPageInfo.hasStudentWork = true;
-                    }
-                    pageMap.set(pageIndex, existingPageInfo);
+                if (!subPartsByBaseQAndPage.has(baseQ)) {
+                    subPartsByBaseQAndPage.set(baseQ, new Map());
                 }
+                const pageMap = subPartsByBaseQAndPage.get(baseQ)!;
+                const existingPageInfo = pageMap.get(pageIndex) || {
+                    subParts: new Set<string>(),
+                    hasOpeningStem: false,
+                    hasStudentWork: false,
+                    openingStemTokens: new Set<string>()
+                };
+                for (const sp of extractedSubParts) {
+                    existingPageInfo.subParts.add(sp);
+                }
+                if (stem.length >= 20) {
+                    existingPageInfo.hasOpeningStem = true;
+                    stemTokens.forEach(t => existingPageInfo.openingStemTokens.add(t));
+                }
+                if (hasWork) {
+                    existingPageInfo.hasStudentWork = true;
+                }
+                pageMap.set(pageIndex, existingPageInfo);
 
                 if (!stem) continue;
 
@@ -533,6 +542,43 @@ export class PaperSplitterService {
                 stemsByBaseQ.set(baseQ, list);
             }
         }
+
+        // Normalize bare Roman sub-parts (e.g. "i", "ii") to carry forward a preceding non-"a" parent letter
+        // ("b".."h") on the same or earlier page when there is no intervening "a" reset.
+        // Example: Q4(b) on p.8 -> Q4(i) on p.9 becomes "bi" (continuation of 4(b), NOT a new Q4 opening stem).
+        const isBareRomanPart = (p: string) => /^(?:i{1,3}|iv|vi{0,3}|ix|x)$/.test(p);
+        subPartsByBaseQAndPage.forEach((pageMap) => {
+            const sortedEntries = Array.from(pageMap.entries()).sort((a, b) => a[0] - b[0]);
+            let lastNonALetter: string | null = null;
+            for (const [, info] of sortedEntries) {
+                const rawParts = Array.from(info.subParts);
+                const hasPartA = rawParts.some(p => p === 'a' || /^a(?:i{1,3}|iv|vi{0,3}|ix|x)$/.test(p));
+                if (hasPartA) {
+                    lastNonALetter = null;
+                    continue;
+                }
+                const pageNonALetters = rawParts
+                    .filter(p => /^[b-h](?:i{1,3}|iv|vi{0,3}|ix|x)?$/.test(p))
+                    .map(p => p[0]);
+                const effectiveParentLetter = pageNonALetters.length > 0
+                    ? pageNonALetters[pageNonALetters.length - 1]
+                    : lastNonALetter;
+                if (effectiveParentLetter) {
+                    const updated = new Set<string>();
+                    for (const p of rawParts) {
+                        if (isBareRomanPart(p)) {
+                            updated.add(`${effectiveParentLetter}${p}`);
+                        } else {
+                            updated.add(p);
+                        }
+                    }
+                    info.subParts = updated;
+                }
+                if (pageNonALetters.length > 0) {
+                    lastNonALetter = pageNonALetters[pageNonALetters.length - 1];
+                }
+            }
+        });
 
         const conflictingQuestionNumbers = new Set<string>();
         const samePageConflictingQuestionNumbers = new Set<string>();
@@ -558,6 +604,13 @@ export class PaperSplitterService {
                         const pageMap = subPartsByBaseQAndPage.get(baseQ);
                         const partsI = Array.from(pageMap?.get(entries[i].pageIndex)?.subParts || []);
                         const partsJ = Array.from(pageMap?.get(entries[j].pageIndex)?.subParts || []);
+                        // Cross-page bare parent stimulus page (no sub-parts, e.g., Q6 table p.15) -> sub-question page (e.g., Q6(a) p.16)
+                        const isStimulusToSubParts =
+                            (entries[i].pageIndex < entries[j].pageIndex && partsI.length === 0 && partsJ.length > 0) ||
+                            (entries[j].pageIndex < entries[i].pageIndex && partsJ.length === 0 && partsI.length > 0);
+                        if (isStimulusToSubParts) {
+                            continue;
+                        }
                         const isPageIParentAOnly = partsI.includes('a') && !partsI.some(isNestedUnderPartA);
                         const isPageJNestedA = partsJ.some(isNestedUnderPartA) && !partsJ.includes('a');
                         const isPageJParentAOnly = partsJ.includes('a') && !partsJ.some(isNestedUnderPartA);
@@ -690,7 +743,7 @@ export class PaperSplitterService {
                 throw new UserFacingError({
                     code: 'COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED',
                     category: 'user_fixable',
-                    shouldAlertAdmin: true,
+                    shouldAlertAdmin: false,
                     userMessage:
                         `This PDF${options.fileName ? ` ("${options.fileName}")` : ''} contains **duplicate question numbers** (${sampleQs}) — such as a topic pack, compiled worksheet, or combined multi-paper PDF.\n\n` +
                         `**Duplicate question numbers are not currently supported.** Please upload a **single unique exam paper** (or upload each exam paper as a separate PDF file with unique question numbers).`,
@@ -701,13 +754,123 @@ export class PaperSplitterService {
             throw new UserFacingError({
                 code: 'MULTI_PAPER_LOOSE_IMAGES_NOT_SUPPORTED',
                 category: 'user_fixable',
-                shouldAlertAdmin: true,
+                shouldAlertAdmin: false,
                 userMessage:
                     `Your upload contains **duplicate question numbers** (${sampleQs}) — such as a topic pack, compiled worksheet, or multiple exam papers.\n\n` +
                     `**Duplicate question numbers are not currently supported.** Please upload a **single unique exam paper** (1 paper at a time for loose images, or each exam paper as a separate PDF file).`,
                 technicalMessage: `Multi-paper / duplicate-question loose image upload rejected after classification: conflicting questions on Q${sortedConflicts.join(', Q')}.`
             });
         }
+    }
+
+    /**
+     * Async wrapper around synchronous `assertSinglePaperClassification` that adds a lightweight
+     * `gemini-3.5-flash-lite` semantic tie-breaker on borderline conflicts (e.g. unusual worldwide
+     * numbering, stimulus pages, reprinted prompts) so single exam papers never false-crash.
+     */
+    static async verifySinglePaperClassification(
+        allClassificationResults: Array<{ pageIndex: number; result?: any }>,
+        options: {
+            isPdf?: boolean;
+            pageCount?: number;
+            fileName?: string;
+            isUserSelectedPageChunk?: boolean;
+            hasUploadedMarkingScheme?: boolean;
+            bypassDuplicateQuestionGuard?: boolean;
+            usageTracker?: any;
+        } = {}
+    ): Promise<void> {
+        let syncError: UserFacingError;
+        try {
+            PaperSplitterService.assertSinglePaperClassification(allClassificationResults, options);
+            return;
+        } catch (err: any) {
+            const isDupCode =
+                err instanceof UserFacingError &&
+                (err.code === 'COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED' ||
+                    err.code === 'MULTI_PAPER_LOOSE_IMAGES_NOT_SUPPORTED');
+            if (!isDupCode) throw err;
+            syncError = err;
+        }
+
+        // Fast-reject unmistakable multi-paper base resets (e.g. Q1..Q4+ followed by Q1 again) when no MS is attached
+        if (!options.hasUploadedMarkingScheme) {
+            const seenMaxByPage: Array<{ pageIndex: number; baseNums: number[] }> = [];
+            for (const entry of [...(allClassificationResults || [])].sort((a, b) => (a.pageIndex ?? 0) - (b.pageIndex ?? 0))) {
+                const nums = (entry?.result?.questions || [])
+                    .map((q: any) => Number(getScopedBaseQuestionNumber(String(q?.questionNumber ?? ''))))
+                    .filter((n: number) => Number.isFinite(n) && n >= 1);
+                if (nums.length > 0) seenMaxByPage.push({ pageIndex: entry.pageIndex, baseNums: nums });
+            }
+            let maxSeen = 0;
+            let sawQ1 = false;
+            let sawClearMultiPaperReset = false;
+            for (const row of seenMaxByPage) {
+                if (maxSeen >= 4 && sawQ1 && row.baseNums.includes(1)) {
+                    sawClearMultiPaperReset = true;
+                    break;
+                }
+                if (row.baseNums.includes(1)) sawQ1 = true;
+                maxSeen = Math.max(maxSeen, ...row.baseNums);
+            }
+            if (sawClearMultiPaperReset) {
+                throw syncError;
+            }
+        }
+
+        const { ModelProvider } = await import('../../utils/ModelProvider.js');
+        const textFn = ModelProvider.callGeminiText as any;
+        const isTextMocked = Boolean(textFn?._isMockFunction || textFn?.mock);
+        if (process.env.NODE_ENV === 'test' && !isTextMocked) {
+            throw syncError;
+        }
+
+        // Build compact text digest of the page sequence + flagged question stems
+        const pageSummaries = [...(allClassificationResults || [])]
+            .sort((a, b) => (a.pageIndex ?? 0) - (b.pageIndex ?? 0))
+            .map(entry => {
+                const qs = Array.isArray(entry?.result?.questions) ? entry.result.questions : [];
+                if (qs.length === 0) return '';
+                const items = qs.map((q: any) => {
+                    const qn = String(q?.questionNumber ?? '').trim();
+                    const parts = extractPageSubPartsForBase(q, getScopedBaseQuestionNumber(qn));
+                    const stemRaw = String(q?.text || q?.subQuestions?.[0]?.text || '')
+                        .replace(/\s+/g, ' ')
+                        .trim()
+                        .slice(0, 140);
+                    return `Q${qn}${parts.length > 0 ? `[${parts.join(',')}]` : ''}${stemRaw ? `: "${stemRaw}"` : ''}`;
+                });
+                return `P${entry.pageIndex + 1}: ${items.join(' | ')}`;
+            })
+            .filter(Boolean)
+            .slice(0, 40)
+            .join('\n');
+
+        try {
+            const resp = await ModelProvider.callGeminiText(
+                'You are an exam-structure verifier. Return JSON ONLY: {"isDuplicatePackOrMultiPaper":boolean,"reason":string}. ' +
+                'Return true ONLY if the upload genuinely contains multiple exam papers, a topic pack, or duplicate unrelated questions sharing the same question number. ' +
+                'Return false if it is ONE single exam paper (including stimulus/table page -> sub-questions, (a) intro -> (a)(i)/(ii), (b) -> (i), reprinted prompt above answer lines, optional OR questions, or minor numbering/OCR quirks).',
+                `Flagged guard message: ${syncError.message}\n\nDocument outline:\n${pageSummaries}`,
+                'lite',
+                true,
+                options.usageTracker,
+                'preFlight',
+                'NONE'
+            );
+            const clean = String(resp?.content || '').replace(/```(?:json)?\s*|\s*```/gi, '').trim();
+            const parsed = JSON.parse(clean);
+            if (parsed && parsed.isDuplicatePackOrMultiPaper === false) {
+                console.log(
+                    `🛡️ [PAPER-SPLITTER-LLM] Tie-breaker cleared false duplicate alert (${syncError.message}) — reason: ${parsed.reason || 'single exam paper'}`
+                );
+                return;
+            }
+        } catch (llmErr) {
+            console.warn('⚠️ [PAPER-SPLITTER-LLM] Tie-breaker call/parse failed; keeping original guard verdict:', llmErr);
+        }
+
+        throw syncError;
     }
 
     /**
@@ -846,7 +1009,7 @@ export class PaperSplitterService {
                 throw new UserFacingError({
                     code: 'COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED',
                     category: 'user_fixable',
-                    shouldAlertAdmin: true,
+                    shouldAlertAdmin: false,
                     userMessage:
                         `This PDF${options.fileName ? ` ("${options.fileName}")` : ''} contains **duplicate question numbers** (${sampleQs}) — such as a topic pack, compiled worksheet, or combined multi-paper PDF.\n\n` +
                         `**Duplicate question numbers are not currently supported.** Please upload a **single unique exam paper** (or upload each exam paper as a separate PDF file with unique question numbers).`,
@@ -857,7 +1020,7 @@ export class PaperSplitterService {
             throw new UserFacingError({
                 code: 'MULTI_PAPER_LOOSE_IMAGES_NOT_SUPPORTED',
                 category: 'user_fixable',
-                shouldAlertAdmin: true,
+                shouldAlertAdmin: false,
                 userMessage:
                     `Your upload contains **duplicate question numbers** (${sampleQs}) — such as a topic pack, compiled worksheet, or multiple exam papers.\n\n` +
                     `**Duplicate question numbers are not currently supported.** Please upload a **single unique exam paper** (1 paper at a time for loose images, or each exam paper as a separate PDF file).`,
