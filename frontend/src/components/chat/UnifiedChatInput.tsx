@@ -4,7 +4,7 @@
  */
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import imageCompression from 'browser-image-compression';
-import { Plus, Brain, X, Check, Sparkles, Smartphone, UploadCloud, BookOpen, Library, Paperclip, FileText, AlertTriangle, AlertCircle, Lightbulb } from 'lucide-react';
+import { Plus, Brain, X, Check, Sparkles, Smartphone, UploadCloud, BookOpen, Library, Paperclip, FileText, AlertTriangle, AlertCircle, Lightbulb, Pencil, ChevronDown } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import LandingPageUploadWidget from '../common/LandingPageUploadWidget';
 import MobileUploadModal from '../upload/MobileUploadModal';
@@ -450,7 +450,36 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [showPlusMenu, setShowPlusMenu] = useState<boolean>(false);
   const [plusMenuOpenUpward, setPlusMenuOpenUpward] = useState<boolean>(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
+  const [qpAction, setQpAction] = useState<'model_answer' | 'explain_ms' | 'mark'>('model_answer');
+  const [showQpMenu, setShowQpMenu] = useState<boolean>(false);
+  const [qpMenuOpenUpward, setQpMenuOpenUpward] = useState<boolean>(false);
+  const qpMenuRef = useRef<HTMLDivElement>(null);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+
+  useEffect(() => {
+    if (!showQpMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (qpMenuRef.current && !qpMenuRef.current.contains(e.target as Node)) {
+        setShowQpMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowQpMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showQpMenu]);
+
+  useEffect(() => {
+    setQpAction('model_answer');
+    setShowQpMenu(false);
+  }, [preInspectResult]);
 
   useEffect(() => {
     if (!showPlusMenu) return;
@@ -1902,6 +1931,146 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     };
   }, [attachedFilesSignature, mode, isProcessing, isNegative, creditsLoading, user?.uid, refreshCredits, setShowCreditsModal]);
 
+  const selectedPaperAsMatched = useMemo<PreInspectMatchedPaper | null>(() => {
+    if (!selectedPaper) return null;
+    const pm = metadata.paperMeta?.[selectedPaper];
+    const cardMeta = parsePaperCardMeta(selectedPaper);
+    return pm
+      ? {
+          board: pm.board,
+          qualification: pm.qualification,
+          subject: normalizeSubjectName(pm.subject || getPaperSubject(selectedPaper)),
+          paperCode: pm.code,
+          examSeries: pm.series,
+          displayLabel: [pm.board, pm.code, pm.series].filter(Boolean).join(' · ') || cardMeta.title,
+        }
+      : {
+          board: getPaperBoard(selectedPaper),
+          qualification: getPaperQualification(selectedPaper),
+          subject: getPaperSubject(selectedPaper),
+          paperCode: selectedPaper.split(' - ')[1]?.trim() || cardMeta.title,
+          examSeries: selectedPaper.split(' - ').slice(2).join(' - ').trim() || undefined,
+          displayLabel: cardMeta.title,
+        };
+  }, [selectedPaper, metadata.paperMeta, parsePaperCardMeta, normalizeSubjectName, getPaperSubject, getPaperBoard, getPaperQualification]);
+
+  const effectiveMatchedPaper = useMemo<PreInspectMatchedPaper | null>(() => {
+    if (preInspectRejected && !selectedPaperAsMatched) return null;
+    if (userConfirmedPaper) return userConfirmedPaper;
+    if (selectedPaperAsMatched) return selectedPaperAsMatched;
+    if (preInspectResult?.matchedPaper) return preInspectResult.matchedPaper;
+    if (preInspectResult?.markSchemeSource === 'db_official' && preInspectResult.paperCode) {
+      return {
+        board: preInspectResult.examBoard,
+        subject: preInspectResult.subject,
+        paperCode: preInspectResult.paperCode,
+        examSeries: preInspectResult.examSeries,
+        displayLabel: [preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.examSeries]
+          .filter(Boolean)
+          .join(' · '),
+      };
+    }
+    return null;
+  }, [preInspectRejected, userConfirmedPaper, selectedPaperAsMatched, preInspectResult]);
+
+  const effectiveMarkSchemeSource = useMemo<'db_official' | 'user_attached' | 'none'>(() => {
+    if (userConfirmedPaper || selectedPaperAsMatched) return 'db_official';
+    if (preInspectResult?.markSchemeSource === 'user_attached') return 'user_attached';
+    if (preInspectRejected) return 'none';
+    return preInspectResult?.markSchemeSource || 'none';
+  }, [userConfirmedPaper, selectedPaperAsMatched, preInspectRejected, preInspectResult]);
+
+  const hasQpMarkScheme = Boolean(preInspectResult?.hasMarkScheme || effectiveMarkSchemeSource !== 'none');
+  const showQpPill =
+    mode === 'first-time' &&
+    attachedFilesList.length > 0 &&
+    preInspectResult?.docType === 'question_paper' &&
+    !isPreInspecting &&
+    !isModelAnswerMode &&
+    !isMarkingSchemeMode &&
+    !isProcessing;
+  const effectiveQpAction: 'model_answer' | 'explain_ms' | 'mark' =
+    qpAction === 'explain_ms' && !hasQpMarkScheme ? 'model_answer' : qpAction;
+
+  const getComposerPlaceholder = useCallback((): string => {
+    if (preInspectResult?.docType === 'question_paper' && effectiveQpAction !== 'mark') {
+      return 'Add a note (e.g. Q1–Q3)';
+    }
+    if (
+      (effectiveQpAction === 'mark' || preInspectResult?.docType === 'student_work') &&
+      effectiveMarkSchemeSource !== 'none'
+    ) {
+      return 'Add a marking note';
+    }
+    return 'Add a note or paste a mark scheme';
+  }, [preInspectResult?.docType, effectiveQpAction, effectiveMarkSchemeSource]);
+
+  const runPaperAction = useCallback(async (
+    action: 'generate_model_answer' | 'explain_marking_scheme',
+    instructions?: string
+  ): Promise<boolean> => {
+    if (isNegative) {
+      handleNegativeCreditsRedirect(`pre_inspect_${action}`);
+      return false;
+    }
+    const resolvedKey = selectedPaper || matchedPaper || '';
+    const pm = resolvedKey ? metadata.paperMeta?.[resolvedKey] : undefined;
+    const targetPaper = selectedPaper || matchedPaper || effectiveMatchedPaper?.displayLabel || '';
+    const displayLabel = selectedPaper
+      ? formatPaperDisplayLabel(selectedPaper)
+      : (effectiveMatchedPaper?.displayLabel || attachedFilesList[0]?.name || 'Uploaded exam paper');
+    const trimmedInstructions = typeof instructions === 'string' ? instructions.trim().slice(0, 500) : '';
+    const extraOpts = {
+      ...(pm?.paperDocId ? { paperDocId: pm.paperDocId } : {}),
+      ...(pm?.schemeDocId ? { schemeDocId: pm.schemeDocId } : {}),
+      ...(lastPreInspectTokenRef.current ? { preInspectToken: lastPreInspectTokenRef.current } : {}),
+      ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
+    };
+    const result = action === 'generate_model_answer'
+      ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList, extraOpts)
+      : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList, extraOpts);
+    if (result !== false) {
+      clearLandingExamContext();
+      landingContextAppliedRef.current = true;
+      setChatInput('');
+      setSelectedPaper(null);
+      setSelectedTags([]);
+      setShowAutocomplete(false);
+      setPaperSuggestionDismissed(false);
+      setIsModelAnswerMode(false);
+      setIsMarkingSchemeMode(false);
+      setQpAction('model_answer');
+      setShowQpMenu(false);
+      revokeAllCreatedObjectUrls();
+      setPreviewImage(null);
+      setImageFile(null);
+      setPreviewImages([]);
+      setImageFiles([]);
+      setIsMultiImage(false);
+      setIsExpanded(false);
+      setFileSizeWarning(null);
+      setPreInspectResult(null);
+      setLatestPreInspectSessionId(null);
+      setIsPreInspecting(false);
+      setPreInspectTimedOut(false);
+      setPreInspectDismissed(false);
+      setUserConfirmedPaper(null);
+      setPreInspectRejected(false);
+      setFileRolesByKey({});
+      setHasUserEditedFileRoles(false);
+      setIsPaperPickerOpen(false);
+      setPaperPickerQuery('');
+      const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
+      if (fileInput) fileInput.value = '';
+      return true;
+    }
+    return false;
+  }, [
+    isNegative, handleNegativeCreditsRedirect, selectedPaper, matchedPaper, metadata.paperMeta,
+    effectiveMatchedPaper, formatPaperDisplayLabel, attachedFilesList, onGenerateModelAnswer,
+    onExplainMarkingScheme, setIsModelAnswerMode, setIsMarkingSchemeMode, revokeAllCreatedObjectUrls
+  ]);
+
   const handleSendClick = useCallback(async (overrideText?: string, bypassInvalidGuard = false) => {
     const hasAttachedFiles = Boolean(imageFile || imageFiles.length > 0);
     const blockedByCredits = isTextSendBlocked || (isNegative && hasAttachedFiles);
@@ -1911,6 +2080,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       if (blockedByCredits) {
         handleNegativeCreditsRedirect('send_button_blocked');
       }
+      return;
+    }
+    if (showQpPill && effectiveQpAction !== 'mark') {
+      const noteText = typeof overrideText === 'string' ? overrideText.trim() : chatInput.trim();
+      await runPaperAction(
+        effectiveQpAction === 'explain_ms' ? 'explain_marking_scheme' : 'generate_model_answer',
+        noteText
+      );
       return;
     }
     if (mode === 'first-time') {
@@ -2049,6 +2226,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPaperSuggestionDismissed(false);
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(false);
+      setQpAction('model_answer');
+      setShowQpMenu(false);
       revokeAllCreatedObjectUrls();
       setPreviewImage(null);
       setImageFile(null);
@@ -2085,57 +2264,9 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     canSend, isNegative, isTextSendBlocked, isProcessing, combinedInput, imageFile, imageFiles, isMultiImage, mode,
     onAnalyzeImage, onFollowUpImage, onAnalyzeMultiImage, onFollowUpMultiImage, onSendMessage,
     onGenerateModelAnswer, onExplainMarkingScheme, isModelAnswerMode, isMarkingSchemeMode, handleNegativeCreditsRedirect,
-    user, preInspectResult, userConfirmedPaper, preInspectRejected, attachedFilesList, formatPaperDisplayLabel, selectedPaper, matchedPaper, metadata.paperMeta
+    user, preInspectResult, userConfirmedPaper, preInspectRejected, attachedFilesList, formatPaperDisplayLabel, selectedPaper, matchedPaper, metadata.paperMeta,
+    showQpPill, effectiveQpAction, chatInput, runPaperAction
   ]);
-
-  const selectedPaperAsMatched = useMemo<PreInspectMatchedPaper | null>(() => {
-    if (!selectedPaper) return null;
-    const pm = metadata.paperMeta?.[selectedPaper];
-    const cardMeta = parsePaperCardMeta(selectedPaper);
-    return pm
-      ? {
-          board: pm.board,
-          qualification: pm.qualification,
-          subject: normalizeSubjectName(pm.subject || getPaperSubject(selectedPaper)),
-          paperCode: pm.code,
-          examSeries: pm.series,
-          displayLabel: [pm.board, pm.code, pm.series].filter(Boolean).join(' · ') || cardMeta.title,
-        }
-      : {
-          board: getPaperBoard(selectedPaper),
-          qualification: getPaperQualification(selectedPaper),
-          subject: getPaperSubject(selectedPaper),
-          paperCode: selectedPaper.split(' - ')[1]?.trim() || cardMeta.title,
-          examSeries: selectedPaper.split(' - ').slice(2).join(' - ').trim() || undefined,
-          displayLabel: cardMeta.title,
-        };
-  }, [selectedPaper, metadata.paperMeta, parsePaperCardMeta, normalizeSubjectName, getPaperSubject, getPaperBoard, getPaperQualification]);
-
-  const effectiveMatchedPaper = useMemo<PreInspectMatchedPaper | null>(() => {
-    if (preInspectRejected && !selectedPaperAsMatched) return null;
-    if (userConfirmedPaper) return userConfirmedPaper;
-    if (selectedPaperAsMatched) return selectedPaperAsMatched;
-    if (preInspectResult?.matchedPaper) return preInspectResult.matchedPaper;
-    if (preInspectResult?.markSchemeSource === 'db_official' && preInspectResult.paperCode) {
-      return {
-        board: preInspectResult.examBoard,
-        subject: preInspectResult.subject,
-        paperCode: preInspectResult.paperCode,
-        examSeries: preInspectResult.examSeries,
-        displayLabel: [preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.examSeries]
-          .filter(Boolean)
-          .join(' · '),
-      };
-    }
-    return null;
-  }, [preInspectRejected, userConfirmedPaper, selectedPaperAsMatched, preInspectResult]);
-
-  const effectiveMarkSchemeSource = useMemo<'db_official' | 'user_attached' | 'none'>(() => {
-    if (userConfirmedPaper || selectedPaperAsMatched) return 'db_official';
-    if (preInspectResult?.markSchemeSource === 'user_attached') return 'user_attached';
-    if (preInspectRejected) return 'none';
-    return preInspectResult?.markSchemeSource || 'none';
-  }, [userConfirmedPaper, selectedPaperAsMatched, preInspectRejected, preInspectResult]);
 
   const preInspectPickerOptions = useMemo(() => {
     const allPapers = metadata.papers || [];
@@ -2284,56 +2415,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       return;
     }
     if (suggestion.action === 'generate_model_answer' || suggestion.action === 'explain_marking_scheme') {
-      if (isNegative) {
-        handleNegativeCreditsRedirect(`pre_inspect_${suggestion.action}`);
-        return;
-      }
-      const resolvedKey = selectedPaper || matchedPaper || '';
-      const pm = resolvedKey ? metadata.paperMeta?.[resolvedKey] : undefined;
-      const targetPaper = selectedPaper || matchedPaper || effectiveMatchedPaper?.displayLabel || '';
-      const displayLabel = selectedPaper
-        ? formatPaperDisplayLabel(selectedPaper)
-        : (effectiveMatchedPaper?.displayLabel || attachedFilesList[0]?.name || 'Uploaded exam paper');
-      const extraOpts = {
-        ...(pm?.paperDocId ? { paperDocId: pm.paperDocId } : {}),
-        ...(pm?.schemeDocId ? { schemeDocId: pm.schemeDocId } : {}),
-        ...(lastPreInspectTokenRef.current ? { preInspectToken: lastPreInspectTokenRef.current } : {}),
-      };
-      const result = suggestion.action === 'generate_model_answer'
-        ? await (onGenerateModelAnswer as any)(targetPaper, displayLabel, attachedFilesList, extraOpts)
-        : await (onExplainMarkingScheme as any)(targetPaper, displayLabel, attachedFilesList, extraOpts);
-      if (result !== false) {
-        clearLandingExamContext();
-        landingContextAppliedRef.current = true;
-        setChatInput('');
-        setSelectedPaper(null);
-        setSelectedTags([]);
-        setShowAutocomplete(false);
-        setPaperSuggestionDismissed(false);
-        setIsModelAnswerMode(false);
-        setIsMarkingSchemeMode(false);
-        revokeAllCreatedObjectUrls();
-        setPreviewImage(null);
-        setImageFile(null);
-        setPreviewImages([]);
-        setImageFiles([]);
-        setIsMultiImage(false);
-        setIsExpanded(false);
-        setFileSizeWarning(null);
-        setPreInspectResult(null);
-        setLatestPreInspectSessionId(null);
-        setIsPreInspecting(false);
-        setPreInspectTimedOut(false);
-        setPreInspectDismissed(false);
-        setUserConfirmedPaper(null);
-        setPreInspectRejected(false);
-        setFileRolesByKey({});
-        setHasUserEditedFileRoles(false);
-        setIsPaperPickerOpen(false);
-        setPaperPickerQuery('');
-        const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
-        if (fileInput) fileInput.value = '';
-      }
+      await runPaperAction(suggestion.action);
       return;
     }
     if (suggestion.action === 'submit_generic_rubric') {
@@ -2349,9 +2431,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     }
   }, [
     mode, handleOpenPastPapersGalleryFromPreInspect, handleOpenPaperPicker, removePreview, preInspectResult,
-    handleSendClick, combinedInput, isNegative, handleNegativeCreditsRedirect, selectedPaper, matchedPaper,
-    effectiveMatchedPaper, formatPaperDisplayLabel, attachedFilesList, onGenerateModelAnswer,
-    onExplainMarkingScheme, setIsModelAnswerMode, setIsMarkingSchemeMode, revokeAllCreatedObjectUrls
+    handleSendClick, combinedInput, runPaperAction
   ]);
 
   useEffect(() => {
@@ -2614,6 +2694,15 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     !isNegative &&
     !chatInput.includes('\n') &&
     chatInput.length < 44;
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (chatInput) {
+      el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    }
+  }, [chatInput, mode, isCompactPill]);
   const preInspectSelectedPaperMismatch = useMemo(() => {
     if (mode !== 'first-time' || !(isModelAnswerMode || isMarkingSchemeMode)) return null;
     if (!selectedPaper || attachedFilesList.length === 0) return null;
@@ -3051,7 +3140,6 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
 
                     const officialLabel = effectiveMatchedPaper
                       ? [
-                          effectiveMatchedPaper.board,
                           effectiveMatchedPaper.paperCode,
                           effectiveMatchedPaper.examSeries,
                           effectiveMatchedPaper.subject,
@@ -3067,7 +3155,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     const titleClassName = isWarn
                       ? 'pre-inspect-title pre-inspect-title--warning'
                       : isReadySuccess
-                        ? 'pre-inspect-title function-success'
+                        ? `pre-inspect-title function-success${isOfficialDbMs ? ' pre-inspect-title--official-muted' : ''}`
                         : isUserAttachedMs
                           ? 'pre-inspect-title pre-inspect-title--user-ms'
                           : 'pre-inspect-title';
@@ -3106,7 +3194,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                             style={canChangePaper ? { cursor: 'pointer' } : undefined}
                           >
                             {isOfficialDbMs
-                              ? `${officialLabel} · Official mark scheme ready`
+                              ? officialLabel
                               : isUserAttachedMs
                                 ? userMsTitle
                                 : preInspectRejected
@@ -3222,6 +3310,14 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                         return sl === detectedSubjLower || sl.includes(detectedSubjLower) || detectedSubjLower.includes(sl);
                       });
                     const visibleSuggestions = (preInspectResult.suggestions || []).filter((suggestion) => {
+                      if (
+                        showQpPill &&
+                        (suggestion.action === 'generate_model_answer' ||
+                          suggestion.action === 'explain_marking_scheme' ||
+                          suggestion.action === 'attach_file')
+                      ) {
+                        return false;
+                      }
                       if (
                         effectiveMarkSchemeSource === 'db_official' &&
                         (suggestion.action === 'attach_file' ||
@@ -3629,12 +3725,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       <div key={`pdf-${index}`} className="attachment-tile pdf-tile has-role-pill" title={`${file.name} (click role pill to switch)`}>
                         <div className="attachment-tile-pdf-header">
                           <span className="attachment-tile-pdf-icon">
-                            <FileText size={13} />
+                            <FileText size={11} />
                           </span>
                           <span className="attachment-tile-badge">PDF</span>
                         </div>
                         <div className="attachment-tile-footer">
-                          <span className="attachment-tile-filename">{file.name}</span>
+                          <span className="attachment-tile-filename">{file.name.replace(/\.pdf$/i, '')}</span>
                           <button
                             type="button"
                             className={`attachment-tile-role-pill role-${currentRole}`}
@@ -3714,12 +3810,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                     <div className="attachment-tile pdf-tile has-role-pill" title={`${imageFile.name} (click role pill to switch)`}>
                       <div className="attachment-tile-pdf-header">
                         <span className="attachment-tile-pdf-icon">
-                          <FileText size={13} />
+                          <FileText size={11} />
                         </span>
                         <span className="attachment-tile-badge">PDF</span>
                       </div>
                       <div className="attachment-tile-footer">
-                        <span className="attachment-tile-filename">{imageFile.name}</span>
+                        <span className="attachment-tile-filename">{imageFile.name.replace(/\.pdf$/i, '')}</span>
                         <button
                           type="button"
                           className={`attachment-tile-role-pill role-${currentRole}`}
@@ -3802,7 +3898,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               <div className="followup-text-wrapper">
                 <textarea
                   ref={inputRef}
-                  rows={mode === 'follow-up' || isCompactPill ? 1 : 2}
+                  rows={1}
                   value={chatInput}
                   onChange={handleInputChange}
                   onKeyPress={handleKeyPress}
@@ -3831,41 +3927,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                                     : isMarkingSchemeMode
                                       ? "Search or select a past paper (e.g. 1MA1/2H, 8700/1)..."
                                       : (imageFile || imageFiles.length > 0)
-                                        ? "Optional: add instructions (e.g. 'Mark strictly', 'Only Q1–Q5', 'Ignore teacher notes') or paste a marking scheme..."
+                                        ? getComposerPlaceholder()
                                         : "Drop a paper or enter a code..."
                   }
                   disabled={isProcessing}
                   className="followup-text-input"
                 />
-                {mode === 'first-time' && !isProcessing && (imageFile || imageFiles.length > 0) && (
-                  <div className="quick-instruction-chips">
-                    {[
-                      { label: 'Strict Marking', phrase: 'Mark strictly.' },
-                      { label: 'Attempted Only', phrase: 'Only mark attempted questions.' }
-                    ].map(({ label, phrase }) => {
-                      const isActive = chatInput.toLowerCase().includes(phrase.toLowerCase().replace(/\.$/, ''));
-                      return (
-                        <button
-                          key={label}
-                          type="button"
-                          className={`quick-instruction-chip${isActive ? ' is-active' : ''}`}
-                          onClick={() => {
-                            setChatInput((prev) => {
-                              const clean = prev.trim();
-                              const regex = new RegExp(`\\s*${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
-                              if (regex.test(clean)) {
-                                return clean.replace(regex, '').trim();
-                              }
-                              return clean ? `${clean} ${phrase}` : phrase;
-                            });
-                          }}
-                        >
-                          {isActive ? `✓ ${label}` : `+ ${label}`}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
                 {fileSizeWarning && (
                   <div className="input-validation-message">
                     <span className="warning-icon">⚠️</span>
@@ -4074,6 +4141,133 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {showQpPill && (
+                      <div className="composer-mode-pill-anchor" ref={qpMenuRef}>
+                        <button
+                          type="button"
+                          className={`composer-mode-pill${showQpMenu ? ' open' : ''}`}
+                          onClick={() => {
+                            if (!showQpMenu) {
+                              const rect = qpMenuRef.current?.getBoundingClientRect();
+                              const spaceBelow = rect ? window.innerHeight - rect.bottom : 400;
+                              setQpMenuOpenUpward(spaceBelow < 220);
+                            }
+                            setShowQpMenu((prev) => !prev);
+                          }}
+                          aria-haspopup="menu"
+                          aria-expanded={showQpMenu}
+                          aria-label="Action"
+                        >
+                          {effectiveQpAction === 'model_answer' && (
+                            <>
+                              <Sparkles size={13} className="composer-mode-pill-icon" />
+                              <span className="composer-mode-pill-label">Model answers</span>
+                            </>
+                          )}
+                          {effectiveQpAction === 'explain_ms' && (
+                            <>
+                              <BookOpen size={13} className="composer-mode-pill-icon" />
+                              <span className="composer-mode-pill-label">Explain mark scheme</span>
+                            </>
+                          )}
+                          {effectiveQpAction === 'mark' && (
+                            <>
+                              <Pencil size={13} className="composer-mode-pill-icon" />
+                              <span className="composer-mode-pill-label">Mark as student work</span>
+                            </>
+                          )}
+                          <ChevronDown size={13} className="composer-mode-pill-chevron" />
+                        </button>
+
+                        {showQpMenu && (
+                          <div className={`plus-dropdown-menu${qpMenuOpenUpward ? ' open-upward' : ''}`} role="menu">
+                            <button
+                              type="button"
+                              className={`plus-dropdown-item${effectiveQpAction === 'model_answer' ? ' active' : ''}`}
+                              role="menuitem"
+                              onClick={() => {
+                                setQpAction('model_answer');
+                                setShowQpMenu(false);
+                              }}
+                            >
+                              <Sparkles size={15} className="plus-dropdown-icon" />
+                              <span className="plus-dropdown-text">
+                                <span className="plus-dropdown-label">Model answers</span>
+                              </span>
+                              {effectiveQpAction === 'model_answer' && <Check size={14} className="plus-dropdown-check" />}
+                            </button>
+
+                            {hasQpMarkScheme && (
+                              <button
+                                type="button"
+                                className={`plus-dropdown-item${effectiveQpAction === 'explain_ms' ? ' active' : ''}`}
+                                role="menuitem"
+                                onClick={() => {
+                                  setQpAction('explain_ms');
+                                  setShowQpMenu(false);
+                                }}
+                              >
+                                <BookOpen size={15} className="plus-dropdown-icon" />
+                                <span className="plus-dropdown-text">
+                                  <span className="plus-dropdown-label">Explain mark scheme</span>
+                                </span>
+                                {effectiveQpAction === 'explain_ms' && <Check size={14} className="plus-dropdown-check" />}
+                              </button>
+                            )}
+
+                            <div className="plus-dropdown-divider" />
+
+                            <button
+                              type="button"
+                              className={`plus-dropdown-item${effectiveQpAction === 'mark' ? ' active' : ''}`}
+                              role="menuitem"
+                              onClick={() => {
+                                setQpAction('mark');
+                                setShowQpMenu(false);
+                              }}
+                            >
+                              <Pencil size={15} className="plus-dropdown-icon" />
+                              <span className="plus-dropdown-text">
+                                <span className="plus-dropdown-label">Mark as student work</span>
+                              </span>
+                              {effectiveQpAction === 'mark' && <Check size={14} className="plus-dropdown-check" />}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!isProcessing && (imageFile || imageFiles.length > 0) && (!showQpPill || effectiveQpAction === 'mark') && (
+                      <div className="quick-instruction-chips">
+                        {[
+                          { label: 'Strict', phrase: 'Mark strictly.' },
+                          { label: 'Attempted only', phrase: 'Only mark attempted questions.' }
+                        ].map(({ label, phrase }) => {
+                          const isActive = chatInput.toLowerCase().includes(phrase.toLowerCase().replace(/\.$/, ''));
+                          return (
+                            <button
+                              key={label}
+                              type="button"
+                              aria-pressed={isActive}
+                              className={`quick-instruction-chip${isActive ? ' is-active' : ''}`}
+                              onClick={() => {
+                                setChatInput((prev) => {
+                                  const clean = prev.trim();
+                                  const regex = new RegExp(`\\s*${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+                                  if (regex.test(clean)) {
+                                    return clean.replace(regex, '').trim();
+                                  }
+                                  return clean ? `${clean} ${phrase}` : phrase;
+                                });
+                              }}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {showInlineExamPill && activeExamLabel && (
                       <span className="inline-mode-pill inline-mode-pill--exam" title={activeExamLabel}>

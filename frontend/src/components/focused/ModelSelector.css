@@ -69,8 +69,8 @@
 
 .model-selector-arrow {
   color: var(--text-tertiary);
-  font-size: 9px;
-  line-height: 1;
+  display: inline-flex;
+  flex-shrink: 0;
   transition: color 0.16s ease, transform 0.16s ease;
 }
 

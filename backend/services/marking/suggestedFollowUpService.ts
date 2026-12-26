@@ -19,6 +19,7 @@ export interface SuggestedFollowUpRequest {
   detectedQuestion?: any; // Optional: for unauthenticated users who don't have sessions in Firestore
   tracker?: UsageTracker; // NEW: optional tracker for usage stats
   contextQuestionId?: string; // Add contextQuestionId to filter
+  instructions?: string; // Optional user instructions for generation
 }
 
 export interface SuggestedFollowUpResult {
@@ -33,7 +34,7 @@ export class SuggestedFollowUpService {
    * Handle any follow-up request with common logic
    */
   static async handleSuggestedFollowUp(request: SuggestedFollowUpRequest): Promise<SuggestedFollowUpResult> {
-    const { mode, sessionId, sourceMessageId, model, detectedQuestion, tracker, contextQuestionId } = request;
+    const { mode, sessionId, sourceMessageId, model, detectedQuestion, tracker, contextQuestionId, instructions } = request;
 
     // Validate inputs
     if (!isValidSuggestedFollowUpMode(mode)) {
@@ -84,7 +85,7 @@ export class SuggestedFollowUpService {
     });
 
     // Execute the follow-up action
-    const result = await this.executeFollowUpAction(mode, targetMessage, model, progressTracker, tracker, contextQuestionId);
+    const result = await this.executeFollowUpAction(mode, targetMessage, model, progressTracker, tracker, contextQuestionId, instructions);
 
     // Ensure progress data is included in result
     return {
@@ -449,8 +450,10 @@ export class SuggestedFollowUpService {
     model: string,
     progressTracker: ProgressTracker,
     tracker?: UsageTracker,
-    contextQuestionId?: string
+    contextQuestionId?: string,
+    instructions?: string
   ): Promise<SuggestedFollowUpResult> {
+    const sanitizedInstructions = typeof instructions === 'string' ? instructions.trim().slice(0, 500) : '';
     // 1. Setup
     progressTracker.startStep('ai_thinking');
     progressTracker.completeCurrentStep();
@@ -601,7 +604,7 @@ export class SuggestedFollowUpService {
       }
       if (isEnglishLoR) {
         const promptKey = isModelAnswer ? 'englishModelAnswerHtml' : 'englishMarkingScheme';
-        return getPrompt(
+        const basePrompt = getPrompt(
           `${promptKey}.user`,
           qText,
           this.stringifyMarkingScheme(qScheme),
@@ -610,9 +613,11 @@ export class SuggestedFollowUpService {
           extractText,
           reportText
         );
+        return sanitizedInstructions ? `${basePrompt}\n\nUser instructions: ${sanitizedInstructions}` : basePrompt;
       }
       const currentPromptKey = isModelAnswer ? `${config.promptKey}Html` : config.promptKey;
-      return getPrompt(`${currentPromptKey}.user`, qText, this.stringifyMarkingScheme(qScheme), qMarks, base);
+      const basePrompt = getPrompt(`${currentPromptKey}.user`, qText, this.stringifyMarkingScheme(qScheme), qMarks, base);
+      return sanitizedInstructions ? `${basePrompt}\n\nUser instructions: ${sanitizedInstructions}` : basePrompt;
     };
 
     // Helper to wrap raw AI HTML for a single question into a .model-answer-block card

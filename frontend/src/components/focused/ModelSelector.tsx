@@ -4,7 +4,7 @@
  */
 import React, { useState, useEffect, useRef } from 'react';
 import './ModelSelector.css'; // Assuming styles are in this file
-import { Check } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 import { useModels } from '../../contexts/ModelContext';
 
 // Define the type for the props this component receives
@@ -64,7 +64,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
       >
         <div className="model-selector-content">
           <span className="model-selector-label">{selectedModelName}</span>
-          <span className="model-selector-arrow">▼</span>
+          <ChevronDown size={13} className="model-selector-arrow" />
         </div>
       </button>
       {isOpen && (

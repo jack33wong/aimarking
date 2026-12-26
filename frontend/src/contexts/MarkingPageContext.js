@@ -1061,7 +1061,8 @@ export const MarkingPageProvider = ({
   const onGenerateModelAnswer = useCallback(async (input, displayLabel, files = [], extraOpts = {}) => {
     const trimmedInput = typeof input === 'string' ? input.trim() : '';
     const uploadFiles = Array.isArray(files) && files.length > 0 ? files : [];
-    const { paperDocId, schemeDocId, preInspectToken } = extraOpts || {};
+    const { paperDocId, schemeDocId, preInspectToken, instructions } = extraOpts || {};
+    const trimmedInstructions = typeof instructions === 'string' ? instructions.trim().slice(0, 500) : '';
     if (!trimmedInput && uploadFiles.length === 0 && !paperDocId && !schemeDocId) return;
     const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
       ? displayLabel.trim()
@@ -1107,7 +1108,9 @@ export const MarkingPageProvider = ({
       await addMessage({
         id: userMessageId,
         role: 'user',
-        content: `Generate model answers for: ${visiblePaperLabel}`,
+        content: trimmedInstructions
+          ? `Generate model answers for: ${visiblePaperLabel} — ${trimmedInstructions}`
+          : `Generate model answers for: ${visiblePaperLabel}`,
         timestamp: new Date().toISOString(),
         type: 'text'
       }, clientSubmissionId);
@@ -1148,6 +1151,7 @@ export const MarkingPageProvider = ({
           ...(paperDocId ? { paperDocId } : {}),
           ...(schemeDocId ? { schemeDocId } : {}),
           ...(preInspectToken ? { preInspectToken } : {}),
+          ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
           ...(uploadFiles.length > 0 ? { files: uploadFiles } : {})
         },
         // Step mapping
@@ -1221,7 +1225,8 @@ export const MarkingPageProvider = ({
   const onExplainMarkingScheme = useCallback(async (input, displayLabel, files = [], extraOpts = {}) => {
     const trimmedInput = typeof input === 'string' ? input.trim() : '';
     const uploadFiles = Array.isArray(files) && files.length > 0 ? files : [];
-    const { paperDocId, schemeDocId, preInspectToken } = extraOpts || {};
+    const { paperDocId, schemeDocId, preInspectToken, instructions } = extraOpts || {};
+    const trimmedInstructions = typeof instructions === 'string' ? instructions.trim().slice(0, 500) : '';
     if (!trimmedInput && uploadFiles.length === 0 && !paperDocId && !schemeDocId) return;
     const visiblePaperLabel = (typeof displayLabel === 'string' && displayLabel.trim())
       ? displayLabel.trim()
@@ -1267,7 +1272,9 @@ export const MarkingPageProvider = ({
       await addMessage({
         id: userMessageId,
         role: 'user',
-        content: `Explain marking scheme for: ${visiblePaperLabel}`,
+        content: trimmedInstructions
+          ? `Explain marking scheme for: ${visiblePaperLabel} — ${trimmedInstructions}`
+          : `Explain marking scheme for: ${visiblePaperLabel}`,
         timestamp: new Date().toISOString(),
         type: 'text'
       }, clientSubmissionId);
@@ -1307,6 +1314,7 @@ export const MarkingPageProvider = ({
           ...(paperDocId ? { paperDocId } : {}),
           ...(schemeDocId ? { schemeDocId } : {}),
           ...(preInspectToken ? { preInspectToken } : {}),
+          ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
           ...(uploadFiles.length > 0 ? { files: uploadFiles } : {})
         },
         // Step mapping

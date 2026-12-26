@@ -1406,6 +1406,7 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
         preInspectToken: 'tok-qp-1',
       });
       expect(props.onAnalyzeImage).not.toHaveBeenCalled();
+      expect(props.onAnalyzeMultiImage).not.toHaveBeenCalled();
 
       // Also verify Explain Marking Scheme path
       mockIsModelAnswerMode = false;
@@ -1549,5 +1550,241 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       mockIsModelAnswerMode = false;
       mockIsMarkingSchemeMode = false;
     }
+  });
+
+  test('shows mode pill, concise placeholder, and hides Attach answers and duplicate rows for question_paper', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-qp-pill',
+      overallStatus: 'ready',
+      docType: 'question_paper',
+      isWarning: false,
+      examBoard: 'Pearson Edexcel',
+      subject: 'Biology',
+      paperCode: 'WBI11/01',
+      examSeries: 'January 2020',
+      markSchemeSource: 'db_official',
+      hasMarkScheme: true,
+      bannerTitle: 'Pearson Edexcel · WBI11/01 · January 2020 · Official mark scheme found',
+      suggestions: [
+        { id: 'qp-model-answer', label: 'Generate model answers for this paper', action: 'generate_model_answer' },
+        { id: 'qp-explain-ms', label: 'Explain the official marking scheme', action: 'explain_marking_scheme' },
+        { id: 'attach-answers', label: 'Attach my handwritten answers to mark', action: 'attach_file' },
+      ],
+      perFileRoles: [
+        { fileName: 'WBI11_01_que.pdf', role: 'question_paper', pageCount: 16, sampledPages: [0] },
+      ],
+    });
+
+    const { container } = renderInput();
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const pdf = createMockFile('WBI11_01_que.pdf', 'application/pdf', 4096);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [pdf] } });
+    });
+
+    const pill = await screen.findByRole('button', { name: 'Action' });
+    expect(pill).toHaveTextContent('Model answers');
+    expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a note (e.g. Q1–Q3)');
+    expect(screen.queryByRole('button', { name: /Attach answers/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Strict$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Attempted only$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Generate model answers for this paper/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Explain the official marking scheme/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Attach my handwritten answers to mark/i })).not.toBeInTheDocument();
+  });
+
+  test('hides Explain mark scheme option in pill menu when no mark scheme is available', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-qp-no-ms',
+      overallStatus: 'ready',
+      docType: 'question_paper',
+      isWarning: false,
+      markSchemeSource: 'none',
+      hasMarkScheme: false,
+      bannerTitle: 'Question paper detected',
+      suggestions: [],
+      perFileRoles: [
+        { fileName: 'blank_qp.pdf', role: 'question_paper', pageCount: 8, sampledPages: [0] },
+      ],
+    });
+
+    const { container } = renderInput();
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const pdf = createMockFile('blank_qp.pdf', 'application/pdf', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [pdf] } });
+    });
+
+    const pill = await screen.findByRole('button', { name: 'Action' });
+    fireEvent.click(pill);
+
+    expect(screen.getByRole('menuitem', { name: /Model answers/i })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Explain mark scheme/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Mark as student work/i })).toBeInTheDocument();
+  });
+
+  test('routes send to model answers, explain mark scheme, and student marking from mode pill', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    const qpResult = {
+      preInspectToken: 'tok-qp-route',
+      overallStatus: 'ready',
+      docType: 'question_paper',
+      isWarning: false,
+      examBoard: 'Pearson Edexcel',
+      subject: 'Biology',
+      paperCode: 'WBI11/01',
+      examSeries: 'January 2020',
+      markSchemeSource: 'db_official',
+      hasMarkScheme: true,
+      matchedPaper: {
+        board: 'Pearson Edexcel',
+        subject: 'Biology',
+        paperCode: 'WBI11/01',
+        examSeries: 'January 2020',
+        displayLabel: 'Pearson Edexcel · WBI11/01 · January 2020',
+      },
+      bannerTitle: 'WBI11/01 · Official mark scheme found',
+      suggestions: [],
+      perFileRoles: [
+        { fileName: 'WBI11_01_que.pdf', role: 'question_paper', pageCount: 16, sampledPages: [0] },
+      ],
+    };
+
+    mockOnGenerateModelAnswer.mockResolvedValue(true);
+    mockOnExplainMarkingScheme.mockResolvedValue(true);
+
+    try {
+      // 1. Empty input in default Model answers mode
+      preInspectUploadedFiles.mockResolvedValueOnce(qpResult);
+      const { container, props } = renderInput();
+      const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+      const pdf = createMockFile('WBI11_01_que.pdf', 'application/pdf', 4096);
+
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [pdf] } });
+      });
+      await screen.findByRole('button', { name: 'Action' });
+      expect(screen.getByTestId('send-button')).not.toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('send-button'));
+      });
+      await waitFor(() => {
+        expect(mockOnGenerateModelAnswer).toHaveBeenCalledTimes(1);
+      });
+      expect(mockOnGenerateModelAnswer.mock.calls[0][2]).toEqual([pdf]);
+      expect(mockOnGenerateModelAnswer.mock.calls[0][3]).toEqual({ preInspectToken: 'tok-qp-route' });
+      expect(props.onAnalyzeImage).not.toHaveBeenCalled();
+      expect(props.onAnalyzeMultiImage).not.toHaveBeenCalled();
+
+      // 2. Explain mark scheme with typed instructions
+      mockOnGenerateModelAnswer.mockClear();
+      preInspectUploadedFiles.mockResolvedValueOnce(qpResult);
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [pdf] } });
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Explain mark scheme/i }));
+      expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Explain mark scheme');
+
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: 'Only Q1–Q3' } });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('send-button'));
+      });
+      await waitFor(() => {
+        expect(mockOnExplainMarkingScheme).toHaveBeenCalledTimes(1);
+      });
+      expect(mockOnExplainMarkingScheme.mock.calls[0][2]).toEqual([pdf]);
+      expect(mockOnExplainMarkingScheme.mock.calls[0][3]).toEqual({
+        preInspectToken: 'tok-qp-route',
+        instructions: 'Only Q1–Q3',
+      });
+
+      // 3. Mark as student work escape hatch
+      mockOnGenerateModelAnswer.mockClear();
+      mockOnExplainMarkingScheme.mockClear();
+      preInspectUploadedFiles.mockResolvedValueOnce(qpResult);
+      await act(async () => {
+        fireEvent.change(fileInput, { target: { files: [pdf] } });
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Mark as student work/i }));
+      expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Mark as student work');
+      expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a marking note');
+      expect(screen.getByRole('button', { name: 'Strict' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Attempted only' })).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('send-button'));
+      });
+      await waitFor(() => {
+        expect(props.onAnalyzeMultiImage).toHaveBeenCalledTimes(1);
+      });
+      expect(props.onAnalyzeMultiImage).toHaveBeenCalledWith([pdf], '');
+      expect(mockOnGenerateModelAnswer).not.toHaveBeenCalled();
+      expect(mockOnExplainMarkingScheme).not.toHaveBeenCalled();
+    } finally {
+      mockOnGenerateModelAnswer.mockReset();
+      mockOnExplainMarkingScheme.mockReset();
+    }
+  });
+
+  test('shows concise placeholders and inline chips for student_work with and without mark scheme', async () => {
+    const { preInspectUploadedFiles } = require('../../services/preInspectService');
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-sw-official',
+      overallStatus: 'ready',
+      docType: 'student_work',
+      isWarning: false,
+      markSchemeSource: 'db_official',
+      hasMarkScheme: true,
+      bannerTitle: 'CIE · 9701/22 · Official mark scheme found · Ready to mark',
+      suggestions: [],
+      perFileRoles: [{ fileName: 'scan_01.jpg', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+    });
+
+    const { container } = renderInput();
+    const fileInput = container.querySelector('#unified-file-input') as HTMLInputElement;
+    const file1 = createMockFile('scan_01.jpg', 'image/jpeg', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file1] } });
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a marking note');
+    });
+    expect(screen.queryByRole('button', { name: 'Action' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Strict' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Attempted only' })).toBeInTheDocument();
+
+    // Switch to student_work without mark scheme
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-sw-none',
+      overallStatus: 'ready',
+      docType: 'student_work',
+      isWarning: false,
+      markSchemeSource: 'none',
+      hasMarkScheme: false,
+      bannerTitle: 'Mathematics · Ready to mark',
+      suggestions: [],
+      perFileRoles: [{ fileName: 'homework.jpg', role: 'student_paper', pageCount: 1, sampledPages: [0] }],
+    });
+
+    const file2 = createMockFile('homework.jpg', 'image/jpeg', 2048);
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file2] } });
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a note or paste a mark scheme');
+    });
+    expect(screen.getByRole('button', { name: 'Strict' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Attempted only' })).toBeInTheDocument();
   });
 });

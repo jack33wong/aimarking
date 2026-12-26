@@ -637,9 +637,10 @@
 
 .followup-text-input {
   width: 100%;
-  min-height: 44px;
+  min-height: 34px;
   max-height: 120px;
-  padding: 8px 4px;
+  padding: 4px 4px;
+  overflow-y: auto;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -679,7 +680,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -792,11 +793,17 @@
 }
 
 .followup-chat-input-bar.first-time .add-files-btn.plus-menu-trigger {
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid var(--border-subtle);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.followup-chat-input-bar.first-time .add-files-btn.plus-menu-trigger:hover:not(:disabled) {
+  background: var(--bg-surface-2);
+  border-color: transparent;
 }
 
 .plus-menu-icon {
@@ -1583,19 +1590,23 @@
   color: #e3e3e3;
 }
 
+.attachment-tile.pdf-tile {
+  padding: 7px 8px;
+}
+
 .attachment-tile.paper-tile {
   width: auto;
-  min-width: 196px;
-  max-width: 280px;
+  min-width: 118px;
+  max-width: 152px;
   height: 88px;
-  padding: 8px 30px 8px 12px;
+  padding: 7px 24px 7px 9px;
   cursor: pointer;
   touch-action: manipulation;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .attachment-tile.paper-tile .attachment-tile-badge {
-  font-size: 9.5px;
+  font-size: 8.5px;
   letter-spacing: 0.06em;
   color: rgba(227, 227, 227, 0.55);
 }
@@ -1614,25 +1625,25 @@
 }
 
 .attachment-tile-board {
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 500;
   color: rgba(227, 227, 227, 0.72);
 }
 
 .attachment-tile-code {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: #f3f4f6;
 }
 
 .attachment-tile.paper-tile .attachment-tile-sub {
-  font-size: 10.5px;
+  font-size: 9.5px;
   color: #93c5fd;
   line-height: 1.25;
 }
 
 .attachment-tile-series {
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 500;
   color: rgba(227, 227, 227, 0.85);
   line-height: 1.25;
@@ -1668,19 +1679,23 @@
 .attachment-tile-pdf-header {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .attachment-tile-pdf-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
   background: rgb(250, 66, 62);
   color: #ffffff;
   flex-shrink: 0;
+}
+
+.attachment-tile.pdf-tile .attachment-tile-badge {
+  font-size: 9px;
 }
 
 .attachment-tile-badge {
@@ -1721,28 +1736,30 @@
 }
 
 .attachment-tile-filename {
-  font-size: 11px;
+  font-size: 9.5px;
   font-weight: 500;
   color: #e3e3e3;
   line-height: 1.25;
+  white-space: normal;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-all;
+  word-break: break-word;
 }
 
 .attachment-tile.pdf-tile.has-role-pill .attachment-tile-footer {
-  gap: 5px;
+  gap: 3px;
 }
 
 .attachment-tile.pdf-tile.has-role-pill .attachment-tile-filename {
-  display: block;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
   overflow: hidden;
   text-overflow: ellipsis;
-  -webkit-line-clamp: unset;
-  word-break: normal;
+  word-break: break-word;
 }
 
 .attachment-tile-role-pill {
@@ -1797,17 +1814,22 @@
 }
 
 .quick-instruction-chips {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 4px;
 }
 
 .quick-instruction-chip {
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   border: 1px solid rgba(148, 163, 184, 0.25);
   background: transparent;
@@ -1823,13 +1845,62 @@
 
 .quick-instruction-chip.is-active {
   border-color: rgba(99, 102, 241, 0.7);
-  background: rgba(99, 102, 241, 0.2);
-  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.22);
+  color: #e0e7ff;
 }
 
 .quick-instruction-chip:focus-visible {
   outline: 2px solid rgba(129, 140, 248, 0.8);
   outline-offset: 1px;
+}
+
+.composer-mode-pill-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid transparent;
+  color: var(--text-primary, #f1f5f9);
+  outline: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.composer-mode-pill:hover,
+.composer-mode-pill.open {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: transparent;
+}
+
+.composer-mode-pill:focus-visible {
+  outline: 2px solid rgba(129, 140, 248, 0.8);
+  outline-offset: 1px;
+}
+
+.composer-mode-pill-icon {
+  flex-shrink: 0;
+  color: var(--text-brand-light, #a5b4fc);
+}
+
+.composer-mode-pill-label {
+  white-space: nowrap;
+}
+
+.composer-mode-pill-chevron {
+  flex-shrink: 0;
+  opacity: 0.75;
 }
 
 .composer-attaching-progress {
@@ -2902,6 +2973,11 @@
 .pre-inspect-title.function-success,
 .function-success {
   color: var(--function-success);
+}
+
+.pre-inspect-title.pre-inspect-title--official-muted {
+  color: var(--text-secondary, #94a3b8);
+  font-weight: 500;
 }
 
 .pre-inspect-ready-icon {

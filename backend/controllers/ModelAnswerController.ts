@@ -78,6 +78,7 @@ export class ModelAnswerController {
             req.body.model = requestedModel; // Write back
             const model = requestedModel;
             const paper = typeof req.body.paper === 'string' ? req.body.paper.trim() : '';
+            const instructions = typeof req.body.instructions === 'string' ? req.body.instructions.trim().slice(0, 500) : '';
             const paperDocId = typeof req.body.paperDocId === 'string' ? req.body.paperDocId.trim() : '';
             const schemeDocId = typeof req.body.schemeDocId === 'string' ? req.body.schemeDocId.trim() : '';
             const preInspectToken = typeof req.body.preInspectToken === 'string' ? req.body.preInspectToken.trim() : '';
@@ -389,8 +390,11 @@ export class ModelAnswerController {
             });
 
             // Create user message
+            const userMessageContent = instructions
+                ? `Generate model answers for: ${finalPaperLabel} — ${instructions}`
+                : `Generate model answers for: ${finalPaperLabel}`;
             const userMessage = createUserMessage({
-                content: `Generate model answers for: ${finalPaperLabel}`,
+                content: userMessageContent,
                 sessionId: sessionId,
                 model: model
             });
@@ -423,7 +427,8 @@ export class ModelAnswerController {
                 sourceMessageId: userMessage.id,
                 model: model,
                 detectedQuestion: detectedQuestion,
-                tracker: usageTracker
+                tracker: usageTracker,
+                ...(instructions ? { instructions } : {})
             });
 
             // 6. Prepend metadata header to response
@@ -489,7 +494,7 @@ export class ModelAnswerController {
 
             digestState.sessionId = sessionId;
             digestState.sessionTitle = finalSessionTitle;
-            digestState.userInput = `Generate model answers for: ${finalPaperLabel}`;
+            digestState.userInput = userMessageContent;
             digestState.aiResponse = finalResponse;
             digestState.catalogDispatched = Boolean(catalogDispatched);
             digestState.result = { sessionId, sessionTitle: finalSessionTitle, catalogDispatched: Boolean(catalogDispatched) };
