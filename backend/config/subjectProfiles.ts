@@ -282,10 +282,10 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     if (/english\s+literature|literature\s+in\s+english/i.test(labelAndContext)) {
       return SUBJECT_PROFILES.ENGLISH_LITERATURE;
     }
-    if (/english\s+language/i.test(labelAndContext) && (explicitKey === 'UNIVERSAL_BYOMS' || explicitKey === 'UNSUPPORTED_SUBJECT')) {
+    if (/english\s+language/i.test(labelAndContext)) {
       return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
     }
-    if (isValidCustomLabel && /^(mathematics|maths|further\s+maths?|pure\s+maths?|statistics)$/i.test(customLabel)) {
+    if (isValidCustomLabel && /^(?:(?:pure|further|additional|applied|core)\s+)?(?:mathematics|maths?|statistics|mechanics)$/i.test(customLabel)) {
       return SUBJECT_PROFILES.MATHS;
     }
     if (isValidCustomLabel) {
@@ -402,10 +402,93 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
 // ─── SUBJECT GATE (DB question detection pool filter) ───────────────────────────────────────
 
 /** Subject keys that the DB-detection subject gate is allowed to enforce. */
-export type GateableSubjectKey = 'MATHS' | 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE';
+export type GateableSubjectKey = 'MATHS' | 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE' | (string & {});
 
 /** Coarse subject family of a DB exam paper ('OTHER' = a known non-Maths/non-English subject). */
-export type PaperSubjectKey = GateableSubjectKey | 'OTHER';
+export type PaperSubjectKey = 'MATHS' | 'ENGLISH_LANGUAGE' | 'ENGLISH_LITERATURE' | 'OTHER';
+
+const PLACEHOLDER_CANONICAL_SUBJECTS = new Set([
+  'UNSUPPORTED_SUBJECT',
+  'UNIVERSAL_BYOMS',
+  'GENERAL',
+  'UNKNOWN',
+  'OTHER',
+  'NON_ACADEMIC',
+  'CUSTOM',
+  'N/A',
+  'NA',
+  'NONE',
+  'UNIVERSAL_SUBJECT_CUSTOM_MARK_SCHEME'
+]);
+
+/**
+ * Normalizes any worldwide academic subject name (and optional paper code) into a canonical
+ * uppercase token (e.g. 'ECONOMICS', 'GEOGRAPHY', 'BIOLOGY', 'CHEMISTRY', 'COMPUTER_SCIENCE').
+ * Returns null for empty or placeholder values.
+ */
+export function normalizeCanonicalSubjectKey(raw?: string | null, paperCode?: string | null): string | null {
+  const fromRaw = String(raw || '').trim();
+  const inferred = !fromRaw || PLACEHOLDER_CANONICAL_SUBJECTS.has(fromRaw.toUpperCase().replace(/[^A-Z0-9]+/g, '_'))
+    ? (paperCode ? inferSubjectFromCode(paperCode) || '' : '')
+    : '';
+  const candidate = [fromRaw, inferred]
+    .map(s => s.trim())
+    .find(s => s && !PLACEHOLDER_CANONICAL_SUBJECTS.has(s.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')));
+  if (!candidate) return null;
+
+  const lower = candidate.toLowerCase();
+  if (/english\s*lit/.test(lower)) return 'ENGLISH_LITERATURE';
+  if (/english\s*lang|^english$/.test(lower)) return 'ENGLISH_LANGUAGE';
+  if (/\b(math|maths|mathematics|further\s+maths?|pure\s+maths?|additional\s+maths?|statistics|mechanics)\b/.test(lower)) return 'MATHS';
+  if (/\b(combined\s+science|trilogy|synergy)\b/.test(lower)) return 'COMBINED_SCIENCE';
+  if (/\b(biology|biochemistry|biological)\b/.test(lower)) return 'BIOLOGY';
+  if (/\b(chemistry|chemical)\b/.test(lower)) return 'CHEMISTRY';
+  if (/\b(physics|astrophysics)\b/.test(lower)) return 'PHYSICS';
+  if (/\bgeography\b/.test(lower)) return 'GEOGRAPHY';
+  if (/\b(economics|macroeconomics|microeconomics)\b/.test(lower)) return 'ECONOMICS';
+  if (/\bhistory\b/.test(lower)) return 'HISTORY';
+  if (/\b(computer\s+science|computing|ict|informatics)\b/.test(lower)) return 'COMPUTER_SCIENCE';
+  if (/\bbusiness\b/.test(lower)) return 'BUSINESS';
+  if (/\bpsychology\b/.test(lower)) return 'PSYCHOLOGY';
+  if (/\bsociology\b/.test(lower)) return 'SOCIOLOGY';
+  if (/\b(religious|theology|philosophy|ethics)\b/.test(lower)) return 'RELIGIOUS_STUDIES';
+  if (/\b(law|legal)\b/.test(lower)) return 'LAW';
+  if (/\b(politics|government)\b/.test(lower)) return 'POLITICS';
+  if (/\baccounting\b/.test(lower)) return 'ACCOUNTING';
+  if (/\b(design\s*(?:and|&)\s*technology)\b/.test(lower)) return 'DESIGN_TECHNOLOGY';
+  if (/\b(physical\s+education|sports?\s+science)\b/.test(lower)) return 'PHYSICAL_EDUCATION';
+  if (/\b(environmental\s+science|environmental\s+management)\b/.test(lower)) return 'ENVIRONMENTAL_SCIENCE';
+
+  const normalized = candidate
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!normalized || normalized.length < 3 || PLACEHOLDER_CANONICAL_SUBJECTS.has(normalized)) return null;
+  if (/UNIVERSAL_SUBJECT/.test(normalized)) return null;
+  return normalized;
+}
+
+/**
+ * Resolves a DB exam paper's canonical worldwide subject token (e.g. 'ECONOMICS', 'BIOLOGY', 'MATHS').
+ * Returns null if the subject cannot be determined.
+ */
+export function resolveCanonicalPaperSubject(meta: {
+  subject?: string | null;
+  qualification?: string | null;
+  exam_code?: string | null;
+  code?: string | null;
+  paperCode?: string | null;
+  paper_title?: string | null;
+  paperTitle?: string | null;
+} | null | undefined): string | null {
+  if (!meta) return null;
+  const code = String(meta.exam_code || meta.code || meta.paperCode || '');
+  const bySubject = normalizeCanonicalSubjectKey(meta.subject, code);
+  if (bySubject) return bySubject;
+  const byTitle = normalizeCanonicalSubjectKey(meta.paper_title || meta.paperTitle, code);
+  if (byTitle) return byTitle;
+  return normalizeCanonicalSubjectKey('', code);
+}
 
 export interface SubjectGate {
   /** Subject the upload is confidently identified as (only set when `confident` is true). */
@@ -464,14 +547,22 @@ export function resolvePaperSubjectKey(meta: {
 /** True when a DB paper is allowed through the gate (unknown-subject papers always pass). */
 export function isPaperAllowedBySubjectGate(paperMeta: any, gateKey: GateableSubjectKey | null | undefined): boolean {
   if (!gateKey) return true;
-  const paperKey = resolvePaperSubjectKey(paperMeta);
-  return paperKey === null || paperKey === gateKey;
+  if (gateKey === 'MATHS' || gateKey === 'ENGLISH_LANGUAGE' || gateKey === 'ENGLISH_LITERATURE') {
+    const paperKey = resolvePaperSubjectKey(paperMeta);
+    return paperKey === null || paperKey === gateKey;
+  }
+  const normalizedGate = normalizeCanonicalSubjectKey(gateKey);
+  if (!normalizedGate) return true;
+  const paperCanonical = resolveCanonicalPaperSubject(paperMeta);
+  return paperCanonical === null || paperCanonical === normalizedGate;
 }
 
 /**
  * Builds a subject gate from per-page geometry votes.
+ * Supports core subjects (MATHS, ENGLISH_LANGUAGE, ENGLISH_LITERATURE) and canonical worldwide
+ * academic subjects (e.g. ECONOMICS, GEOGRAPHY, BIOLOGY, CHEMISTRY, COMPUTER_SCIENCE, HISTORY).
  * Confident ONLY when:
- *  - at least one non-scheme page explicitly reported a gateable subject (no implicit MATHS default), and
+ *  - at least one non-scheme page explicitly reported a subject (no implicit MATHS default), and
  *  - the winning subject has >= 80% of explicit academic votes, and
  *  - the resolved routing profile agrees, and
  *  - no printed paper code points to a different subject.
@@ -480,6 +571,7 @@ export function computeSubjectGate(params: {
   geometryResults: Array<{
     is_marking_scheme?: boolean;
     detected_subject?: string;
+    detected_subject_name?: string;
     has_printed_questions?: boolean;
     has_handwriting?: boolean;
     is_cover_page?: boolean;
@@ -487,6 +579,7 @@ export function computeSubjectGate(params: {
   } | null | undefined>;
   resolvedProfileKey?: SubjectKey;
   paperCodeHint?: string | null;
+  subjectNameHint?: string | null;
   hasUploadedMarkingScheme?: boolean;
 }): SubjectGate {
   const notConfident = (reason: string, explicitVotes = 0, topVotes = 0): SubjectGate =>
@@ -495,6 +588,7 @@ export function computeSubjectGate(params: {
   if (params.hasUploadedMarkingScheme) return notConfident('uploaded marking scheme supplied');
 
   const counts = new Map<string, number>();
+  const nameCounts = new Map<string, number>();
   let explicitVotes = 0;
   for (const g of params.geometryResults || []) {
     if (!g || g.is_marking_scheme) continue;
@@ -512,6 +606,10 @@ export function computeSubjectGate(params: {
     if (!s || s === 'NON_ACADEMIC') continue;
     explicitVotes++;
     counts.set(s, (counts.get(s) || 0) + 1);
+    if (g.detected_subject_name) {
+      const cleanName = String(g.detected_subject_name).trim();
+      if (cleanName) nameCounts.set(cleanName, (nameCounts.get(cleanName) || 0) + 1);
+    }
   }
   if (explicitVotes === 0) return notConfident('no explicit page subject votes');
 
@@ -521,27 +619,63 @@ export function computeSubjectGate(params: {
     if (cnt > topVotes) { topVotes = cnt; topSubject = subj; }
   });
 
-  const gateable: GateableSubjectKey[] = ['MATHS', 'ENGLISH_LANGUAGE', 'ENGLISH_LITERATURE'];
-  if (!gateable.includes(topSubject as GateableSubjectKey)) {
+  const coreGateable = new Set<string>(['MATHS', 'ENGLISH_LANGUAGE', 'ENGLISH_LITERATURE']);
+  if (coreGateable.has(topSubject)) {
+    if (topVotes / explicitVotes < 0.8) {
+      return notConfident(`split vote ${topSubject} ${topVotes}/${explicitVotes}`, explicitVotes, topVotes);
+    }
+    if (params.resolvedProfileKey && params.resolvedProfileKey !== topSubject) {
+      return notConfident(`router profile ${params.resolvedProfileKey} disagrees with page vote ${topSubject}`, explicitVotes, topVotes);
+    }
+    const codeKey = params.paperCodeHint ? resolvePaperSubjectKey({ exam_code: params.paperCodeHint }) : null;
+    if (codeKey && codeKey !== topSubject) {
+      return notConfident(`printed paper code "${params.paperCodeHint}" suggests ${codeKey}`, explicitVotes, topVotes);
+    }
+    return {
+      key: topSubject as GateableSubjectKey,
+      confident: true,
+      explicitVotes,
+      topVotes,
+      reason: `${topVotes}/${explicitVotes} explicit page votes`
+    };
+  }
+
+  // Worldwide canonical subject gate for non-Maths/English academic subjects
+  let topSubjectName = '';
+  let topNameVotes = 0;
+  nameCounts.forEach((cnt, name) => {
+    if (cnt > topNameVotes) { topNameVotes = cnt; topSubjectName = name; }
+  });
+
+  const canonicalKey =
+    normalizeCanonicalSubjectKey(topSubject, params.paperCodeHint) ||
+    normalizeCanonicalSubjectKey(topSubjectName, params.paperCodeHint) ||
+    normalizeCanonicalSubjectKey(params.subjectNameHint, params.paperCodeHint) ||
+    normalizeCanonicalSubjectKey('', params.paperCodeHint);
+
+  if (!canonicalKey || coreGateable.has(canonicalKey)) {
     return notConfident(`top subject ${topSubject} is not gateable`, explicitVotes, topVotes);
   }
   if (topVotes / explicitVotes < 0.8) {
     return notConfident(`split vote ${topSubject} ${topVotes}/${explicitVotes}`, explicitVotes, topVotes);
   }
-  if (params.resolvedProfileKey && params.resolvedProfileKey !== topSubject) {
-    return notConfident(`router profile ${params.resolvedProfileKey} disagrees with page vote ${topSubject}`, explicitVotes, topVotes);
+  if (params.resolvedProfileKey && params.resolvedProfileKey !== 'UNIVERSAL_BYOMS') {
+    return notConfident(`router profile ${params.resolvedProfileKey} disagrees with page vote ${canonicalKey}`, explicitVotes, topVotes);
   }
-  const codeKey = params.paperCodeHint ? resolvePaperSubjectKey({ exam_code: params.paperCodeHint }) : null;
-  if (codeKey && codeKey !== topSubject) {
-    return notConfident(`printed paper code "${params.paperCodeHint}" suggests ${codeKey}`, explicitVotes, topVotes);
+  if (params.paperCodeHint) {
+    const codeCanonical = normalizeCanonicalSubjectKey('', params.paperCodeHint);
+    if (codeCanonical && codeCanonical !== canonicalKey) {
+      return notConfident(`printed paper code "${params.paperCodeHint}" suggests ${codeCanonical}`, explicitVotes, topVotes);
+    }
   }
 
   return {
-    key: topSubject as GateableSubjectKey,
+    key: canonicalKey as GateableSubjectKey,
     confident: true,
     explicitVotes,
     topVotes,
-    reason: `${topVotes}/${explicitVotes} explicit page votes`
+    reason: `${topVotes}/${explicitVotes} explicit page votes (${canonicalKey})`,
+    detectedSubjectName: topSubjectName || params.subjectNameHint || canonicalKey
   };
 }
 

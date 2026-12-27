@@ -4,7 +4,7 @@ import { getQuestionSortValue } from '../MarkingHelpers.js';
 import { MarkingTask } from '../../../types/index.js';
 import { MarkingZoneService } from '../MarkingZoneService.js';
 import { CoordinateAuditLogger } from '../../../utils/LoggerUtils.js';
-import { assignFallbackQuestionNumbers } from '../stages/ClassificationMappingStage.js';
+import { assignFallbackQuestionNumbers, resolveChoiceBoxAndContinuationQuestions } from '../stages/ClassificationMappingStage.js';
 
 export class MarkingTaskFactory {
 
@@ -241,9 +241,26 @@ export class MarkingTaskFactory {
         const tasks: MarkingTask[] = [];
         if (!classificationResult?.questions) return tasks;
 
-        // Defense-in-depth: ensure any unnumbered questions ("none", empty, null) receive a
-        // deterministic fallback number before Phase 1 grouping so they are never silently dropped.
-        assignFallbackQuestionNumbers(classificationResult.questions);
+        // Defense-in-depth: resolve choice-box answer pages + lined continuations into their chosen
+        // question BEFORE assigning fallback numbers, and ensure any remaining unnumbered questions
+        // receive a deterministic fallback number so they are never silently dropped.
+        const knownValidBaseQuestions = new Set<string>();
+        let hasOfficialSchemeKeys = false;
+        markingSchemesMap.forEach((scheme, key) => {
+            if (scheme && !scheme.isGeneric) {
+                hasOfficialSchemeKeys = true;
+                const base = getScopedBaseQuestionNumber(String(scheme.questionNumber || key.split('_')[0] || ''));
+                if (base) knownValidBaseQuestions.add(base);
+            }
+        });
+        resolveChoiceBoxAndContinuationQuestions(classificationResult.questions, {
+            knownValidBaseQuestions: hasOfficialSchemeKeys ? knownValidBaseQuestions : undefined,
+            pageTextsByIndex: pageTextByPageIndex
+        });
+        assignFallbackQuestionNumbers(classificationResult.questions, {
+            knownValidBaseQuestions: hasOfficialSchemeKeys ? knownValidBaseQuestions : undefined,
+            pageTextsByIndex: pageTextByPageIndex
+        });
 
         const questionGroups = new Map<string, any>();
 

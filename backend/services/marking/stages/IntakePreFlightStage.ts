@@ -165,6 +165,13 @@ export function computeGeoSubjectVote(
   return geoSubjectVote;
 }
 
+export function isSourceBookletOrInsertText(text?: string | null): boolean {
+  if (!text) return false;
+  return /\b(?:source\s+booklet|extracts?\s+booklet|resource\s+booklet|reading\s+insert|data\s+(?:booklet|sheet)|formulae?\s+(?:booklet|sheet)|insert\s+for\s+(?:use|paper|question)|source\s+material)\b/i.test(
+    String(text)
+  );
+}
+
 export function detectIsFrontCover(params: {
   isGeoCover: boolean;
   originalIdx: number;
@@ -172,9 +179,13 @@ export function detectIsFrontCover(params: {
   pageOcrText: string;
   mapperCategory?: string;
   geoTextSnippet?: string;
+  isReferenceInsert?: boolean;
 }): boolean {
-  const { isGeoCover, originalIdx, isMeta, pageOcrText, mapperCategory, geoTextSnippet } = params;
+  const { isGeoCover, originalIdx, isMeta, pageOcrText, mapperCategory, geoTextSnippet, isReferenceInsert } = params;
   const combinedText = `${pageOcrText || ''} ${geoTextSnippet || ''}`;
+  if (isReferenceInsert === true || (originalIdx > 0 && isSourceBookletOrInsertText(combinedText))) {
+    return false;
+  }
   const isBlankFiller = /no\s*questions\s*printed|blank\s*page/i.test(combinedText);
   if (isBlankFiller) return false;
   const hasCoverLandmarks =
@@ -189,8 +200,10 @@ export function hasVerifiedFrontCoverEvidence(params: {
   isGeoCover: boolean;
   pageOcrText: string;
   geoTextSnippet?: string;
+  isReferenceInsert?: boolean;
 }): boolean {
   const combinedText = `${params.pageOcrText || ''} ${params.geoTextSnippet || ''}`;
+  if (params.isReferenceInsert === true || isSourceBookletOrInsertText(combinedText)) return false;
   if (/no\s*questions\s*printed|blank\s*page/i.test(combinedText)) return false;
   const hasCoverLandmarks =
     /candidate\s*surname|centre\s*number|instructions\s*to\s*candidates|paper\s*reference|total\s*mark\s*for\s*this\s*paper|you\s*must\s*have/i.test(

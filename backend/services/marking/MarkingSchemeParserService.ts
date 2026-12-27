@@ -2851,6 +2851,7 @@ Strict Rules:
         hasSeparateOfficialSchemeUpload?: boolean;
         sourceIsDigitalPdf?: boolean;
         msAlreadyInDb?: boolean;
+        qpAlreadyInDb?: boolean;
         qpSourceIsDigitalPdf?: boolean;
         digitalQpPageTexts?: string[];
         preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
@@ -2868,6 +2869,7 @@ Strict Rules:
             hasSeparateOfficialSchemeUpload = false,
             sourceIsDigitalPdf,
             msAlreadyInDb = false,
+            qpAlreadyInDb = false,
             qpSourceIsDigitalPdf,
             digitalQpPageTexts,
             preExtractedDigitalQuestions,
@@ -3001,7 +3003,10 @@ Strict Rules:
 
             // 2. If Question Paper is official, digital, and incomplete, extract cleanly from the digital PDF text layer first
             //    (falls back to legacy Vision blank-page extraction ONLY when qpSourceIsDigitalPdf is undefined in legacy tests).
-            const allowQpCatalog = qpSourceIsDigitalPdf !== false;
+            const allowQpCatalog = qpSourceIsDigitalPdf !== false && qpAlreadyInDb !== true;
+            if (qpAlreadyInDb === true) {
+                console.log(`⚡ [AUTO-CATALOG] Skipped redundant digital QP extraction & save (already loaded from DB fullExamPapers) for ${label}.`);
+            }
             const hasPreExtractedDigital = Array.isArray(preExtractedDigitalQuestions) && preExtractedDigitalQuestions.length > 0;
             const hasDigitalQpTexts = Array.isArray(digitalQpPageTexts) && digitalQpPageTexts.length > 0;
             const legacyBlankSelection =
@@ -3082,7 +3087,9 @@ Strict Rules:
             // 3. Persist Question Paper to `fullExamPapers` independently ONLY when digital, official & complete
             let paperPersisted = false;
             const schemeActionLabel = schemePersisted ? 'Cataloged official mark scheme for' : 'Preserved existing official mark scheme for';
-            if (qpSourceIsDigitalPdf === false) {
+            if (qpAlreadyInDb === true) {
+                paperPersisted = false;
+            } else if (qpSourceIsDigitalPdf === false) {
                 console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label}; skipped fullExamPapers (non-digital QP).`);
             } else if (isQuestionPaperUnofficial) {
                 console.log(`📚 [AUTO-CATALOG] ${schemeActionLabel} ${label}; skipped fullExamPapers (student script / question paper flagged as unofficial or lined-paper).`);

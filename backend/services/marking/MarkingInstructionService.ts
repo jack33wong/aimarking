@@ -17,6 +17,7 @@ import {
   type SubjectFamily,
   type RubricEvaluation
 } from '../../config/subjectProfiles.js';
+import { inferTaskPrimitives } from '../../domain/marking/MarkingPrimitives.js';
 
 // ========================= NEW: IMMUTABLE PAGE INDEX ARCHITECTURE =========================
 import {
@@ -750,7 +751,8 @@ export class MarkingInstructionService {
         (processedImage as any).landmarks || [], // Pass landmarks for Sanitization Layer
         inputs.customText,
         (inputs as any).precomputedRawAiResponse,
-        inputs.studentInstructionOpts
+        inputs.studentInstructionOpts,
+        Number((inputs as any).referenceStimulusImageCount || 0)
       );
 
       if (!annotationData.annotations || !Array.isArray(annotationData.annotations)) {
@@ -901,7 +903,8 @@ export class MarkingInstructionService {
     landmarks?: Array<{ label: string; y: number }>,
     customText?: string,
     precomputedRawAiResponse?: string,
-    studentInstructionOpts?: { isMultiPaperDeferred?: boolean; markedFileName?: string; profile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null }
+    studentInstructionOpts?: { isMultiPaperDeferred?: boolean; markedFileName?: string; profile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null },
+    referenceStimulusImageCount: number = 0
   ): Promise<MarkingInstructions & { usage?: { llmTokens: number }; cleanedOcrText?: string; markingScheme?: any; schemeTextForPrompt?: string; promptQuestionText?: string; taggedOcrBlocks?: any[] }> {
     const formattedOcrText = MarkingPromptService.formatOcrTextForPrompt(ocrText);
     const formattedGeneralGuidance = this.formatGeneralMarkingGuidance(generalMarkingGuidance);
@@ -1026,10 +1029,19 @@ export class MarkingInstructionService {
       const effectivePaperCode = examInfo?.paperCode || examInfo?.examCode || (normalizedScheme as any)?.examDetails?.paperCode;
       const subjectFamily = resolveSubjectFamily(effectiveSubjectName, effectivePaperCode);
 
+      const activePrimitives = inferTaskPrimitives({
+        normalizedScheme,
+        questionText: [questionText || '', structuredQuestionText].join('\n'),
+        subQuestionTexts: normalizedScheme?.subQuestionTexts,
+        hasStudentDrawing: Boolean(promptStudentWork && promptStudentWork.includes('[DRAWING]')),
+        subjectFamily
+      });
+
       systemPrompt = universalPrompt.system(effectiveSubjectName, {
         examBoard: effectiveBoard,
         qualification: effectiveQualification,
-        subjectFamily
+        subjectFamily,
+        activePrimitives
       });
 
       const looksLikeMcq =
@@ -1143,6 +1155,12 @@ export class MarkingInstructionService {
     if (studentInstructionBlock) {
       systemPrompt += `\n\nINSTRUCTION PRECEDENCE ORDER:\n1. User-uploaded marking scheme (when attached) and \`MANDATORY USER INSTRUCTIONS\` (strictness, focus areas, language, detail level, ignoring teacher ink, custom marking scheme)\n2. Official marking scheme criteria (default exam-board standard where not overridden by #1)\n3. Standard exam-board accuracy guardrails and JSON output schema`;
       userPrompt = `${studentInstructionBlock.trim()}\n\n${userPrompt}`;
+    }
+
+    // Note trailing read-only reference stimulus/insert images so the AI inspects them without annotating them
+    if (referenceStimulusImageCount > 0 && Array.isArray(images) && images.length > referenceStimulusImageCount) {
+      const studentCount = images.length - referenceStimulusImageCount;
+      userPrompt += `\n\n> [REFERENCE STIMULUS IMAGES]: The final ${referenceStimulusImageCount} attached image(s) (image #${studentCount + 1}–#${images.length}) are READ-ONLY Source Booklet / Figure reference pages. Inspect them for data/diagrams, NEVER place annotations on them, and keep all \`p0_/\`/\`p1_/\` IDs strictly referencing the first ${studentCount} student answer image(s).`;
     }
 
     // Append Zero-False-Positive Vision Handwriting Risk instruction on all image-based marking calls

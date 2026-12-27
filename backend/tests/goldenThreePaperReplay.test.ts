@@ -308,7 +308,7 @@ describe('Golden 3-Paper Offline Replay Regression Suite ($0 External LLM/OCR Co
   });
 
   describe('Golden Paper 3: CIE O Level Computer Science 2210/12 (Oct/Nov 2023)', () => {
-    it('routes UNIVERSAL_BYOMS (Computer Science 2210/12) to MATHPIX_LATEX and keeps standalone Q6/Q9 canonical', async () => {
+    it('routes UNIVERSAL_BYOMS (Computer Science 2210/12) to VISION_VERBATIM and keeps standalone Q6/Q9 canonical', async () => {
       const csProfile = resolveSubjectProfile({
         detectedSubject: 'UNIVERSAL_BYOMS',
         subject: 'Computer Science',
@@ -316,7 +316,7 @@ describe('Golden 3-Paper Offline Replay Regression Suite ($0 External LLM/OCR Co
       });
       expect(csProfile.key).toBe('UNIVERSAL_BYOMS');
       expect(csProfile.displayName).toBe('Computer Science');
-      expect(csProfile.ocrStrategy).toBe('MATHPIX_LATEX');
+      expect(csProfile.ocrStrategy).toBe('VISION_VERBATIM');
 
       expect(resolveAnnotationSubQuestionLabel('6', '6', { subQuestionMaxScores: {} })).toBe('6');
       expect(resolveAnnotationSubQuestionLabel('9', '9', { subQuestionMaxScores: {} })).toBe('9');

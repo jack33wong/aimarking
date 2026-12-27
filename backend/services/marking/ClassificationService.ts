@@ -613,13 +613,48 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
           }
         }
       } else {
-        unmappedContentPages.forEach(map => {
+        const sortedUnmapped = [...unmappedContentPages].sort((a, b) => a.pageIndex - b.pageIndex);
+        let pendingContigPages: number[] = [];
+        const flushContig = () => {
+          if (pendingContigPages.length === 0) return;
+          const firstPageNum = pendingContigPages[0] + 1;
           markingTasks.push({
-            questionNumber: `Page ${map.pageIndex + 1}`,
-            pageIndices: [map.pageIndex],
+            questionNumber: `Page ${firstPageNum}`,
+            pageIndices: [...pendingContigPages],
             isFullPage: true
           } as any);
-        });
+          pendingContigPages = [];
+        };
+
+        for (const map of sortedUnmapped) {
+          if (map.category === 'questionAnswer') {
+            // Try attaching to an immediately preceding questionAnswer task (if <= 6 pages total)
+            const prevTask = [...markingTasks]
+              .filter(t => !(t as any).isFullPage && Array.isArray(t.pageIndices) && t.pageIndices.length > 0 && t.pageIndices.every(p => (pageCategoryMap.get(p) || 'questionAnswer') !== 'questionOnly'))
+              .sort((a, b) => b.pageIndices[b.pageIndices.length - 1] - a.pageIndices[a.pageIndices.length - 1])
+              .find(t => t.pageIndices[t.pageIndices.length - 1] === map.pageIndex - 1);
+            if (prevTask && prevTask.pageIndices.length < 6) {
+              flushContig();
+              prevTask.pageIndices.push(map.pageIndex);
+              prevTask.pageIndices.sort((a, b) => a - b);
+              continue;
+            }
+            if (pendingContigPages.length > 0 && map.pageIndex === pendingContigPages[pendingContigPages.length - 1] + 1 && pendingContigPages.length < 6) {
+              pendingContigPages.push(map.pageIndex);
+            } else {
+              flushContig();
+              pendingContigPages = [map.pageIndex];
+            }
+          } else {
+            flushContig();
+            markingTasks.push({
+              questionNumber: `Page ${map.pageIndex + 1}`,
+              pageIndices: [map.pageIndex],
+              isFullPage: true
+            } as any);
+          }
+        }
+        flushContig();
       }
 
       // ✂️ [CLASSIFICATION-SCOPE]: Skip Stage-2 per-page classification LLM calls for tasks outside explicit user scope.

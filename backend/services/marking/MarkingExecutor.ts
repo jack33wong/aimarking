@@ -383,8 +383,19 @@ export async function executeMarkingForQuestion(
             .replace(/\[SUB-QUESTION[^\]]+\]\s*/g, '');
     }
 
+    const referenceStimulusImages: string[] = Array.isArray((task as any).referenceStimulusImages)
+      ? (task as any).referenceStimulusImages.filter((img: any) => typeof img === 'string' && img.trim().length > 0).slice(0, 2)
+      : [];
+    const baseTaskImages = Array.isArray(task.images) && task.images.length > 0
+      ? task.images
+      : (task.imageData ? [task.imageData] : []);
+    const imagesWithStimulus = referenceStimulusImages.length > 0
+      ? [...baseTaskImages, ...referenceStimulusImages]
+      : task.images;
+
     const markingInputs: any = {
-      imageData: task.imageData || '', images: task.images, model: model,
+      imageData: task.imageData || '', images: imagesWithStimulus, model: model,
+      ...(referenceStimulusImages.length > 0 ? { referenceStimulusImageCount: referenceStimulusImages.length } : {}),
       processedImage: { ocrText: rawOcrText, cleanDataForMarking: { steps: stepsDataForMapping }, rawOcrBlocks: rawOcrBlocks, classificationStudentWork: ocrTextForPrompt } as any,
       questionDetection: task.markingScheme, questionText: sanitizedQuestionText, questionNumber: String(questionId),
       sourceImageIndices: task.sourcePages, subQuestionPageMap: task.subQuestionPageMap, tracker: tracker,
@@ -918,6 +929,7 @@ export async function executeMarkingForQuestion(
       firstPassAwardedMarks: parsedScore.awardedMarks,
       rawAiStatedAwardedMarks: trueRawAiStatedAwarded,
       rubricEvaluation: reconciledRubricEval,
+      subQuestionRubrics: (markingResult as any).subQuestionRubrics,
       questionText: sanitizedQuestionText,
       studentWorkText: ocrTextForPrompt || rawOcrText,
       markingScheme: task.markingScheme,
@@ -929,6 +941,9 @@ export async function executeMarkingForQuestion(
       model,
       tracker,
     });
+    if (secondPassResult.subQuestionRubrics) {
+      (markingResult as any).subQuestionRubrics = secondPassResult.subQuestionRubrics;
+    }
     if (secondPassResult.adjusted) {
       parsedScore.awardedMarks = secondPassResult.awardedMarks;
       parsedScore.scoreText = secondPassResult.scoreText;
@@ -2013,6 +2028,7 @@ export function shouldUseMinimalMarkingThinking(tasks: MarkingTask[], model: Mod
  */
 export function isEligiblePointBasedBatchTask(task: MarkingTask, alreadyPrecomputed?: Map<string, string>): boolean {
   if (!task || !task.markingScheme) return false;
+  if ((task as any)._chunkCount > 1) return false;
   if (alreadyPrecomputed && alreadyPrecomputed.has(String(task.questionNumber))) return false;
   const maxTaskPages = Math.max(1, parseInt(process.env.POINT_BATCH_MAX_TASK_PAGES || '3', 10));
   if (!Array.isArray(task.sourcePages) || task.sourcePages.length === 0 || task.sourcePages.length > maxTaskPages) {

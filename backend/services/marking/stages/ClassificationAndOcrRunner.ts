@@ -247,6 +247,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         geometryResults,
         resolvedProfileKey: subjectProfile.key,
         paperCodeHint: geoPaperCodeHint,
+        subjectNameHint: subjectProfile.displayName,
         hasUploadedMarkingScheme: Boolean((inputMarkingScheme as any)?.questions)
     });
     console.log(

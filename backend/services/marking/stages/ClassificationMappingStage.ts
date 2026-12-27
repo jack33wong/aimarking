@@ -106,6 +106,33 @@ export function comparePageSortEntries(
   return a.originalIdx - b.originalIdx;
 }
 
+function findTrailingReferenceBookletStartIdx(
+  pageSortMap: Array<{ minQ: number; isReferenceInsert?: boolean; bookletPage?: number | null }>
+): number {
+  let maxSeenBookletPage = 0;
+  for (let i = 0; i < pageSortMap.length; i++) {
+    const entry = pageSortMap[i];
+    if (i >= 2 && entry.isReferenceInsert === true) {
+      const restAreUnanchored = pageSortMap.slice(i).every((p) => p.minQ === 999999 || p.isReferenceInsert === true);
+      if (restAreUnanchored) return i;
+    }
+    if (
+      i >= 2 &&
+      typeof entry.bookletPage === 'number' &&
+      entry.bookletPage > 0 &&
+      entry.bookletPage <= 4 &&
+      maxSeenBookletPage >= 6
+    ) {
+      const restAreUnanchored = pageSortMap.slice(i).every((p) => p.minQ === 999999 || p.isReferenceInsert === true);
+      if (restAreUnanchored) return i;
+    }
+    if (typeof entry.bookletPage === 'number' && entry.bookletPage > maxSeenBookletPage) {
+      maxSeenBookletPage = entry.bookletPage;
+    }
+  }
+  return -1;
+}
+
 export function anchorUnresolvedMetaPagesByBooklet<
   T extends {
     minQ: number;
@@ -113,13 +140,22 @@ export function anchorUnresolvedMetaPagesByBooklet<
     isFrontCover: boolean;
     bookletPage: number | null;
     geoFirstQuestionNumber?: number | null;
+    isReferenceInsert?: boolean;
   }
 >(pageSortMap: T[]): void {
-  const anchoredByBooklet = pageSortMap
+  const trailingInsertStart = findTrailingReferenceBookletStartIdx(pageSortMap);
+  const eligible = pageSortMap.filter(
+    (p, idx) => p.isReferenceInsert !== true && (trailingInsertStart < 0 || idx < trailingInsertStart)
+  );
+
+  const anchoredByBooklet = eligible
     .filter((p) => p.minQ < 999999 && p.bookletPage !== null)
     .sort((a, b) => (a.bookletPage as number) - (b.bookletPage as number));
 
-  for (const current of pageSortMap) {
+  for (let idx = 0; idx < pageSortMap.length; idx++) {
+    const current = pageSortMap[idx];
+    if (current.isReferenceInsert === true) continue;
+    if (trailingInsertStart >= 0 && idx >= trailingInsertStart) continue;
     if (current.minQ !== 999999 || current.isFrontCover) continue;
 
     if (current.bookletPage !== null && anchoredByBooklet.length > 0) {
@@ -151,22 +187,36 @@ export function anchorUnresolvedMetaPagesByBooklet<
 }
 
 export function computeIsScrambledPdf(params: {
-  pageSortMap: Array<{ minQ: number; isFrontCover: boolean; bookletPage?: number | null; debugQ?: string }>;
+  pageSortMap: Array<{
+    minQ: number;
+    isFrontCover: boolean;
+    bookletPage?: number | null;
+    debugQ?: string;
+    isReferenceInsert?: boolean;
+  }>;
   isPdf: boolean;
   isMultiplePdfs: boolean;
 }): { majorQuestionInversions: number; hasDisplacedFrontCover: boolean; isScrambledPdf: boolean } {
   const { pageSortMap, isPdf, isMultiplePdfs } = params;
-  const questionPagesInOrder = pageSortMap.filter((p) => p.minQ < 999999 && !p.isFrontCover);
+  const trailingInsertStart = findTrailingReferenceBookletStartIdx(pageSortMap);
+  const mainBody = (trailingInsertStart >= 0 ? pageSortMap.slice(0, trailingInsertStart) : pageSortMap).filter(
+    (p) => p.isReferenceInsert !== true
+  );
+
+  const questionPagesInOrder = mainBody.filter((p) => p.minQ < 999999 && !p.isFrontCover);
   let majorQuestionInversions = 0;
   for (let i = 1; i < questionPagesInOrder.length; i++) {
     if (questionPagesInOrder[i].minQ + 0.5 < questionPagesInOrder[i - 1].minQ) {
       majorQuestionInversions++;
     }
   }
-  const firstQuestionPageIdx = pageSortMap.findIndex((p) => p.minQ < 999999 && !p.isFrontCover);
-  const hasDisplacedFrontCover = pageSortMap.some(
-    (p, idx) => p.isFrontCover && p.minQ === 999999 && firstQuestionPageIdx >= 0 && idx > firstQuestionPageIdx
-  );
+  const firstQuestionPageIdx = mainBody.findIndex((p) => p.minQ < 999999 && !p.isFrontCover);
+  const firstPageIsAlreadyCover = Boolean(isPdf && !isMultiplePdfs && mainBody[0]?.isFrontCover === true);
+  const hasDisplacedFrontCover = firstPageIsAlreadyCover
+    ? false
+    : mainBody.some(
+        (p, idx) => p.isFrontCover && p.minQ === 999999 && firstQuestionPageIdx >= 0 && idx > firstQuestionPageIdx
+      );
 
   // Compiled topic packs / multi-section single PDFs (scoped sequentially into S2-, S3-, ...)
   // intentionally keep each question's original past-paper number (non-monotonic across pages).
@@ -175,16 +225,16 @@ export function computeIsScrambledPdf(params: {
     isPdf &&
     !isMultiplePdfs &&
     !hasDisplacedFrontCover &&
-    pageSortMap.some((p) => typeof p.debugQ === 'string' && /\bS[2-9]\d*-/i.test(p.debugQ));
+    mainBody.some((p) => typeof p.debugQ === 'string' && /\bS[2-9]\d*-/i.test(p.debugQ));
 
-  const bookletPages = pageSortMap
+  const bookletPages = mainBody
     .filter((p) => typeof p.bookletPage === 'number' && p.bookletPage > 0)
     .map((p) => p.bookletPage as number);
   let hasStrictlyIncreasingBookletPages =
     isPdf &&
     !isMultiplePdfs &&
     !hasDisplacedFrontCover &&
-    bookletPages.length >= Math.max(3, Math.floor(pageSortMap.length * 0.5));
+    bookletPages.length >= Math.max(3, Math.floor(mainBody.length * 0.5));
   if (hasStrictlyIncreasingBookletPages) {
     for (let i = 1; i < bookletPages.length; i++) {
       if (bookletPages[i] <= bookletPages[i - 1]) {
@@ -405,10 +455,263 @@ function extractExplicitQuestionNumberFromText(q: any): number | null {
  * - Otherwise assign maxExistingNum + 1 (starting at 1 if no numbered questions exist),
  *   preventing false collisions with existing numbered questions in any mark scheme.
  */
+const CHOICE_BOX_PROMPT_REGEX =
+  /indicate\s+which\s+question\s+you\s+are\s+answering|chosen\s+question\s+number|circle\s+the\s+number\s+of\s+the\s+question|write\s+the\s+question\s+number\s+in\s+the\s+box|answer\s+(?:only\s+)?one\s+question\s+from\s+this\s+section/i;
+
+function getQuestionItemPageIndex(q: any, fallbackIdx: number = 0): number {
+  if (typeof q?.sourceImageIndex === 'number' && Number.isFinite(q.sourceImageIndex)) {
+    return q.sourceImageIndex;
+  }
+  if (Array.isArray(q?.sourceImageIndices) && q.sourceImageIndices.length > 0 && typeof q.sourceImageIndices[0] === 'number') {
+    return q.sourceImageIndices[0];
+  }
+  if (typeof q?.pageIndex === 'number' && Number.isFinite(q.pageIndex)) {
+    return q.pageIndex;
+  }
+  return fallbackIdx;
+}
+
+function getQuestionItemWorkText(q: any): string {
+  const parts: string[] = [];
+  if (typeof q?.studentWork === 'string' && q.studentWork.trim()) parts.push(q.studentWork);
+  if (Array.isArray(q?.studentWorkLines)) {
+    for (const l of q.studentWorkLines) {
+      const t = typeof l === 'string' ? l : l?.text || l?.t || '';
+      if (t) parts.push(String(t));
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function extractCandidateNumsFromChoiceBox(text: string): string[] {
+  const found: string[] = [];
+  const regex = /\b(?:question|q\.?)\s*(\d{1,2})\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(text || '')) !== null) {
+    const num = m[1].replace(/^0+(?=\d)/, '');
+    if (num && !found.includes(num)) found.push(num);
+  }
+  return found;
+}
+
+function resolveChosenQuestionNumberFromChoiceBox(params: {
+  choiceText: string;
+  essayWorkText: string;
+  candidateNums: string[];
+  allQuestions: any[];
+}): string | null {
+  const { choiceText, essayWorkText, candidateNums, allQuestions } = params;
+  const combined = `${choiceText}\n${essayWorkText}`;
+
+  // 1. Explicit cross/mark in box or leading "Q13" / "Question 13" / "13." in student work
+  const explicitCrossBefore = combined.match(/(?:\[\s*[xX✓✔]\s*\]|\(\s*[xX✓✔]\s*\)|\b[xX]\b)\s*(?:question|q\.?)\s*(\d{1,2})\b/i);
+  if (explicitCrossBefore) {
+    const n = explicitCrossBefore[1].replace(/^0+(?=\d)/, '');
+    if (candidateNums.length === 0 || candidateNums.includes(n)) return n;
+  }
+  const explicitCrossAfter = combined.match(/\b(?:question|q\.?)\s*(\d{1,2})\s*(?:\[\s*[xX✓✔]\s*\]|\(\s*[xX✓✔]\s*\))/i);
+  if (explicitCrossAfter) {
+    const n = explicitCrossAfter[1].replace(/^0+(?=\d)/, '');
+    if (candidateNums.length === 0 || candidateNums.includes(n)) return n;
+  }
+  const leadingChoice = essayWorkText.trim().match(/^(?:chosen\s+question(?:\s+number)?\s*[:\-]?\s*)?(?:question|q\.?)\s*(\d{1,2})\b/i);
+  if (leadingChoice) {
+    const n = leadingChoice[1].replace(/^0+(?=\d)/, '');
+    if (candidateNums.length === 0 || candidateNums.includes(n)) return n;
+  }
+
+  // 2. Keyword overlap against candidate question stems present in `allQuestions`
+  if (candidateNums.length >= 2 && essayWorkText.length >= 30) {
+    const STOP = new Set(['that', 'this', 'with', 'from', 'they', 'them', 'their', 'have', 'will', 'would', 'could', 'about', 'which', 'there', 'because', 'more', 'most', 'also', 'into', 'than', 'then', 'when', 'where', 'what', 'been', 'were', 'being', 'some', 'such', 'other']);
+    const tokenize = (s: string) =>
+      new Set(
+        String(s || '')
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length >= 4 && !STOP.has(w))
+      );
+    const workTokens = tokenize(essayWorkText);
+    let bestNum: string | null = null;
+    let bestScore = 0;
+    for (const cNum of candidateNums) {
+      const stemObj = allQuestions.find(
+        (q) => q && getScopedBaseQuestionNumber(String(q.questionNumber || '')) === cNum && typeof q.text === 'string' && q.text.trim().length > 10
+      );
+      if (!stemObj) continue;
+      const stemTokens = tokenize(stemObj.text);
+      let overlap = 0;
+      stemTokens.forEach((tok) => {
+        if (workTokens.has(tok)) overlap++;
+      });
+      if (overlap > bestScore) {
+        bestScore = overlap;
+        bestNum = cNum;
+      }
+    }
+    if (bestNum && bestScore >= 2) return bestNum;
+  }
+
+  // 3. Fallback to first candidate number listed in the choice box
+  return candidateNums[0] || null;
+}
+
+/**
+ * Binds optional-choice answer-box pages (e.g. "Indicate which question you are answering...
+ * Question 13 / Question 14") and their immediately following contiguous unnumbered / "Page N"
+ * lined continuation sheets onto the resolved target question (e.g. Q13), eliminating phantom
+ * questions (e.g. Q21-Q24).
+ */
+export function resolveChoiceBoxAndContinuationQuestions(
+  questions: any[],
+  opts?: { knownValidBaseQuestions?: Set<string>; pageTextsByIndex?: Map<number, string> }
+): { mergedCount: number; resolvedChoiceQuestion?: string } {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return { mergedCount: 0 };
+  }
+
+  const knownValid = opts?.knownValidBaseQuestions;
+  let maxKnownBaseNum = 0;
+  if (knownValid && knownValid.size > 0) {
+    knownValid.forEach((k) => {
+      const n = parseInt(String(k).replace(/^[ps]\d+[·\-]/i, ''), 10);
+      if (Number.isInteger(n) && n > maxKnownBaseNum) maxKnownBaseNum = n;
+    });
+  }
+
+  const isPhantomOrUnnumbered = (q: any): boolean => {
+    if (!q) return false;
+    const rawNum = String(q.questionNumber ?? '').trim();
+    if (/^page\s+\d+$/i.test(rawNum)) return true;
+    if (isUnnumberedQuestionLabel(rawNum)) return true;
+    if (q.isSyntheticQuestionNumber === true) return true;
+    if (knownValid && knownValid.size > 0 && maxKnownBaseNum > 0) {
+      const base = getScopedBaseQuestionNumber(rawNum);
+      if (base && !knownValid.has(base)) {
+        const parsed = parseInt(base.replace(/^[ps]\d+[·\-]/i, ''), 10);
+        if (Number.isInteger(parsed) && parsed > maxKnownBaseNum) return true;
+      }
+    }
+    return false;
+  };
+
+  const indexed = questions
+    .map((q, idx) => ({ q, idx, pageIndex: getQuestionItemPageIndex(q, idx) }))
+    .sort((a, b) => a.pageIndex - b.pageIndex || a.idx - b.idx);
+
+  let mergedCount = 0;
+  let resolvedChoiceQuestion: string | undefined;
+  const indicesToRemove = new Set<number>();
+
+  for (let i = 0; i < indexed.length; i++) {
+    const entry = indexed[i];
+    if (indicesToRemove.has(entry.idx)) continue;
+    const q = entry.q;
+    if (!q) continue;
+
+    const pText = opts?.pageTextsByIndex?.get(entry.pageIndex) || '';
+    const choiceText = `${String(q.text || '')}\n${pText}`;
+    if (!CHOICE_BOX_PROMPT_REGEX.test(choiceText)) continue;
+
+    const candidateNums = extractCandidateNumsFromChoiceBox(choiceText);
+    // Collect this choice-box item + all contiguous unnumbered/phantom continuation items
+    const runEntries = [entry];
+    let lastPage = entry.pageIndex;
+    for (let j = i + 1; j < indexed.length; j++) {
+      const next = indexed[j];
+      if (indicesToRemove.has(next.idx)) continue;
+      if (!isPhantomOrUnnumbered(next.q)) break;
+      if (next.pageIndex - lastPage <= 2) {
+        runEntries.push(next);
+        lastPage = Math.max(lastPage, next.pageIndex);
+      } else {
+        break;
+      }
+    }
+
+    const essayWorkText = runEntries.map((e) => getQuestionItemWorkText(e.q)).filter(Boolean).join('\n');
+    const chosenNum = resolveChosenQuestionNumberFromChoiceBox({
+      choiceText,
+      essayWorkText,
+      candidateNums,
+      allQuestions: questions,
+    });
+    if (!chosenNum) continue;
+
+    resolvedChoiceQuestion = chosenNum;
+
+    // Find existing question stub for chosenNum (e.g. Q13 stem from DigitalPaperStructure or scheme)
+    let targetEntry = indexed.find(
+      (e) =>
+        !indicesToRemove.has(e.idx) &&
+        !runEntries.includes(e) &&
+        e.q &&
+        getScopedBaseQuestionNumber(String(e.q.questionNumber || '')) === chosenNum
+    );
+
+    const mergeInto = (target: any, src: any, srcPageIndex: number) => {
+      const srcPages = Array.isArray(src.sourceImageIndices) && src.sourceImageIndices.length > 0
+        ? src.sourceImageIndices
+        : [srcPageIndex];
+      const existingPages = Array.isArray(target.sourceImageIndices) && target.sourceImageIndices.length > 0
+        ? target.sourceImageIndices
+        : (typeof target.sourceImageIndex === 'number' ? [target.sourceImageIndex] : []);
+      target.sourceImageIndices = Array.from(new Set([...existingPages, ...srcPages])).sort((a, b) => a - b);
+      if (target.sourceImageIndex === undefined) {
+        target.sourceImageIndex = target.sourceImageIndices[0];
+      }
+
+      const srcWork = String(src.studentWork || '').trim();
+      if (srcWork) {
+        target.studentWork = target.studentWork && String(target.studentWork).trim()
+          ? `${String(target.studentWork).trim()}\n${srcWork}`
+          : srcWork;
+      }
+      if (Array.isArray(src.studentWorkLines) && src.studentWorkLines.length > 0) {
+        target.studentWorkLines = [...(Array.isArray(target.studentWorkLines) ? target.studentWorkLines : []), ...src.studentWorkLines];
+      }
+      if (src.hasStudentDrawing) target.hasStudentDrawing = true;
+      if (target.isSyntheticQuestionNumber) delete target.isSyntheticQuestionNumber;
+    };
+
+    if (targetEntry) {
+      for (const re of runEntries) {
+        mergeInto(targetEntry.q, re.q, re.pageIndex);
+        indicesToRemove.add(re.idx);
+        mergedCount++;
+      }
+    } else {
+      const primary = runEntries[0];
+      primary.q.questionNumber = chosenNum;
+      delete primary.q.isSyntheticQuestionNumber;
+      primary.q.sourceImageIndices = Array.isArray(primary.q.sourceImageIndices) && primary.q.sourceImageIndices.length > 0
+        ? primary.q.sourceImageIndices
+        : [primary.pageIndex];
+      if (primary.q.sourceImageIndex === undefined) primary.q.sourceImageIndex = primary.pageIndex;
+      for (let k = 1; k < runEntries.length; k++) {
+        mergeInto(primary.q, runEntries[k].q, runEntries[k].pageIndex);
+        indicesToRemove.add(runEntries[k].idx);
+        mergedCount++;
+      }
+    }
+  }
+
+  if (indicesToRemove.size > 0) {
+    const kept = questions.filter((_, idx) => !indicesToRemove.has(idx));
+    questions.length = 0;
+    questions.push(...kept);
+  }
+
+  return { mergedCount, resolvedChoiceQuestion };
+}
+
 export function assignFallbackQuestionNumbers(
-  questions: any[]
+  questions: any[],
+  opts?: { knownValidBaseQuestions?: Set<string>; pageTextsByIndex?: Map<number, string> }
 ): Array<{ pageIndex: number; assignedQuestionNumber: string; reason: 'single_or_all_unnumbered' | 'footer_or_text_label' | 'neighbor_gap' | 'append_after_max' }> {
   if (!Array.isArray(questions) || questions.length === 0) return [];
+
+  resolveChoiceBoxAndContinuationQuestions(questions, opts);
 
   const usedInts = new Set<number>();
   let maxInt = 0;

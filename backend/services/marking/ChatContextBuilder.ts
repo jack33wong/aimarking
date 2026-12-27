@@ -150,8 +150,8 @@ export class ChatContextBuilder {
                             .split('\n')
                             .map((line: string) => line.replace(/\[ID:[^\]]+\]\s*/g, '').trim())
                             .filter(Boolean);
-                        if (cleanLines.length === 1) {
-                            const cleanJoined = cleanLines[0].replace(/\s+/g, ' ').trim();
+                        if (cleanLines.length === 1 || (wordCount <= 1 && studentWork.length <= 8)) {
+                            const cleanJoined = cleanLines.join(' ').replace(/\s+/g, ' ').trim();
                             if (cleanJoined.length > studentWork.length) {
                                 studentWork = cleanJoined.length > 120
                                     ? `${cleanJoined.slice(0, 117).trimEnd()}…`

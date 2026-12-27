@@ -21,6 +21,21 @@ export interface PageMap {
     sourcePaperId?: string;
 }
 
+export function detectChoiceBoxCandidateQuestions(pageText: string): string[] {
+    if (!pageText) return [];
+    const promptRegex =
+        /indicate\s+which\s+question\s+you\s+are\s+answering|chosen\s+question\s+number|circle\s+the\s+number\s+of\s+the\s+question|write\s+the\s+question\s+number\s+in\s+the\s+box|answer\s+(?:only\s+)?one\s+question\s+from\s+this\s+section/i;
+    if (!promptRegex.test(pageText)) return [];
+    const found: string[] = [];
+    const qRegex = /\b(?:question|q\.?)\s*(\d{1,2})\b/gi;
+    let m: RegExpExecArray | null;
+    while ((m = qRegex.exec(pageText)) !== null) {
+        const num = m[1].replace(/^0+(?=\d)/, '');
+        if (num && !found.includes(num)) found.push(num);
+    }
+    return found;
+}
+
 export class ClassificationMapper {
     /**
      * Map Pass: Identify which questions are on which pages using a cheap model (Flash).
@@ -693,7 +708,7 @@ export class ClassificationMapper {
         for (let i = 1; i < maps.length - 1; i++) {
             const curr = maps[i];
             const geo = geometryResults[i];
-            if (curr.category !== 'metadata' || curr.flatQuestions.length > 0) continue;
+            if (curr.flatQuestions.length > 0) continue;
             if (geo?.is_cover_page || geo?.is_reference_insert) continue;
 
             const rawPageText = String(pageTexts?.[i]?.text || '').trim();
@@ -732,6 +747,76 @@ export class ClassificationMapper {
                 curr.questions = [{ questionNumber: sharedBase }];
                 curr.flatQuestions = [sharedBase];
                 curr.category = geo?.has_handwriting === true ? 'questionAnswer' : 'questionOnly';
+            }
+        }
+
+        // Choice-box answer pages (e.g. "Indicate which question you are answering... Question 13 / Question 14")
+        // and contiguous lined essay continuation sheets (including sandwiched blank-looking pages like p25).
+        const CHOICE_BOX_RE =
+            /indicate\s+which\s+question\s+you\s+are\s+answering|chosen\s+question\s+number|circle\s+the\s+number\s+of\s+the\s+question|write\s+the\s+question\s+number\s+in\s+the\s+box|answer\s+(?:only\s+)?one\s+question\s+from\s+this\s+section/i;
+        for (let i = 0; i < maps.length; i++) {
+            const curr = maps[i];
+            const geo = geometryResults[i];
+            if (geo?.is_cover_page || geo?.is_reference_insert) continue;
+            const rawPageText = String(pageTexts?.[i]?.text || '').trim();
+            if (!rawPageText || !CHOICE_BOX_RE.test(rawPageText)) continue;
+            const candidates = detectChoiceBoxCandidateQuestions(rawPageText);
+            if (curr.flatQuestions.length === 0) {
+                let targetBases = candidates;
+                if (targetBases.length === 0) {
+                    for (let p = i - 1; p >= 0; p--) {
+                        if (geometryResults[p]?.is_cover_page || geometryResults[p]?.is_reference_insert) break;
+                        const prevBases = Array.from(getBaseNums(maps[p]));
+                        if (prevBases.length > 0) {
+                            targetBases = prevBases;
+                            break;
+                        }
+                    }
+                }
+                if (targetBases.length > 0) {
+                    curr.questions = targetBases.map((b) => ({ questionNumber: b }));
+                    curr.flatQuestions = [...targetBases];
+                }
+            }
+            if (curr.flatQuestions.length > 0) {
+                (curr as any).isChoiceBoxPage = true;
+                if (geo?.has_handwriting === true) {
+                    curr.category = 'questionAnswer';
+                }
+            }
+        }
+
+        for (let i = 1; i < maps.length; i++) {
+            const curr = maps[i];
+            const prev = maps[i - 1];
+            const geo = geometryResults[i];
+            if (curr.flatQuestions.length > 0) continue;
+            if (geo?.is_cover_page || geo?.is_reference_insert) continue;
+            const rawPageText = String(pageTexts?.[i]?.text || '').trim();
+            if (rawPageText && BLANK_FILLER_REGEX.test(rawPageText) && rawPageText.replace(/\s+/g, '').length < 180) {
+                continue;
+            }
+            const prevIsEssayOrChoice =
+                prev.category === 'questionAnswer' &&
+                (Boolean((prev as any).isChoiceBoxPage) || getBaseNums(prev).size === 1 || getBaseNums(prev).size === 2);
+            if (!prevIsEssayOrChoice) continue;
+
+            const hasSandwichedLaterHandwriting = (() => {
+                for (let j = i + 1; j < Math.min(maps.length, i + 3); j++) {
+                    if (geometryResults[j]?.is_cover_page || geometryResults[j]?.is_reference_insert) break;
+                    if (maps[j].flatQuestions.length > 0 && !Boolean((maps[j] as any).isChoiceBoxPage)) break;
+                    if (geometryResults[j]?.has_handwriting === true) return true;
+                }
+                return false;
+            })();
+
+            if (geo?.has_handwriting === true || hasSandwichedLaterHandwriting) {
+                curr.questions = prev.questions.map((q) => ({ questionNumber: q.questionNumber }));
+                curr.flatQuestions = [...prev.flatQuestions];
+                curr.category = 'questionAnswer';
+                if ((prev as any).isChoiceBoxPage) {
+                    (curr as any).isChoiceBoxPage = true;
+                }
             }
         }
 
@@ -805,6 +890,8 @@ Rules:
 - List every printed question/sub-question label starting or continued on that page.
 - Normalize leading zeros: "01.1" -> "1.1", "03.2" -> "3.2", "Question 4 (a)" -> "4a", "Question 4 (a)(i)" -> "4ai".
 - Cover pages, instructions, blank pages, formula sheets, and end pages -> [].
+- Choice-box essay answer pages (e.g. "Indicate which question you are answering... Question 13 / Question 14") -> output the candidate numbers (e.g. ["13","14"]).
+- Blank lined continuation pages -> [].
 - Continuation pages showing only sub-parts like "(b)" or "(c)" inherit the preceding page's base question number.
 - Never invent labels that are not supported by the page text.${scopeLine}`;
 

@@ -26,6 +26,7 @@ export interface SecondPassVerificationInput {
   firstPassAwardedMarks: number;
   rawAiStatedAwardedMarks?: number;
   rubricEvaluation?: any;
+  subQuestionRubrics?: Record<string, any> | null;
   questionText?: string;
   studentWorkText?: string;
   markingScheme?: any;
@@ -41,18 +42,33 @@ export interface SecondPassVerificationInput {
 
 export interface SecondPassVerificationResult {
   triggered: boolean;
-  reason?: 'high_tariff_lor' | 'disputed_frq';
+  reason?: 'high_tariff_lor' | 'composite_high_tariff_lor' | 'disputed_frq';
   adjusted: boolean;
   awardedMarks: number;
   scoreText: string;
   rubricEvaluation?: any;
+  subQuestionRubrics?: Record<string, any>;
   auditNote?: string;
 }
 
 export class SecondPassVerifier {
+  static getQualifyingCompositeLoRKeys(subQuestionRubrics?: Record<string, any> | null, minMarks = 10): string[] {
+    if (!subQuestionRubrics || typeof subQuestionRubrics !== 'object') return [];
+    const keys: string[] = [];
+    for (const [k, v] of Object.entries(subQuestionRubrics)) {
+      if (!v || typeof v !== 'object') continue;
+      const contentMax = Number(v.maxMarks || 0);
+      const spagMax = Number(v.spag?.maxMarks || 0);
+      if (contentMax + spagMax >= minMarks) {
+        keys.push(k);
+      }
+    }
+    return keys;
+  }
+
   static shouldTrigger(input: SecondPassVerificationInput): {
     trigger: boolean;
-    reason?: 'high_tariff_lor' | 'disputed_frq';
+    reason?: 'high_tariff_lor' | 'composite_high_tariff_lor' | 'disputed_frq';
   } {
     if (process.env.DISABLE_SECOND_PASS_VERIFIER === 'true') {
       return { trigger: false };
@@ -64,9 +80,14 @@ export class SecondPassVerifier {
     const total = Number(input.totalMarks || 0);
     if (total <= 0) return { trigger: false };
 
-    // 1. High-tariff Level-of-Response essays (>= 12 marks)
+    // 1. High-tariff standalone Level-of-Response essays (>= 12 marks)
     if (input.isLoRQuestion && total >= 12) {
       return { trigger: true, reason: 'high_tariff_lor' };
+    }
+
+    // 1b. Composite questions containing a high-tariff LoR sub-question (>= 10 marks incl. SPaG, e.g. Geo 1.10 9+3=12m, Econ 12e 14m)
+    if (!input.isLoRQuestion && this.getQualifyingCompositeLoRKeys(input.subQuestionRubrics, 10).length > 0) {
+      return { trigger: true, reason: 'composite_high_tariff_lor' };
     }
 
     // 2. Disputed multi-mark point-based FRQs (>= 6 marks with >= 2-mark discrepancy)
@@ -107,6 +128,103 @@ export class SecondPassVerifier {
       };
     }
 
+    if (check.reason === 'composite_high_tariff_lor' && input.subQuestionRubrics) {
+      const qualifyingKeys = this.getQualifyingCompositeLoRKeys(input.subQuestionRubrics, 10);
+      const updatedSubRubrics: Record<string, any> = { ...input.subQuestionRubrics };
+      let totalDelta = 0;
+      let anyAdjusted = false;
+      const auditNotes: string[] = [];
+
+      for (const subKey of qualifyingKeys) {
+        const sr = input.subQuestionRubrics[subKey];
+        const contentMax = Math.max(0, Number(sr?.maxMarks || 0));
+        const spagMax = Math.max(0, Number(sr?.spag?.maxMarks || 0));
+        const subTotalMax = contentMax + spagMax;
+        if (subTotalMax <= 0) continue;
+
+        const firstContent = Math.max(0, Number(sr?.awardedMarks || 0));
+        const firstSpag = Math.max(0, Number(sr?.spag?.awardedMarks || 0));
+        const firstSubAwarded = Math.min(subTotalMax, firstContent + firstSpag);
+        const subStem = String(input.markingScheme?.subQuestionTexts?.[subKey] || input.questionText || '').slice(0, 1200);
+        const subMeta = input.markingScheme?.subQuestionMetadata?.[subKey];
+        const subSchemeSummary = JSON.stringify({
+          subQuestion: subKey,
+          maxMarks: contentMax,
+          spagMaxMarks: spagMax || undefined,
+          levels: subMeta?.levels || input.markingScheme?.levels,
+          guidance: subMeta?.guidance || input.markingScheme?.guidance,
+        }, null, 2).slice(0, 12000);
+
+        const isCeiling = (firstSubAwarded / subTotalMax) >= 0.9;
+        const sysPrompt = `You are the SENIOR MODERATOR conducting a rapid Second-Pass Mark Verification on composite LoR sub-question ${subKey}.
+Always say "marking scheme" — never "rubric".
+1. Confirm ("confirmed": true) UNLESS there is clear band inflation/deflation, missed evidence, or SPaG mismatch.
+2. ${isCeiling ? 'CEILING-SCORE AUDIT (FIRST PASS >= 90%): Actively check for factual/conceptual slips, off-AO filler, missing comparative weighing/evaluation, or over-generalized causal leaps. Moderate down if any substantive gap exists.' : 'Check depth of analysis, balanced evaluation, evidence accuracy, and justified judgement.'}
+3. Never shift by more than 1 band unless clearly off-topic.
+4. Return ONLY valid JSON: {"confirmed":boolean,"adjustedAwardedMarks":number,"adjustedLevel":number|null,"adjustedLevelLabel":string|null,"auditNote":"1 concise sentence"}`;
+
+        const usrPrompt = `Question ${input.questionId} Sub-question ${subKey} (Max ${subTotalMax} marks = ${contentMax}${spagMax ? ` + ${spagMax} SPaG` : ''})
+Stem: ${subStem}
+Scheme: ${subSchemeSummary}
+Student Work (excerpt): ${studentText.slice(0, 12000)}
+First-Pass Sub-Rubric: ${JSON.stringify(sr).slice(0, 1500)}
+First-Pass Score: ${firstSubAwarded}/${subTotalMax}`;
+
+        try {
+          const resp = await ModelProvider.callGeminiChat(
+            sysPrompt,
+            usrPrompt,
+            [],
+            input.model || 'fast',
+            true,
+            input.tracker,
+            'marking',
+            isCeiling ? 'MEDIUM' : 'LOW'
+          );
+          const cleanJson = String(resp.content || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+          const parsed = JSON.parse(cleanJson);
+          if (parsed?.confirmed === false && typeof parsed?.adjustedAwardedMarks === 'number') {
+            const maxLoRDelta = Math.max(3, Math.ceil(subTotalMax * 0.2));
+            const rawTarget = Math.max(0, Math.min(subTotalMax, Math.round(parsed.adjustedAwardedMarks)));
+            const bounded = Math.max(
+              Math.max(0, firstSubAwarded - maxLoRDelta),
+              Math.min(subTotalMax, firstSubAwarded + maxLoRDelta, rawTarget)
+            );
+            if (bounded !== firstSubAwarded) {
+              const updatedContent = spagMax > 0 ? Math.max(0, Math.min(contentMax, bounded - firstSpag)) : Math.min(contentMax, bounded);
+              const nextSr = { ...sr, awardedMarks: updatedContent };
+              if (typeof parsed.adjustedLevel === 'number') nextSr.awardedLevel = parsed.adjustedLevel;
+              if (typeof parsed.adjustedLevelLabel === 'string' && parsed.adjustedLevelLabel.trim()) {
+                nextSr.levelLabel = parsed.adjustedLevelLabel.trim();
+              }
+              const lvlLabel = nextSr.levelLabel || (typeof nextSr.awardedLevel === 'number' ? `L${nextSr.awardedLevel}` : '');
+              nextSr.rubricStamp = spagMax > 0
+                ? `[${bounded}/${subTotalMax} · ${lvlLabel} (${updatedContent}/${contentMax}) + SPaG ${firstSpag}/${spagMax}]`
+                : `[${bounded}/${subTotalMax}${lvlLabel ? ` · ${lvlLabel}` : ''}]`;
+              updatedSubRubrics[subKey] = nextSr;
+              totalDelta += (bounded - firstSubAwarded);
+              anyAdjusted = true;
+              if (parsed.auditNote) auditNotes.push(`${subKey}: ${parsed.auditNote}`);
+            }
+          }
+        } catch (subErr) {
+          console.warn(`⚠️ [SECOND-PASS VERIFIER] Composite Q${input.questionId}[${subKey}] skipped on non-fatal error:`, subErr);
+        }
+      }
+
+      const nextAwarded = Math.max(0, Math.min(input.totalMarks, input.firstPassAwardedMarks + totalDelta));
+      return {
+        triggered: true,
+        reason: 'composite_high_tariff_lor',
+        adjusted: anyAdjusted && nextAwarded !== input.firstPassAwardedMarks,
+        awardedMarks: nextAwarded,
+        scoreText: `${nextAwarded}/${input.totalMarks}`,
+        rubricEvaluation: input.rubricEvaluation,
+        subQuestionRubrics: updatedSubRubrics,
+        auditNote: auditNotes.join(' | ') || undefined,
+      };
+    }
+
     try {
       const isCeilingLoR =
         check.reason === 'high_tariff_lor' &&
@@ -114,7 +232,7 @@ export class SecondPassVerifier {
         (input.firstPassAwardedMarks / input.totalMarks) >= 0.9;
 
       const ceilingAuditRule = isCeilingLoR
-        ? `\n2b. CEILING-SCORE AUDIT (CRITICAL — FIRST PASS >= 90%): Do NOT rubber-stamp near-perfect or 100% essay marks merely because the prose is fluent, structured, and footnoted. Actively audit for: (i) factual or historiographical inaccuracies (e.g. accepting contested or forged sources as genuine), (ii) uncritiqued provenance or off-AO filler (e.g. spending paragraphs on AO3 source-reliability evaluation in Cambridge IGCSE History 0470 Coursework, which assesses AO1+AO2 only), (iii) missing comparative weighing against rival factors/turning points, or (iv) over-generalized causal leaps or SPaG/syntax slips. If ANY substantive gap exists, you MUST moderate the score down realistically (set "confirmed": false) into the appropriate band.`
+        ? `\n2b. CEILING-SCORE AUDIT (CRITICAL — FIRST PASS >= 90%): Do NOT rubber-stamp near-perfect or 100% essay marks merely because the prose is fluent and structured. Actively audit for: (i) factual or conceptual inaccuracies, (ii) uncritiqued evidence or off-AO filler, (iii) missing comparative weighing against rival factors/interpretations, or (iv) over-generalized causal leaps or SPaG/syntax slips. If ANY substantive gap exists, you MUST moderate the score down realistically (set "confirmed": false) into the appropriate band.`
         : '';
 
       const userInstructionBlock = MarkingPromptService.formatStudentInstruction(

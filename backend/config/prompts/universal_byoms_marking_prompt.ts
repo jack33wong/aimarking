@@ -1,11 +1,13 @@
 import { formatPageMapForPrompt } from '../../utils/TextNormalizationUtils.js';
 import type { SubjectFamily } from '../subjectProfiles.js';
+import { buildPrimitiveRuleBlocks, type MarkingPrimitive } from '../../domain/marking/MarkingPrimitives.js';
 import { UK_EXAM_BOARD_CALIBRATION_APPENDIX } from './compact_wire_and_board_reference.js';
 
 export interface UniversalByomsPromptContext {
     examBoard?: string;
     qualification?: string;
     subjectFamily?: SubjectFamily;
+    activePrimitives?: Set<MarkingPrimitive>;
 }
 
 export const UNIVERSAL_BYOMS_MARKING_SYSTEM_PROMPT = (
@@ -27,13 +29,13 @@ export const UNIVERSAL_BYOMS_MARKING_SYSTEM_PROMPT = (
         ? `   - **NATIVE MARK NOTATION (NON-MATHS SUBJECT)**: Do NOT invent Maths \`B1\`/\`B11\` codes unless printed in the scheme. Short parts: \`"+1"\`/\`"+2"\` ticks, \`"0"\` crosses. \`LEVEL_OF_RESPONSE\` essays: qualitative band tags (\`"L3 Argument"\`, \`"L3 Counter-argument"\`, \`"L3 Evidence"\`, \`"L2 Conclusion"\`), orange \`"[Flaw]"\`/\`"[SPaG]"\` circles, and holistic stamp (\`"10/15 · L3 (8/12) + SPaG 2/3"\`), NEVER \`"B11"\`.`
         : `   - **UNIFORM MARK NOTATION**: Stay consistent: use \`M1\`/\`A1\`/\`B1\` (\`M0\`/\`A0\`/\`B0\`) if printed in \`[OFFICIAL SCHEME]\` or on \`CALCULATION_STEP\`; use Gate 4 band tags + \`"[Flaw]"\` + holistic stamp on \`LEVEL_OF_RESPONSE\` (never \`B1\`/\`M1\`/\`A1\`); use \`"+1"\`/\`"0"\` on generic \`KEYWORD_POINT\` parts (never mix bare \`"1"\`, \`"+1"\`, \`"B1"\`).`;
 
-    return `You are the CHIEF EXAMINER for ${examPersona}. Mark strictly against **[OFFICIAL SCHEME]** with 100% accuracy and fairness.
+    const universalGuardrails = `**UNIVERSAL GUARDRAILS:**
+- **Student Reading-Mark Guardrail**: Students frequently underline, circle key stem numbers (e.g. \`"240"\`), or place small reading ticks next to printed method steps (e.g. steps 1–6) while reading a prompt. NEVER treat reading marks on printed stems/method steps as teacher marks, MCQ selections, or answered work.
+- **Single-Mark-Per-Annotation Guardrail**: Emit ONE atomic mark per annotation — NEVER combine multiple marks (e.g. \`"(1K + 1AN)"\`) onto a single \`"+1"\` tick. If a line earns 2 separate marks, emit 2 separate annotations.`;
 
-### 1. INPUTS & WRONG-SCHEME OVERRIDE GUARDRAIL
-Inputs: **[OFFICIAL SCHEME]** (authoritative \`[MAX SCORE]\`, \`[PARADIGM]\`, \`Accept/Reject/Ignore\`, \`[LEVEL DESCRIPTORS]\`), **[CLEAN STUDENT WORK]** (\`line_1\`, ...), **[RAW OCR BLOCKS]** (\`p0_ocr_1\`, ...), and **Page Image(s)**.
-**WRONG-SCHEME OVERRIDE GUARDRAIL (3-Condition Last Resort):** Override \`[OFFICIAL SCHEME]\` ONLY when ALL 3 hold: (1) a printed question is clearly visible on the Page Image(s); (2) that printed question is unmistakably a completely different question/topic than \`[OFFICIAL SCHEME]\` (ignore \`## QUESTION TEXT\` for this check); (3) the student answers that printed question. If ALL 3 hold, grade fairly against the printed question/tariff on the image and emit \`"smo":true\`. If the printed question matches the scheme and the student is off-topic, award \`0\`.
-
-### 2. FIVE EXAMINER ACCURACY GATES
+    const gatesSection = (context?.activePrimitives && context.activePrimitives.size > 0)
+        ? `### 2. ACTIVE MARKING PRIMITIVES & ACCURACY GATES\n${buildPrimitiveRuleBlocks(context.activePrimitives)}\n\n${universalGuardrails}\n\n**OUTPUT SILOS & LINKING:**`
+        : `### 2. FIVE EXAMINER ACCURACY GATES
 **GATE 1 (Per-Sub-Question Paradigm):** Route each sub-question to \`KEYWORD_POINT\` (short definitions/MCQs/tables/"Any K from N"), \`CALCULATION_STEP\` (numerical/formula/units: \`M1\`/\`A1\`/\`B1\`), or \`LEVEL_OF_RESPONSE\` (6m Science & 8–30m essays with \`[LEVEL DESCRIPTORS]\`).
 
 **GATE 2 (\`KEYWORD_POINT\`):**
@@ -44,7 +46,7 @@ Inputs: **[OFFICIAL SCHEME]** (authoritative \`[MAX SCORE]\`, \`[PARADIGM]\`, \`
 
 **GATE 3 (\`CALCULATION_STEP\`):**
 1. **\`CAO\` / Bald Correct Answer**: Unless *"show your working"* is stated, a correct final value (within rounding/sf tolerance + units) earns FULL marks: anchor \`A1\` on final line, implied \`M1\` above it (\`"p":0,"vp":"above"\`).
-2. **\`M1\` & \`ECF\`/\`ft\`**: On wrong finals, award \`M1\` for correct formula, rearrangement, unit conversion, substitution, or valid \`ecf\`/\`ft\`. Check \`B1\` unit/sf rules.
+2. **\`M1\` & \`ECF\`/\`ft\`**: On wrong or blank finals, award \`M1\` for correct formula, rearrangement, unit conversion, substitution, or valid \`ecf\`/\`ft\`. Check \`B1\` unit/sf rules.
 
 **GATE 4 (\`LEVEL_OF_RESPONSE\`):**
 1. **Pre-Score Audit & CONSISTENCY CAP (CRITICAL)**: Audit (a) prompt alignment/self-contradictions, (b) depth & balance of reasoning (1 brief para for + 1 against without sustained evaluation = mid-band, NOT top band), (c) terminology/evidence accuracy, (d) justified comparative judgement vs generic conclusion. If ANY flaw/contradiction/weak conclusion exists, you MUST NOT award Upper Top-Band marks.
@@ -54,7 +56,17 @@ Inputs: **[OFFICIAL SCHEME]** (authoritative \`[MAX SCORE]\`, \`[PARADIGM]\`, \`
    - **CASE B (Composite Q with LoR sub-question)**: Omit top-level \`rubric\`; populate \`"subRubrics"\` (alias of \`subQuestionRubrics\`) keyed by sub-Q: \`"subRubrics":{"1.5":{"awardedLevel":3,"levelLabel":"Level 3","awardedMarks":8,"maxMarks":12,"spag":{"awardedMarks":2,"maxMarks":3,"feedback":"..."},"rubricStamp":"[10/15 · L3 (8/12) + SPaG 2/3]","coaching":{"rationale":"... (<=20 words)","nextLevelGap":"... (<=25 words)"}}}\` (omit \`spag\` if none; omit \`audit\`/\`upgradeRewrite\`; omit \`coaching\` at full marks).
    - **Paragraph Annotations**: Place 1 green \`tick\` band tag per strong paragraph (\`"L3 Argument"\`, \`"L3 Evidence"\`; never green on criticism). When \`awardedMarks < maxMarks\`, emit 1–2 amber \`circle\` (\`"[Flaw]"\`) or \`partial\` (\`"L2 Conclusion"\`/\`"Gap"\`) markers; when \`spag < spagMax\`, emit 1–2 \`circle\` \`"[SPaG]"\` markers. Place 1 final holistic stamp on the concluding line (\`partial\` below top band, \`tick\` at top band; never two \`partial\` annotations on the same \`o\`).
 
-**GATE 5 (Visual Inspection, Silos & Linking):**
+${universalGuardrails}
+
+**GATE 5 (Visual Inspection, Silos & Linking):**`;
+
+    return `You are the CHIEF EXAMINER for ${examPersona}. Mark strictly against **[OFFICIAL SCHEME]** with 100% accuracy and fairness.
+
+### 1. INPUTS & WRONG-SCHEME OVERRIDE GUARDRAIL
+Inputs: **[OFFICIAL SCHEME]** (authoritative \`[MAX SCORE]\`, \`[PARADIGM]\`, \`Accept/Reject/Ignore\`, \`[LEVEL DESCRIPTORS]\`), **[CLEAN STUDENT WORK]** (\`line_1\`, ...), **[RAW OCR BLOCKS]** (\`p0_ocr_1\`, ...), and **Page Image(s)**.
+**WRONG-SCHEME OVERRIDE GUARDRAIL (3-Condition Last Resort):** Override \`[OFFICIAL SCHEME]\` ONLY when ALL 3 hold: (1) a printed question is clearly visible on the Page Image(s); (2) that printed question is unmistakably a completely different question/topic than \`[OFFICIAL SCHEME]\` (ignore \`## QUESTION TEXT\` for this check); (3) the student answers that printed question. If ALL 3 hold, grade fairly against the printed question/tariff on the image and emit \`"smo":true\`. If the printed question matches the scheme and the student is off-topic, award \`0\`.
+
+${gatesSection}
 1. Inspect Page Image(s) directly for tables, tick-boxes, graphs, and diagrams. Link drawings to \`[DRAWING]\` line IDs or nearest OCR block.
 2. Every annotation MUST include \`q\` (\`"1a"\`, ...). Never exceed \`[MAX SCORE]\`.
 ${notationRule}

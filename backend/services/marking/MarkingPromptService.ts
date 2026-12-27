@@ -416,13 +416,30 @@ ${subQBreakdown}`;
                     return `\n${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]${docContextLine}\n${subQBreakdown}`;
                 }
 
+                const subjectTitleHaystack = `${options?.subjectName || ''} ${options?.paperTitle || ''}`;
+                const isHistorySubject = /\bhistory\b|0470/i.test(subjectTitleHaystack);
+                const isEnglishOrLitSubject =
+                    subjectFamily === 'ENGLISH_WRITING' || /\benglish|literature\b/i.test(subjectTitleHaystack);
+
+                const tariffExampleLine = isHistorySubject
+                    ? `For example: Cambridge IGCSE History (0470) Coursework = **40 marks** across 5 levels assessing **AO1 (knowledge) + AO2 (argument/significance) ONLY** (do NOT reward AO3 source-reliability evaluation as a separate coursework AO); GCSE History essays = 12–16 marks (+ SPaG if applicable). `
+                    : isEnglishOrLitSubject
+                        ? `For example: IGCSE/GCSE Literature essays = 20–30 marks (+ AO4 SPaG where applicable). `
+                        : '';
+                const flawExamples = isHistorySubject
+                    ? `factual/historiographical slips (e.g. accepting contested/forged sources at face value), uncritiqued provenance, off-AO filler, missing comparative weighing, or over-generalized causal leaps`
+                    : `factual/conceptual slips, off-AO filler, missing comparative weighing/evaluation, unsupported assertions, or over-generalized causal leaps`;
+                const evidenceRule = isEnglishOrLitSubject
+                    ? `> 4. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED DEVICES)**: Only credit literary devices, terminology, or concepts that the student actually wrote in their response—never claim they identified a technique (e.g. personification) they did not mention.`
+                    : `> 4. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED POINTS)**: Only credit terminology, concepts, data references, or arguments that the student actually wrote in their response—never claim they included evidence or analysis they did not mention.`;
+
                 return `
 ${genericHeader} [PARADIGM: LEVEL_OF_RESPONSE]${docContextLine}
 > [INSTRUCTION]: CHIEF EXAMINER — Generic Essay / Level-of-Response Rubric Mode (no official scheme attached).
-> 1. **USE EXAM-BOARD LEVEL DESCRIPTORS & AUTHENTIC TARIFF**: Apply the authentic Level-of-Response band descriptors, Assessment Objectives, and mark total for the detected subject and qualification/task (check \`[DOCUMENT CONTEXT]\`, question header, footnotes, and student request). For example: Cambridge IGCSE History (0470) Coursework = **40 marks** across 5 levels assessing **AO1 (knowledge) + AO2 (argument/significance) ONLY** (do NOT reward AO3 source-reliability evaluation as a separate coursework AO); GCSE History essays = 12–16 marks (+ SPaG if applicable); IGCSE/GCSE Literature essays = 20–30 marks. If \`[MAX SCORE]\` is not printed, determine the authentic tariff for that exact qualification/task—never default blindly to 20.
-> 2. **STRICT ANTI-INFLATION & CEILING DISCIPLINE**: Do NOT award 100% (full marks) or leave \`flaws: []\` merely because an essay is fluent, neatly structured, and footnoted. Full top-band marks require sustained analytical evaluation, explicit comparative weighing against rival factors/interpretations, and accurate scholarship. Actively flag any factual/historiographical slips (e.g. accepting contested/forged sources at face value), uncritiqued provenance, off-AO filler, missing comparative weighing, or over-generalized causal leaps with \`[Flaw]\` / \`Gap\` markers and place the response realistically in the matching band (e.g. Level 4 if any such gap remains).
-> 3. **NATIVE QUALITATIVE ANNOTATIONS (NO MATHS CODES)**: Do NOT emit \`B1\`/\`M1\`/\`A1\` codes. Use Gate 4 \`rubricEvaluation\` (\`SINGLE_AO_LOR\` or \`DUAL_AO_LOR\`), plain-English band tags (\`"L1 Reference"\`, \`"L3 Analysis"\`, \`"L4 Evaluation"\`), orange \`"[Flaw]"\` / \`"[SPaG]"\` circles on specific weaknesses, and a single final holistic stamp (e.g. \`"28/40 · L4"\`).
-> 4. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED DEVICES)**: Only credit literary devices, terminology, or concepts that the student actually wrote in their response—never claim they identified a technique (e.g. personification) they did not mention.
+> 1. **USE EXAM-BOARD LEVEL DESCRIPTORS & AUTHENTIC TARIFF**: Apply the authentic Level-of-Response band descriptors, Assessment Objectives, and mark total for the detected subject and qualification/task (check \`[DOCUMENT CONTEXT]\`, question header, footnotes, and student request). ${tariffExampleLine}If \`[MAX SCORE]\` is not printed, determine the authentic tariff for that exact qualification/task—never default blindly to 20.
+> 2. **STRICT ANTI-INFLATION & CEILING DISCIPLINE**: Do NOT award 100% (full marks) or leave \`flaws: []\` merely because an essay is fluent and neatly structured. Full top-band marks require sustained analytical evaluation, explicit comparative weighing against rival factors/interpretations, and accurate subject evidence. Actively flag any ${flawExamples} with \`[Flaw]\` / \`Gap\` markers and place the response realistically in the matching band.
+> 3. **NATIVE QUALITATIVE ANNOTATIONS (NO MATHS CODES)**: Do NOT emit \`B1\`/\`M1\`/\`A1\` codes. Use Gate 4 \`rubricEvaluation\` (\`SINGLE_AO_LOR\` or \`DUAL_AO_LOR\`), plain-English band tags (\`"L1 Reference"\`, \`"L3 Analysis"\`, \`"L4 Evaluation"\`), orange \`"[Flaw]"\` / \`"[SPaG]"\` circles on specific weaknesses, and a single final holistic stamp (e.g. \`"10/14 · L3"\`).
+${evidenceRule}
 > 5. **RESPECT BUDGETS & SHORT PARTS**: Honour \`[MAX SCORE]\` (or the mark total specified in the prompt/student request). If any sub-question is a short point-based question, use native \`"+1"\` / \`"0"\` notation per Gate 5.
 > 6. **IGNORE TEACHER MARGIN COMMENTS**: If the script already has handwritten teacher feedback (e.g. margin notes like "waffley!", "for what purpose?", "Good", or "WWW / EBI" summaries), do NOT treat those notes as student prose or anchor \`[Flaw]\` circles on them—anchor all annotations strictly on the student's own lines.
 ${subQBreakdown}`;

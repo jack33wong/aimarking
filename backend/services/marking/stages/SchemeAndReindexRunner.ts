@@ -10,7 +10,7 @@ import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import { resolvePaperIdentity, extractQualTierAndPaperNumberFromGeometry } from '../../../domain/curriculum/index.js';
-import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers, resolveCoverPriorityPaperTotal } from './IntakePreFlightStage.js';
+import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers, resolveCoverPriorityPaperTotal, isSourceBookletOrInsertText } from './IntakePreFlightStage.js';
 import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { resolveArtifactForFile as resolveSharedArtifactForFile } from './DocumentIngestor.js';
@@ -522,12 +522,11 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 hasSeparateOfficialSchemeUpload: Boolean(deferredSchemePdfFiles.length > 0 || interceptedSchemeImages.length > 0),
                 sourceIsDigitalPdf: msSourceIsDigitalPdf,
                 msAlreadyInDb,
+                qpAlreadyInDb: ctx.digitalPaperStructure?.source === 'db_qp',
                 qpSourceIsDigitalPdf,
                 digitalQpPageTexts,
                 preExtractedDigitalQuestions:
-                    ctx.digitalPaperStructure &&
-                    ctx.digitalPaperStructure.source !== 'db_qp' &&
-                    ctx.digitalPaperStructure.questions.length > 0
+                    ctx.digitalPaperStructure && ctx.digitalPaperStructure.questions.length > 0
                         ? ctx.digitalPaperStructure.questions
                         : undefined,
                 auditContext: {
@@ -690,10 +689,18 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             paperCode: firstMatch.paperCode || firstMatch.examCode,
             paperTitle: firstMatch.paperTitle
         });
-        if (dbResolvedProfile.key !== subjectProfile.key && subjectGate.confident && subjectGate.key === subjectProfile.key) {
+        const gateProtectsProfile =
+            subjectGate.confident &&
+            subjectGate.key &&
+            (subjectGate.key === subjectProfile.key ||
+                (subjectProfile.key === 'UNIVERSAL_BYOMS' &&
+                    subjectGate.key !== 'MATHS' &&
+                    subjectGate.key !== 'ENGLISH_LANGUAGE' &&
+                    subjectGate.key !== 'ENGLISH_LITERATURE'));
+        if (dbResolvedProfile.key !== subjectProfile.key && gateProtectsProfile) {
             // A single DB match must not override a confident page-vote subject.
             console.log(
-                `🛡️ [SUBJECT-GATE] Ignored DB-match subject refinement "${firstMatch.paperCode || firstMatch.paperTitle}" -> ${dbResolvedProfile.key}; keeping confident ${subjectProfile.key}`
+                `🛡️ [SUBJECT-GATE] Ignored DB-match subject refinement "${firstMatch.paperCode || firstMatch.paperTitle}" -> ${dbResolvedProfile.key}; keeping confident ${subjectProfile.key} (${subjectGate.key})`
             );
         } else if (dbResolvedProfile.key !== subjectProfile.key) {
             subjectProfile = dbResolvedProfile;
@@ -931,18 +938,23 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         const pageGeo = geometryResults?.[originalIdx];
         const isGeoCover = Boolean(pageGeo?.is_cover_page);
         const geoTextSnippet = `${pageGeo?.evidence_text_snippet || ''} ${pageGeo?.visual_observations || ''} ${pageGeo?.unofficial_reason || ''}`;
+        const isReferenceInsert =
+            Boolean(pageGeo?.is_reference_insert) ||
+            (originalIdx > 0 && isSourceBookletOrInsertText(`${pageOcrText} ${geoTextSnippet}`));
         const isFrontCover = detectIsFrontCover({
             isGeoCover,
             originalIdx,
             isMeta,
             pageOcrText,
             mapperCategory: pageRawResult?.category,
-            geoTextSnippet
+            geoTextSnippet,
+            isReferenceInsert
         });
         const hasVerifiedCoverEvidence = hasVerifiedFrontCoverEvidence({
             isGeoCover,
             pageOcrText,
-            geoTextSnippet
+            geoTextSnippet,
+            isReferenceInsert
         });
 
         // Detect printed booklet page number from OCR first, falling back to preFlight geometry (essential for blank/meta pages skipped by Surgical OCR)
@@ -973,9 +985,25 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             isMeta,
             isFrontCover,
             hasVerifiedCoverEvidence,
+            isReferenceInsert,
             debugQ: [...new Set(debugQList)].join(', ')
         };
     });
+
+    // Propagate isReferenceInsert onto trailing pages of the same PDF that follow a Source Booklet / Insert cover page
+    for (let i = 2; i < pageSortMap.length; i++) {
+        const entry = pageSortMap[i];
+        const prev = pageSortMap[i - 1];
+        if (
+            !entry.isReferenceInsert &&
+            prev.isReferenceInsert &&
+            entry.filename === prev.filename &&
+            (entry.minQ === 999999 || (typeof entry.bookletPage === 'number' && entry.bookletPage <= 8))
+        ) {
+            entry.isReferenceInsert = true;
+            entry.isFrontCover = false;
+        }
+    }
 
     // Guard against Mapper labeling multiple interior blank/continuation pages as 'frontPage':
     // if >1 page claims to be a front cover, demote unverified mapper-only candidates so they
@@ -1022,6 +1050,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             current.minQ === 999999 &&
             prev.minQ !== 999999 &&
             !current.isFrontCover &&
+            !current.isReferenceInsert &&
             !isSpreadCoverBeforeQ1 &&
             !isDifferentLooseFileMeta
         ) {

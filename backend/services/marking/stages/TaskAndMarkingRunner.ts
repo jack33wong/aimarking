@@ -15,6 +15,11 @@ import type UsageTracker from '../../../utils/UsageTracker.js';
 import { recoverGenericTotalMarks, getAnnotationMarkVal, applyPointBasedGuillotine } from './MarkingVerificationStage.js';
 import { pruneUnattemptedOptionalTasks } from './PipelineQuotaHelpers.js';
 import { reconcileAndValidatePaperBudgets } from '../../../domain/marking/QuestionBudgetResolver.js';
+import {
+    planMarkingChunksForTask,
+    attachStimulusAndReferencePages,
+    reassembleChunkedQuestionResults
+} from '../../../domain/marking/MarkingChunkPlanner.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { emitEarlyExit } from './PipelineExitService.js';
 
@@ -428,6 +433,34 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
     progressCallback(createProgressData(6, `Marking ${tasksWithSchemes.length} question(s)...`, MULTI_IMAGE_STEPS));
     const logMarkingComplete = logStep('Marking', 'ai-marking');
 
+    // Attach referenced Source Booklet / Insert / standalone Figure pages (read-only; never mutates task.sourcePages)
+    const stimulusPageTexts = new Map<number, string>();
+    if (ctx.intakePdfArtifacts && ctx.intakePdfArtifacts.size > 0) {
+        for (const page of standardizedPages) {
+            const fileIdx = Number((page as any)?._sourceIndex ?? (page as any)?._fileIndex ?? 0);
+            const artifact = ctx.intakePdfArtifacts.get(fileIdx);
+            if (!artifact?.isDigitalTextRich) continue;
+            const localPdfPageIdx = Number(
+                (page as any)?._localPdfPageIndex ??
+                (page as any)?.originalPageIndex ??
+                page.pageIndex
+            );
+            const txt = artifact.pageTexts[localPdfPageIdx];
+            if (typeof txt === 'string' && txt.trim().length > 0) {
+                stimulusPageTexts.set(page.pageIndex, txt);
+            }
+        }
+    }
+    attachStimulusAndReferencePages({
+        tasks: tasksWithSchemes,
+        standardizedPages,
+        allPagesOcrData,
+        geometryResults,
+        pageTextByPageIndex: stimulusPageTexts,
+        pageSortMap,
+        oldToNewIndex
+    });
+
     // Call the refactored function for each task (works for 1 or many)
     let allQuestionResults: QuestionResult[] = await withPerformanceLogging(
         'AI Marking',
@@ -509,18 +542,36 @@ export async function executeMarkingTasksBatch(params: {
     } = params;
 
     const { PROCESSING_CONSTANTS } = await import('../../../config/constants.js');
+    // Pillar 1: Expand ONLY large composite questions into parallel marking chunks;
+    // Maths, standalone essays, and compact questions stay as 1 call ($0 extra cost).
+    const parentTasksByNumber = new Map<string, MarkingTask>();
+    const expandedTasks: MarkingTask[] = [];
+    for (const t of tasksWithSchemes) {
+        const chunks = planMarkingChunksForTask(t, { subjectProfile });
+        if (chunks.length > 1) {
+            parentTasksByNumber.set(String(t.questionNumber), t);
+            console.log(
+                `🧩 [CHUNK-PLANNER] Split composite Q${t.questionNumber} (${t.sourcePages?.length || 0}p, ${t.markingScheme?.totalMarks || '?'}m) into ${chunks.length} parallel chunk(s).`
+            );
+            expandedTasks.push(...chunks);
+        } else {
+            expandedTasks.push(t);
+        }
+    }
+
     // Implement Worker Pool for Marking (Concurrency Limit: Global)
     // This prevents "thundering herd" on the API and network saturation
     const MARKING_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
+    const nonChunkedTasks = expandedTasks.filter((t: any) => !(t?._chunkCount > 1));
     const mcqPrecomputed = await precomputeObjectiveMcqBatches(
-        tasksWithSchemes,
+        nonChunkedTasks,
         actualModel as ModelType,
         usageTracker,
         customText,
         studentInstructionOpts
     );
     const precomputedMcqResponses = await precomputePointBasedBatches(
-        tasksWithSchemes,
+        nonChunkedTasks,
         actualModel as ModelType,
         usageTracker,
         customText,
@@ -528,7 +579,7 @@ export async function executeMarkingTasksBatch(params: {
         studentInstructionOpts
     );
     const results: QuestionResult[] = [];
-    const queue = [...tasksWithSchemes];
+    const queue = [...expandedTasks];
 
     const runSingleMarkingTask = async (task: any): Promise<void> => {
         const mockRes = {
@@ -543,7 +594,10 @@ export async function executeMarkingTasksBatch(params: {
             }
         } as any;
 
-        const precomputedRaw = precomputedMcqResponses.get(String(task.questionNumber));
+        const taskLookupKey = String((task as any)._chunkKey || task.questionNumber);
+        const precomputedRaw = (task as any)._chunkCount > 1
+            ? undefined
+            : precomputedMcqResponses.get(taskLookupKey);
         try {
             const result = await executeMarkingForQuestion(
                 task,
@@ -655,6 +709,12 @@ export async function executeMarkingTasksBatch(params: {
                 result.databaseQuestionText = task.databaseQuestionText;
             }
 
+            if (task._parentQuestionNumber) {
+                (result as any)._parentQuestionNumber = task._parentQuestionNumber;
+                (result as any)._chunkIndex = task._chunkIndex;
+                (result as any)._chunkCount = task._chunkCount;
+                (result as any)._chunkSubQuestions = task._chunkSubQuestions;
+            }
             results.push(result);
         } catch (error: any) {
             console.error(`❌ Worker failed for Q${task.questionNumber}:`, error);
@@ -686,7 +746,7 @@ export async function executeMarkingTasksBatch(params: {
             modelLower === 'thinking'
         );
     const liveQueueIndices = queue
-        .map((t, idx) => (!precomputedMcqResponses.has(String(t.questionNumber)) ? idx : -1))
+        .map((t, idx) => (!((t as any)._chunkCount > 1) && !precomputedMcqResponses.has(String((t as any)._chunkKey || t.questionNumber)) ? idx : -1))
         .filter(idx => idx >= 0);
     const liveOfficialIndices = liveQueueIndices.filter(idx => !Boolean(queue[idx]?.markingScheme?.isGeneric));
     const liveGenericIndices = liveQueueIndices.filter(idx => Boolean(queue[idx]?.markingScheme?.isGeneric));
@@ -733,9 +793,14 @@ export async function executeMarkingTasksBatch(params: {
         processNext();
     });
 
+    // Re-assemble any chunked composite questions back into their single canonical parent QuestionResult
+    const finalResults = parentTasksByNumber.size > 0
+        ? reassembleChunkedQuestionResults(results, parentTasksByNumber)
+        : results;
+
     // FIX: Sort results by question number to ensure consistent order (e.g., Q12 before Q13)
     // The worker pool completes tasks in random order, so we must sort explicitly.
-    results.sort((a, b) => {
+    finalResults.sort((a, b) => {
         const qA = String(a.questionNumber);
         const qB = String(b.questionNumber);
 
@@ -751,5 +816,5 @@ export async function executeMarkingTasksBatch(params: {
         return qA.localeCompare(qB, undefined, { numeric: true, sensitivity: 'base' });
     });
 
-    return results;
+    return finalResults;
 }

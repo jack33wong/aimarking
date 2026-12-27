@@ -20,6 +20,7 @@ export interface OfficialMsAndQpCatalogJob {
   hasSeparateOfficialSchemeUpload?: boolean;
   sourceIsDigitalPdf?: boolean;
   msAlreadyInDb?: boolean;
+  qpAlreadyInDb?: boolean;
   qpSourceIsDigitalPdf?: boolean;
   digitalQpPageTexts?: string[];
   preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
@@ -130,6 +131,7 @@ export async function executeAutoCatalogJob(
       hasSeparateOfficialSchemeUpload: job.hasSeparateOfficialSchemeUpload,
       sourceIsDigitalPdf: job.sourceIsDigitalPdf,
       msAlreadyInDb: job.msAlreadyInDb,
+      qpAlreadyInDb: job.qpAlreadyInDb,
       qpSourceIsDigitalPdf: job.qpSourceIsDigitalPdf,
       digitalQpPageTexts: job.digitalQpPageTexts,
       preExtractedDigitalQuestions: job.preExtractedDigitalQuestions,

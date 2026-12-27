@@ -1,0 +1,2149 @@
+Session ID: sub-1798359983034-220u1s
+User: minnat.hamza@gmail.com
+Device / Browser (UA): Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15
+
+================================================================================
+TURN 1: PRE_INSPECT | 2026-12-27T08:26:15.460Z | Model: lite | Status: OK | Duration: 6.5s
+Submission ID: pi-1798359975454-5de1b3988102
+Student Input:
+IAL_ECONOMICS_2022_Oct_U1_QP.pdf (3544KB), October 2022 (IAL) MS.pdf (254KB)
+Raw AI Response:
+[READY | student_work] Pearson Edexcel · WEC11/01 · October 2022 · Economics · Using your attached mark scheme · Ready to mark
+--------------------------------------------------------------------------------
+[2026-12-27T08:26:08.960Z] [LOG] 
+🔍 [PRE-INSPECT] Starting pre-inspection for 2 file(s) (user: gaRRI56GEUUnLFwRfqGdkCpO5Xk1, plan: free)...
+[2026-12-27T08:26:09.916Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=636 out=84 (thoughts=0) | cost=$0.000401
+[2026-12-27T08:26:09.917Z] [LOG] 🧭 [PDF-ROLE-LLM] "October 2022 (IAL) MS.pdf" -> role=mark_scheme | board=Pearson Edexcel | code=WEC11/01 | series=October 2022
+[2026-12-27T08:26:09.917Z] [LOG] ⚡ [PRE-INSPECT] PDF "October 2022 (IAL) MS.pdf" (27 page(s), digital Mark Scheme already identified via text LLM: Pearson Edexcel WEC11/01) -> skipping 96-DPI rasterization & Vision call
+[2026-12-27T08:26:09.921Z] [LOG] 📄 [PRE-INSPECT FILE] October 2022 (IAL) MS.pdf (application/pdf, 254KB, 27p) | role=mark_scheme | subj=Economics | hw=false | printedQ=true | firstQ=N/A | obs="Digital mark scheme PDF (identified via text LLM)"
+[2026-12-27T08:26:09.927Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=833 out=79 (thoughts=0) | cost=$0.000447
+[2026-12-27T08:26:09.927Z] [LOG] 🧭 [PDF-ROLE-LLM] "IAL_ECONOMICS_2022_Oct_U1_QP.pdf" -> role=student_paper | board=Pearson Edexcel | code=WEC11/01 | series=-
+[2026-12-27T08:26:09.927Z] [LOG] 📄 [PRE-INSPECT] PDF "IAL_ECONOMICS_2022_Oct_U1_QP.pdf" (32 page(s), client-sampled) -> sampling page indices [0, 2, 16] at 96 DPI
+[2026-12-27T08:26:09.929Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-27T08:26:09.944Z] [LOG] ✨ [PDF-REPAIR] Validated 3 pages. Ready for chunked rasterization.
+[2026-12-27T08:26:09.945Z] [LOG] ✂️ [PDF Processing] Pre-rasterization filter: rasterizing 3/3 selected page(s).
+[2026-12-27T08:26:13.714Z] [LOG] ✅ [PDF Processing] Converted 3 pages at 96 DPI in 3.79s.
+[2026-12-27T08:26:15.405Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=5,231 out=316 (thoughts=0) | cost=$0.002359
+[2026-12-27T08:26:15.450Z] [LOG] 📄 [PRE-INSPECT FILE] IAL_ECONOMICS_2022_Oct_U1_QP.pdf (application/pdf, 3544KB, 32p) | role=student_paper | subj=Economics | hw=true | printedQ=true | firstQ=3 | obs="Clear Edexcel Economics A-Level front cover page with candidate boxes. / Economics multiple choice questions with student handwriting ticks." | snippet="In the Netherlands the cross-elasticity of demand for organic meat"
+[2026-12-27T08:26:15.457Z] [LOG] ✅ [PRE-INSPECT] Complete in 6.50s | status=ready | docType=student_work | msSource=user_attached | board=Pearson Edexcel | subject=Economics | paper=WEC11/01 | series=October 2022 | reqs=3 | tokens=7,179 | cost=$0.003207
+[2026-12-27T08:26:15.459Z] [LOG] 
+📊 [PRE-INSPECT USAGE]
+
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |        6,700 |                  479 |      3 |    $0.003207 |      0.32
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |        6,700 |                  479 |      3 |    $0.003207 |      0.32
+=========================================================================================================================
+
+📊 [FUNNEL] marking_submit_clicked | gaRRI56GEUUnLFwRfqGdkCpO5Xk1 | isGuest=false | files=2 | ms=true
+
+================================================================================
+TURN 2: MARKING | 2026-12-27T08:29:19.561Z | Model: fast | Status: OK | Duration: 168.5s
+Submission ID: sub-1798359983034-220u1s
+Score: 69/80
+Student Input:
+Mark according to ial Edexcel examiner thorough marking every single question and objectives
+--------------------------------------------------------------------------------
+[2026-12-27T08:26:30.221Z] [LOG] 
+🔄 ========== UNIFIED PIPELINE START ==========
+[2026-12-27T08:26:30.221Z] [LOG] 🔄 ============================================
+
+[2026-12-27T08:26:30.255Z] [LOG] ✅ [INPUT VALIDATION] COMPLETED in 0.0s (VALIDATION)
+[2026-12-27T08:26:30.742Z] [LOG] 📄 [INTAKE-PDF-TEXT] "October 2022 (IAL) MS.pdf": 27p | digital=true (bornDigital=true, nonEmpty=26/27, chars=26,109)
+[2026-12-27T08:26:30.929Z] [LOG] 📄 [INTAKE-PDF-TEXT] "IAL_ECONOMICS_2022_Oct_U1_QP.pdf": 32p | digital=true (bornDigital=true, nonEmpty=29/32, chars=118,681)
+[2026-12-27T08:26:30.929Z] [LOG] [INPUT TYPE] Detected: Multiple PDFs (2 files)
+[2026-12-27T08:26:31.169Z] [LOG] 🏷️ [USER FILE ROLE] Overriding PDF "October 2022 (IAL) MS.pdf" -> mark_scheme (user selection).
+[2026-12-27T08:26:31.259Z] [LOG] ⏭️  [DEFERRED-MS-PDF] Holding Mark Scheme PDF "October 2022 (IAL) MS.pdf" off Stage 1 rasterization until DB pre-check.
+[2026-12-27T08:26:31.259Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-27T08:26:31.280Z] [LOG] ✨ [PDF-REPAIR] Validated 32 pages. Ready for chunked rasterization.
+[2026-12-27T08:27:11.328Z] [LOG] ✅ [PDF Processing] Converted 32 pages at 220 DPI in 40.07s.
+[2026-12-27T08:27:11.425Z] [LOG] 📊 [RAW UPLOAD] User gaRRI56GEUUnLFwRfqGdkCpO5Xk1 (free) uploaded 32 raw page(s) pre-geometry.
+[2026-12-27T08:27:15.969Z] [LOG] ✅ [VISION ORIENTATION CHECK] COMPLETED in 4.3s (GOOGLE CLOUD VISION)
+[2026-12-27T08:27:16.071Z] [LOG] ♻️ [PRE-INSPECT REUSE] Reused cached geometry for 4 page(s) from token pi-1798359975454-5de1b3988102 (merged preInspect cost: $0.003207)
+[2026-12-27T08:27:18.460Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=7,891 out=681 (thoughts=0) | cost=$0.004070
+[2026-12-27T08:27:18.571Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=7,891 out=390 (thoughts=0) | cost=$0.003342
+[2026-12-27T08:27:19.001Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=7,891 out=592 (thoughts=0) | cost=$0.003847
+[2026-12-27T08:27:22.588Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=6,295 out=1,133 (thoughts=0) | cost=$0.004721
+[2026-12-27T08:27:23.267Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=fast     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=1,224 out=133 (thoughts=0) | cost=$0.000700
+[2026-12-27T08:27:23.268Z] [LOG] 🛡️ [BYOMS MODE] Uploaded Marking Scheme enabled alongside 32 non-Maths/English page(s). Enabling Universal Subject Marking!
+[2026-12-27T08:27:23.269Z] [LOG] ✅ [SEMANTIC GEOMETRY CHECK] COMPLETED in 7.3s (FAST (HARDCODED))
+[2026-12-27T08:27:23.272Z] [LOG] 📊 [PAGE GATING] User gaRRI56GEUUnLFwRfqGdkCpO5Xk1 (free): 32 student page(s) to grade (32 post-split page(s), 0 mark scheme page(s) exempted).
+[2026-12-27T08:27:38.903Z] [LOG] ⚡ [PREPROCESSING] Single-pass display-only preprocessing on 13/32 non-handwritten page(s).
+[2026-12-27T08:27:38.903Z] [LOG] ✅ [PREPROCESSING] COMPLETED in 15.3s (IMAGE-PROCESSING)
+[2026-12-27T08:27:38.918Z] [LOG] ⚡ [DIGITAL-STRUCTURE] Loaded verified structure from DB fullExamPapers for WEC11/01 (100/80m, $0.00 LLM).
+[2026-12-27T08:27:39.710Z] [LOG] 🤖 [LLM-EXEC] phase=mapper         | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=7,426 out=198 (thoughts=0) | cost=$0.002723
+[2026-12-27T08:27:39.712Z] [LOG] ⚡ [FAST-DIGITAL-MAPPER] Mapped 32 born-digital PDF page(s) via text-only Lite (0 Vision tokens) in 0.79s.
+[2026-12-27T08:27:39.749Z] [LOG] [CLASSIFICATION] Using pre-computed pageMaps from pipeline
+[2026-12-27T08:27:39.753Z] [LOG] 📦 [CLASSIFICATION-PACK] Packed 12 mapped task(s) into 7 batched call(s) (max 5 pages / 6 Qs per call).
+[2026-12-27T08:27:42.084Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,411 out=228 (thoughts=0) | cost=$0.005326
+[2026-12-27T08:27:42.748Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,411 out=502 (thoughts=0) | cost=$0.007381
+[2026-12-27T08:27:42.799Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,411 out=494 (thoughts=0) | cost=$0.007321
+[2026-12-27T08:27:42.818Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,045 out=323 (thoughts=0) | cost=$0.006990
+[2026-12-27T08:27:42.842Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,025 out=444 (thoughts=0) | cost=$0.007867
+[2026-12-27T08:27:42.897Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,411 out=527 (thoughts=0) | cost=$0.007569
+[2026-12-27T08:27:43.055Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,584 out=655 (thoughts=0) | cost=$0.010288
+[2026-12-27T08:27:43.089Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,025 out=516 (thoughts=0) | cost=$0.008408
+[2026-12-27T08:27:43.780Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,025 out=867 (thoughts=0) | cost=$0.011040
+[2026-12-27T08:27:44.505Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=4,123 out=969 (thoughts=0) | cost=$0.013452
+[2026-12-27T08:27:46.125Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,468 out=375 (thoughts=0) | cost=$0.006515
+[2026-12-27T08:27:46.131Z] [LOG] ✅ [CLASSIFICATION] COMPLETED in 7.2s (FAST)
+[2026-12-27T08:27:46.131Z] [LOG] 🧭 [SUBJECT-ROUTER] Paper="WEC11/01" -> Profile="UNIVERSAL_BYOMS" | Paradigm="POINT_BASED" | OCR="VISION_VERBATIM"
+[2026-12-27T08:27:46.131Z] [LOG] 🛡️ [SUBJECT-GATE] Not confident | top subject UNSUPPORTED_SUBJECT is not gateable
+[2026-12-27T08:27:46.141Z] [LOG] 📋 [BLANK-QUESTION-KEEP] Preserved blank question page(s) [6, 19] in Marking Mode so the total denominator reflects the full exam.
+[2026-12-27T08:27:46.142Z] [LOG] 
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[2026-12-27T08:27:46.142Z] [LOG] 🔀 [PERFECT SPLIT] Building standalone structures with re-indexing
+[2026-12-27T08:27:46.142Z] [LOG] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[2026-12-27T08:27:46.142Z] [LOG] 🎯 [MODE ROUTING] Pure marking mode
+[2026-12-27T08:27:46.143Z] [LOG] 
+✅ Perfect split complete - each mode has consecutive 0-based indices
+[2026-12-27T08:27:46.143Z] [LOG] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[2026-12-27T08:27:46.157Z] [LOG] 🔍 [MODE DETECTION] Analysis (AFTER overrides):
+[2026-12-27T08:27:46.157Z] [LOG]   - All question-only: false
+[2026-12-27T08:27:46.157Z] [LOG]   - Has mixed content: false
+[2026-12-27T08:27:46.157Z] [LOG]   - Has any student work: true
+[2026-12-27T08:27:46.157Z] [LOG]   - Selected mode: Marking Mode
+[2026-12-27T08:27:46.158Z] [LOG] 🎯 [OCR ROUTING] Surgical Mathpix routing: Skipping 12 non-exam pages.
+[2026-12-27T08:27:46.159Z] [LOG] 🔒 [USER-MS-PRIORITY] User uploaded marking scheme detected (1 PDF(s), 0 image(s)). Bypassing DB cover-guess override and running 4-tier exact cascade.
+[2026-12-27T08:27:46.174Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 1 ($0.00 extra)
+[2026-12-27T08:27:46.180Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 2 ($0.00 extra)
+[2026-12-27T08:27:46.181Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 3 ($0.00 extra)
+[2026-12-27T08:27:46.183Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 4 ($0.00 extra)
+[2026-12-27T08:27:46.196Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 5 ($0.00 extra)
+[2026-12-27T08:27:46.198Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 7 ($0.00 extra)
+[2026-12-27T08:27:46.199Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 8 ($0.00 extra)
+[2026-12-27T08:27:46.207Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 9 ($0.00 extra)
+[2026-12-27T08:27:46.219Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 10 ($0.00 extra)
+[2026-12-27T08:27:46.222Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 11 ($0.00 extra)
+[2026-12-27T08:27:46.226Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 12 ($0.00 extra)
+[2026-12-27T08:27:46.228Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 13 ($0.00 extra)
+[2026-12-27T08:27:46.230Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 14 ($0.00 extra)
+[2026-12-27T08:27:46.240Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 15 ($0.00 extra)
+[2026-12-27T08:27:46.243Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 16 ($0.00 extra)
+[2026-12-27T08:27:46.246Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 17 ($0.00 extra)
+[2026-12-27T08:27:46.259Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 20 ($0.00 extra)
+[2026-12-27T08:27:46.261Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 21 ($0.00 extra)
+[2026-12-27T08:27:46.264Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 22 ($0.00 extra)
+[2026-12-27T08:27:46.266Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 23 ($0.00 extra)
+[2026-12-27T08:27:46.267Z] [LOG] ✅ [OCR PROCESSING] COMPLETED in 0.1s (GOOGLE-VISION)
+[2026-12-27T08:27:46.300Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-27T08:27:46.360Z] [LOG] ✨ [PDF-REPAIR] Validated 27 pages. Ready for chunked rasterization.
+[2026-12-27T08:27:46.360Z] [LOG] ✂️ [PDF Processing] Pre-rasterization filter: rasterizing 6/27 selected page(s).
+[2026-12-27T08:27:48.430Z] [LOG] ✅ [PDF Processing] Converted 6 pages at 120 DPI in 2.13s.
+[2026-12-27T08:27:48.877Z] [LOG] ⚡ [MarkingSchemeParser] Digital-Text Fast-Path: Parsing 27-page MS in 1 unified call (31,623 chars, 6 selective diagram image(s), model=gemini-helium)...
+[2026-12-27T08:28:10.524Z] [LOG] 🤖 [LLM-EXEC] phase=markingScheme  | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=14,318 out=6,836 (thoughts=0) | cost=$0.072747
+[2026-12-27T08:28:10.539Z] [LOG] ✅ [MarkingSchemeParser] Digital-Text Fast-Path extracted 18 question(s) cleanly from 27-page PDF (6 diagram image(s) rasterized, 21 text-only page(s) skipped rasterization).
+[2026-12-27T08:28:10.542Z] [LOG] ✅ [SCHEME PARSER] Tier-2 digital marking scheme extracted (18 question(s)).
+[2026-12-27T08:28:10.542Z] [LOG] ✅ [CUSTOM SCHEME PARSING] COMPLETED in 24.4s (GEMINI-HELIUM)
+[2026-12-27T08:28:10.542Z] [LOG] ✅ [SCHEME PARSER] Extracted marking scheme via tier2_digital_llm (gemini-helium).
+[2026-12-27T08:28:10.553Z] [LOG] 🛡️ [SUBJECT-GATE] Not enforced: top subject UNSUPPORTED_SUBJECT is not gateable
+[2026-12-27T08:28:10.569Z] [LOG] 🔒 [USER-MS-LOCK] Keeping user-uploaded mark scheme active (18 key(s), force=false).
+[2026-12-27T08:28:10.585Z] [WARN] ⚠️ [AUTO-CATALOG] Pearson Edexcel WEC11/01 October 2022: Multi-option official scheme: sum of all optional questions (100 marks) exceeds candidate paper total (80 marks)
+[2026-12-27T08:28:10.585Z] [WARN] ⚠️ [AUTO-CATALOG] Pearson Edexcel WEC11/01 October 2022: Ignoring question number(s) not in mark scheme: 21
+[2026-12-27T08:28:10.683Z] [LOG] 📚 [AUTO-CATALOG] Saved official Pearson Edexcel Economics (WEC11/01 - October/November 2022, 100 marks) marking scheme to Firestore markingSchemes/official_pearson_edexcel_wec11_01_autumn_2022!
+[2026-12-27T08:28:10.708Z] [LOG] 
+🔍 [DETECTION CONTEXT]
+[2026-12-27T08:28:10.708Z] [LOG]    Strategy: Global Search
+[2026-12-27T08:28:10.708Z] [LOG]    Pool Size: 0 papers, 0 total question candidates
+[2026-12-27T08:28:10.709Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-12-27T08:28:10.709Z] [LOG] 
+📋 [DETECTION AUDIT REPORT]
+[2026-12-27T08:28:10.709Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-12-27T08:28:10.709Z] [LOG] | Q#   | Input Text (Fragment)                       | Match Result / Paper Title                         | Score | Status        |
+[2026-12-27T08:28:10.709Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-12-27T08:28:10.709Z] [LOG] | 1    | Which one of the following statements is a... | Edexcel IAL WEC11/01 October 2022 Q1               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 2    | The table shows the changes in electricity... | Edexcel IAL WEC11/01 October 2022 Q2               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 3    | In the Netherlands the cross-elasticity of... | Edexcel IAL WEC11/01 October 2022 Q3               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 4    | The diagram shows the production possibili... | Edexcel IAL WEC11/01 October 2022 Q4               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 5    | In the UK, consumers who remain loyal to t... | Edexcel IAL WEC11/01 October 2022 Q5               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 6    | The diagram shows the market for a sugar-s... | Edexcel IAL WEC11/01 October 2022 Q6               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 7    | In the USA the income elasticity of demand... | Edexcel IAL WEC11/01 October 2022 Q7               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 8    | In 1960 Lake Chad in Central Africa was la... | Edexcel IAL WEC11/01 October 2022 Q8               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 9    |                                               | Edexcel IAL WEC11/01 October 2022 Q9               | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.709Z] [LOG] | 10   | In February 2021, British Gas increased th... | Edexcel IAL WEC11/01 October 2022 Q10              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 11   | Between August 2020 and August 2021 the wo... | Edexcel IAL WEC11/01 October 2022 Q11              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 12   | Study Extracts A, B and C and Figure 1 in ... | Edexcel IAL WEC11/01 October 2022 Q12              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 12a  | Define the term 'external costs' (Extract ... | Edexcel IAL WEC11/01 October 2022 Q12              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 12b  | With reference to the second paragraph of ... | Edexcel IAL WEC11/01 October 2022 Q12              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 12c  | With reference to Extract A, analyse two r... | Edexcel IAL WEC11/01 October 2022 Q12              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 12d  | With reference to Extract B and Figure 1, ... | Edexcel IAL WEC11/01 October 2022 Q12              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 12e  | With reference to Extract C and your own k... | Edexcel IAL WEC11/01 October 2022 Q12              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 13   |                                               | Edexcel IAL WEC11/01 October 2022 Q13              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 14   |                                               | Edexcel IAL WEC11/01 October 2022 Q14              | 1.000 | ✅ SUCCESS      |
+[2026-12-27T08:28:10.710Z] [LOG] | 21   | Indicate which question you are answering ... | N/A                                                | 0.000 | ❌ FAILED (Low Similarity) |
+[2026-12-27T08:28:10.710Z] [LOG] | 22   |                                               | N/A                                                | 0.000 | ❌ FAILED (No Text) |
+[2026-12-27T08:28:10.710Z] [LOG] | 23   |                                               | N/A                                                | 0.000 | ❌ FAILED (No Text) |
+[2026-12-27T08:28:10.710Z] [LOG] | 24   |                                               | N/A                                                | 0.000 | ❌ FAILED (No Text) |
+[2026-12-27T08:28:10.710Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+
+[2026-12-27T08:28:10.710Z] [LOG] 📝 [DETECTION FULL EXTRACTED TEXT]
+[2026-12-27T08:28:10.710Z] [LOG] --- Q1 (Extracted Full Text) ---
+Which one of the following statements is a consequence of diminishing marginal utility? (Total for Question 1 = 1 mark)
+[2026-12-27T08:28:10.710Z] [LOG] --- Q2 (Extracted Full Text) ---
+The table shows the changes in electricity generation from two sources in selected countries between 2019 and 2020. Context: Table shows Coal and Solar percentage changes for Italy (-31%, +12%), India (-20%, +6%), South Korea (-11%, +26%), and USA (-40%, +45%). Which one of the following can be deduced from the table? (Total for Question 2 = 1 mark)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q3 (Extracted Full Text) ---
+In the Netherlands the cross-elasticity of demand for organic meat with respect to a change in the price of non-organic meat is +0.5. Which one of the following can be deduced from this information? (Total for Question 3 = 1 mark)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q4 (Extracted Full Text) ---
+The diagram shows the production possibility frontier for an economy currently operating at point X. Which one of the following can be deduced from the diagram? (Total for Question 4 = 1 mark)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q5 (Extracted Full Text) ---
+In the UK, consumers who remain loyal to their broadband provider pay, on average, an extra £113 per year. Which one of the following is an example of inertia in the broadband market? (Total for Question 5 = 1 mark)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q6 (Extracted Full Text) ---
+The diagram shows the market for a sugar-sweetened drink in Peru. In 2018 Peru's Government imposed an ad valorem tax on sugar-sweetened drinks. Which one of the following shows the value of the consumer incidence of the tax? (Total for Question 6 = 1 mark)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q7 (Extracted Full Text) ---
+In the USA the income elasticity of demand for margarine is –0.2. In April 2021 real incomes increased by 15%.
+Draw a diagram to illustrate the likely impact of this increase in real incomes on the equilibrium price and quantity of margarine. (4 marks)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q8 (Extracted Full Text) ---
+In 1960 Lake Chad in Central Africa was large enough to provide the local farmers with water to irrigate their crops. However, by 2017 there had been a 90% reduction in the size of the lake. The farmers could no longer use water from the lake for irrigation.
+With reference to Lake Chad, explain the difference between a free good and an economic good. (4 marks)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q9 (Extracted Full Text) ---
+(empty)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q10 (Extracted Full Text) ---
+In February 2021, British Gas increased the price of gas by 22%. As a result, the number of British Gas customers decreased by 350 000 to 17 000 000.
+Ceteris paribus, calculate the price elasticity of demand for gas from British Gas. Show your workings. (4 marks)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q11 (Extracted Full Text) ---
+Between August 2020 and August 2021 the world price of nectarines decreased from $1.83 to $1.42 per kg. This was caused by a good harvest in Spain, the world's largest producer.
+Explain the likely impact of this change in price on consumer surplus in the market for nectarines.
+Illustrate your answer with an appropriate diagram. (4 marks)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q12 (Extracted Full Text) ---
+Study Extracts A, B and C and Figure 1 in the Source Booklet before answering Question 12.
+(Total for Question 12 = 34 marks)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q12a (Extracted Full Text) ---
+Define the term 'external costs' (Extract C, line 11). (2)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q12b (Extracted Full Text) ---
+With reference to the second paragraph of Extract A, explain the phrase 'the supply of semiconductors is inelastic.' (4)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q12c (Extracted Full Text) ---
+With reference to Extract A, analyse two reasons why semiconductor prices 'increased on average by 20%'. Illustrate your answer with a supply and demand diagram. (6)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q12d (Extracted Full Text) ---
+With reference to Extract B and Figure 1, examine two likely effects of excess demand for semiconductors on car manufacturers. (8)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q12e (Extracted Full Text) ---
+With reference to Extract C and your own knowledge, discuss the possible microeconomic effects of the subsidies paid to semiconductor manufacturers in the USA. Illustrate your answer with an appropriate diagram. (14)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q13 (Extracted Full Text) ---
+(empty)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q14 (Extracted Full Text) ---
+(empty)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q21 (Extracted Full Text) ---
+Indicate which question you are answering by marking a cross in the box. If you change your mind, put a line through the box and then indicate your new question with a cross. Chosen question number: Question 13 / Question 14. Write your answer here:
+[2026-12-27T08:28:10.711Z] [LOG] --- Q22 (Extracted Full Text) ---
+(empty)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q23 (Extracted Full Text) ---
+(empty)
+[2026-12-27T08:28:10.711Z] [LOG] --- Q24 (Extracted Full Text) ---
+(empty)
+[2026-12-27T08:28:10.711Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+
+[2026-12-27T08:28:10.711Z] [LOG] 
+📊 [QUESTION DETECTION STATISTICS]
+[2026-12-27T08:28:10.711Z] [LOG]    Total questions: 23
+[2026-12-27T08:28:10.711Z] [LOG]    Detected: 19/23
+[2026-12-27T08:28:10.712Z] [LOG]    Not detected: 4
+[2026-12-27T08:28:10.712Z] [LOG] ✅ [QUESTION DETECTION] COMPLETED in 0.2s (QUESTION-DETECTION)
+[2026-12-27T08:28:10.721Z] [LOG] 🔄 [PDF STRAIGHTENER] Detected out-of-order pages inside PDF (inversions=2, displacedCover=true). Straightening into logical question order...
+[2026-12-27T08:28:10.722Z] [LOG] 
+🔄 [OCR RE-ID] Regenerating Global Block IDs to match new Page Indices...
+[2026-12-27T08:28:10.724Z] [LOG] ✅ [OCR RE-ID] Completed. Blocks are now synchronized with physical pages.
+[2026-12-27T08:28:10.724Z] [LOG] ✅ [DIMENSIONS REBUILD] Map refreshed for 32 re-indexed pages.
+[2026-12-27T08:28:10.725Z] [LOG] 🔍 [DIMENSIONS DEBUG] Pages: 32
+[2026-12-27T08:28:10.725Z] [LOG] 🔍 [DIMENSIONS DEBUG] Map Size: 32
+[2026-12-27T08:28:10.726Z] [LOG]  🕵️ [PIPELINE-META] Collected Meta Indices: 0, 1, 10, 19, 25, 27, 28, 29, 30, 31
+[2026-12-27T08:28:11.352Z] [LOG] 📐 [BUDGET-AUDIT] paperTotal=80 | sum=100 | tasks=18 | source=db_qp | status=MISMATCH
+[2026-12-27T08:28:11.353Z] [LOG] 🔄 [AI MARKING] STARTING...
+[2026-12-27T08:28:11.473Z] [LOG] 📚 [AUTO-CATALOG] Extracting digital QP text (32p, 0 Vision tokens) for Pearson Edexcel WEC11/01 October 2022...
+[2026-12-27T08:28:11.692Z] [LOG] ⚡ [MCQ-BATCH] Grading 6 objective MCQs [Q1, Q2, Q3, Q4, Q5, Q6] in 1 batched call across 3 unique page image(s)...
+[2026-12-27T08:28:12.257Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=4,034 out=248 (thoughts=0) | cost=$0.001830
+[2026-12-27T08:28:13.309Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=5,482 out=892 (thoughts=0) | cost=$0.003875
+[2026-12-27T08:28:13.797Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,711 out=99 (thoughts=0) | cost=$0.001361
+[2026-12-27T08:28:14.510Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=4,562 out=547 (thoughts=0) | cost=$0.002736
+[2026-12-27T08:28:14.967Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=5,156 out=99 (thoughts=0) | cost=$0.001794
+[2026-12-27T08:28:15.004Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=4,948 out=85 (thoughts=0) | cost=$0.001697
+[2026-12-27T08:28:15.453Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=5,492 out=9 (thoughts=0) | cost=$0.001670
+[2026-12-27T08:28:15.707Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=5,218 out=229 (thoughts=0) | cost=$0.002138
+[2026-12-27T08:28:15.822Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=MINIMAL) | in=10,548 out=555 (thoughts=0) | cost=$0.019984
+[2026-12-27T08:28:15.836Z] [LOG] 🔥 [POINT-BATCH CACHE-WARMUP] Priming implicit prefix cache with batch 1/2 before fanning out remaining 1 batch(es)...
+[2026-12-27T08:28:16.128Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=1,759 out=9 (thoughts=0) | cost=$0.000550
+[2026-12-27T08:28:16.155Z] [LOG] 🤖 [LLM-EXEC] phase=blankPageCatalog | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=5,523 out=9 (thoughts=0) | cost=$0.001679
+[2026-12-27T08:28:16.184Z] [WARN] ⚠️ [AUTO-CATALOG] Reconciled question marks (99) != mark scheme total (100) for official_paper_pearson_edexcel_wec11_01_autumn_2022
+[2026-12-27T08:28:16.215Z] [LOG] 📄 [AUTO-CATALOG] Saved 13 questions / 5 sub-questions (99 marks) to Firestore fullExamPapers/official_paper_pearson_edexcel_wec11_01_autumn_2022!
+[2026-12-27T08:28:16.215Z] [LOG] 📊 [CATALOG-AUDIT] docId=official_pearson_edexcel_wec11_01_autumn_2022 | qp=SAVED | ms=SAVED | digital=(qp:true,ms:true)
+[2026-12-27T08:28:16.215Z] [LOG] ✅ [AUTO-CATALOG RESULT] Pearson Edexcel WEC11/01 October 2022: MS=saved, QP=saved (14 questions / 5 sub-questions / 100 marks, matches question paper total).
+[2026-12-27T08:28:16.215Z] [LOG] 📊 [AUTO-CATALOG-ENGINE] kind=official_ms_and_qp jobId=cat_56fd6ab8-8d4 outcome=persisted scheme=true paper=true durationMs=5644
+[2026-12-27T08:28:16.227Z] [LOG] ⚡ [POINT-BATCH] Grading 3 point-based Qs [Q7, Q8, Q10] in 1 call across 3 image(s) (res=HIGH,MEDIUM,MEDIUM)...
+[2026-12-27T08:28:16.227Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI BATCH PROMPT SENT TO MODEL:
+[2026-12-27T08:28:16.227Z] [LOG] ==================================================================
+[2026-12-27T08:28:16.227Z] [LOG] USER PROMPT:
+ Grade all 3 questions below (Q7, Q8, Q10) independently and return {"results":[...]} with one compact grading JSON object per question.
+
+# MARKING TASK: Question 7 (p0 -> Attached Image 1; keep this question's p0_/p1_ IDs)
+## QUESTION TEXT
+**[7]**: In the USA the income elasticity of demand for margarine is –0.2. In April 2021 real incomes increased by 15%.
+Draw a diagram to illustrate the likely impact of this increase in real incomes on the equilibrium price and quantity of margarine. (4 marks)
+
+## MARKING SCHEME
+[OFFICIAL SCHEME]
+[7] [MAX SCORE: 4] [PARADIGM: KEYWORD_POINT]
+- 1K: Original supply and demand and correctly labelled axes (Price of margarine per packet; Quantity of margarine packets) [Examiner Notes: Knowledge (1 mark)]
+- 1AP: Leftward shift of demand (D to D1) [Examiner Notes: Application (up to 3 marks)]
+- 1AP: Original equilibrium price and quantity (Pe, Qe) [Examiner Notes: Application (up to 3 marks)]
+- 1AP: New equilibrium price and quantity (P1, Q1) [Examiner Notes: Application (up to 3 marks)]
+
+## STUDENT WORK
+[ID: p0_q7_line_1] inferior.
+[ID: p0_visual_drawing_7_3] [DRAWING]
+
+
+## RAW OCR BLOCKS
+[p0_ocr_3]: "[QT Q7]"
+[p0_ocr_6]: "о Inferios сивен . ."
+[p0_ocr_11]: "Price"
+[p0_ocr_15]: "D"
+[p0_ocr_17]: "1"
+[p0_ocr_20]: "Quantity"
+[p0_ocr_19]: "QQ"
+[p0_ocr_31]: "5"
+[p0_ocr_32]: "P 7 2 1 4"
+[p0_ocr_34]: "A 05 2 8"
+[p0_ocr_33]: "3"
+
+==================================================================
+
+# MARKING TASK: Question 8 (p0 -> Attached Image 2; keep this question's p0_/p1_ IDs)
+## QUESTION TEXT
+**[8]**: In 1960 Lake Chad in Central Africa was large enough to provide the local farmers with water to irrigate their crops. However, by 2017 there had been a 90% reduction in the size of the lake. The farmers could no longer use water from the lake for irrigation.
+With reference to Lake Chad, explain the difference between a free good and an economic good. (4 marks)
+
+## MARKING SCHEME
+[OFFICIAL SCHEME]
+[8] [MAX SCORE: 4] [PARADIGM: KEYWORD_POINT]
+- 1K: Free good is a resource which is so abundant that its availability is not a constraint on economic activity/in unlimited supply/a good with no opportunity cost/good does not have a price [Examiner Notes: Knowledge (1 mark)]
+- 1K: Economic good is a good that derives utility/a good with scarcity and therefore an opportunity cost/scarcity means people may be willing to pay for it [Examiner Notes: Knowledge (1 mark)]
+- 1AP: In 1960 water from the lake was a free good/lake used to provide irrigation to farmers for their crops suggesting free good [Examiner Notes: Application (1 mark)]
+- 1AP: By 2017 the farmers could no longer use the lake for irrigation suggesting it is an economic good/has an opportunity cost [Examiner Notes: Application (1 mark)]
+
+## STUDENT WORK
+[ID: p0_q8_line_1] Free good is an non scarce good that is free of cost
+[ID: p0_q8_line_2] and carries no opportunity cost. Lake Chad was
+[ID: p0_q8_line_3] large enough to provide local farmers with
+[ID: p0_q8_line_4] water for irrigation. Economic good is good that
+[ID: p0_q8_line_5] costs money and has opportunity cost. The farmers
+[ID: p0_q8_line_6] could no longer use water from the lake as there
+[ID: p0_q8_line_7] was 90% reduction, so water is now scarce
+[ID: p0_q8_line_8] and would cost money to consume.
+
+
+## RAW OCR BLOCKS
+[p0_ocr_0]: "[QT Q8]"
+[p0_ocr_4]: "for irrigation ."
+[p0_ocr_7]: "economic good ."
+[p0_ocr_12]: "non scarce good that is"
+[p0_ocr_8]: "Free"
+[p0_ocr_15]: "ceest"
+[p0_ocr_14]: "free of"
+[p0_ocr_9]: "good ."
+[p0_ocr_10]: "is"
+[p0_ocr_11]: "ал"
+[p0_ocr_20]: "oppurtunity cost , Lake chanel"
+[p0_ocr_18]: "Carris"
+[p0_ocr_17]: "and"
+[p0_ocr_21]: "was ."
+[p0_ocr_19]: "no"
+[p0_ocr_24]: "Weal farmers with"
+[p0_ocr_23]: "-large enough to provide"
+[p0_ocr_27]: "for irrigation"
+[p0_ocr_32]: "that"
+[p0_ocr_29]: "Economic"
+[p0_ocr_26]: "wates"
+[p0_ocr_30]: "good"
+[p0_ocr_31]: "is good"
+[p0_ocr_38]: "cost . The farmers"
+[p0_ocr_36]: "has"
+[p0_ocr_33]: "costs"
+[p0_ocr_35]: "and"
+[p0_ocr_37]: "appurtunity"
+[p0_ocr_34]: "money"
+[p0_ocr_44]: "from the lake"
+[p0_ocr_39]: "Could"
+[p0_ocr_41]: "longer"
+[p0_ocr_45]: "as form"
+[p0_ocr_43]: "wats"
+[p0_ocr_40]: "no"
+[p0_ocr_42]: "use ."
+[p0_ocr_48]: "reduction , so wats is now ."
+[p0_ocr_47]: "90 %"
+[p0_ocr_49]: "Scarce"
+[p0_ocr_46]: "was"
+[p0_ocr_52]: "would cost money ."
+[p0_ocr_53]: "бо сомните"
+[p0_ocr_51]: "and"
+[p0_ocr_65]: "6"
+[p0_ocr_66]: "P 7 2 1 4"
+[p0_ocr_68]: "A 06 2 8"
+[p0_ocr_67]: "3"
+
+==================================================================
+
+# MARKING TASK: Question 10 (p0 -> Attached Image 3; keep this question's p0_/p1_ IDs)
+## QUESTION TEXT
+**[10]**: In February 2021, British Gas increased the price of gas by 22%. As a result, the number of British Gas customers decreased by 350 000 to 17 000 000.
+Ceteris paribus, calculate the price elasticity of demand for gas from British Gas. Show your workings. (4 marks)
+
+## MARKING SCHEME
+[OFFICIAL SCHEME]
+[10] [MAX SCORE: 4] [PARADIGM: CALCULATION_STEP]
+- 1K: Definition/formula for price elasticity of demand (% change in quantity demanded / % change in price) OR identifying that the good has relatively price inelastic demand [Examiner Notes: Knowledge (1 mark)]
+- 1AP: Original quantity: 17 000 000 + 350 000 = 17 350 000 [Examiner Notes: Application (1 mark)]
+- 1AP: Change in quantity ÷ original quantity x 100: -350 000 ÷ 17 350 000 x 100 = -2.017% [Examiner Notes: Application (1 mark)]
+- 1AP: -2.017 ÷ 22 = -0.092 [Examiner Notes: NB: if correct answer (e.g. -0.09168182) is given, award full marks regardless of working. NB: award 3 marks if negative sign is omitted/percentage sign added to final answer. NB: award 3 marks if negative sign included but error in calculation.]
+
+## STUDENT WORK
+[ID: p0_q10_line_1] PED = \frac{\% \Delta Q \cdot D}{\% \Delta P}
+[ID: p0_q10_line_2] \% \Delta P = 22\%
+[ID: p0_q10_line_3] \% Q \cdot D = \frac{-350,000}{17350000} \times 100 = -2.02\%
+[ID: p0_q10_line_4] \frac{-2.02\%}{22\%} = -0.092
+[ID: p0_q10_line_5] PED = -0.092.
+
+
+## RAW OCR BLOCKS
+[p0_ocr_0]: "[QT Q10]"
+[p0_ocr_4]: "your workings ."
+[p0_ocr_6]: "PED ="
+[p0_ocr_7]: "ZAP"
+[p0_ocr_11]: "% AP ="
+[p0_ocr_12]: "22"
+[p0_ocr_17]: "x100 = -2.02 %"
+[p0_ocr_15]: "% 0.0"
+[p0_ocr_16]: "-350,000"
+[p0_ocr_18]: "17350000"
+[p0_ocr_20]: "2 %"
+[p0_ocr_21]: "6.092"
+[p0_ocr_23]: "22 %"
+[p0_ocr_26]: "PED -- 0.092 ."
+[p0_ocr_35]: "P 7 2 1 4"
+[p0_ocr_36]: "3 A 08 2 8"
+
+## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"Mark according to ial Edexcel examiner thorough marking every single question and objectives"
+- **Detail Level: DETAILED** — Override default short-reasoning word caps and provide thorough, clear explanations for each mark awarded or lost.
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+[2026-12-27T08:28:16.227Z] [LOG] ==================================================================
+
+[2026-12-27T08:28:24.785Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=8,113 out=1,965 (thoughts=1,023) | cost=$0.026907
+[2026-12-27T08:28:25.249Z] [LOG] ⚡ [POINT-BATCH] Grading 3 point-based Qs [Q21, Q22, Q23] in 1 call across 3 image(s) (res=MEDIUM,MEDIUM,MEDIUM)...
+[2026-12-27T08:28:25.249Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI BATCH PROMPT SENT TO MODEL:
+[2026-12-27T08:28:25.249Z] [LOG] ==================================================================
+[2026-12-27T08:28:25.249Z] [LOG] USER PROMPT:
+ Grade all 3 questions below (Q21, Q22, Q23) independently and return {"results":[...]} with one compact grading JSON object per question.
+
+# MARKING TASK: Question 21 (p0 -> Attached Image 1; keep this question's p0_/p1_ IDs)
+## QUESTION TEXT
+**[21]**: Indicate which question you are answering by marking a cross in the box. If you change your mind, put a line through the box and then indicate your new question with a cross. Chosen question number: Question 13 / Question 14. Write your answer here:
+
+## MARKING SCHEME
+
+
+[GENERIC_GCSE_LOGIC] [PARADIGM: POINT_BASED]
+> [DOCUMENT CONTEXT]: Economics
+
+
+## STUDENT WORK
+[ID: p0_q21_line_1] [selected] Question 13
+[ID: p0_q21_line_2] Free market economy is an economic system, where resources
+[ID: p0_q21_line_3] are allocated through the price mechanism. Hong Kong
+[ID: p0_q21_line_4] had low government spending. Being the closest to free
+[ID: p0_q21_line_5] market economy increases productive efficiency, and internal
+[ID: p0_q21_line_6] firms produce at low cost. In free market public
+[ID: p0_q21_line_7] sectors absorb less resources, and private sectors
+[ID: p0_q21_line_8] want to maximise profit due to the incentive of
+[ID: p0_q21_line_9] profit maximisation. As there is low government
+[ID: p0_q21_line_10] spending firms would rely less on subsidies and
+[ID: p0_q21_line_11] because they would have to pay for waste
+[ID: p0_q21_line_12] and also face the risk of bankruptcy, private
+[ID: p0_q21_line_13] firms would reduce resource and productive
+[ID: p0_q21_line_14] inefficiency. As a result the head of these firms
+[ID: p0_q21_line_15] and managers would use cost-saving technologies
+[ID: p0_q21_line_16] and maximise labour productivity to reduce their
+[ID: p0_q21_line_17] average cost because they want higher profit margin.
+[ID: p0_q21_line_18] As average cost of production reduces, firms
+[ID: p0_q21_line_19] would receive more profit per unit good, so
+[ID: p0_q21_line_20] the supply and production of goods would
+[ID: p0_q21_line_21] increase, which would increase the producer
+[ID: p0_q21_line_22] and consumer surplus, as the goods will now
+[ID: p0_q21_line_23] have a competitive price and would be cheaper
+
+
+## RAW OCR BLOCKS
+[p0_ocr_0]: "[QT Q21]"
+[p0_ocr_4]: "Question 14 ☐"
+[p0_ocr_8]: "Free market ."
+[p0_ocr_12]: "an economic system , where resources ."
+[p0_ocr_11]: "is an"
+[p0_ocr_10]: "economy ."
+[p0_ocr_14]: "alloceated through the price mechanism Hong Kong ."
+[p0_ocr_13]: "are"
+[p0_ocr_16]: "hed low government spending . Being the closest to"
+[p0_ocr_17]: "pres"
+[p0_ocr_22]: "productive efficiency , and internal"
+[p0_ocr_19]: "market"
+[p0_ocr_21]: "increases"
+[p0_ocr_20]: "ecovery ."
+[p0_ocr_23]: "firms produce at low cost . In"
+[p0_ocr_25]: "market"
+[p0_ocr_26]: "public ."
+[p0_ocr_24]: ".free ."
+[p0_ocr_28]: "absort less resources , and private sections ."
+[p0_ocr_27]: "Sectors"
+[p0_ocr_33]: "due to the incantive of"
+[p0_ocr_30]: "to"
+[p0_ocr_29]: "want"
+[p0_ocr_32]: ".profecit ."
+[p0_ocr_31]: "mamimise ."
+[p0_ocr_35]: "profit mamimisation . As there is low genomment"
+[p0_ocr_38]: "sponding firms would rely less"
+[p0_ocr_39]: "on subsidies and"
+[p0_ocr_42]: "they"
+[p0_ocr_48]: "waste"
+[p0_ocr_45]: "to"
+[p0_ocr_43]: "would"
+[p0_ocr_44]: "have"
+[p0_ocr_47]: "for"
+[p0_ocr_41]: "because ."
+[p0_ocr_46]: "pay"
+[p0_ocr_53]: "risk of bankruptcy , private"
+[p0_ocr_49]: "also"
+[p0_ocr_52]: "The"
+[p0_ocr_51]: "face ."
+[p0_ocr_56]: "firms ."
+[p0_ocr_54]: "would"
+[p0_ocr_59]: "and productive"
+[p0_ocr_57]: "redire"
+[p0_ocr_58]: "resource"
+[p0_ocr_61]: ". As a"
+[p0_ocr_66]: "these fors"
+[p0_ocr_62]: "result"
+[p0_ocr_63]: "the"
+[p0_ocr_64]: "head ..."
+[p0_ocr_60]: "inefficiary"
+[p0_ocr_65]: "of"
+[p0_ocr_71]: "cost saving technologies ."
+[p0_ocr_69]: "..would ."
+[p0_ocr_67]: "and"
+[p0_ocr_70]: "це"
+[p0_ocr_68]: "момент"
+[p0_ocr_75]: "labour"
+[p0_ocr_76]: "prochectivity"
+[p0_ocr_78]: "reduce their"
+[p0_ocr_77]: "to"
+[p0_ocr_73]: "and"
+[p0_ocr_74]: "naominuse"
+[p0_ocr_82]: "because they went higher preefit margin ."
+[p0_ocr_80]: "cort"
+[p0_ocr_79]: "average"
+[p0_ocr_85]: "cost"
+[p0_ocr_83]: "Res"
+[p0_ocr_86]: "of production roduces firms ."
+[p0_ocr_84]: "average"
+[p0_ocr_92]: "profit per mit grood , so"
+[p0_ocr_88]: "... would"
+[p0_ocr_89]: "receive"
+[p0_ocr_90]: "move"
+[p0_ocr_96]: "production of goods would"
+[p0_ocr_94]: "the"
+[p0_ocr_95]: "Supply and production .."
+[p0_ocr_97]: "од"
+[p0_ocr_99]: "increase"
+[p0_ocr_100]: "which"
+[p0_ocr_103]: "the produces"
+[p0_ocr_101]: "would"
+[p0_ocr_102]: "verore"
+[p0_ocr_109]: "the"
+[p0_ocr_111]: "will"
+[p0_ocr_107]: "swyply ."
+[p0_ocr_105]: "and ."
+[p0_ocr_110]: "достав"
+[p0_ocr_106]: "Сощинск"
+[p0_ocr_112]: "мам"
+[p0_ocr_108]: ".as ."
+[p0_ocr_117]: "be cheap"
+[p0_ocr_114]: "a competitive price"
+[p0_ocr_113]: "leve"
+[p0_ocr_116]: "would ."
+[p0_ocr_115]: "and ."
+[p0_ocr_118]: "21"
+[p0_ocr_119]: "P 72 1 4 3"
+[p0_ocr_120]: "A 0"
+[p0_ocr_121]: "2"
+[p0_ocr_123]: "2 8"
+[p0_ocr_122]: "1"
+
+==================================================================
+
+# MARKING TASK: Question 22 (p0 -> Attached Image 2; keep this question's p0_/p1_ IDs)
+## QUESTION TEXT
+See attached question page
+
+## MARKING SCHEME
+
+
+[GENERIC_GCSE_LOGIC] [PARADIGM: POINT_BASED]
+> [DOCUMENT CONTEXT]: Economics
+
+
+## STUDENT WORK
+[ID: p0_q22_line_1] , also with reduced costs of production and increase
+[ID: p0_q22_line_2] in productivity the PPF of the country will
+[ID: p0_q22_line_3] shift to the right increasing the maximum
+[ID: p0_q22_line_4] productive potential of the country.
+[ID: p0_q22_line_5] However, paying less subsidies doesn't automatically
+[ID: p0_q22_line_6] guarantee a competitive free market. In industries with
+[ID: p0_q22_line_7] high initial cost such as water infrastructure and
+[ID: p0_q22_line_8] energy grids, one single firm may provide these
+[ID: p0_q22_line_9] goods / services at a lower price per unit than
+[ID: p0_q22_line_10] rivals. Having low government spending in these sectors
+[ID: p0_q22_line_11] will cause these firms to move from state monopolies
+[ID: p0_q22_line_12] to private monopolies. These profit maximising private
+[ID: p0_q22_line_13] monopolist can decrease out put as then sell
+[ID: p0_q22_line_14] the good / service at a higher price than
+[ID: p0_q22_line_15] market equilibrium price, causing allocative
+[ID: p0_q22_line_16] inefficiency and loss of consumer surplus.
+[ID: p0_q22_line_17] Direct taxes are taxes on individual incomes and
+[ID: p0_q22_line_18] corporation tax. Hong Kong had low tax rates.
+[ID: p0_q22_line_19] Lower tax rates means workers keep a larger share
+[ID: p0_q22_line_20] of their wages, which increases their net disposable
+[ID: p0_q22_line_21] monthly income. It also decreases opportunity cost of
+[ID: p0_q22_line_22] leisure as working less would now cost more as
+[ID: p0_q22_line_23] their is less tax on monthly income, this increases
+[ID: p0_q22_line_24] financial reward, as a result more people are
+
+
+## RAW OCR BLOCKS
+[p0_ocr_124]: "........ [QT Q22]"
+[p0_ocr_131]: "22"
+[p0_ocr_130]: "22"
+[p0_ocr_137]: "N"
+[p0_ocr_133]: "P 72 1 4 3 A 0 2 2"
+[p0_ocr_136]: "2"
+[p0_ocr_138]: "8"
+[p0_ocr_135]: "N"
+
+==================================================================
+
+# MARKING TASK: Question 23 (p0 -> Attached Image 3; keep this question's p0_/p1_ IDs)
+## QUESTION TEXT
+See attached question page
+
+## MARKING SCHEME
+
+
+[GENERIC_GCSE_LOGIC] [PARADIGM: POINT_BASED]
+> [DOCUMENT CONTEXT]: Economics
+
+
+## STUDENT WORK
+[ID: p0_q23_line_1] incentivised to join the labour force and work
+[ID: p0_q23_line_2] harder. This increases the labour productivity and
+[ID: p0_q23_line_3] quantity of labour in the market. Furthermore
+[ID: p0_q23_line_4] lower corporation tax means firms retain
+[ID: p0_q23_line_5] more of their profit so entrepreneurs would take
+[ID: p0_q23_line_6] more risks and start new businesses as they
+[ID: p0_q23_line_7] would now keep higher profits. They also have
+[ID: p0_q23_line_8] more internal funds because of higher retained
+[ID: p0_q23_line_9] profit to reinvest into capital goods and R&D
+[ID: p0_q23_line_10] of firms, this increases efficiency and decreases
+[ID: p0_q23_line_11] long term average cost. Combining higher
+[ID: p0_q23_line_12] labour productivity with greater capital investment
+[ID: p0_q23_line_13] increases productive capacity of the country shifting
+[ID: p0_q23_line_14] the PPF to the right.
+[ID: p0_q23_line_15] However, in a pure free market governments receive
+[ID: p0_q23_line_16] much less tax revenue. So the government would have
+[ID: p0_q23_line_17] less funds to invest in public and merit goods.
+[ID: p0_q23_line_18] These public goods are underprovided by the
+[ID: p0_q23_line_19] free market due to the free rider problem
+[ID: p0_q23_line_20] and information gaps, so public sectors such
+[ID: p0_q23_line_21] as education and health care would be underprovided.
+[ID: p0_q23_line_22] If education is under provided then the overall quality
+[ID: p0_q23_line_23] of education decreases. As a result future workers
+[ID: p0_q23_line_24] invest more in training these workers, because
+[ID: p0_q23_line_25] would be less skilled so firms would have to
+
+
+## RAW OCR BLOCKS
+[p0_ocr_1]: "to join the labour force and work"
+[p0_ocr_0]: "excentivised ."
+[p0_ocr_4]: "the"
+[p0_ocr_7]: "labour productivity"
+[p0_ocr_3]: "This vereases ."
+[p0_ocr_5]: "and"
+[p0_ocr_2]: "hercles"
+[p0_ocr_14]: "market . Furthermore"
+[p0_ocr_9]: "quantity"
+[p0_ocr_11]: "Mabrous"
+[p0_ocr_13]: "the"
+[p0_ocr_10]: "of"
+[p0_ocr_12]: "is"
+[p0_ocr_8]: "THIS"
+[p0_ocr_19]: "retain"
+[p0_ocr_15]: "... lowes ."
+[p0_ocr_16]: "Corporation"
+[p0_ocr_17]: "tem"
+[p0_ocr_21]: "firms"
+[p0_ocr_18]: "means"
+[p0_ocr_25]: "this"
+[p0_ocr_26]: "prefent"
+[p0_ocr_27]: "So entrepreneurs would take"
+[p0_ocr_23]: "More"
+[p0_ocr_24]: "of"
+[p0_ocr_28]: "risks"
+[p0_ocr_29]: "start"
+[p0_ocr_33]: "new lessines"
+[p0_ocr_35]: ".. they"
+[p0_ocr_32]: "and"
+[p0_ocr_31]: "More"
+[p0_ocr_34]: "as"
+[p0_ocr_39]: "keeps higher profits . They also have"
+[p0_ocr_37]: "Would"
+[p0_ocr_38]: "new"
+[p0_ocr_41]: "internet fends"
+[p0_ocr_42]: "decause of higher retained ."
+[p0_ocr_40]: "move"
+[p0_ocr_45]: "into capital goods and R & D ."
+[p0_ocr_43]: "to"
+[p0_ocr_44]: "reinvest"
+[p0_ocr_46]: "of firms , this bcreases"
+[p0_ocr_50]: "decreass"
+[p0_ocr_47]: "a"
+[p0_ocr_48]: "efficiens"
+[p0_ocr_49]: "cand"
+[p0_ocr_55]: "Coast . Combining highes"
+[p0_ocr_52]: "long"
+[p0_ocr_53]: "term"
+[p0_ocr_54]: "average"
+[p0_ocr_59]: "greats Capital murstment ."
+[p0_ocr_57]: "labous with"
+[p0_ocr_58]: "productining productivity ."
+[p0_ocr_56]: "THIS"
+[p0_ocr_61]: "increases productive lexpacity of the country Shifting"
+[p0_ocr_64]: "PPF to the right"
+[p0_ocr_63]: "the"
+[p0_ocr_71]: "governments recive"
+[p0_ocr_70]: "phere free market"
+[p0_ocr_67]: "... However"
+[p0_ocr_68]: "im"
+[p0_ocr_69]: "a ."
+[p0_ocr_72]: "much less tan revenue . So"
+[p0_ocr_73]: "the government would have"
+[p0_ocr_74]: "less"
+[p0_ocr_79]: "merit"
+[p0_ocr_75]: "funds"
+[p0_ocr_77]: "to invest"
+[p0_ocr_80]: "goods"
+[p0_ocr_78]: "in public and"
+[p0_ocr_83]: "underprovided by the"
+[p0_ocr_82]: "these public goods are"
+[p0_ocr_89]: "rider problem"
+[p0_ocr_85]: "free worket de"
+[p0_ocr_86]: "to"
+[p0_ocr_87]: "ре"
+[p0_ocr_88]: "free"
+[p0_ocr_91]: "and information gaps , so public sectors such"
+[p0_ocr_90]: "THIS"
+[p0_ocr_97]: "would be underprosited ."
+[p0_ocr_96]: "heath care"
+[p0_ocr_95]: "and"
+[p0_ocr_94]: "education"
+[p0_ocr_93]: "... Cs .."
+[p0_ocr_102]: "the overall greality ."
+[p0_ocr_99]: "If"
+[p0_ocr_100]: "ederation is"
+[p0_ocr_101]: "unds perevided them"
+[p0_ocr_105]: "ederation"
+[p0_ocr_107]: "a result future ."
+[p0_ocr_106]: "Lecreases As"
+[p0_ocr_108]: "worker ."
+[p0_ocr_104]: ".cas ."
+[p0_ocr_114]: "would have to ."
+[p0_ocr_110]: "would ."
+[p0_ocr_112]: "Skilled"
+[p0_ocr_111]: "be"
+[p0_ocr_113]: "formy ."
+[p0_ocr_118]: "training these workers , because ."
+[p0_ocr_115]: "invest"
+[p0_ocr_117]: ".in ."
+[p0_ocr_116]: "more"
+[p0_ocr_119]: "23"
+[p0_ocr_123]: "N"
+[p0_ocr_121]: "P 72 1 4 3 A 02 3"
+[p0_ocr_122]: "2"
+[p0_ocr_124]: "8"
+
+## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"Mark according to ial Edexcel examiner thorough marking every single question and objectives"
+- **Detail Level: DETAILED** — Override default short-reasoning word caps and provide thorough, clear explanations for each mark awarded or lost.
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+[2026-12-27T08:28:25.250Z] [LOG] ==================================================================
+
+[2026-12-27T08:28:34.322Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=10,557 out=2,035 (thoughts=932) | cost=$0.031098
+[2026-12-27T08:28:34.323Z] [LOG] 🔥 [CACHE-WARMUP] Priming implicit prefix cache with Q9 before fanning out 17 remaining task(s)...
+[2026-12-27T08:28:34.326Z] [LOG] ⚪ [UNATTEMPTED-SHORTCIRCUIT] Q9: Zero student work detected (0/4). Short-circuiting with $0.00 LLM cost.
+[2026-12-27T08:28:34.369Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-27T08:28:34.369Z] [LOG] ==================================================================
+[2026-12-27T08:28:34.369Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-27T08:28:34.369Z] [LOG] ------------------------------------------------------------------
+[2026-12-27T08:28:34.370Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"Mark according to ial Edexcel examiner thorough marking every single question and objectives"
+- **Detail Level: DETAILED** — Override default short-reasoning word caps and provide thorough, clear explanations for each mark awarded or lost.
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 11 (Economics)
+
+## QUESTION TEXT
+**[11]**: Between August 2020 and August 2021 the world price of nectarines decreased from $1.83 to $1.42 per kg. This was caused by a good harvest in Spain, the world's largest producer.
+Explain the likely impact of this change in price on consumer surplus in the market for nectarines.
+Illustrate your answer with an appropriate diagram. (4 marks)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+
+
+[OFFICIAL SCHEME]
+[11] [MAX SCORE: 4] [PARADIGM: KEYWORD_POINT]
+- 1K: Definition of consumer surplus: The difference between the price consumers are willing to pay and the price they pay/gap between the equilibrium price and demand curve [Examiner Notes: Knowledge (1 mark)]
+- 1AP: Diagram showing supply shifting right (S to S1), axes labelled Price per kg of nectarines and Quantity of nectarines, kg, equilibrium falling from Pe/Qe to P1/Q1 [Examiner Notes: Application (1 mark)]
+- 1AN: Original consumer surplus: ABPe [Examiner Notes: Analysis (1 mark) OR 2 marks for change: Consumer surplus increases (1) by BCP1Pe (1)]
+- 1AN: New consumer surplus: ACP1 [Examiner Notes: Analysis (1 mark)]
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 11: Page 1 (image index 0)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_visual_drawing_11_11] [DRAWING]
+[ID: p0_q11_line_1] Consumer surplus is the difference between how much
+[ID: p0_q11_line_2] a consumer is willing to pay for a good/service and what
+[ID: p0_q11_line_3] they actually pay. The world price of nectarines decreased
+[ID: p0_q11_line_4] due to good harvest. As good harvest so supply
+[ID: p0_q11_line_5] of nectarines increases from S_1 to S_2 for the
+[ID: p0_q11_line_6] given demand so price of nectarine per unit
+[ID: p0_q11_line_7] decreases from P_1 to P_2 $1.83 to $1.42. As a
+[ID: p0_q11_line_8] result the consumer surplus increases from P_1 a K
+[ID: p0_q11_line_9] to P_2 b K.
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_0]: "[QT Q11]"
+[p0_ocr_3]: "largest producer ."
+[p0_ocr_6]: "for nectarines ."
+[p0_ocr_10]: "Price"
+[p0_ocr_11]: "S"
+[p0_ocr_13]: "Sz"
+[p0_ocr_16]: "..."
+[p0_ocr_17]: "1"
+[p0_ocr_18]: "все"
+[p0_ocr_19]: "D"
+[p0_ocr_22]: "Өг"
+[p0_ocr_21]: "Q₁"
+[p0_ocr_23]: "Quantity"
+[p0_ocr_27]: "is the difference between how much"
+[p0_ocr_25]: "Consumer"
+[p0_ocr_26]: "Suples ."
+[p0_ocr_32]: "pay for a good service and what"
+[p0_ocr_31]: "is willing to"
+[p0_ocr_30]: "a consumer ."
+[p0_ocr_33]: "they rectually pay . The world price of nectaris decreased"
+[p0_ocr_38]: "good harvest . As good harvest so"
+[p0_ocr_39]: "harvest"
+[p0_ocr_36]: "to"
+[p0_ocr_40]: "So Supply ."
+[p0_ocr_35]: "due"
+[p0_ocr_43]: "from S , to S₂ for the"
+[p0_ocr_41]: "Of erectarisse"
+[p0_ocr_42]: "increases"
+[p0_ocr_46]: "so price"
+[p0_ocr_50]: "unit"
+[p0_ocr_45]: "ever clemanel ."
+[p0_ocr_48]: "nectarine ."
+[p0_ocr_44]: "given ."
+[p0_ocr_47]: "of"
+[p0_ocr_49]: "por"
+[p0_ocr_53]: "P₁ 10 12 $ 1.83 to $ 1.42 . has a"
+[p0_ocr_51]: "decreass"
+[p0_ocr_54]: "Res"
+[p0_ocr_52]: "from"
+[p0_ocr_58]: "increases from Pak"
+[p0_ocr_55]: "result the"
+[p0_ocr_57]: "swythy"
+[p0_ocr_56]: "сощения"
+[p0_ocr_60]: "to P₂ bk ."
+[p0_ocr_66]: "TOTAL FOR SECTION B = 20 MARKS"
+[p0_ocr_67]: "P 7 2 1 4"
+[p0_ocr_69]: "A 09 2 8"
+[p0_ocr_68]: "3"
+
+Please evaluate the student's work for Question 11 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-27T08:28:34.370Z] [LOG] ==================================================================
+
+[2026-12-27T08:28:34.370Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.370Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.370Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.370Z] [LOG] {"qn":"1","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_14","q":"1","r":"Correct option C matching official marking scheme"}],"fb":"Correct. As marginal utility falls with additional consumption, consumers are only willing to buy more at a lower price, so the demand curve slopes downwards.","questionNumber":"1","studentScore":{"awardedMarks":1,"totalMarks":1,"scoreText":"1/1"},"overallFeedback":"Correct. As marginal utility falls with additional consumption, consumers are only willing to buy more at a lower price, so the demand curve slopes downwards.","annotations":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_14","q":"1","r":"Correct option C matching official marking scheme","action":"tick","text":"+1","line_id":"p0_q1_line_1","step_id":"p0_q1_line_1","linked_ocr_id":"p0_ocr_14","subQuestion":"1","reasoning":"Correct option C matching official marking scheme","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.370Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.373Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.373Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.373Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.373Z] [LOG] {"qn":"2","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q2_line_1","o":"p0_ocr_43","q":"2","r":"Correct option B matching official marking scheme"}],"fb":"Correct. Solar is the renewable resource, and the table shows the USA had the largest percentage increase (+45%) between 2019 and 2020.","questionNumber":"2","studentScore":{"awardedMarks":1,"totalMarks":1,"scoreText":"1/1"},"overallFeedback":"Correct. Solar is the renewable resource, and the table shows the USA had the largest percentage increase (+45%) between 2019 and 2020.","annotations":[{"a":"tick","t":"+1","l":"p0_q2_line_1","o":"p0_ocr_43","q":"2","r":"Correct option B matching official marking scheme","action":"tick","text":"+1","line_id":"p0_q2_line_1","step_id":"p0_q2_line_1","linked_ocr_id":"p0_ocr_43","subQuestion":"2","reasoning":"Correct option B matching official marking scheme","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.373Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.374Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.374Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.374Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.374Z] [LOG] {"qn":"3","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q3_line_1","o":"p0_ocr_7","q":"3","r":"Correct option A matching official marking scheme"}],"fb":"Correct. A positive cross-elasticity of demand (+0.5) indicates that the two goods are substitutes.","questionNumber":"3","studentScore":{"awardedMarks":1,"totalMarks":1,"scoreText":"1/1"},"overallFeedback":"Correct. A positive cross-elasticity of demand (+0.5) indicates that the two goods are substitutes.","annotations":[{"a":"tick","t":"+1","l":"p0_q3_line_1","o":"p0_ocr_7","q":"3","r":"Correct option A matching official marking scheme","action":"tick","text":"+1","line_id":"p0_q3_line_1","step_id":"p0_q3_line_1","linked_ocr_id":"p0_ocr_7","subQuestion":"3","reasoning":"Correct option A matching official marking scheme","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.374Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.374Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.374Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.374Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.374Z] [LOG] {"qn":"4","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q4_line_1","o":"p0_ocr_40","q":"4","r":"Correct option C matching official marking scheme"}],"fb":"Correct. Moving from X (200 capital goods) to Y (150 capital goods) involves sacrificing 50 capital goods, which is the opportunity cost.","questionNumber":"4","studentScore":{"awardedMarks":1,"totalMarks":1,"scoreText":"1/1"},"overallFeedback":"Correct. Moving from X (200 capital goods) to Y (150 capital goods) involves sacrificing 50 capital goods, which is the opportunity cost.","annotations":[{"a":"tick","t":"+1","l":"p0_q4_line_1","o":"p0_ocr_40","q":"4","r":"Correct option C matching official marking scheme","action":"tick","text":"+1","line_id":"p0_q4_line_1","step_id":"p0_q4_line_1","linked_ocr_id":"p0_ocr_40","subQuestion":"4","reasoning":"Correct option C matching official marking scheme","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.374Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.375Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.375Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.375Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.375Z] [LOG] {"qn":"5","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q5_line_1","o":"p0_ocr_16","q":"5","r":"Correct option D matching official marking scheme"}],"fb":"Correct. Inertia occurs when consumers remain with their current provider because they believe the effort required to switch is too great.","questionNumber":"5","studentScore":{"awardedMarks":1,"totalMarks":1,"scoreText":"1/1"},"overallFeedback":"Correct. Inertia occurs when consumers remain with their current provider because they believe the effort required to switch is too great.","annotations":[{"a":"tick","t":"+1","l":"p0_q5_line_1","o":"p0_ocr_16","q":"5","r":"Correct option D matching official marking scheme","action":"tick","text":"+1","line_id":"p0_q5_line_1","step_id":"p0_q5_line_1","linked_ocr_id":"p0_ocr_16","subQuestion":"5","reasoning":"Correct option D matching official marking scheme","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.376Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.376Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.376Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.376Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.376Z] [LOG] {"qn":"6","s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q6_line_3","o":"p0_ocr_41","q":"6","r":"Correct option B matching official marking scheme"}],"fb":"Correct. Consumer incidence per unit is 3.10 - 2.50 = Sol 0.60, multiplied by the new quantity of 210 000 cans = Sol 126 000.","questionNumber":"6","studentScore":{"awardedMarks":1,"totalMarks":1,"scoreText":"1/1"},"overallFeedback":"Correct. Consumer incidence per unit is 3.10 - 2.50 = Sol 0.60, multiplied by the new quantity of 210 000 cans = Sol 126 000.","annotations":[{"a":"tick","t":"+1","l":"p0_q6_line_3","o":"p0_ocr_41","q":"6","r":"Correct option B matching official marking scheme","action":"tick","text":"+1","line_id":"p0_q6_line_3","step_id":"p0_q6_line_3","linked_ocr_id":"p0_ocr_41","subQuestion":"6","reasoning":"Correct option B matching official marking scheme","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.376Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.376Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.376Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.376Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.376Z] [LOG] {"qn":"7","s":[4,4],"qMax":4,"an":[{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_11","q":"7","r":"Original supply (S) and demand (D) curves drawn accurately with Price and Quantity axes labelled."},{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_15","q":"7","r":"Correct leftward shift of demand curve from D to D1 with arrows reflecting the inferior good (YED = -0.2)."},{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_19","q":"7","r":"Original equilibrium price (P) and quantity (Q) clearly identified at the intersection of S and D."},{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_17","q":"7","r":"New lower equilibrium price (P1) and quantity (Q1) accurately shown at the intersection of S and D1."}],"fb":"Full marks (4/4). Correct diagram illustrating a leftward shift in demand for an inferior good following rising real incomes, with both equilibria accurately labelled.","handwritingRisks":[],"questionNumber":"7","studentScore":{"awardedMarks":4,"totalMarks":4,"scoreText":"4/4"},"overallFeedback":"Full marks (4/4). Correct diagram illustrating a leftward shift in demand for an inferior good following rising real incomes, with both equilibria accurately labelled.","meta":{"question_total_marks":4},"annotations":[{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_11","q":"7","r":"Original supply (S) and demand (D) curves drawn accurately with Price and Quantity axes labelled.","action":"tick","text":"+1","line_id":"p0_visual_drawing_7_3","step_id":"p0_visual_drawing_7_3","linked_ocr_id":"p0_ocr_11","subQuestion":"7","reasoning":"Original supply (S) and demand (D) curves drawn accurately with Price and Quantity axes labelled.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_15","q":"7","r":"Correct leftward shift of demand curve from D to D1 with arrows reflecting the inferior good (YED = -0.2).","action":"tick","text":"+1","line_id":"p0_visual_drawing_7_3","step_id":"p0_visual_drawing_7_3","linked_ocr_id":"p0_ocr_15","subQuestion":"7","reasoning":"Correct leftward shift of demand curve from D to D1 with arrows reflecting the inferior good (YED = -0.2).","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_19","q":"7","r":"Original equilibrium price (P) and quantity (Q) clearly identified at the intersection of S and D.","action":"tick","text":"+1","line_id":"p0_visual_drawing_7_3","step_id":"p0_visual_drawing_7_3","linked_ocr_id":"p0_ocr_19","subQuestion":"7","reasoning":"Original equilibrium price (P) and quantity (Q) clearly identified at the intersection of S and D.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_visual_drawing_7_3","o":"p0_ocr_17","q":"7","r":"New lower equilibrium price (P1) and quantity (Q1) accurately shown at the intersection of S and D1.","action":"tick","text":"+1","line_id":"p0_visual_drawing_7_3","step_id":"p0_visual_drawing_7_3","linked_ocr_id":"p0_ocr_17","subQuestion":"7","reasoning":"New lower equilibrium price (P1) and quantity (Q1) accurately shown at the intersection of S and D1.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.376Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.377Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.377Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.377Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.377Z] [LOG] {"qn":"8","s":[4,4],"qMax":4,"an":[{"a":"tick","t":"+1","l":"p0_q8_line_1","o":"p0_ocr_12","q":"8","r":"Knowledge: Correctly defines a free good as non-scarce, free of cost, and carrying no opportunity cost."},{"a":"tick","t":"+1","l":"p0_q8_line_3","o":"p0_ocr_23","q":"8","r":"Application: Links the free good concept to Lake Chad being large enough to provide farmers with irrigation water."},{"a":"tick","t":"+1","l":"p0_q8_line_5","o":"p0_ocr_37","q":"8","r":"Knowledge: Correctly defines an economic good as one that costs money and has an opportunity cost."},{"a":"tick","t":"+1","l":"p0_q8_line_7","o":"p0_ocr_48","q":"8","r":"Application: Explains that after the 90% reduction, farmers could no longer use the water, making it scarce."}],"fb":"Full marks (4/4). Both definitions (free good and economic good) are accurate and clearly applied to Lake Chad before and after the 90% reduction.","handwritingRisks":[],"questionNumber":"8","studentScore":{"awardedMarks":4,"totalMarks":4,"scoreText":"4/4"},"overallFeedback":"Full marks (4/4). Both definitions (free good and economic good) are accurate and clearly applied to Lake Chad before and after the 90% reduction.","meta":{"question_total_marks":4},"annotations":[{"a":"tick","t":"+1","l":"p0_q8_line_1","o":"p0_ocr_12","q":"8","r":"Knowledge: Correctly defines a free good as non-scarce, free of cost, and carrying no opportunity cost.","action":"tick","text":"+1","line_id":"p0_q8_line_1","step_id":"p0_q8_line_1","linked_ocr_id":"p0_ocr_12","subQuestion":"8","reasoning":"Knowledge: Correctly defines a free good as non-scarce, free of cost, and carrying no opportunity cost.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q8_line_3","o":"p0_ocr_23","q":"8","r":"Application: Links the free good concept to Lake Chad being large enough to provide farmers with irrigation water.","action":"tick","text":"+1","line_id":"p0_q8_line_3","step_id":"p0_q8_line_3","linked_ocr_id":"p0_ocr_23","subQuestion":"8","reasoning":"Application: Links the free good concept to Lake Chad being large enough to provide farmers with irrigation water.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q8_line_5","o":"p0_ocr_37","q":"8","r":"Knowledge: Correctly defines an economic good as one that costs money and has an opportunity cost.","action":"tick","text":"+1","line_id":"p0_q8_line_5","step_id":"p0_q8_line_5","linked_ocr_id":"p0_ocr_37","subQuestion":"8","reasoning":"Knowledge: Correctly defines an economic good as one that costs money and has an opportunity cost.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q8_line_7","o":"p0_ocr_48","q":"8","r":"Application: Explains that after the 90% reduction, farmers could no longer use the water, making it scarce.","action":"tick","text":"+1","line_id":"p0_q8_line_7","step_id":"p0_q8_line_7","linked_ocr_id":"p0_ocr_48","subQuestion":"8","reasoning":"Application: Explains that after the 90% reduction, farmers could no longer use the water, making it scarce.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.377Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.379Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.379Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.379Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.379Z] [LOG] {"qn":"10","s":[4,4],"qMax":4,"an":[{"a":"tick","t":"+1","l":"p0_q10_line_1","o":"p0_ocr_6","q":"10","r":"Knowledge: States the correct PED formula (% change in quantity demanded / % change in price)."},{"a":"tick","t":"+1","l":"p0_q10_line_3","o":"p0_ocr_18","q":"10","r":"Application: Correctly calculates the original quantity demanded as 17,350,000 (17,000,000 + 350,000)."},{"a":"tick","t":"+1","l":"p0_q10_line_3","o":"p0_ocr_17","q":"10","r":"Application: Correctly computes percentage change in quantity demanded (-350,000 / 17,350,000 x 100 = -2.02%)."},{"a":"tick","t":"+1","l":"p0_q10_line_5","o":"p0_ocr_26","q":"10","r":"Application: Correctly divides -2.02% by 22% to obtain the final answer PED = -0.092 with the negative sign."}],"fb":"Full marks (4/4). Clear formula, accurate original quantity, correct percentage change in quantity demanded, and exact final PED value with the required negative sign.","handwritingRisks":[],"questionNumber":"10","studentScore":{"awardedMarks":4,"totalMarks":4,"scoreText":"4/4"},"overallFeedback":"Full marks (4/4). Clear formula, accurate original quantity, correct percentage change in quantity demanded, and exact final PED value with the required negative sign.","meta":{"question_total_marks":4},"annotations":[{"a":"tick","t":"+1","l":"p0_q10_line_1","o":"p0_ocr_6","q":"10","r":"Knowledge: States the correct PED formula (% change in quantity demanded / % change in price).","action":"tick","text":"+1","line_id":"p0_q10_line_1","step_id":"p0_q10_line_1","linked_ocr_id":"p0_ocr_6","subQuestion":"10","reasoning":"Knowledge: States the correct PED formula (% change in quantity demanded / % change in price).","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q10_line_3","o":"p0_ocr_18","q":"10","r":"Application: Correctly calculates the original quantity demanded as 17,350,000 (17,000,000 + 350,000).","action":"tick","text":"+1","line_id":"p0_q10_line_3","step_id":"p0_q10_line_3","linked_ocr_id":"p0_ocr_18","subQuestion":"10","reasoning":"Application: Correctly calculates the original quantity demanded as 17,350,000 (17,000,000 + 350,000).","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q10_line_3","o":"p0_ocr_17","q":"10","r":"Application: Correctly computes percentage change in quantity demanded (-350,000 / 17,350,000 x 100 = -2.02%).","action":"tick","text":"+1","line_id":"p0_q10_line_3","step_id":"p0_q10_line_3","linked_ocr_id":"p0_ocr_17","subQuestion":"10","reasoning":"Application: Correctly computes percentage change in quantity demanded (-350,000 / 17,350,000 x 100 = -2.02%).","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q10_line_5","o":"p0_ocr_26","q":"10","r":"Application: Correctly divides -2.02% by 22% to obtain the final answer PED = -0.092 with the negative sign.","action":"tick","text":"+1","line_id":"p0_q10_line_5","step_id":"p0_q10_line_5","linked_ocr_id":"p0_ocr_26","subQuestion":"10","reasoning":"Application: Correctly divides -2.02% by 22% to obtain the final answer PED = -0.092 with the negative sign.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.379Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.426Z] [LOG] ⚪ [UNATTEMPTED-SHORTCIRCUIT] Q13: Zero student work detected (0/20). Short-circuiting with $0.00 LLM cost.
+[2026-12-27T08:28:34.426Z] [LOG] ⚪ [UNATTEMPTED-SHORTCIRCUIT] Q14: Zero student work detected (0/20). Short-circuiting with $0.00 LLM cost.
+[2026-12-27T08:28:34.630Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-27T08:28:34.630Z] [LOG] ==================================================================
+[2026-12-27T08:28:34.630Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-27T08:28:34.630Z] [LOG] ------------------------------------------------------------------
+[2026-12-27T08:28:34.630Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"Mark according to ial Edexcel examiner thorough marking every single question and objectives"
+- **Detail Level: DETAILED** — Override default short-reasoning word caps and provide thorough, clear explanations for each mark awarded or lost.
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 12 (Economics)
+
+## QUESTION TEXT
+**[12]**: Study Extracts A, B and C and Figure 1 in the Source Booklet before answering Question 12.
+(Total for Question 12 = 34 marks)
+
+**[12a]**: Define the term 'external costs' (Extract C, line 11). (2)
+
+**[12b]**: With reference to the second paragraph of Extract A, explain the phrase 'the supply of semiconductors is inelastic.' (4)
+
+**[12c]**: With reference to Extract A, analyse two reasons why semiconductor prices 'increased on average by 20%'. Illustrate your answer with a supply and demand diagram. (6)
+
+**[12d]**: With reference to Extract B and Figure 1, examine two likely effects of excess demand for semiconductors on car manufacturers. (8)
+
+**[12e]**: With reference to Extract C and your own knowledge, discuss the possible microeconomic effects of the subsidies paid to semiconductor manufacturers in the USA. Illustrate your answer with an appropriate diagram. (14)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[12a] [MAX SCORE: 2] [PARADIGM: KEYWORD_POINT]
+- 2K: Costs to third parties (1); Negative (1) impact on third parties (1); Where MSC > (1) MPC (1); Economic agents not involved in the transaction (1) experience costs (1) [Examiner Notes: Up to 2 marks. Accept explicit examples from Extract C e.g. causes cancers, contaminated waste water (1)]
+
+[12b] [MAX SCORE: 4] [PARADIGM: KEYWORD_POINT]
+- 2K: Inelastic supply is where a change in price results in a less than proportionate change in quantity supplied (1); Where PES is between 0 and 1 (1); Supply cannot respond quickly to a change in price (1); Percentage change in price is greater than the percentage change in quantity supplied (1); Diagram to show (perfectly or relatively) inelastic supply (1) [Examiner Notes: Knowledge (up to 2 marks)]
+- 2AP: Operating at full capacity (1); Struggled to respond to increased demand (1); Semiconductor manufacturers will take time for additional capacity to become operational (1) [Examiner Notes: Application (up to 2 marks)]
+
+[12c] [MAX SCORE: 6] [PARADIGM: KEYWORD_POINT]
+- 1K: Diagram: Original supply, demand, equilibrium price and quantity [Examiner Notes: Knowledge (up to 2 marks)]
+- 1K: Diagram: Final equilibrium with both curves shifted correctly showing higher price [Examiner Notes: Knowledge (up to 2 marks)]
+- 1AN: Analysis linked to supply e.g.: Costs of steel and copper increased [Examiner Notes: Analysis (1 mark)]
+- 1AN: Analysis linked to demand e.g.: Global health crisis led to increased demand for semiconductors used in production of laptops/tablets/smartphones [Examiner Notes: Analysis (1 mark)]
+- 1AP: Diagram: Rightwards shift in demand [Examiner Notes: Application (1 mark)]
+- 1AP: Diagram: Leftwards shift in supply [Examiner Notes: Application (1 mark)]
+
+[12d] [MAX SCORE: 8] [PARADIGM: KEYWORD_POINT]
+- 1K: Definition/understanding of excess demand: Demand is greater than supply at the current price [Examiner Notes: Knowledge, Analysis and Application (up to 6 marks total)]
+- 2AP: Reference to Extract A/B and Figure 1 (e.g. car manufacturers waiting for semiconductors, Volkswagen produced 100 000 fewer cars, GM shut down production, Japan's car production decreased 19%, removed features, shortage led to increased price of new/used cars, fall in revenue in China $25.5 bn/Europe $13.4 bn/South Asia $9.3 bn/Japan/South Korea $7.3 bn/North America $5.2 bn) [Examiner Notes: Up to 2 marks for application]
+- 1K: Identifying two impacts (1K each) [Examiner Notes: Up to 2 marks for identifying two impacts]
+- 2AN: Linked explanations of two impacts (e.g. reputational damage, lower revenue/profit, costs increase and profits fall, employ fewer employees) OR 1 mark for accurate excess demand diagram (1AN) [Examiner Notes: Up to 2 marks for analysis]
+- 2EV: Evaluative comments (2+0 or 1+1), e.g. magnitude of impact, depends on importance of semiconductors in production, depends on whether car manufacturers have stockpile, Chinese manufacturers suffered largest loss, increased semiconductor production will help resolve excess demand [Examiner Notes: Evaluation (up to 2 marks)]
+
+[12e] [MAX SCORE: 14] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 1 (1-3 marks): KAA: Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach, which has no chains of reasoning.
+  * Level 2 (4-6 marks): KAA: Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 3 (7-8 marks): KAA: Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using relevant examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. NB Level 3 response requires a diagram.
+  * Level 1 (1-2 marks): EV: Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  * Level 2 (3-4 marks): EV: Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 3 (5-6 marks): EV: Evaluation recognises different viewpoints and/or is critical of the evidence. Appropriate reference to evidence/context. Evaluation is supported by a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Subsidy- cash grant paid to encourage production
+  * US Government increased subsidy from $0 between 2000-20 to $52 bn in 2021
+  * To reduce the reliance of US on imports of semiconductors- had increased 63% to 88%
+  * Increase the number of US semiconductor factories by at least 7
+  * Helps expand production capacity and reduce risk of car manufacturers having to stop production
+  * The subsidy will make US production more profitable/able to compete with Asian producers who have lower costs
+  * Subsidy- decreases costs of production; Increases supply S to S+Sub
+  * Decreases price PE to P1; Quantity of semiconductors increase QE to Q1
+  * Increases government spending- ABCP1; Reference to incidence of the subsidy (consumer/producer)
+  * Consumer surplus increases FJPE to FCP1; Producer surplus increases
+  * Helps improve semiconductor supply enabling car companies to increase production
+  * Will be cheaper to produce products that use semiconductors
+  * Increases employment in semiconductor manufacturing in the USA
+  * Increased production generates external costs- cancer causing and water usage
+  * EV: Magnitude- $52 bn in USA
+  * EV: Government spending creates an opportunity cost leaving less for other areas of the economy
+  * EV: Benefits in terms of increased supply of semiconductors takes time as factories take three years to become fully operational
+  * EV: Value of PED is important, if firms' demand for a particular brand of semiconductors is inelastic they may not demand semiconductors from new suppliers
+  * EV: Time lag- short-run impact limited as it takes time to manufacture semiconductors so long-run before impact felt
+  * EV: External costs associated with additional semiconductor manufacturing are difficult to quantify/measure
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 12: Page 1 (image index 0), Page 2 (image index 1), Page 3 (image index 2), Page 4 (image index 3), Page 5 (image index 4), Page 6 (image index 5), Page 7 (image index 6), Page 8 (image index 7)
+- Sub-question 12a: Page 1 (image index 0), Page 5 (image index 4)
+- Sub-question 12b: Page 5 (image index 4)
+- Sub-question 12c: Page 2 (image index 1), Page 5 (image index 4), Page 8 (image index 7)
+- Sub-question 12d: Page 3 (image index 2), Page 5 (image index 4)
+- Sub-question 12e: Page 4 (image index 3), Page 5 (image index 4), Page 6 (image index 5), Page 7 (image index 6)
+## STUDENT WORK (CLEAN STEPS)
+
+[SUB-QUESTION 12a]
+[ID: p0_q12_line_1] Costs on third parties that are caused
+[ID: p0_q12_line_2] by an economic transaction but are
+[ID: p0_q12_line_3] not factored in the transaction.
+
+[SUB-QUESTION 12c]
+[ID: p1_q12_line_4] D1 to D2 the quantity demanded increases from Q1 to Q2
+[ID: p1_q12_line_5] so the price increases from P1 to P2 by 20%.
+
+[SUB-QUESTION 12d]
+[ID: p2_q12_line_6] Demand is the ammount of good/service a consumer is
+[ID: p2_q12_line_7] willing and able to consume at a particular price
+[ID: p2_q12_line_8] in a given time period. Volkswagen produced 100,000.
+[ID: p2_q12_line_9] fewer cars in first quarter of 2021. The global
+[ID: p2_q12_line_10] demand of car increased so the demand of semi
+[ID: p2_q12_line_11] conductors increased, however semiconductors supply
+[ID: p2_q12_line_12] decreased so the supply of cars decreased. As
+[ID: p2_q12_line_13] demand of cars increased and supply decreased the
+[ID: p2_q12_line_14] prices of car would rise.
+[ID: p2_q12_line_15] Supply is the ammount of good/service a producer is willing
+[ID: p2_q12_line_16] and able to supply at a given price in a particular time
+[ID: p2_q12_line_17] period. Manufacturers were not able to increase the quantity
+[ID: p2_q12_line_18] supplied of semiconductors. As the supply of semiconductors
+[ID: p2_q12_line_19] decreased GM motors used less semiconductors, removing
+[ID: p2_q12_line_20] features like wireless charging, which would decrease
+[ID: p2_q12_line_21] the cost of production and increase profit margins
+[ID: p2_q12_line_22] so consumer can still have the incentive of producing
+[ID: p2_q12_line_23] more cars.
+[ID: p2_q12_line_24] However, removing features such as wireless charging
+[ID: p2_q12_line_25] the brand image of the company would
+[ID: p2_q12_line_26] reduce in the perspective of consumers and so
+[ID: p2_q12_line_27] would its demand.
+
+[SUB-QUESTION 12e]
+[ID: p3_q12_line_28] from PcK to P,bK. As a result when us exports these
+[ID: p3_q12_line_29] semiconductors then it would have a competitive
+[ID: p3_q12_line_30] international price as it would be cheaper than its
+[ID: p3_q12_line_31] competitors so the revenue of exports would increase
+[ID: p3_q12_line_32] for these producers and they can further invest
+[ID: p3_q12_line_33] in the R&D of semiconductors to improve technology.
+[ID: p3_q12_line_34] However, it takes 3 years before a semiconductor factory
+[ID: p3_q12_line_35] is fully functional, as a result in short term the
+[ID: p3_q12_line_36] supply of the product is price inelastic. So in
+[ID: p3_q12_line_37] short term even with subsidy the producers can't
+[ID: p3_q12_line_38] instantly increase production of semiconductors so
+[ID: p3_q12_line_39] for this time period, the US has to rely on
+[ID: p3_q12_line_40] imported semiconductors and prices of semiconductors
+[ID: p3_q12_line_41] would be high so any good that contains these
+[ID: p3_q12_line_42] semiconductors eg:- cars would still be expensive
+[ID: p3_q12_line_43] and consumer surplus won't decrease by much.
+[ID: p5_q12_line_44] education and healthcare, which would increase the living
+[ID: p5_q12_line_45] standards of the local population.
+[ID: p5_q12_line_46] However, due to subsidies the production of semiconductors
+[ID: p5_q12_line_47] would increase but production of semiconductors result in
+[ID: p5_q12_line_48] external cost. Production involves acids and toxic gases
+[ID: p5_q12_line_49] that may cause cancer. This increase in gases could
+[ID: p5_q12_line_50] increase the chance of people getting damaged
+[ID: p5_q12_line_51] by cancer. As a result the monthly visits
+[ID: p5_q12_line_52] of hospitals would increase, so the pressure
+[ID: p5_q12_line_53] increases on cancer specialist doctor, meaning that
+[ID: p5_q12_line_54] these health care staff would demand a raise in
+[ID: p5_q12_line_55] pay, causing extra expenditure of government. Further more,
+[ID: p5_q12_line_56] due to increase in hospital visits, the hospital
+[ID: p5_q12_line_57] bills also increases costing more for consumers,
+[ID: p5_q12_line_58] so their disposable monthly income would be more
+[ID: p5_q12_line_59] allocated towards medicines and less money to spend
+[ID: p5_q12_line_60] on other goods / service which actually decreases
+[ID: p5_q12_line_61] their standard of living.
+[ID: p5_q12_line_62] Subsidies paid decreases the cost of production
+[ID: p5_q12_line_63] for firms. The US aimed to reduce its reliance
+[ID: p5_q12_line_64] on imported semiconductors. Subsidies paid decreases
+[ID: p5_q12_line_65] the cost of production so supply of semiconductors
+[ID: p5_q12_line_66] increased and prices per unit falls from P to
+[ID: p5_q12_line_67] P_1, as a result the consumer surplus increases
+[ID: p6_visual_drawing_12_98] [DRAWING]
+[ID: p6_q12_line_68] Subsidis is the money given to producer per unit by the
+[ID: p6_q12_line_69] government to increase the production of a merit good.
+[ID: p6_q12_line_70] US government provided subsidies of $52 billion. Due
+[ID: p6_q12_line_71] to subsidies being provided the cost of production
+[ID: p6_q12_line_72] for manufacturers decreased, as a result the profit
+[ID: p6_q12_line_73] margin per unit good increased. Due to the incentive
+[ID: p6_q12_line_74] of profit maximisation for manufacturers the supply
+[ID: p6_q12_line_75] of semiconductors increased from S to S_1, so the price
+[ID: p6_q12_line_76] decreased from P to P_1, so the producer surplus increased
+[ID: p6_q12_line_77] from PCL to P_1 bM. As a result the market demands
+[ID: p6_q12_line_78] of semiconductors will be met via local produced
+[ID: p6_q12_line_79] good which would be more profitable for
+[ID: p6_q12_line_80] the government. The government could now use this
+[ID: p6_q12_line_81] profit to invest in public sectors such as
+
+[SUB-QUESTION 12c]
+[ID: p7_visual_drawing_12_21] [DRAWING]
+[ID: p7_q12_line_82] Supply is the amount of goods/service a producer
+[ID: p7_q12_line_83] is willing and able to supply at a particular price in a
+[ID: p7_q12_line_84] time period. There was a rise in cost of steel and
+[ID: p7_q12_line_85] copper used in semiconductors. As a result the cost
+[ID: p7_q12_line_86] of production of semiconductors increased so profit
+[ID: p7_q12_line_87] margin per unit good sold decreases, hence due to
+[ID: p7_q12_line_88] the incentive of profit maximisation for producers the
+[ID: p7_q12_line_89] supply decreases from S1 to S2 so the prices rise
+[ID: p7_q12_line_90] from P1 to P2.
+[ID: p7_q12_line_91] Demand is the amount of good/service a
+[ID: p7_q12_line_92] consumer is willing and able to consume at a
+[ID: p7_q12_line_93] particular price in a given time period. Global
+[ID: p7_q12_line_94] health crises led to increase in demand for
+[ID: p7_q12_line_95] laptop and smartphone. As demand increases from
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_0]: "[QT Q12a]"
+[p0_ocr_1]: "( 2 )"
+[p0_ocr_3]: "Costs on third parties that"
+[p0_ocr_5]: "Cerused ."
+[p0_ocr_4]: "are"
+[p0_ocr_11]: "but"
+[p0_ocr_6]: "THIS"
+[p0_ocr_10]: "tercusuction ."
+[p0_ocr_7]: "by"
+[p0_ocr_12]: "are"
+[p0_ocr_8]: "Can"
+[p0_ocr_9]: "Economic"
+[p0_ocr_14]: "dot"
+[p0_ocr_17]: "m"
+[p0_ocr_18]: "thee"
+[p0_ocr_16]: "pectored"
+[p0_ocr_19]: "Fronsaction ."
+[p0_ocr_20]: "NOT"
+[p0_ocr_22]: "( b ) With reference to the second paragraph of Extract A , explain the phrase ' the"
+[p0_ocr_24]: "( 4 )"
+[p0_ocr_25]: "Ielentic"
+[p0_ocr_29]: "is when the change in quantity"
+[p0_ocr_27]: "Supply"
+[p0_ocr_32]: "/ service"
+[p0_ocr_34]: "less than proportion"
+[p0_ocr_30]: "supplied"
+[p0_ocr_31]: "good"
+[p0_ocr_33]: "is"
+[p0_ocr_36]: "of"
+[p0_ocr_35]: "THIS"
+[p0_ocr_40]: "- porice , Manfacturers struggled to"
+[p0_ocr_37]: "to"
+[p0_ocr_38]: "change"
+[p0_ocr_43]: "to ."
+[p0_ocr_46]: "in demand . Here"
+[p0_ocr_44]: "the ..."
+[p0_ocr_45]: "increase"
+[p0_ocr_42]: "respond"
+[p0_ocr_51]: "increased"
+[p0_ocr_47]: "demand"
+[p0_ocr_50]: "Semiconductor ."
+[p0_ocr_49]: "of"
+[p0_ocr_48]: "NOT"
+[p0_ocr_56]: "vcreased"
+[p0_ocr_57]: "best manufacters"
+[p0_ocr_52]: "the"
+[p0_ocr_55]: "muit"
+[p0_ocr_54]: "price per"
+[p0_ocr_59]: "not"
+[p0_ocr_61]: "able to crose"
+[p0_ocr_62]: "quantity"
+[p0_ocr_58]: "weve"
+[p0_ocr_60]: "easing"
+[p0_ocr_64]: ". A"
+[p0_ocr_66]: "tried to cirrex"
+[p0_ocr_65]: "menufacturess"
+[p0_ocr_63]: "Suppled"
+[p0_ocr_68]: "but it"
+[p0_ocr_70]: "not possible to"
+[p0_ocr_67]: "production"
+[p0_ocr_69]: "سمیت"
+[p0_ocr_72]: "make additional Experity avalable for a"
+[p0_ocr_74]: "time"
+[p0_ocr_73]: "Considerable"
+[p0_ocr_75]: "THIS"
+[p0_ocr_78]: "NOT"
+[p0_ocr_80]: "11"
+[p0_ocr_81]: "P 72 1"
+[p0_ocr_84]: "A 01 1 2 8"
+[p0_ocr_82]: "4"
+[p0_ocr_83]: "3"
+[p1_ocr_2]: "the quantity demanded icrums from Qrtoo"
+[p1_ocr_0]: ".D . , to"
+[p1_ocr_3]: "very"
+[p1_ocr_1]: "z"
+[p1_ocr_6]: "So the price vereome from P , to P₂ by 20 % ."
+[p1_ocr_4]: "icresses ."
+[p1_ocr_7]: "THIS"
+[p1_ocr_10]: "NOT"
+[p1_ocr_13]: "THIS"
+[p1_ocr_16]: "NOT"
+[p1_ocr_19]: "THIS"
+[p1_ocr_22]: "NOT"
+[p1_ocr_24]: "13"
+[p1_ocr_25]: "P 72"
+[p1_ocr_29]: "A 0 1"
+[p1_ocr_27]: "4"
+[p1_ocr_28]: "3"
+[p1_ocr_30]: "3 2 8"
+[p1_ocr_26]: "1"
+[p2_ocr_0]: "[QT Q12d]"
+[p2_ocr_2]: "( 8 )"
+[p2_ocr_7]: "NOT"
+[p2_ocr_5]: "the aument of good ( service"
+[p2_ocr_4]: "Demand is"
+[p2_ocr_6]: "a consumer is"
+[p2_ocr_9]: "and"
+[p2_ocr_10]: "able ."
+[p2_ocr_8]: "willing"
+[p2_ocr_11]: "to"
+[p2_ocr_13]: "at a"
+[p2_ocr_14]: "-particular price"
+[p2_ocr_12]: "сощение"
+[p2_ocr_16]: "in a given time period . volkswagen produced 100,000 ."
+[p2_ocr_20]: "THIS"
+[p2_ocr_18]: "Fewer Cary ."
+[p2_ocr_19]: "in first quarter of 2021. The geohal"
+[p2_ocr_21]: "demand"
+[p2_ocr_24]: "So the demand ."
+[p2_ocr_23]: "cer uncreased"
+[p2_ocr_26]: "Sewi"
+[p2_ocr_22]: ". д"
+[p2_ocr_25]: "of"
+[p2_ocr_29]: "increased , however"
+[p2_ocr_28]: "Conductors"
+[p2_ocr_31]: "Scyply"
+[p2_ocr_30]: "Semiconductors"
+[p2_ocr_34]: "the supply of cars decreased . B"
+[p2_ocr_32]: "decreased"
+[p2_ocr_33]: "So"
+[p2_ocr_35]: "demand"
+[p2_ocr_37]: "Cars veroud and seepyply depressed the"
+[p2_ocr_36]: "of"
+[p2_ocr_40]: "would"
+[p2_ocr_38]: "poiles cog ."
+[p2_ocr_41]: "rise"
+[p2_ocr_39]: "Сал"
+[p2_ocr_43]: "NOT"
+[p2_ocr_44]: "Supply"
+[p2_ocr_45]: "is the"
+[p2_ocr_46]: "comment"
+[p2_ocr_47]: "of good / service a producer is willing ."
+[p2_ocr_52]: "able to supply at"
+[p2_ocr_49]: "time ."
+[p2_ocr_53]: "a given price in a particulars .."
+[p2_ocr_51]: "and"
+[p2_ocr_55]: "THIS"
+[p2_ocr_58]: "were to excrease the quantity"
+[p2_ocr_54]: "period . Manufactors ."
+[p2_ocr_57]: "not"
+[p2_ocr_56]: "Love"
+[p2_ocr_62]: "semiconductors . As the supply of"
+[p2_ocr_63]: "Semiconductors"
+[p2_ocr_59]: "Supplied"
+[p2_ocr_61]: "g"
+[p2_ocr_67]: "Semiconductors"
+[p2_ocr_64]: "decreased"
+[p2_ocr_65]: "GM motor"
+[p2_ocr_66]: "lized less ."
+[p2_ocr_68]: ", removing"
+[p2_ocr_70]: "like"
+[p2_ocr_73]: "which would decrease ."
+[p2_ocr_71]: "witeless ."
+[p2_ocr_72]: "charging"
+[p2_ocr_69]: "features"
+[p2_ocr_74]: "the"
+[p2_ocr_75]: "Cost a"
+[p2_ocr_76]: "of production and veresse profit wingers"
+[p2_ocr_79]: "Сам shu lour по"
+[p2_ocr_80]: "cicentive of producing"
+[p2_ocr_78]: "сощине"
+[p2_ocr_77]: "So"
+[p2_ocr_82]: "NOT"
+[p2_ocr_83]: "гионе сам ..."
+[p2_ocr_88]: "curireless"
+[p2_ocr_86]: "However , removing featurs such ."
+[p2_ocr_89]: "charging"
+[p2_ocr_91]: "THIS"
+[p2_ocr_87]: ".ces ."
+[p2_ocr_95]: "the company would"
+[p2_ocr_93]: "brand"
+[p2_ocr_92]: "..the ..."
+[p2_ocr_94]: "immerge of"
+[p2_ocr_99]: "the perspectiv"
+[p2_ocr_97]: "recure"
+[p2_ocr_102]: "and So"
+[p2_ocr_100]: "су"
+[p2_ocr_98]: "..in .."
+[p2_ocr_101]: "Солщино"
+[p2_ocr_105]: "deurand ."
+[p2_ocr_104]: "its"
+[p2_ocr_103]: "would"
+[p2_ocr_106]: "14"
+[p2_ocr_107]: "P 72 1"
+[p2_ocr_110]: "A 0 1 4 2 8"
+[p2_ocr_108]: "4"
+[p2_ocr_109]: "3"
+[p3_ocr_0]: "from Pck to P , bk . Bes"
+[p3_ocr_3]: "US cryports these"
+[p3_ocr_2]: "result when"
+[p3_ocr_1]: "a"
+[p3_ocr_6]: "it would"
+[p3_ocr_5]: "Reen"
+[p3_ocr_4]: "Semiconductors ."
+[p3_ocr_7]: "have a"
+[p3_ocr_8]: "Competitive"
+[p3_ocr_13]: "it"
+[p3_ocr_10]: "international"
+[p3_ocr_14]: "wond be cheaper them its"
+[p3_ocr_15]: "NOT"
+[p3_ocr_11]: ". pasice ."
+[p3_ocr_12]: "as ."
+[p3_ocr_21]: "would wcrease ."
+[p3_ocr_16]: ".. Competitors"
+[p3_ocr_19]: "the revenue"
+[p3_ocr_20]: "of experts"
+[p3_ocr_18]: "So"
+[p3_ocr_24]: "puse"
+[p3_ocr_27]: "they"
+[p3_ocr_28]: "cals further invest"
+[p3_ocr_25]: "producers"
+[p3_ocr_26]: "and"
+[p3_ocr_23]: "fore"
+[p3_ocr_34]: "THIS"
+[p3_ocr_33]: "to compare technology ..."
+[p3_ocr_32]: "R & D af semiconductions ."
+[p3_ocr_31]: "The"
+[p3_ocr_30]: "... См ..."
+[p3_ocr_40]: "a semiconductor"
+[p3_ocr_37]: "З."
+[p3_ocr_39]: "before"
+[p3_ocr_36]: "Hover , it takes"
+[p3_ocr_41]: "factory ."
+[p3_ocr_38]: "years"
+[p3_ocr_44]: "a result in short per the"
+[p3_ocr_42]: "is fully paritional ,"
+[p3_ocr_43]: "as"
+[p3_ocr_47]: "is"
+[p3_ocr_45]: "Supply of the"
+[p3_ocr_49]: "arclastic So in"
+[p3_ocr_46]: "product"
+[p3_ocr_48]: "price"
+[p3_ocr_53]: "with"
+[p3_ocr_51]: "short term"
+[p3_ocr_57]: "cent"
+[p3_ocr_52]: "even"
+[p3_ocr_54]: "Subsidy the producers ."
+[p3_ocr_55]: "Subsidy"
+[p3_ocr_62]: "NOT"
+[p3_ocr_59]: "instantly veresse production ."
+[p3_ocr_60]: "Of Seoriconductors ."
+[p3_ocr_61]: "SO"
+[p3_ocr_65]: "trime period"
+[p3_ocr_63]: "for"
+[p3_ocr_64]: "fleis"
+[p3_ocr_67]: "Lees to"
+[p3_ocr_66]: "the US ."
+[p3_ocr_68]: "rely ."
+[p3_ocr_69]: "оп"
+[p3_ocr_72]: "Semiconductors and prices of"
+[p3_ocr_71]: "imported"
+[p3_ocr_73]: "Semiconductors ."
+[p3_ocr_79]: "THIS"
+[p3_ocr_78]: "any good that contains thre"
+[p3_ocr_76]: "Люди ."
+[p3_ocr_75]: "would be"
+[p3_ocr_77]: "..So ..."
+[p3_ocr_83]: "still be expensive"
+[p3_ocr_82]: "would"
+[p3_ocr_81]: "eg : - Cars"
+[p3_ocr_80]: "Semiconductors"
+[p3_ocr_88]: "won't decrease by much ."
+[p3_ocr_87]: "Suples ."
+[p3_ocr_85]: "and"
+[p3_ocr_86]: "Сецина"
+[p3_ocr_90]: "NOT"
+[p3_ocr_93]: "THIS"
+[p3_ocr_95]: "TOTAL FOR SECTION C = 34 MARKS"
+[p3_ocr_96]: "18"
+[p3_ocr_97]: "P 72 1"
+[p3_ocr_100]: "A 0 1"
+[p3_ocr_98]: "4"
+[p3_ocr_99]: "3"
+[p3_ocr_101]: "8 2 8"
+[p4_ocr_8]: "[QT Q12b]"
+[p4_ocr_12]: "THIS"
+[p4_ocr_11]: "( 4 )"
+[p4_ocr_13]: "[QT Q12c]"
+[p4_ocr_17]: "( 6 )"
+[p4_ocr_18]: "( d ) With reference to Extract B and Figure 1 , examine two likely effects of excess"
+[p4_ocr_20]: "( 8 )"
+[p4_ocr_22]: "[QT Q12e]"
+[p4_ocr_24]: "NOT"
+[p4_ocr_25]: "the USA ."
+[p4_ocr_28]: "( 14 )"
+[p4_ocr_30]: "THIS"
+[p4_ocr_33]: "NOT"
+[p4_ocr_36]: "THIS"
+[p4_ocr_38]: "10"
+[p4_ocr_39]: "P 72 1 4 3 A 01 0 2 8"
+[p5_ocr_0]: "ederation and heath cose , which would perease the listing"
+[p5_ocr_3]: "of the local population ."
+[p5_ocr_1]: "Standlands ."
+[p5_ocr_4]: "THIS"
+[p5_ocr_8]: "the production of serviconductors"
+[p5_ocr_6]: "However , due to subridis ."
+[p5_ocr_11]: "but production of semiconductors result in"
+[p5_ocr_10]: "would increase"
+[p5_ocr_13]: "Anternal costs . Production ."
+[p5_ocr_15]: "aricks and tonic gases"
+[p5_ocr_14]: "involves"
+[p5_ocr_12]: "NOT"
+[p5_ocr_20]: "This increase in"
+[p5_ocr_16]: "1 that may ."
+[p5_ocr_22]: "could"
+[p5_ocr_19]: "селек"
+[p5_ocr_18]: "Сеще"
+[p5_ocr_21]: ".. gas ...."
+[p5_ocr_26]: "and people"
+[p5_ocr_24]: "the"
+[p5_ocr_23]: "increase"
+[p5_ocr_27]: "getting damaged"
+[p5_ocr_25]: "chance"
+[p5_ocr_32]: "the monthly visits ."
+[p5_ocr_28]: "ley ."
+[p5_ocr_31]: "ersielt"
+[p5_ocr_30]: "for a"
+[p5_ocr_29]: "Cures"
+[p5_ocr_36]: "so the pressure ."
+[p5_ocr_34]: "would"
+[p5_ocr_33]: "of hospital"
+[p5_ocr_35]: "личес"
+[p5_ocr_40]: "Career specialist doctor , weeening that"
+[p5_ocr_39]: "on"
+[p5_ocr_38]: "easy"
+[p5_ocr_44]: "staff would ."
+[p5_ocr_43]: "heaths care"
+[p5_ocr_42]: "... lose"
+[p5_ocr_45]: "dewand"
+[p5_ocr_46]: "a raise în"
+[p5_ocr_41]: "THIS"
+[p5_ocr_48]: "entra"
+[p5_ocr_52]: "expenditure of journment & further men ,"
+[p5_ocr_51]: "Causing"
+[p5_ocr_53]: "меж"
+[p5_ocr_50]: ".."
+[p5_ocr_55]: "So"
+[p5_ocr_58]: "visits , the hospital"
+[p5_ocr_54]: "due"
+[p5_ocr_56]: "icrease"
+[p5_ocr_59]: "NOT"
+[p5_ocr_60]: "bills"
+[p5_ocr_62]: "irres"
+[p5_ocr_64]: "move for conservers ,"
+[p5_ocr_63]: "1. Casting ."
+[p5_ocr_61]: "aso"
+[p5_ocr_66]: "So this disposable monthly"
+[p5_ocr_68]: "would be more"
+[p5_ocr_67]: "incom"
+[p5_ocr_71]: "and les"
+[p5_ocr_73]: "So spend"
+[p5_ocr_69]: "allocat @ terarch"
+[p5_ocr_70]: "medicins"
+[p5_ocr_72]: ".money ."
+[p5_ocr_77]: "which antually decreases ."
+[p5_ocr_76]: "/ Samice"
+[p5_ocr_74]: "... on other"
+[p5_ocr_75]: "goods"
+[p5_ocr_79]: "standard"
+[p5_ocr_78]: "their"
+[p5_ocr_80]: "of living ."
+[p5_ocr_86]: "the cost of productions"
+[p5_ocr_84]: "paid paid the cast"
+[p5_ocr_83]: "Subsidis"
+[p5_ocr_85]: "decrever decreams"
+[p5_ocr_82]: "THIS"
+[p5_ocr_90]: "US ained ."
+[p5_ocr_91]: "to reduce it's reliance ."
+[p5_ocr_89]: "for pirmss . The"
+[p5_ocr_93]: "imported Semiconductors . Subricia pecial decreess"
+[p5_ocr_92]: "or"
+[p5_ocr_94]: "NOT"
+[p5_ocr_97]: "of production so supply of Semiconductors"
+[p5_ocr_95]: "the"
+[p5_ocr_96]: "cost"
+[p5_ocr_101]: "prices per un't falls hem Plo"
+[p5_ocr_102]: "вот рю"
+[p5_ocr_99]: "increased"
+[p5_ocr_100]: "and"
+[p5_ocr_103]: "Pas"
+[p5_ocr_105]: "a result the"
+[p5_ocr_106]: "consumer surplus increases ."
+[p5_ocr_104]: "as"
+[p5_ocr_107]: "17"
+[p5_ocr_108]: "P 72"
+[p5_ocr_110]: "3 A 0 1"
+[p5_ocr_111]: "7 2 8"
+[p5_ocr_109]: "1 4"
+[p6_ocr_0]: "( e ) With reference to Extract C and your own knowledge , discuss the possible"
+[p6_ocr_2]: "the USA ."
+[p6_ocr_6]: "NOT"
+[p6_ocr_5]: "( 14 )"
+[p6_ocr_7]: "Price"
+[p6_ocr_11]: "S₁ = S + Subridy"
+[p6_ocr_9]: "Produces"
+[p6_ocr_10]: "benefit"
+[p6_ocr_14]: "THIS"
+[p6_ocr_13]: "Subsidy poor unit ,"
+[p6_ocr_16]: "Read weight loss"
+[p6_ocr_15]: "P"
+[p6_ocr_18]: "P₁"
+[p6_ocr_20]: "Седицина"
+[p6_ocr_22]: "benefit"
+[p6_ocr_21]: "L"
+[p6_ocr_24]: "D"
+[p6_ocr_23]: "M"
+[p6_ocr_25]: "QQ"
+[p6_ocr_27]: "Quantity"
+[p6_ocr_26]: "1"
+[p6_ocr_30]: "NOT"
+[p6_ocr_29]: "Subsidis is the money given to produces for unit by the"
+[p6_ocr_31]: "can't"
+[p6_ocr_33]: "to increase ."
+[p6_ocr_37]: "a men't good .."
+[p6_ocr_34]: "По"
+[p6_ocr_35]: "-production of"
+[p6_ocr_32]: "government"
+[p6_ocr_36]: "of"
+[p6_ocr_41]: "US government provided subsidies of $ 52 billion . Due"
+[p6_ocr_42]: "THIS"
+[p6_ocr_40]: "..US ..."
+[p6_ocr_43]: "to subriches being provided the cost of production ."
+[p6_ocr_46]: "decreased , as a result the profit ."
+[p6_ocr_45]: "for manufacturers"
+[p6_ocr_50]: "good increased . Rue to the cicentive"
+[p6_ocr_49]: "muit"
+[p6_ocr_47]: "margin pr"
+[p6_ocr_48]: "рек"
+[p6_ocr_51]: "of profit nominisation for manufacturing the supply ."
+[p6_ocr_52]: "of Semiconductions . increased from S to S , so the"
+[p6_ocr_53]: "по"
+[p6_ocr_54]: "price"
+[p6_ocr_57]: "from P to P. , so the producer surples increased"
+[p6_ocr_56]: "decreased"
+[p6_ocr_58]: "NOT"
+[p6_ocr_60]: "PCL"
+[p6_ocr_61]: "to P , b M. ps a result the worket demands"
+[p6_ocr_59]: "from"
+[p6_ocr_67]: "era local piridused ."
+[p6_ocr_66]: "be met"
+[p6_ocr_65]: "will"
+[p6_ocr_64]: "Semi ceareluctons ."
+[p6_ocr_63]: "of"
+[p6_ocr_74]: "THIS"
+[p6_ocr_72]: "Авее"
+[p6_ocr_70]: "which"
+[p6_ocr_73]: "more profitable Pas"
+[p6_ocr_71]: "Would"
+[p6_ocr_69]: "good"
+[p6_ocr_75]: "• The government . The government"
+[p6_ocr_76]: "could"
+[p6_ocr_77]: "pon use his"
+[p6_ocr_80]: "to merest ."
+[p6_ocr_83]: "pedric sectors such as"
+[p6_ocr_81]: "invert"
+[p6_ocr_79]: "profit"
+[p6_ocr_84]: "16"
+[p6_ocr_85]: "P 72 1 4 3 A 0 1 62 8"
+[p7_ocr_0]: "( c ) With reference to Extract A , analyse two reasons why semiconductor prices"
+[p7_ocr_5]: "NOT"
+[p7_ocr_4]: "( 6 )"
+[p7_ocr_7]: "S2"
+[p7_ocr_6]: "Price"
+[p7_ocr_10]: "THIS"
+[p7_ocr_11]: "P₁"
+[p7_ocr_13]: "Ог"
+[p7_ocr_14]: "7"
+[p7_ocr_15]: "Di"
+[p7_ocr_17]: "" Quantity"
+[p7_ocr_16]: "Q , Q"
+[p7_ocr_23]: "NOT"
+[p7_ocr_20]: "is"
+[p7_ocr_21]: "the awement of good / service a"
+[p7_ocr_22]: "producer"
+[p7_ocr_19]: "Supply"
+[p7_ocr_24]: "is willing and cable to Supply at"
+[p7_ocr_25]: "a particular price in a"
+[p7_ocr_32]: "steel card ."
+[p7_ocr_27]: "time period . There was"
+[p7_ocr_31]: "cost"
+[p7_ocr_28]: "a"
+[p7_ocr_29]: "rise ."
+[p7_ocr_34]: "of"
+[p7_ocr_39]: "THIS"
+[p7_ocr_36]: "used in"
+[p7_ocr_38]: "As a result the cost"
+[p7_ocr_37]: "in Semiconductors ."
+[p7_ocr_35]: "Copper"
+[p7_ocr_40]: "of production of Semiconductors increased so"
+[p7_ocr_41]: "рковать"
+[p7_ocr_43]: "margin per unit good sold decreases , love dive to"
+[p7_ocr_44]: "the incentive of profit marcianisection for produces the"
+[p7_ocr_47]: "Si to Sa"
+[p7_ocr_45]: "Supply decreases"
+[p7_ocr_48]: "So the"
+[p7_ocr_50]: "bibe"
+[p7_ocr_49]: "prices ."
+[p7_ocr_46]: "from ."
+[p7_ocr_53]: "Pr ."
+[p7_ocr_52]: "Piso"
+[p7_ocr_51]: "from"
+[p7_ocr_55]: "NOT"
+[p7_ocr_62]: "/ service ."
+[p7_ocr_56]: "Remend"
+[p7_ocr_58]: "is the"
+[p7_ocr_59]: "amumont"
+[p7_ocr_60]: "of good"
+[p7_ocr_61]: "су"
+[p7_ocr_63]: "а ..."
+[p7_ocr_57]: "..P ...."
+[p7_ocr_69]: "able to"
+[p7_ocr_68]: "and"
+[p7_ocr_70]: "to Consume at a"
+[p7_ocr_65]: "Свещина ѝ"
+[p7_ocr_67]: "willing"
+[p7_ocr_71]: "THIS"
+[p7_ocr_78]: "trime period . Culoval ."
+[p7_ocr_72]: "particular"
+[p7_ocr_73]: "price ."
+[p7_ocr_74]: "is"
+[p7_ocr_76]: "a ."
+[p7_ocr_75]: "ц ..."
+[p7_ocr_77]: "geven"
+[p7_ocr_83]: "in demand for"
+[p7_ocr_79]: "1.health"
+[p7_ocr_82]: "ter increase"
+[p7_ocr_81]: "led"
+[p7_ocr_80]: "Crises"
+[p7_ocr_85]: "laptop cand smartphone . the demand increases from"
+[p7_ocr_86]: "12"
+[p7_ocr_92]: "N"
+[p7_ocr_88]: "P 72"
+[p7_ocr_90]: "3 A 0 1"
+[p7_ocr_89]: "1 4"
+[p7_ocr_91]: "2 2"
+[p7_ocr_93]: "8"
+
+Please evaluate the student's work for Question 12 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-27T08:28:34.630Z] [LOG] ==================================================================
+
+[2026-12-27T08:28:34.630Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-27T08:28:34.630Z] [LOG] ==================================================================
+[2026-12-27T08:28:34.630Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-27T08:28:34.630Z] [LOG] ------------------------------------------------------------------
+[2026-12-27T08:28:34.630Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"Mark according to ial Edexcel examiner thorough marking every single question and objectives"
+- **Detail Level: DETAILED** — Override default short-reasoning word caps and provide thorough, clear explanations for each mark awarded or lost.
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 24 (Economics)
+
+## QUESTION TEXT
+See attached question page(s)
+
+### SOURCE / DATA INSERT
+[Sibling Q2 Source Extract Context]:
+The table shows the changes in electricity generation from two sources in selected countries between 2019 and 2020. Context: Table shows Coal and Solar percentage changes for Italy (-31%, +12%), India (-20%, +6%), South Korea (-11%, +26%), and USA (-40%, +45%). Which one of the following can be deduced from the table? (Total for Question 2 = 1 mark)
+
+
+## MARKING SCHEME
+
+
+[GENERIC_GCSE_LOGIC] [PARADIGM: LEVEL_OF_RESPONSE]
+> [DOCUMENT CONTEXT]: A-Level | Economics | Edexcel Economics WEC11/01 (No Match)
+> [INSTRUCTION]: CHIEF EXAMINER — Generic Essay / Level-of-Response Rubric Mode (no official scheme attached).
+> 1. **USE EXAM-BOARD LEVEL DESCRIPTORS & AUTHENTIC TARIFF**: Apply the authentic Level-of-Response band descriptors, Assessment Objectives, and mark total for the detected subject and qualification/task (check `[DOCUMENT CONTEXT]`, question header, footnotes, and student request). For example: Cambridge IGCSE History (0470) Coursework = **40 marks** across 5 levels assessing **AO1 (knowledge) + AO2 (argument/significance) ONLY** (do NOT reward AO3 source-reliability evaluation as a separate coursework AO); GCSE History essays = 12–16 marks (+ SPaG if applicable); IGCSE/GCSE Literature essays = 20–30 marks. If `[MAX SCORE]` is not printed, determine the authentic tariff for that exact qualification/task—never default blindly to 20.
+> 2. **STRICT ANTI-INFLATION & CEILING DISCIPLINE**: Do NOT award 100% (full marks) or leave `flaws: []` merely because an essay is fluent, neatly structured, and footnoted. Full top-band marks require sustained analytical evaluation, explicit comparative weighing against rival factors/interpretations, and accurate scholarship. Actively flag any factual/historiographical slips (e.g. accepting contested/forged sources at face value), uncritiqued provenance, off-AO filler, missing comparative weighing, or over-generalized causal leaps with `[Flaw]` / `Gap` markers and place the response realistically in the matching band (e.g. Level 4 if any such gap remains).
+> 3. **NATIVE QUALITATIVE ANNOTATIONS (NO MATHS CODES)**: Do NOT emit `B1`/`M1`/`A1` codes. Use Gate 4 `rubricEvaluation` (`SINGLE_AO_LOR` or `DUAL_AO_LOR`), plain-English band tags (`"L1 Reference"`, `"L3 Analysis"`, `"L4 Evaluation"`), orange `"[Flaw]"` / `"[SPaG]"` circles on specific weaknesses, and a single final holistic stamp (e.g. `"28/40 · L4"`).
+> 4. **EVIDENCE-GROUNDED FEEDBACK (NO HALLUCINATED DEVICES)**: Only credit literary devices, terminology, or concepts that the student actually wrote in their response—never claim they identified a technique (e.g. personification) they did not mention.
+> 5. **RESPECT BUDGETS & SHORT PARTS**: Honour `[MAX SCORE]` (or the mark total specified in the prompt/student request). If any sub-question is a short point-based question, use native `"+1"` / `"0"` notation per Gate 5.
+> 6. **IGNORE TEACHER MARGIN COMMENTS**: If the script already has handwritten teacher feedback (e.g. margin notes like "waffley!", "for what purpose?", "Good", or "WWW / EBI" summaries), do NOT treat those notes as student prose or anchor `[Flaw]` circles on them—anchor all annotations strictly on the student's own lines.
+
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 24: Page 1 (image index 0)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_q24_line_1] labour productivity decreases.
+[ID: p0_q24_line_2] In conclusion free market can have major benefit
+[ID: p0_q24_line_3] such as competitive market, reducing costs and
+[ID: p0_q24_line_4] inefficiency and increasing people's incentive to join
+[ID: p0_q24_line_5] the labour work force. However the drawbacks are
+[ID: p0_q24_line_6] private monopolies and underprovision of public
+[ID: p0_q24_line_7] goods. It depends on how Hong Kong uses available
+[ID: p0_q24_line_8] government spending, true social surplus happens
+[ID: p0_q24_line_9] when free market causes market competitiveness
+[ID: p0_q24_line_10] and the rest of the government money is spent
+[ID: p0_q24_line_11] of public sectors such as education and healthcare.
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_0]: "labour productivity decreases ."
+[p0_ocr_2]: "In conclusion force market ."
+[p0_ocr_4]: "shave nigon benefit"
+[p0_ocr_3]: "Сам"
+[p0_ocr_8]: "worket , redering waste and"
+[p0_ocr_6]: "Such as"
+[p0_ocr_7]: "competitive"
+[p0_ocr_11]: "Cand increasing people's incentive ."
+[p0_ocr_10]: "cofficiing"
+[p0_ocr_12]: "peopl's incentive to join"
+[p0_ocr_16]: "However Rea drawbacks are"
+[p0_ocr_14]: "the labour work"
+[p0_ocr_15]: "force ."
+[p0_ocr_19]: "and unclesprovision"
+[p0_ocr_18]: "private manoperis"
+[p0_ocr_20]: "of perbelic"
+[p0_ocr_22]: "goods . It depends on how Hong Keeny ."
+[p0_ocr_24]: "available"
+[p0_ocr_23]: "ceses ."
+[p0_ocr_25]: "government spending"
+[p0_ocr_26]: "true social"
+[p0_ocr_27]: "scrples loppany"
+[p0_ocr_30]: "market"
+[p0_ocr_28]: "when free market ."
+[p0_ocr_31]: "competitivens"
+[p0_ocr_29]: "laures"
+[p0_ocr_32]: "and the"
+[p0_ocr_35]: "the government money is spent"
+[p0_ocr_33]: "best"
+[p0_ocr_34]: "......."
+[p0_ocr_37]: "of public sectors"
+[p0_ocr_40]: "education and healthcare ."
+[p0_ocr_38]: "Erech ..."
+[p0_ocr_39]: "حين"
+[p0_ocr_53]: "24"
+[p0_ocr_52]: "24"
+[p0_ocr_54]: "P 72 1 4 3 A 0 2 4 2 8"
+
+Please evaluate the student's work for Question 24 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-27T08:28:34.630Z] [LOG] ==================================================================
+
+[2026-12-27T08:28:34.632Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.632Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.632Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.632Z] [LOG] {"qn":"21","s":[5,6],"qMax":6,"an":[{"a":"tick","t":"+1","l":"p0_q21_line_2","o":"p0_ocr_12","q":"21","r":"AO1: Accurate definition of a free market economy where resources are allocated via the price mechanism."},{"a":"tick","t":"+1","l":"p0_q21_line_4","o":"p0_ocr_16","q":"21","r":"AO2: Good application to Hong Kong having low government spending and being close to a free market."},{"a":"tick","t":"+1","l":"p0_q21_line_8","o":"p0_ocr_31","q":"21","r":"AO3: Sound incentive analysis linking profit maximisation and fewer subsidies to lower waste."},{"a":"tick","t":"+1","l":"p0_q21_line_15","o":"p0_ocr_71","q":"21","r":"AO3: Clear chain linking cost-saving tech and labour productivity to lower average cost."},{"a":"tick","t":"+1","l":"p0_q21_line_20","o":"p0_ocr_96","q":"21","r":"AO3: Correctly links lower unit costs to higher supply, lower prices, and greater consumer/producer surplus."}],"fb":"Strong start to Question 13 covering AO1, AO2, and AO3. Your chain of reasoning from profit incentives to lower average costs and higher surplus is logical. To reach full marks, avoid minor repetition ('profit maximisation') and state explicitly how the price mechanism signals these changes.","handwritingRisks":[],"questionNumber":"21","studentScore":{"awardedMarks":5,"totalMarks":6,"scoreText":"5/6"},"overallFeedback":"Strong start to Question 13 covering AO1, AO2, and AO3. Your chain of reasoning from profit incentives to lower average costs and higher surplus is logical. To reach full marks, avoid minor repetition ('profit maximisation') and state explicitly how the price mechanism signals these changes.","meta":{"question_total_marks":6},"annotations":[{"a":"tick","t":"+1","l":"p0_q21_line_2","o":"p0_ocr_12","q":"21","r":"AO1: Accurate definition of a free market economy where resources are allocated via the price mechanism.","action":"tick","text":"+1","line_id":"p0_q21_line_2","step_id":"p0_q21_line_2","linked_ocr_id":"p0_ocr_12","subQuestion":"21","reasoning":"AO1: Accurate definition of a free market economy where resources are allocated via the price mechanism.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q21_line_4","o":"p0_ocr_16","q":"21","r":"AO2: Good application to Hong Kong having low government spending and being close to a free market.","action":"tick","text":"+1","line_id":"p0_q21_line_4","step_id":"p0_q21_line_4","linked_ocr_id":"p0_ocr_16","subQuestion":"21","reasoning":"AO2: Good application to Hong Kong having low government spending and being close to a free market.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q21_line_8","o":"p0_ocr_31","q":"21","r":"AO3: Sound incentive analysis linking profit maximisation and fewer subsidies to lower waste.","action":"tick","text":"+1","line_id":"p0_q21_line_8","step_id":"p0_q21_line_8","linked_ocr_id":"p0_ocr_31","subQuestion":"21","reasoning":"AO3: Sound incentive analysis linking profit maximisation and fewer subsidies to lower waste.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q21_line_15","o":"p0_ocr_71","q":"21","r":"AO3: Clear chain linking cost-saving tech and labour productivity to lower average cost.","action":"tick","text":"+1","line_id":"p0_q21_line_15","step_id":"p0_q21_line_15","linked_ocr_id":"p0_ocr_71","subQuestion":"21","reasoning":"AO3: Clear chain linking cost-saving tech and labour productivity to lower average cost.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q21_line_20","o":"p0_ocr_96","q":"21","r":"AO3: Correctly links lower unit costs to higher supply, lower prices, and greater consumer/producer surplus.","action":"tick","text":"+1","line_id":"p0_q21_line_20","step_id":"p0_q21_line_20","linked_ocr_id":"p0_ocr_96","subQuestion":"21","reasoning":"AO3: Correctly links lower unit costs to higher supply, lower prices, and greater consumer/producer surplus.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.632Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.633Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.633Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.633Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.634Z] [LOG] {"qn":"22","s":[5,6],"qMax":6,"an":[{"a":"tick","t":"+1","l":"p0_q22_line_2","o":null,"q":"22","r":"AO3: Correctly identifies that lower production costs and higher productivity shift the PPF rightwards."},{"a":"tick","t":"+1","l":"p0_q22_line_7","o":null,"q":"22","r":"AO4: Strong evaluation point recognising natural monopolies (water, energy grids) with high initial costs."},{"a":"tick","t":"+1","l":"p0_q22_line_14","o":null,"q":"22","r":"AO4: Accurately explains how private monopolies raise prices, cut output, and cause allocative inefficiency."},{"a":"tick","t":"+1","l":"p0_q22_line_17","o":null,"q":"22","r":"AO1/AO2: Correct definition of direct taxes and relevant link to Hong Kong's low tax rates."},{"a":"cross","t":"0","l":"p0_q22_line_21","o":null,"q":"22","r":"Error: Lower income tax raises the opportunity cost of leisure because working less costs more in lost wages."}],"fb":"Effective AO4 evaluation on natural monopolies and allocative inefficiency, followed by a clear start on direct taxes. Note the key conceptual slip on line 21: lower income tax increases (not decreases) the opportunity cost of leisure.","handwritingRisks":[],"questionNumber":"22","studentScore":{"awardedMarks":5,"totalMarks":6,"scoreText":"5/6"},"overallFeedback":"Effective AO4 evaluation on natural monopolies and allocative inefficiency, followed by a clear start on direct taxes. Note the key conceptual slip on line 21: lower income tax increases (not decreases) the opportunity cost of leisure.","meta":{"question_total_marks":6},"annotations":[{"a":"tick","t":"+1","l":"p0_q22_line_2","o":null,"q":"22","r":"AO3: Correctly identifies that lower production costs and higher productivity shift the PPF rightwards.","action":"tick","text":"+1","line_id":"p0_q22_line_2","step_id":"p0_q22_line_2","linked_ocr_id":null,"subQuestion":"22","reasoning":"AO3: Correctly identifies that lower production costs and higher productivity shift the PPF rightwards.","pageIndex":0,"visual_position":"end","ocr_match_status":"UNMATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q22_line_7","o":null,"q":"22","r":"AO4: Strong evaluation point recognising natural monopolies (water, energy grids) with high initial costs.","action":"tick","text":"+1","line_id":"p0_q22_line_7","step_id":"p0_q22_line_7","linked_ocr_id":null,"subQuestion":"22","reasoning":"AO4: Strong evaluation point recognising natural monopolies (water, energy grids) with high initial costs.","pageIndex":0,"visual_position":"end","ocr_match_status":"UNMATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q22_line_14","o":null,"q":"22","r":"AO4: Accurately explains how private monopolies raise prices, cut output, and cause allocative inefficiency.","action":"tick","text":"+1","line_id":"p0_q22_line_14","step_id":"p0_q22_line_14","linked_ocr_id":null,"subQuestion":"22","reasoning":"AO4: Accurately explains how private monopolies raise prices, cut output, and cause allocative inefficiency.","pageIndex":0,"visual_position":"end","ocr_match_status":"UNMATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q22_line_17","o":null,"q":"22","r":"AO1/AO2: Correct definition of direct taxes and relevant link to Hong Kong's low tax rates.","action":"tick","text":"+1","line_id":"p0_q22_line_17","step_id":"p0_q22_line_17","linked_ocr_id":null,"subQuestion":"22","reasoning":"AO1/AO2: Correct definition of direct taxes and relevant link to Hong Kong's low tax rates.","pageIndex":0,"visual_position":"end","ocr_match_status":"UNMATCHED","student_text":""},{"a":"cross","t":"0","l":"p0_q22_line_21","o":null,"q":"22","r":"Error: Lower income tax raises the opportunity cost of leisure because working less costs more in lost wages.","action":"cross","text":"0","line_id":"p0_q22_line_21","step_id":"p0_q22_line_21","linked_ocr_id":null,"subQuestion":"22","reasoning":"Error: Lower income tax raises the opportunity cost of leisure because working less costs more in lost wages.","pageIndex":0,"visual_position":"end","ocr_match_status":"UNMATCHED","student_text":""}]}
+[2026-12-27T08:28:34.634Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.634Z] [LOG] 
+========================================
+[2026-12-27T08:28:34.634Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:34.634Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:34.634Z] [LOG] {"qn":"23","s":[5,6],"qMax":6,"an":[{"a":"tick","t":"+1","l":"p0_q23_line_2","o":"p0_ocr_7","q":"23","r":"AO3: Logical link from higher net wages to increased labour force participation and productivity."},{"a":"tick","t":"+1","l":"p0_q23_line_9","o":"p0_ocr_45","q":"23","r":"AO3: Strong analysis of lower corporation tax boosting retained profit, R&D, and capital investment."},{"a":"tick","t":"+1","l":"p0_q23_line_13","o":"p0_ocr_61","q":"23","r":"AO3: Well-synthesised link combining labour and capital growth to shift the PPF rightwards."},{"a":"tick","t":"+1","l":"p0_q23_line_16","o":"p0_ocr_72","q":"23","r":"AO4: Valid evaluation recognising lower tax revenue limits government funding of public and merit goods."},{"a":"cross","t":"0","l":"p0_q23_line_20","o":"p0_ocr_91","q":"23","r":"Concept slip: Education and healthcare are merit goods, not pure public goods subject to the free-rider problem."}],"fb":"Strong AO3 development of corporation tax and investment alongside valid AO4 evaluation on tax revenue. Be precise with terminology: distinguish pure public goods (free-rider problem) from merit goods such as education and healthcare (positive externalities/information gaps). Essay continues past page 23.","handwritingRisks":[],"questionNumber":"23","studentScore":{"awardedMarks":5,"totalMarks":6,"scoreText":"5/6"},"overallFeedback":"Strong AO3 development of corporation tax and investment alongside valid AO4 evaluation on tax revenue. Be precise with terminology: distinguish pure public goods (free-rider problem) from merit goods such as education and healthcare (positive externalities/information gaps). Essay continues past page 23.","meta":{"question_total_marks":6},"annotations":[{"a":"tick","t":"+1","l":"p0_q23_line_2","o":"p0_ocr_7","q":"23","r":"AO3: Logical link from higher net wages to increased labour force participation and productivity.","action":"tick","text":"+1","line_id":"p0_q23_line_2","step_id":"p0_q23_line_2","linked_ocr_id":"p0_ocr_7","subQuestion":"23","reasoning":"AO3: Logical link from higher net wages to increased labour force participation and productivity.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q23_line_9","o":"p0_ocr_45","q":"23","r":"AO3: Strong analysis of lower corporation tax boosting retained profit, R&D, and capital investment.","action":"tick","text":"+1","line_id":"p0_q23_line_9","step_id":"p0_q23_line_9","linked_ocr_id":"p0_ocr_45","subQuestion":"23","reasoning":"AO3: Strong analysis of lower corporation tax boosting retained profit, R&D, and capital investment.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q23_line_13","o":"p0_ocr_61","q":"23","r":"AO3: Well-synthesised link combining labour and capital growth to shift the PPF rightwards.","action":"tick","text":"+1","line_id":"p0_q23_line_13","step_id":"p0_q23_line_13","linked_ocr_id":"p0_ocr_61","subQuestion":"23","reasoning":"AO3: Well-synthesised link combining labour and capital growth to shift the PPF rightwards.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"tick","t":"+1","l":"p0_q23_line_16","o":"p0_ocr_72","q":"23","r":"AO4: Valid evaluation recognising lower tax revenue limits government funding of public and merit goods.","action":"tick","text":"+1","line_id":"p0_q23_line_16","step_id":"p0_q23_line_16","linked_ocr_id":"p0_ocr_72","subQuestion":"23","reasoning":"AO4: Valid evaluation recognising lower tax revenue limits government funding of public and merit goods.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""},{"a":"cross","t":"0","l":"p0_q23_line_20","o":"p0_ocr_91","q":"23","r":"Concept slip: Education and healthcare are merit goods, not pure public goods subject to the free-rider problem.","action":"cross","text":"0","line_id":"p0_q23_line_20","step_id":"p0_q23_line_20","linked_ocr_id":"p0_ocr_91","subQuestion":"23","reasoning":"Concept slip: Education and healthcare are merit goods, not pure public goods subject to the free-rider problem.","pageIndex":0,"visual_position":"end","ocr_match_status":"MATCHED","student_text":""}]}
+[2026-12-27T08:28:34.634Z] [LOG] ========================================
+
+[2026-12-27T08:28:34.635Z] [LOG] 🕵️ [ADAPTER-TRACE] Restored IDs for Q23: [
+  { line_id: 'p24_q23_line_2', ocr: 'p24_ocr_7', p: 24 },
+  { line_id: 'p24_q23_line_9', ocr: 'p24_ocr_45', p: 24 },
+  { line_id: 'p24_q23_line_13', ocr: 'p24_ocr_61', p: 24 },
+  { line_id: 'p24_q23_line_16', ocr: 'p24_ocr_72', p: 24 },
+  { line_id: 'p24_q23_line_20', ocr: 'p24_ocr_91', p: 24 }
+]
+[2026-12-27T08:28:34.654Z] [LOG]  📍 [PATH 3] Q: Line "p23_q22_line_2" is UNMATCHED. Recovering position at right edge (x=86.5%).
+[2026-12-27T08:28:34.655Z] [LOG]  📍 [PATH 3] Q: Line "p23_q22_line_7" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-27T08:28:34.655Z] [LOG]  📍 [PATH 3] Q: Line "p23_q22_line_14" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-27T08:28:34.655Z] [LOG]  📍 [PATH 3] Q: Line "p23_q22_line_17" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-27T08:28:34.655Z] [LOG]  📍 [PATH 3] Q: Line "p23_q22_line_21" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-27T08:28:34.657Z] [LOG] 🕵️ [DEBUG-ID-SYNC] Q23 Prompt Raw Annotations: [
+  {
+    "t": "+1",
+    "l": "p24_q23_line_2",
+    "o": "p24_ocr_7",
+    "p": 24
+  },
+  {
+    "t": "+1",
+    "l": "p24_q23_line_9",
+    "o": "p24_ocr_45",
+    "p": 24
+  },
+  {
+    "t": "+1",
+    "l": "p24_q23_line_13",
+    "o": "p24_ocr_61",
+    "p": 24
+  },
+  {
+    "t": "+1",
+    "l": "p24_q23_line_16",
+    "o": "p24_ocr_72",
+    "p": 24
+  },
+  {
+    "t": "0",
+    "l": "p24_q23_line_20",
+    "o": "p24_ocr_91",
+    "p": 24
+  }
+]
+[2026-12-27T08:28:34.658Z] [LOG] 🕵️ [DEBUG-ID-SYNC] Q23 OCR Block 17 Raw: {"googleVisionText":"tem","mathpixLatex":"tem","confidence":0.6366323232650757,"mathpixConfidence":0.6366323232650757,"mathLikenessScore":0,"coordinates":{"x":815,"y":428,"width":89,"height":35},"bbox":[815,428,89,35],"hasLineData":true,"isSplitBlock":false,"isHandwritten":true,"globalBlockId":"p24_ocr_17","pageIndex":24,"isPrinted":false,"ocrSource":"vision_verbatim","metadata":{"originalBlockId":"block_22_26_773"},"id":"p24_ocr_17","text":"tem"}
+[2026-12-27T08:28:40.390Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=5,713 out=1,119 (thoughts=732) | cost=$0.016962
+[2026-12-27T08:28:40.390Z] [LOG] 
+========================================
+[2026-12-27T08:28:40.390Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:40.390Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:40.390Z] [LOG] {"qn":"11","s":[4,4],"an":[{"a":"tick","t":"+1","l":"p0_q11_line_1","o":"p0_ocr_25","q":"11","r":"1K: Correct definition of consumer surplus as the difference between willingness to pay and actual price paid."},{"a":"tick","t":"+1","l":"p0_visual_drawing_11_11","o":"p0_ocr_11","q":"11","r":"1AP: Correct diagram showing supply shifting right (S1 to S2) with arrows, equilibrium falling from P1/Q1 to P2/Q2. For full polish, label axes with 'Price per kg ($)' and 'Quantity of nectarines (kg)'."},{"a":"tick","t":"+1","l":"p0_q11_line_8","o":"p0_ocr_58","q":"11","r":"1AN: Correctly identifies original consumer surplus triangle P1aK (matching the marking scheme's ABPe)."},{"a":"tick","t":"+1","l":"p0_q11_line_9","o":"p0_ocr_60","q":"11","r":"1AN: Correctly identifies new larger consumer surplus triangle P2bK (matching the marking scheme's ACP1) following the price fall."}],"fb":"Full marks (4/4). You clearly defined consumer surplus (1K), drew an accurate rightward shift of supply with falling equilibrium price and rising quantity (1AP), and correctly identified both the original (P1aK) and new (P2bK) consumer surplus triangles (2AN). To make your diagram even stronger, label the axes specifically for nectarines and kg.","handwritingRisks":[]}
+[2026-12-27T08:28:40.390Z] [LOG] ========================================
+
+[2026-12-27T08:28:43.152Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=5,412 out=1,646 (thoughts=1,094) | cost=$0.020463
+[2026-12-27T08:28:43.153Z] [LOG] 
+========================================
+[2026-12-27T08:28:43.153Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:28:43.153Z] [LOG] ----------------------------------------
+[2026-12-27T08:28:43.153Z] [LOG] {"qn":"24","s":[6,20],"an":[{"a":"tick","t":"L2 Knowledge","l":"p0_q24_line_3","o":"p0_ocr_8","q":"24","r":"Summarises free market benefits: competition, lower costs, less inefficiency, and stronger labour incentives."},{"a":"tick","t":"L2 Counter-argument","l":"p0_q24_line_6","o":"p0_ocr_18","q":"24","r":"Identifies relevant market failures: private monopolies and underprovision of public goods."},{"a":"tick","t":"L2 Evaluation","l":"p0_q24_line_7","o":"p0_ocr_22","q":"24","r":"Attempts an 'it depends on' judgement linked to Hong Kong's use of government spending."},{"a":"circle","t":"[Flaw]","l":"p0_q24_line_8","o":"p0_ocr_26","q":"24","r":"'True social surplus' is imprecise terminology; use consumer/producer surplus or social welfare."},{"a":"partial","t":"6/20 · L2","l":"p0_q24_line_11","o":"p0_ocr_40","q":"24","r":"Conclusion gives a basic mixed-economy judgement, but lacks developed analysis, diagrams, and deeper evaluation on this page."}],"rubric":{"scoringType":"DUAL_AO_LOR","awardedLevel":2,"levelLabel":"Level 2","awardedMarks":6,"maxMarks":20,"rubricStamp":"[6/20 · L2]","aoBreakdown":[{"ao":"AO1/AO2/AO3","label":"Knowledge, Application & Analysis","awardedMarks":3,"maxMarks":12},{"ao":"AO4","label":"Evaluation","awardedMarks":3,"maxMarks":8}],"coaching":{"rationale":"Only the concluding paragraph is attached; it summarises pros, cons, and a basic Hong Kong judgement.","nextLevelGap":"Develop sustained chains of analysis, diagrams, precise terminology, and fuller evaluation (magnitude, short-run vs long-run)."}},"fb":"Only the concluding page of Question 24 is attached. It earns 6/20 (L2) for summarising free market benefits, identifying private monopolies and public good underprovision, and offering a basic Hong Kong 'it depends on' judgement. Precise terminology and developed body analysis are missing here.","handwritingRisks":[]}
+[2026-12-27T08:28:43.153Z] [LOG] ========================================
+
+[2026-12-27T08:28:43.157Z] [LOG] 📊 [RUBRIC-AUDIT] Q24 (DUAL_AO_LOR): AO1/AO2/AO3=3/12 + AO4=3/8 => Total=6/20 | Annotations=5 (non-additive)
+[2026-12-27T08:28:46.614Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=1,418 out=569 (thoughts=397) | cost=$0.006394
+[2026-12-27T08:28:46.615Z] [LOG] ✅ [SECOND-PASS VERIFIER] Q24 (high_tariff_lor): Confirmed 6/20.
+[2026-12-27T08:29:01.610Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=21,367 out=4,770 (thoughts=2,928) | cost=$0.067826
+[2026-12-27T08:29:01.610Z] [LOG] 
+========================================
+[2026-12-27T08:29:01.610Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-27T08:29:01.610Z] [LOG] ----------------------------------------
+[2026-12-27T08:29:01.610Z] [LOG] {"qn":"12","s":[29,34],"an":[{"a":"tick","t":"+1","l":"p0_q12_line_1","o":"p0_ocr_3","q":"12a","r":"Correctly identifies costs imposed on third parties (1K)."},{"a":"tick","t":"+1","l":"p0_q12_line_3","o":"p0_ocr_16","q":"12a","r":"Explains costs are not factored into the economic transaction, i.e. external to the price mechanism (1K)."},{"a":"tick","t":"+1","l":null,"o":"p0_ocr_29","q":"12b","r":"Accurate definition of price inelastic supply: less than proportionate change in quantity supplied to price change (1K)."},{"a":"tick","t":"+1","l":null,"o":"p0_ocr_40","q":"12b","r":"Applies Extract A context noting manufacturers struggled to respond to increased demand (1AP)."},{"a":"tick","t":"+1","l":null,"o":"p0_ocr_61","q":"12b","r":"Explains supply cannot easily increase quantity supplied despite higher unit price (1K)."},{"a":"tick","t":"+1","l":null,"o":"p0_ocr_72","q":"12b","r":"Applies Extract A context that additional capacity takes a considerable time to become available (1AP)."},{"a":"tick","t":"+1","l":"p7_visual_drawing_12_21","o":"p7_ocr_6","q":"12c","r":"Diagram correctly shows original S1, D1, and equilibrium P1, Q1 (1K)."},{"a":"tick","t":"+1","l":"p7_visual_drawing_12_21","o":"p7_ocr_7","q":"12c","r":"Diagram accurately shows leftward shift in supply from S1 to S2 (1AP)."},{"a":"tick","t":"+1","l":"p7_visual_drawing_12_21","o":"p7_ocr_15","q":"12c","r":"Diagram accurately shows rightward shift in demand from D1 to D2 (1AP)."},{"a":"tick","t":"+1","l":"p7_visual_drawing_12_21","o":"p7_ocr_11","q":"12c","r":"Diagram correctly shows final equilibrium at higher price P2 (1K)."},{"a":"tick","t":"+1","l":"p7_q12_line_84","o":"p7_ocr_32","q":"12c","r":"Strong supply-side analysis: rising steel and copper costs raise production costs, lowering profit margins and shifting supply left (1AN)."},{"a":"tick","t":"+1","l":"p7_q12_line_94","o":"p7_ocr_80","q":"12c","r":"Valid demand-side analysis: global health crisis increased demand for laptops/smartphones, shifting demand right and pushing price up 20% (1AN)."},{"a":"cross","t":"0","l":"p2_q12_line_6","o":"p2_ocr_4","q":"12d","r":"Missing definition of excess demand (demand exceeds supply at current price); defines general demand and supply instead."},{"a":"tick","t":"+1","l":"p2_q12_line_8","o":"p2_ocr_16","q":"12d","r":"Relevant Extract B application: Volkswagen produced 100,000 fewer cars in Q1 2021 (1AP)."},{"a":"tick","t":"+1","l":"p2_q12_line_12","o":"p2_ocr_34","q":"12d","r":"Identifies and links lower car supply and higher demand to rising car prices (1K + 1AN)."},{"a":"tick","t":"+1","l":"p2_q12_line_19","o":"p2_ocr_65","q":"12d","r":"Relevant Extract B application: GM removed features like wireless charging to use fewer semiconductors (1AP)."},{"a":"tick","t":"+1","l":"p2_q12_line_21","o":"p2_ocr_76","q":"12d","r":"Identifies impact on production costs and profit margins from removing features (1K)."},{"a":"tick","t":"+1","l":"p2_q12_line_25","o":"p2_ocr_94","q":"12d","r":"Developed evaluation: removing features harms brand image and reduces future demand (1EV)."},{"a":"circle","t":"Gap","l":"p2_q12_line_27","o":"p2_ocr_105","q":"12d","r":"Missing a second evaluative point (e.g. magnitude across regions from Figure 1, stockpiles, or time lag)."},{"a":"tick","t":"L3 Diagram","l":"p6_visual_drawing_12_98","o":"p6_ocr_11","q":"12e","r":"Accurate subsidy diagram showing S to S1, P to P1, P2, producer/consumer benefit, subsidy per unit and deadweight loss."},{"a":"circle","t":"[Flaw]","l":"p6_q12_line_69","o":"p6_ocr_37","q":"12e","r":"Imprecise terminology: semiconductors are not a merit good, and subsidies are not directly profitable for the government."},{"a":"tick","t":"L3 Argument","l":"p6_q12_line_72","o":"p6_ocr_46","q":"12e","r":"Clear multi-stage analysis of $52bn subsidy lowering costs, shifting supply right, lowering price and expanding producer/consumer surplus."},{"a":"tick","t":"L3 Evidence","l":"p5_q12_line_48","o":"p5_ocr_15","q":"12e","r":"Strong Extract C application linking higher output to external costs from acids/toxic gases causing cancer and healthcare burden."},{"a":"tick","t":"L2 Evaluation","l":"p3_q12_line_34","o":"p3_ocr_36","q":"12e","r":"Well-developed time-lag evaluation: 3-year factory build means inelastic SR supply and continued import reliance."},{"a":"circle","t":"[Flaw]","l":"p3_q12_line_43","o":"p3_ocr_88","q":"12e","r":"Slip: states consumer surplus 'won't decrease by much' rather than 'won't increase by much'."},{"a":"partial","t":"11/14 · L3 KAA (7/8) + L2 EV (4/6)","l":"p3_q12_line_43","o":"p3_ocr_88","q":"12e","r":"Strong KAA with accurate diagram and context, but EV lacks opportunity cost of $52bn and a concluding judgement."}],"subRubrics":{"12e":{"awardedLevel":3,"levelLabel":"Level 3 KAA / Level 2 EV","awardedMarks":11,"maxMarks":14,"rubricStamp":"[11/14 · L3 KAA (7/8) + L2 EV (4/6)]","coaching":{"rationale":"Accurate diagram and developed chains of reasoning on surplus, exports, and external costs, plus strong 3-year time-lag evaluation.","nextLevelGap":"Avoid calling semiconductors a merit good, add opportunity cost of $52bn, and include a justified overall conclusion."}}},"fb":"Strong performance (29/34) with full marks in 12a, 12b, and 12c thanks to clear definitions, accurate diagrams, and Extract A context. In 12d, define excess demand and add a second evaluative point. In 12e, avoid terminology slips and include opportunity cost plus a concluding judgement.","handwritingRisks":[]}
+[2026-12-27T08:29:01.610Z] [LOG] ========================================
+
+[2026-12-27T08:29:01.674Z] [LOG] ✅ [AI MARKING] COMPLETED in 50.3s (FAST)
+[2026-12-27T08:29:01.675Z] [LOG] ✅ [MARKING] COMPLETED in 50.3s (AI-MARKING)
+[2026-12-27T08:29:01.676Z] [LOG] 
+🔍 [RESULT VERIFICATION] Checking what will be combined:
+[2026-12-27T08:29:01.676Z] [LOG]    📊 Marking Results: 18 questions
+[2026-12-27T08:29:01.676Z] [LOG]    📝 Question Results: NO
+[2026-12-27T08:29:01.676Z] [LOG]    ✅ Both modes triggered: NO
+[2026-12-27T08:29:01.783Z] [LOG] ✏️ [HANDWRITING] rating=clear | source=vision_llm | isTyped=false | issues=none
+[2026-12-27T08:29:09.435Z] [LOG] 🤖 [LLM-EXEC] phase=performanceSummary | req=fast     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=3,963 out=596 (thoughts=0) | cost=$0.002679
+[2026-12-27T08:29:09.437Z] [LOG] 📊 [RADAR-SUMMARY] Nature of Economics: 11/16 (69%) | Price Mechanism: 14/14 (100%) | Market Failure: 29/55 (53%) | Government Intervention: 5/27 (19%) | Labour Market: 4/6 (67%) | Macroeconomic Policies: 6/20 (30%) | Total mapped: 69/138 vs 69/80
+[2026-12-27T08:29:12.423Z] [LOG] ✅ [OUTPUT GENERATION] COMPLETED in 10.7s (OUTPUT-GENERATION)
+[2026-12-27T08:29:12.424Z] [LOG] ⚠️  [COMBINATION] No questionResponses found
+[2026-12-27T08:29:12.467Z] [LOG] [V2 CLEAN FIX] 🏗️ Building UI Structure directly from 18 Engine Results...
+[2026-12-27T08:29:12.468Z] [LOG] [V2 CLEAN FIX] ✅ UI Structure ready (Strings preserved)
+[2026-12-27T08:29:12.468Z] [LOG] ✅ [PERFORMANCE SUMMARY AI] COMPLETED in 7.7s (FAST)
+[2026-12-27T08:29:12.499Z] [LOG] 🔍 [PERSISTENCE] Session sub-1798359983034-220u1s not found, creating new session
+[2026-12-27T08:29:12.645Z] [LOG] [V2 CLEAN FIX] 🏗️ Building UI Structure directly from 18 Engine Results...
+[2026-12-27T08:29:12.645Z] [LOG] [V2 CLEAN FIX] ✅ UI Structure ready (Strings preserved)
+[2026-12-27T08:29:12.645Z] [LOG] [UI DEBUG] 🔍 Final Payload to Frontend (Question / Annotation Sort Order):
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q1 | Page: 2 | Annotations (1): 1
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (161,714) "Correct option C matching official marking scheme"
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q2 | Page: 2 | Annotations (1): 2
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (264,1768) "Correct option B matching official marking scheme"
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q3 | Page: 3 | Annotations (1): 3
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (276,409) "Correct option A matching official marking scheme"
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q4 | Page: 3 | Annotations (1): 4
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (165,1828) "Correct option C matching official marking scheme"
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q5 | Page: 4 | Annotations (1): 5
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (265,742) "Correct option D matching official marking scheme"
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q6 | Page: 4 | Annotations (1): 6
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (265,1879) "Correct option B matching official marking scheme"
+[2026-12-27T08:29:12.646Z] [LOG] [UI DEBUG] Q7 | Page: 5 | Annotations (4): 7, 7, 7, 7
+[2026-12-27T08:29:12.646Z] [LOG]    [1] ✓ +1 @ (141,571) "Original supply (S) and demand (D) curves drawn accurately with Price and Quantity axes labelled."
+[2026-12-27T08:29:12.646Z] [LOG]    [2] ✓ +1 @ (759,969) "Correct leftward shift of demand curve from D to D1 with arrows reflecting the inferior good (YED = -0.2)."
+[2026-12-27T08:29:12.646Z] [LOG]    [3] ✓ +1 @ (505,1104) "New lower equilibrium price (P1) and quantity (Q1) accurately shown at the intersection of S and D1."
+[2026-12-27T08:29:12.646Z] [LOG]    [4] ✓ +1 @ (423,1143) "Original equilibrium price (P) and quantity (Q) clearly identified at the intersection of S and D."
+[2026-12-27T08:29:12.647Z] [LOG] [UI DEBUG] Q8 | Page: 6 | Annotations (4): 8, 8, 8, 8
+[2026-12-27T08:29:12.647Z] [LOG]    [1] ✓ +1 @ (672,487) "Knowledge: Correctly defines a free good as non-scarce, free of cost, and carrying no opportunity cost."
+[2026-12-27T08:29:12.647Z] [LOG]    [2] ✓ +1 @ (128,674) "Application: Links the free good concept to Lake Chad being large enough to provide farmers with irrigation water."
+[2026-12-27T08:29:12.647Z] [LOG]    [3] ✓ +1 @ (913,858) "Knowledge: Correctly defines an economic good as one that costs money and has an opportunity cost."
+[2026-12-27T08:29:12.647Z] [LOG]    [4] ✓ +1 @ (591,1004) "Application: Explains that after the 90% reduction, farmers could no longer use the water, making it scarce."
+[2026-12-27T08:29:12.647Z] [LOG] [UI DEBUG] Q9 | Page: 7 | Annotations (1): 9
+[2026-12-27T08:29:12.647Z] [LOG]    [1] not_attempted Not attempted @ (291,1851) "Not attempted"
+[2026-12-27T08:29:12.647Z] [LOG] [UI DEBUG] Q10 | Page: 8 | Annotations (4): 10, 10, 10, 10
+[2026-12-27T08:29:12.647Z] [LOG]    [1] ✓ +1 @ (506,390) "Knowledge: States the correct PED formula (% change in quantity demanded / % change in price)."
+[2026-12-27T08:29:12.647Z] [LOG]    [2] ✓ +1 @ (1166,816) "Application: Correctly computes percentage change in quantity demanded (-350,000 / 17,350,000 x 100 = -2.02%)."
+[2026-12-27T08:29:12.647Z] [LOG]    [3] ✓ +1 @ (798,928) "Application: Correctly calculates the original quantity demanded as 17,350,000 (17,000,000 + 350,000)."
+[2026-12-27T08:29:12.647Z] [LOG]    [4] ✓ +1 @ (520,1329) "Application: Correctly divides -2.02% by 22% to obtain the final answer PED = -0.092 with the negative sign."
+[2026-12-27T08:29:12.647Z] [LOG] [UI DEBUG] Q11 | Page: 9 | Annotations (4): 11, 11, 11, 11
+[2026-12-27T08:29:12.647Z] [LOG]    [1] ✓ +1 @ (664,553) "1AP: Correct diagram showing supply shifting right (S1 to S2) with arrows, equilibrium falling from P1/Q1 to P2/Q2. For full polish, label axes with 'Price per kg ($)' and 'Quantity of nectarines (kg)'."
+[2026-12-27T08:29:12.647Z] [LOG]    [2] ✓ +1 @ (167,1129) "1K: Correct definition of consumer surplus as the difference between willingness to pay and actual price paid."
+[2026-12-27T08:29:12.647Z] [LOG]    [3] ✓ +1 @ (1115,1732) "1AN: Correctly identifies original consumer surplus triangle P1aK (matching the marking scheme's ABPe)."
+[2026-12-27T08:29:12.647Z] [LOG]    [4] ✓ +1 @ (167,1808) "1AN: Correctly identifies new larger consumer surplus triangle P2bK (matching the marking scheme's ACP1) following the price fall."
+[2026-12-27T08:29:12.647Z] [LOG] [UI DEBUG] Q12 | Page: 11 | Annotations (26): 12a, 12a, 12b, 12b, 12b, 12b, 12c, 12c, 12c, 12c, 12c, 12c, 12d, 12d, 12d, 12d, 12d, 12d, 12d, 12e, 12e, 12e, 12e, 12e, 12e, 12e
+[2026-12-27T08:29:12.647Z] [LOG]    [1] ✓ +1 @ (251,282) "Correctly identifies costs imposed on third parties (1K)."
+[2026-12-27T08:29:12.647Z] [LOG]    [2] ✓ +1 @ (481,477) "Explains costs are not factored into the economic transaction, i.e. external to the price mechanism (1K)."
+[2026-12-27T08:29:12.647Z] [LOG]    [3] ✓ +1 @ (646,960) "Accurate definition of price inelastic supply: less than proportionate change in quantity supplied to price change (1K)."
+[2026-12-27T08:29:12.647Z] [LOG]    [4] ✓ +1 @ (533,1143) "Applies Extract A context noting manufacturers struggled to respond to increased demand (1AP)."
+[2026-12-27T08:29:12.648Z] [LOG]    [5] ✓ +1 @ (717,1490) "Explains supply cannot easily increase quantity supplied despite higher unit price (1K)."
+[2026-12-27T08:29:12.648Z] [LOG]    [6] ✓ +1 @ (167,1735) "Applies Extract A context that additional capacity takes a considerable time to become available (1AP)."
+[2026-12-27T08:29:12.648Z] [LOG]    [7] ✓ +1 @ (661,412) "Diagram accurately shows leftward shift in supply from S1 to S2 (1AP)."
+[2026-12-27T08:29:12.648Z] [LOG]    [8] ✓ +1 @ (143,419) "Diagram correctly shows original S1, D1, and equilibrium P1, Q1 (1K)."
+[2026-12-27T08:29:12.648Z] [LOG]    [9] ✓ +1 @ (149,641) "Diagram correctly shows final equilibrium at higher price P2 (1K)."
+[2026-12-27T08:29:12.648Z] [LOG]    [10] ✓ +1 @ (600,893) "Diagram accurately shows rightward shift in demand from D1 to D2 (1AP)."
+[2026-12-27T08:29:12.648Z] [LOG]    [11] ✓ +1 @ (1422,1278) "Strong supply-side analysis: rising steel and copper costs raise production costs, lowering profit margins and shifting supply left (1AN)."
+[2026-12-27T08:29:12.648Z] [LOG]    [12] ✓ +1 @ (419,2237) "Valid demand-side analysis: global health crisis increased demand for laptops/smartphones, shifting demand right and pushing price up 20% (1AN)."
+[2026-12-27T08:29:12.648Z] [LOG]    [13] ✗ 0 @ (132,357) "Missing definition of excess demand (demand exceeds supply at current price); defines general demand and supply instead."
+[2026-12-27T08:29:12.648Z] [LOG]    [14] ✓ +1 @ (131,521) "Relevant Extract B application: Volkswagen produced 100,000 fewer cars in Q1 2021 (1AP)."
+[2026-12-27T08:29:12.648Z] [LOG]    [15] ✓ +1 @ (576,847) "Identifies and links lower car supply and higher demand to rising car prices (1K + 1AN)."
+[2026-12-27T08:29:12.648Z] [LOG]    [16] ✓ +1 @ (484,1545) "Relevant Extract B application: GM removed features like wireless charging to use fewer semiconductors (1AP)."
+[2026-12-27T08:29:12.648Z] [LOG]    [17] ✓ +1 @ (535,1722) "Identifies impact on production costs and profit margins from removing features (1K)."
+[2026-12-27T08:29:12.648Z] [LOG]    [18] ✓ +1 @ (575,2167) "Developed evaluation: removing features harms brand image and reduces future demand (1EV)."
+[2026-12-27T08:29:12.648Z] [LOG]    [19] circle Gap @ (573,2321) "Missing a second evaluative point (e.g. magnitude across regions from Figure 1, stockpiles, or time lag)."
+[2026-12-27T08:29:12.648Z] [LOG]    [20] ✓ L2 Evaluation @ (127,761) "Well-developed time-lag evaluation: 3-year factory build means inelastic SR supply and continued import reliance."
+[2026-12-27T08:29:12.648Z] [LOG]    [21] circle [Flaw] @ (928,1537) "Slip: states consumer surplus 'won't decrease by much' rather than 'won't increase by much'."
+[2026-12-27T08:29:12.648Z] [LOG]    [22] partial 11/14 · L3 KAA (7/8) + L2 EV (4/6) @ (928,1610) "Strong KAA with accurate diagram and context, but EV lacks opportunity cost of $52bn and a concluding judgement."
+[2026-12-27T08:29:12.648Z] [LOG]    [23] ✓ L3 Evidence @ (1127,586) "Strong Extract C application linking higher output to external costs from acids/toxic gases causing cancer and healthcare burden."
+[2026-12-27T08:29:12.648Z] [LOG]    [24] ✓ L3 Diagram @ (835,512) "Accurate subsidy diagram showing S to S1, P to P1, P2, producer/consumer benefit, subsidy per unit and deadweight loss."
+[2026-12-27T08:29:12.648Z] [LOG]    [25] circle [Flaw] @ (1277,1223) "Imprecise terminology: semiconductors are not a merit good, and subsidies are not directly profitable for the government."
+[2026-12-27T08:29:12.648Z] [LOG]    [26] ✓ L3 Argument @ (791,1485) "Clear multi-stage analysis of $52bn subsidy lowering costs, shifting supply right, lowering price and expanding producer/consumer surplus."
+[2026-12-27T08:29:12.648Z] [LOG] [UI DEBUG] Q13 | Page: 21 | Annotations (1): 13
+[2026-12-27T08:29:12.648Z] [LOG]    [1] not_attempted Not attempted @ (291,1851) "Not attempted"
+[2026-12-27T08:29:12.648Z] [LOG] [UI DEBUG] Q14 | Page: 21 | Annotations (1): 14
+[2026-12-27T08:29:12.649Z] [LOG]    [1] not_attempted Not attempted @ (291,1851) "Not attempted"
+[2026-12-27T08:29:12.649Z] [LOG] [UI DEBUG] Q21 | Page: 22 | Annotations (5): ?, ?, ?, ?, ?
+[2026-12-27T08:29:12.649Z] [LOG]    [1] ✓ +1 @ (780,465) "AO1: Accurate definition of a free market economy where resources are allocated via the price mechanism."
+[2026-12-27T08:29:12.649Z] [LOG]    [2] ✓ +1 @ (134,623) "AO2: Good application to Hong Kong having low government spending and being close to a free market."
+[2026-12-27T08:29:12.649Z] [LOG]    [3] ✓ +1 @ (475,995) "AO3: Sound incentive analysis linking profit maximisation and fewer subsidies to lower waste."
+[2026-12-27T08:29:12.649Z] [LOG]    [4] ✓ +1 @ (962,1566) "AO3: Clear chain linking cost-saving tech and labour productivity to lower average cost."
+[2026-12-27T08:29:12.649Z] [LOG]    [5] ✓ +1 @ (730,2008) "AO3: Correctly links lower unit costs to higher supply, lower prices, and greater consumer/producer surplus."
+[2026-12-27T08:29:12.649Z] [LOG] [UI DEBUG] Q22 | Page: 23 | Annotations (5): ?, ?, ?, ?, ?
+[2026-12-27T08:29:12.649Z] [LOG]    [1] ✓ +1 @ (1573,321) "AO3: Correctly identifies that lower production costs and higher productivity shift the PPF rightwards."
+[2026-12-27T08:29:12.649Z] [LOG]    [2] ✓ +1 @ (1600,784) "AO4: Strong evaluation point recognising natural monopolies (water, energy grids) with high initial costs."
+[2026-12-27T08:29:12.649Z] [LOG]    [3] ✓ +1 @ (1600,1324) "AO4: Accurately explains how private monopolies raise prices, cut output, and cause allocative inefficiency."
+[2026-12-27T08:29:12.649Z] [LOG]    [4] ✓ +1 @ (1600,1633) "AO1/AO2: Correct definition of direct taxes and relevant link to Hong Kong's low tax rates."
+[2026-12-27T08:29:12.649Z] [LOG]    [5] ✗ 0 @ (1600,1941) "Error: Lower income tax raises the opportunity cost of leisure because working less costs more in lost wages."
+[2026-12-27T08:29:12.649Z] [LOG] [UI DEBUG] Q23 | Page: 24 | Annotations (5): ?, ?, ?, ?, ?
+[2026-12-27T08:29:12.649Z] [LOG]    [1] ✓ +1 @ (935,237) "AO3: Logical link from higher net wages to increased labour force participation and productivity."
+[2026-12-27T08:29:12.649Z] [LOG]    [2] ✓ +1 @ (791,842) "AO3: Strong analysis of lower corporation tax boosting retained profit, R&D, and capital investment."
+[2026-12-27T08:29:12.649Z] [LOG]    [3] ✓ +1 @ (138,1188) "AO3: Well-synthesised link combining labour and capital growth to shift the PPF rightwards."
+[2026-12-27T08:29:12.649Z] [LOG]    [4] ✓ +1 @ (146,1535) "AO4: Valid evaluation recognising lower tax revenue limits government funding of public and merit goods."
+[2026-12-27T08:29:12.649Z] [LOG]    [5] ✗ 0 @ (151,1876) "Concept slip: Education and healthcare are merit goods, not pure public goods subject to the free-rider problem."
+[2026-12-27T08:29:12.649Z] [LOG] [UI DEBUG] Q24 | Page: 26 | Annotations (5): ?, ?, ?, ?, ?
+[2026-12-27T08:29:12.649Z] [LOG]    [1] ✓ L2 Knowledge @ (848,423) "Summarises free market benefits: competition, lower costs, less inefficiency, and stronger labour incentives."
+[2026-12-27T08:29:12.649Z] [LOG]    [2] ✓ L2 Counter-argument @ (184,675) "Identifies relevant market failures: private monopolies and underprovision of public goods."
+[2026-12-27T08:29:12.649Z] [LOG]    [3] ✓ L2 Evaluation @ (128,760) "Attempts an 'it depends on' judgement linked to Hong Kong's use of government spending."
+[2026-12-27T08:29:12.650Z] [LOG]    [4] circle [Flaw] @ (821,852) "'True social surplus' is imprecise terminology; use consumer/producer surplus or social welfare."
+[2026-12-27T08:29:12.650Z] [LOG]    [5] partial 6/20 · L2 @ (1130,1108) "Conclusion gives a basic mixed-economy judgement, but lacks developed analysis, diagrams, and deeper evaluation on this page."
+[2026-12-27T08:29:12.650Z] [LOG] 
+======================================================
+[2026-12-27T08:29:12.650Z] [LOG] [FRONTEND UI SORT SIMULATION] How the UI will order the tabs/rendering based on pageIndex:
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 2 | Q1
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 2 | Q2
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 3 | Q3
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 3 | Q4
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 4 | Q5
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 4 | Q6
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 5 | Q7
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 6 | Q8
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 7 | Q9
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 8 | Q10
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 9 | Q11
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 11 | Q12
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 21 | Q13
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 21 | Q14
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 22 | Q21
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 23 | Q22
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 24 | Q23
+[2026-12-27T08:29:12.650Z] [LOG]    -> Renders on Page: 26 | Q24
+[2026-12-27T08:29:12.650Z] [LOG] ======================================================
+
+[2026-12-27T08:29:18.710Z] [LOG] 💾 [PIPELINE-CACHE] Successfully cached pipeline state for sessions: sub-1798359983034-220u1s
+[2026-12-27T08:29:18.712Z] [LOG] 
+📊 [ANNOTATION SUMMARY]
+[2026-12-27T08:29:18.712Z] [LOG] -----------------------------------------------------------------------------------------
+[2026-12-27T08:29:18.712Z] [LOG] | Q#       | Score | Marks Awarded           | Match Status (AI -> Final)             |
+[2026-12-27T08:29:18.712Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.712Z] [LOG] | 1        | 1/1   | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 2        | 1/1   | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 3        | 1/1   | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 4        | 1/1   | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 5        | 1/1   | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 6        | 1/1   | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 7        | 4/4   | +1, +1, +1, +1          | AI:4/4 → M:4 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.713Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.713Z] [LOG] | 8        | 4/4   | +1, +1, +1, +1          | AI:4/4 → M:4 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.714Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.714Z] [LOG] | 9        | 0/4   | Not attempted           | AI:0/1 → M:0 S:0 V:0 U:1               |
+[2026-12-27T08:29:18.714Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.714Z] [LOG] | 10       | 4/4   | +1, +1, +1, +1          | AI:4/4 → M:4 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.714Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.714Z] [LOG] | 11       | 4/4   | +1, +1, +1, +1          | AI:4/4 → M:4 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.714Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.714Z] [LOG] | 12       | 28/34 | +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, 0, +1, +1, +1, +1, +1, Gap, L2 Evaluation, [Flaw], 11/14 · L3 KAA (7/8) + L2 EV (4/6), L3 Evidence, L3 Diagram, [Flaw], L3 Argument | AI:26/26 → M:26 S:0 V:0 U:0            |
+[2026-12-27T08:29:18.714Z] [LOG] |   12a    | 2     | +1, +1                  | AI:2/2 → M:2 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.714Z] [LOG] |   12b    | 4     | +1, +1, +1, +1          | AI:4/4 → M:4 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |   12c    | 6     | +1, +1, +1, +1, +1, +1  | AI:6/6 → M:6 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |   12d    | 5     | 0, +1, +1, +1, +1, +1, Gap | AI:7/7 → M:7 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |   12e    | 11/14 | L2 Evaluation, [Flaw], 11/14 · L3 KAA (7/8) + L2 EV (4/6), L3 Evidence, L3 Diagram, [Flaw], L3 Argument | AI:7/7 → M:7 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] | 13       | 0/20  | Not attempted           | AI:0/1 → M:0 S:0 V:0 U:1               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] | 14       | 0/20  | Not attempted           | AI:0/1 → M:0 S:0 V:0 U:1               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] | 21       | 5/6   | +1, +1, +1, +1, +1      | AI:5/5 → M:5 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] | 22       | 4/6   | +1, +1, +1, +1, 0       | AI:0/5 → M:0 S:0 V:0 U:5               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] | 23       | 4/6   | +1, +1, +1, +1, 0       | AI:5/5 → M:5 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] | 24       | 6/20  | L2 Knowledge, L2 Counter-argument, L2 Evaluation, [Flaw], 6/20 · L2 | AI:5/5 → M:5 S:0 V:0 U:0               |
+[2026-12-27T08:29:18.715Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-27T08:29:18.715Z] [LOG] 
+=== PERFORMANCE SUMMARY ===
+[2026-12-27T08:29:18.715Z] [LOG] Total Processing Time: 168.5s
+[2026-12-27T08:29:18.715Z] [LOG] Model Used: gemini-helium
+[2026-12-27T08:29:18.715Z] [LOG] ----------------------------
+[2026-12-27T08:29:18.716Z] [LOG] pdf_conversion                      40.1s (24%)
+[2026-12-27T08:29:18.716Z] [LOG] vision_orientation_check            4.3s (3%)
+[2026-12-27T08:29:18.716Z] [LOG] semantic_geometry_check             7.3s (4%)
+[2026-12-27T08:29:18.716Z] [LOG] preprocessing                       15.3s (9%)
+[2026-12-27T08:29:18.716Z] [LOG] classification                      7.2s (4%)
+[2026-12-27T08:29:18.716Z] [LOG] custom_scheme_parsing               24.4s (14%)
+[2026-12-27T08:29:18.716Z] [LOG] ocr_processing                      0.1s (0%)
+[2026-12-27T08:29:18.716Z] [LOG] question_detection                  0.2s (0%)
+[2026-12-27T08:29:18.716Z] [LOG] marking                             50.3s (30%)
+[2026-12-27T08:29:18.716Z] [LOG] output_generation                   10.7s (6%)
+[2026-12-27T08:29:18.716Z] [LOG] performance_summary                 7.7s (5%)
+[2026-12-27T08:29:18.716Z] [LOG] database_persistence                0.2s (0%)
+[2026-12-27T08:29:18.716Z] [LOG] ============================
+
+[2026-12-27T08:29:18.718Z] [LOG] 
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |        6,700 |                  479 |      3 |    $0.003207 |      0.32
+ Pre-Flight         | gemini-3.5-flash-lite     |       31,192 |                2,929 |      5 |    $0.016680 |      1.67
+ Mapper             | gemini-3.5-flash-lite     |        7,426 |                  198 |      1 |    $0.002723 |      0.27
+ Classification     | gemini-helium             |       31,939 |                5,900 |     11 |    $0.092159 |      9.22
+ Marking            | gemini-helium             |       63,128 |    12,659 (7,106 th) |      7 |    $0.189635 |     18.96
+ Marking Scheme     | gemini-helium             |       14,318 |                6,836 |      1 |    $0.072747 |      7.27
+ Perf Summary       | gemini-3.5-flash-lite     |        3,963 |                  596 |      1 |    $0.002679 |      0.27
+ Auto-Catalog       | gemini-3.5-flash-lite     |       45,885 |                2,226 |     10 |    $0.019331 |      1.93
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |      204,551 |               31,823 |     39 |    $0.399160 |     39.92
+=========================================================================================================================
+
+[2026-12-27T08:29:18.718Z] [LOG] 
+🏁 ========== UNIFIED PIPELINE END ==========
+[2026-12-27T08:29:18.718Z] [LOG] 🏁 ==========================================
