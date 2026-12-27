@@ -1513,3 +1513,53 @@ html.dark .skeleton-label {
     justify-content: center;
   }
 }
+
+/* Suggested Re-Mark Action Button (Light & Dark Mode) */
+.suggested-remark-actions {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.suggested-remark-actions .suggested-remark-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--text-brand-border);
+  background: var(--text-brand-tsp);
+  color: var(--text-brand);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.suggested-remark-actions .suggested-remark-btn svg {
+  color: currentColor;
+  flex-shrink: 0;
+}
+
+html.dark .suggested-remark-actions .suggested-remark-btn {
+  color: var(--text-brand-light);
+}
+
+.suggested-remark-actions .suggested-remark-btn:hover:not(:disabled) {
+  background: var(--text-brand-border);
+  border-color: var(--text-brand);
+  color: var(--text-brand);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px var(--shadow-XS);
+}
+
+html.dark .suggested-remark-actions .suggested-remark-btn:hover:not(:disabled) {
+  color: #f5f3ff;
+}
+
+.suggested-remark-actions .suggested-remark-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

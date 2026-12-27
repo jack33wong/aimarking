@@ -1514,9 +1514,10 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
           })()}
 
           {!isUser && (message as any).suggestedRemarkAction && remarkWithOfficialPaper && (
-            <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            <div className="suggested-remark-actions">
               <button
                 type="button"
+                className="rectification-primary-btn suggested-remark-btn"
                 disabled={isAnyMessageProcessing}
                 onClick={async () => {
                   const action = (message as any).suggestedRemarkAction;
@@ -1527,21 +1528,9 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                     customText: action?.instruction || ''
                   });
                 }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '7px 14px',
-                  borderRadius: '999px',
-                  border: '1px solid rgba(99, 102, 241, 0.45)',
-                  background: 'rgba(99, 102, 241, 0.16)',
-                  color: '#c7d2fe',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  cursor: isAnyMessageProcessing ? 'not-allowed' : 'pointer'
-                }}
               >
-                <span>↻ Apply &amp; Re-Mark (Free)</span>
+                <RefreshCw size={13} />
+                <span>Apply &amp; Re-Mark (Free)</span>
               </button>
             </div>
           )}
