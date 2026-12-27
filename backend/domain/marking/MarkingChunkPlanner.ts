@@ -16,7 +16,12 @@ import type { MarkingTask } from '../../types/index.js';
 import type { QuestionResult } from '../../types/marking.js';
 import type { SubjectProfile } from '../../config/subjectProfiles.js';
 import { getQuestionSortValue } from '../../services/marking/MarkingHelpers.js';
-import { combineQuestionAndPart, getScopedBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
+import {
+  combineQuestionAndPart,
+  extractQuestionScopePrefix,
+  getBaseQuestionNumber,
+  getScopedBaseQuestionNumber,
+} from '../../utils/TextNormalizationUtils.js';
 
 export interface ChunkPlannerOptions {
   subjectProfile?: SubjectProfile;
@@ -42,8 +47,81 @@ const BLANK_FILLER_TEXT_REGEX =
 const STIMULUS_REF_REGEX =
   /\b(extract\s+[a-z0-9]+|source\s+[a-z0-9]+|figure\s+\d+(?:\.\d+)?|fig\.?\s*\d+(?:\.\d+)?|table\s+\d+(?:\.\d+)?|graph\s+\d+(?:\.\d+)?|diagram\s+\d+(?:\.\d+)?|map\s+\d+(?:\.\d+)?|source\s+booklet|insert)\b/gi;
 
+const SOURCE_BOOKLET_COVER_REGEX =
+  /\b(?:do\s+not\s+return\s+this\s+(?:source\s+)?booklet|source\s+booklet\s+for\s+use\s+with)\b/i;
+
+function hasSubstantiveStimulusToken(tokens: string[]): boolean {
+  return tokens.some(
+    (t) =>
+      t !== 'source booklet' &&
+      t !== 'insert' &&
+      /^(?:extract|source|figure|table|graph|diagram|map)\s+[a-z0-9]/i.test(t)
+  );
+}
+
 function normKey(k: string | number | undefined | null): string {
   return String(k || '').replace(/^q/i, '').replace(/[()\s]/g, '').toLowerCase();
+}
+
+/**
+ * Strict ownership guard preventing paper-wide foreign question keys (e.g. "1".."11", "13", "14"
+ * stored on `scheme.subQuestionMaxScores` for Q12) from being misread as sub-questions of `baseQ`.
+ */
+function belongsToBaseQuestion(
+  baseQ: string,
+  rawKey: string,
+  explicitRelativeNumericParts?: Set<string>
+): boolean {
+  const cleanedRaw = String(rawKey || '').trim().replace(/^q/i, '').trim();
+  if (!cleanedRaw) return false;
+
+  const baseScope = extractQuestionScopePrefix(baseQ);
+  const baseDigits = getBaseQuestionNumber(baseQ);
+  const keyScope = extractQuestionScopePrefix(cleanedRaw);
+  if (keyScope && keyScope !== baseScope) {
+    return false;
+  }
+
+  const unscoped = cleanedRaw.replace(/^(?:[SP]\d+-)/i, '').trim().replace(/^q/i, '').replace(/^0+(?=\d)/, '');
+  if (!unscoped) return false;
+
+  if (/^[a-z(]/i.test(unscoped)) {
+    return true;
+  }
+
+  const digitMatch = unscoped.match(/^(\d+)(.*)$/);
+  if (digitMatch) {
+    const leadingDigits = digitMatch[1];
+    const rest = digitMatch[2];
+    if (leadingDigits === baseDigits) {
+      return rest.trim().length > 0;
+    }
+    return Boolean(explicitRelativeNumericParts && explicitRelativeNumericParts.has(unscoped));
+  }
+
+  return false;
+}
+
+function buildExplicitRelativeNumericParts(task: MarkingTask, baseQ: string, subMarks: Record<string, any>, subTexts: Record<string, any>): Set<string> {
+  const baseDigits = getBaseQuestionNumber(baseQ);
+  const prefixedCheck = (k: string) => {
+    const unscoped = String(k || '').trim().replace(/^(?:[SP]\d+-)/i, '').trim().replace(/^q/i, '').replace(/^0+(?=\d)/, '');
+    const m = unscoped.match(/^(\d+)(.*)$/);
+    return Boolean(m && m[1] === baseDigits && m[2].trim().length > 0);
+  };
+  const hasPrefixedSchemeKeys =
+    Object.keys(subMarks).some(prefixedCheck) || Object.keys(subTexts).some(prefixedCheck);
+
+  const relativeNumeric = new Set<string>();
+  if (!hasPrefixedSchemeKeys && Array.isArray(task.subQuestionMetadata?.subQuestions)) {
+    for (const sq of task.subQuestionMetadata!.subQuestions as any[]) {
+      const part = String(sq?.part || '').trim().replace(/^0+(?=\d)/, '');
+      if (/^\d+$/.test(part) && part !== baseDigits) {
+        relativeNumeric.add(part);
+      }
+    }
+  }
+  return relativeNumeric;
 }
 
 function canonicalSubKey(baseQ: string, rawKey: string): string {
@@ -56,16 +134,35 @@ function canonicalSubKey(baseQ: string, rawKey: string): string {
   return combineQuestionAndPart(baseQ, cleanRaw);
 }
 
-function collectCanonicalSubQuestions(task: MarkingTask): SubQuestionSlice[] {
+function collectCanonicalSubQuestions(task: MarkingTask): {
+  slices: SubQuestionSlice[];
+  explicitRelativeNumericParts: Set<string>;
+} {
   const baseQ = getScopedBaseQuestionNumber(String(task.questionNumber || '')) || String(task.questionNumber || '').trim();
   const scheme: any = task.markingScheme || {};
-  const subMaxScores: Record<string, number> = scheme.subQuestionMaxScores || {};
-  const subTexts: Record<string, string> = scheme.subQuestionTexts || {};
-  const subMeta: Record<string, any> = scheme.subQuestionMetadata || {};
-  const subMarks: Record<string, any> = scheme.subQuestionMarks || {};
+  const qm: any = scheme.questionMarks && typeof scheme.questionMarks === 'object' ? scheme.questionMarks : {};
+  const subMaxScores: Record<string, number> = {
+    ...(qm.subQuestionMaxScores || {}),
+    ...(scheme.subQuestionMaxScores || {}),
+  };
+  const subTexts: Record<string, string> = {
+    ...(qm.subQuestionTexts || {}),
+    ...(scheme.subQuestionTexts || {}),
+  };
+  const subMeta: Record<string, any> = {
+    ...(qm.subQuestionMetadata || {}),
+    ...(scheme.subQuestionMetadata || {}),
+  };
+  const subMarks: Record<string, any> = {
+    ...(scheme.subQuestionMarks || {}),
+    ...(qm.subQuestionMarks || {}),
+  };
+
+  const explicitRelativeNumericParts = buildExplicitRelativeNumericParts(task, baseQ, subMarks, subTexts);
 
   const keySet = new Set<string>();
   const addKey = (raw: string) => {
+    if (!belongsToBaseQuestion(baseQ, raw, explicitRelativeNumericParts)) return;
     const ck = canonicalSubKey(baseQ, raw);
     if (!ck || normKey(ck) === normKey(baseQ)) return;
     keySet.add(ck);
@@ -75,6 +172,9 @@ function collectCanonicalSubQuestions(task: MarkingTask): SubQuestionSlice[] {
   Object.keys(subMarks).forEach(addKey);
   Object.keys(subTexts).forEach(addKey);
   Object.keys(subMeta).forEach(addKey);
+  if (Array.isArray(qm.subQuestionNumbers)) {
+    qm.subQuestionNumbers.forEach((k: string) => addKey(String(k)));
+  }
   if (Array.isArray(scheme.subQuestionNumbers)) {
     scheme.subQuestionNumbers.forEach((k: string) => addKey(String(k)));
   }
@@ -134,7 +234,11 @@ function collectCanonicalSubQuestions(task: MarkingTask): SubQuestionSlice[] {
     if (Array.isArray(task.aiSegmentationResults)) {
       for (const seg of task.aiSegmentationResults as any[]) {
         const segLabel = seg?.subQuestionLabel || seg?.part || '';
-        if (segLabel && normKey(canonicalSubKey(baseQ, String(segLabel))) === nk) {
+        if (
+          segLabel &&
+          belongsToBaseQuestion(baseQ, String(segLabel), explicitRelativeNumericParts) &&
+          normKey(canonicalSubKey(baseQ, String(segLabel))) === nk
+        ) {
           const pIdx = Number(seg?.pageIndex);
           if (Number.isFinite(pIdx)) pagesSet.add(pIdx);
         }
@@ -142,7 +246,12 @@ function collectCanonicalSubQuestions(task: MarkingTask): SubQuestionSlice[] {
     }
     if (Array.isArray(task.classificationBlocks)) {
       for (const cb of task.classificationBlocks as any[]) {
-        if (cb?.part && cb.part !== 'main' && normKey(canonicalSubKey(baseQ, String(cb.part))) === nk) {
+        if (
+          cb?.part &&
+          cb.part !== 'main' &&
+          belongsToBaseQuestion(baseQ, String(cb.part), explicitRelativeNumericParts) &&
+          normKey(canonicalSubKey(baseQ, String(cb.part))) === nk
+        ) {
           const pIdx = Number(cb?.pageIndex);
           if (Number.isFinite(pIdx)) pagesSet.add(pIdx);
         }
@@ -164,20 +273,25 @@ function collectCanonicalSubQuestions(task: MarkingTask): SubQuestionSlice[] {
     };
   });
 
-  return slices.sort((a, b) => getQuestionSortValue(a.key) - getQuestionSortValue(b.key));
+  return {
+    slices: slices.sort((a, b) => getQuestionSortValue(a.key) - getQuestionSortValue(b.key)),
+    explicitRelativeNumericParts,
+  };
 }
 
 function filterRecordByChunkKeys<T>(
   record: Record<string, T> | undefined,
   baseQ: string,
-  allowedNorms: Set<string>
+  allowedNorms: Set<string>,
+  explicitRelativeNumericParts?: Set<string>
 ): Record<string, T> | undefined {
   if (!record || typeof record !== 'object') return undefined;
   const out: Record<string, T> = {};
   for (const [k, v] of Object.entries(record)) {
+    if (!belongsToBaseQuestion(baseQ, k, explicitRelativeNumericParts)) continue;
     const ck = canonicalSubKey(baseQ, k);
     const nk = normKey(ck);
-    if (allowedNorms.has(nk) || (Array.from(allowedNorms).some((an) => an.startsWith(nk) && nk !== normKey(baseQ)))) {
+    if (allowedNorms.has(nk) || Array.from(allowedNorms).some((an) => an.startsWith(nk) && nk !== normKey(baseQ))) {
       out[k] = v;
     }
   }
@@ -217,7 +331,7 @@ function filterStudentWorkForChunk(
       out.push(line);
     }
   }
-  return out.join('\n').trim() || raw;
+  return out.join('\n').trim();
 }
 
 /**
@@ -239,7 +353,7 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     return [task];
   }
 
-  const slices = collectCanonicalSubQuestions(task);
+  const { slices, explicitRelativeNumericParts } = collectCanonicalSubQuestions(task);
   if (slices.length < 3) {
     return [task];
   }
@@ -294,14 +408,46 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
 
   const baseQ = getScopedBaseQuestionNumber(String(task.questionNumber || '')) || String(task.questionNumber || '').trim();
   const parentSourcePages = Array.isArray(task.sourcePages) ? task.sourcePages : [];
+  const parentSourcePageSet = new Set<number>(parentSourcePages);
   const parentImages = Array.isArray(task.images) ? task.images : [];
   const scheme: any = task.markingScheme || {};
+  const qm: any = scheme.questionMarks && typeof scheme.questionMarks === 'object' ? scheme.questionMarks : undefined;
 
-  return groups.map((group, idx) => {
+  // Merge source maps across top-level scheme and nested questionMarks (matching normalizeMarkingScheme precedence)
+  const srcSubMarks = { ...(scheme.subQuestionMarks || {}), ...(qm?.subQuestionMarks || {}) };
+  const srcSubMaxScores = { ...(qm?.subQuestionMaxScores || {}), ...(scheme.subQuestionMaxScores || {}) };
+  const srcSubTexts = { ...(qm?.subQuestionTexts || {}), ...(scheme.subQuestionTexts || {}) };
+  const srcSubMeta = { ...(qm?.subQuestionMetadata || {}), ...(scheme.subQuestionMetadata || {}) };
+  const srcSubGuidance = { ...(qm?.subQuestionGuidanceMap || {}), ...(scheme.subQuestionGuidanceMap || {}) };
+  const srcSubAnswers = { ...(qm?.subQuestionAnswersMap || {}), ...(scheme.subQuestionAnswersMap || {}) };
+
+  const parentHasOwnedSubScores = Object.keys(srcSubMaxScores).some((k) =>
+    belongsToBaseQuestion(baseQ, k, explicitRelativeNumericParts)
+  );
+
+  const plannedChunks = groups.map((group, idx) => {
     const allowedNorms = new Set(group.map((s) => s.normalizedKey));
     const allowedKeys = group.map((s) => s.key);
     const chunkPagesSet = new Set<number>();
     group.forEach((s) => s.pages.forEach((p) => chunkPagesSet.add(p)));
+
+    // Filter student work first, then ensure every physical p{N}_ line ID referenced by this chunk
+    // is included in chunkPages so MarkingPromptAdapter never falls back to relative page 0.
+    const chunkStudentWork = filterStudentWorkForChunk(
+      task.classificationStudentWork,
+      baseQ,
+      allowedNorms,
+      chunkPagesSet
+    );
+    const linePageRegex = /\[ID:\s*p(\d+)_/gi;
+    let linePageMatch: RegExpExecArray | null;
+    while ((linePageMatch = linePageRegex.exec(chunkStudentWork)) !== null) {
+      const pIdx = parseInt(linePageMatch[1], 10);
+      if (Number.isFinite(pIdx) && parentSourcePageSet.has(pIdx)) {
+        chunkPagesSet.add(pIdx);
+      }
+    }
+
     const chunkPages = chunkPagesSet.size > 0
       ? Array.from(chunkPagesSet).sort((a, b) => a - b)
       : [...parentSourcePages];
@@ -317,16 +463,66 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     const effectiveImages = chunkImages.length > 0 ? chunkImages : parentImages.slice(0, maxPages);
 
     const chunkMarks = group.reduce((s, sl) => s + sl.maxMarks, 0);
+    const filteredSubMarks =
+      filterRecordByChunkKeys(srcSubMarks, baseQ, allowedNorms, explicitRelativeNumericParts) || {};
+    const filteredSubMaxScores: Record<string, number> = {
+      ...(filterRecordByChunkKeys(srcSubMaxScores, baseQ, allowedNorms, explicitRelativeNumericParts) || {}),
+    };
+    const filteredSubTexts =
+      filterRecordByChunkKeys(srcSubTexts, baseQ, allowedNorms, explicitRelativeNumericParts) || {};
+    const filteredSubMeta = filterRecordByChunkKeys(srcSubMeta, baseQ, allowedNorms, explicitRelativeNumericParts);
+    const filteredSubGuidance = filterRecordByChunkKeys(
+      srcSubGuidance,
+      baseQ,
+      allowedNorms,
+      explicitRelativeNumericParts
+    );
+    const filteredSubAnswers = filterRecordByChunkKeys(
+      srcSubAnswers,
+      baseQ,
+      allowedNorms,
+      explicitRelativeNumericParts
+    );
+
+    // Guarantee every chunk slice with a known max score is present in filteredSubMaxScores
+    // so normalizeMarkingScheme never encounters an empty subQuestionMaxScores or falls back to totalMarks.
+    for (const sl of group) {
+      if (sl.maxMarks > 0) {
+        const alreadyHas = Object.keys(filteredSubMaxScores).some(
+          (k) => normKey(canonicalSubKey(baseQ, k)) === sl.normalizedKey
+        );
+        if (!alreadyHas) {
+          filteredSubMaxScores[sl.key] = sl.maxMarks;
+        }
+      }
+    }
+
     const scopedScheme: any = {
       ...scheme,
       subQuestionNumbers: allowedKeys,
-      subQuestionMarks: filterRecordByChunkKeys(scheme.subQuestionMarks, baseQ, allowedNorms) || {},
-      subQuestionMaxScores: filterRecordByChunkKeys(scheme.subQuestionMaxScores, baseQ, allowedNorms) || {},
-      subQuestionTexts: filterRecordByChunkKeys(scheme.subQuestionTexts, baseQ, allowedNorms) || {},
-      subQuestionMetadata: filterRecordByChunkKeys(scheme.subQuestionMetadata, baseQ, allowedNorms),
-      subQuestionGuidanceMap: filterRecordByChunkKeys(scheme.subQuestionGuidanceMap, baseQ, allowedNorms),
+      subQuestionMarks: filteredSubMarks,
+      subQuestionMaxScores: filteredSubMaxScores,
+      subQuestionTexts: filteredSubTexts,
+      subQuestionMetadata: filteredSubMeta,
+      subQuestionGuidanceMap: filteredSubGuidance,
+      subQuestionAnswersMap: filteredSubAnswers,
       totalMarks: chunkMarks > 0 ? chunkMarks : scheme.totalMarks,
       parentQuestionMarks: chunkMarks > 0 ? chunkMarks : scheme.parentQuestionMarks,
+      ...(qm
+        ? {
+            questionMarks: {
+              ...qm,
+              subQuestionNumbers: allowedKeys,
+              subQuestionMarks: filteredSubMarks,
+              subQuestionMaxScores: filteredSubMaxScores,
+              subQuestionTexts: filteredSubTexts,
+              subQuestionMetadata: filteredSubMeta,
+              subQuestionGuidanceMap: filteredSubGuidance,
+              subQuestionAnswersMap: filteredSubAnswers,
+              totalMarks: chunkMarks > 0 ? chunkMarks : qm.totalMarks,
+            },
+          }
+        : {}),
     };
 
     const chunkMathBlocks = Array.isArray(task.mathBlocks)
@@ -335,7 +531,7 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     const chunkSegResults = Array.isArray(task.aiSegmentationResults)
       ? task.aiSegmentationResults.filter((seg: any) => {
           const lbl = seg?.subQuestionLabel || seg?.part || '';
-          if (lbl) {
+          if (lbl && belongsToBaseQuestion(baseQ, String(lbl), explicitRelativeNumericParts)) {
             const nk = normKey(canonicalSubKey(baseQ, String(lbl)));
             if (nk !== normKey(baseQ)) return allowedNorms.has(nk);
           }
@@ -344,7 +540,7 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
       : [];
     const chunkClsBlocks = Array.isArray(task.classificationBlocks)
       ? task.classificationBlocks.filter((cb: any) => {
-          if (cb?.part && cb.part !== 'main') {
+          if (cb?.part && cb.part !== 'main' && belongsToBaseQuestion(baseQ, String(cb.part), explicitRelativeNumericParts)) {
             const nk = normKey(canonicalSubKey(baseQ, String(cb.part)));
             return allowedNorms.has(nk);
           }
@@ -352,10 +548,12 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
         })
       : [];
     const chunkSubMeta = (task.subQuestionMetadata?.subQuestions || []).filter((sq: any) => {
-      const nk = normKey(canonicalSubKey(baseQ, String(sq?.part || '')));
+      if (!sq?.part || !belongsToBaseQuestion(baseQ, String(sq.part), explicitRelativeNumericParts)) return false;
+      const nk = normKey(canonicalSubKey(baseQ, String(sq.part)));
       return allowedNorms.has(nk);
     });
-    const chunkSubPageMap = filterRecordByChunkKeys(task.subQuestionPageMap as any, baseQ, allowedNorms) || {};
+    const chunkSubPageMap =
+      filterRecordByChunkKeys(task.subQuestionPageMap as any, baseQ, allowedNorms, explicitRelativeNumericParts) || {};
 
     return {
       ...task,
@@ -365,12 +563,7 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
       mathBlocks: chunkMathBlocks,
       aiSegmentationResults: chunkSegResults,
       classificationBlocks: chunkClsBlocks,
-      classificationStudentWork: filterStudentWorkForChunk(
-        task.classificationStudentWork,
-        baseQ,
-        allowedNorms,
-        chunkPagesSet
-      ),
+      classificationStudentWork: chunkStudentWork,
       subQuestionMetadata: {
         hasSubQuestions: chunkSubMeta.length > 0 || allowedKeys.length > 0,
         subQuestions: chunkSubMeta,
@@ -384,6 +577,24 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
       _chunkKey: `${task.questionNumber}__chunk_${idx}`,
     } as any;
   });
+
+  // Hard safety invariant: abort chunking rather than ever emitting phantom/inflated/empty chunks
+  const chunkTotalSum = plannedChunks.reduce((s, c) => s + Number(c.markingScheme?.totalMarks || 0), 0);
+  const hasEmptyChunkMaxScores =
+    parentHasOwnedSubScores &&
+    plannedChunks.some((c) => Object.keys(c.markingScheme?.subQuestionMaxScores || {}).length === 0);
+  if (
+    plannedChunks.length > slices.length ||
+    hasEmptyChunkMaxScores ||
+    (effectiveTotal > 0 && chunkTotalSum > effectiveTotal)
+  ) {
+    console.warn(
+      `⚠️ [CHUNK-PLANNER] Safety guard aborted chunking for Q${task.questionNumber}: chunks=${plannedChunks.length}, slices=${slices.length}, sum=${chunkTotalSum}, effectiveTotal=${effectiveTotal}, emptyMaxScores=${hasEmptyChunkMaxScores}`
+    );
+    return [task];
+  }
+
+  return plannedChunks;
 }
 
 function normalizeStimulusToken(raw: string): string {
@@ -469,7 +680,8 @@ export function attachStimulusAndReferencePages(params: {
     if (!text || BLANK_FILLER_TEXT_REGEX.test(text)) continue;
 
     const tokens = extractStimulusRefsFromText(text);
-    const hasStandaloneHeading = tokens.some((t) => /^(?:extract|source|figure|table|graph|diagram|map)\s+/i.test(t));
+    const hasStandaloneHeading = hasSubstantiveStimulusToken(tokens);
+    if (isInsert && (!hasStandaloneHeading || SOURCE_BOOKLET_COVER_REGEX.test(text))) continue;
     if (!isInsert && !(isMeta && hasStandaloneHeading)) continue;
 
     candidatePages.push({
@@ -499,7 +711,7 @@ export function attachStimulusAndReferencePages(params: {
 
     const matched = candidatePages.filter((cp) => {
       if (taskPages.has(cp.pageIndex)) return false;
-      if (wantsFullInsert && cp.isInsert && cp.tokens.length > 0) return true;
+      if (wantsFullInsert && cp.isInsert && hasSubstantiveStimulusToken(cp.tokens)) return true;
       return refs.some((r) => r !== 'source booklet' && r !== 'insert' && cp.tokens.includes(r));
     });
     if (matched.length === 0) continue;
@@ -577,9 +789,32 @@ export function reassembleChunkedQuestionResults(
   for (const [parentNum, chunks] of grouped.entries()) {
     chunks.sort((a, b) => a.chunkIdx - b.chunkIdx);
     const parentTask = parentTasksByNumber.get(parentNum)!;
+    const baseQ = getScopedBaseQuestionNumber(parentNum) || parentNum;
+    const parentNorm = normKey(baseQ);
 
+    const seenAnnoKeys = new Set<string>();
     const allAnnotations = chunks
-      .flatMap((c) => (Array.isArray(c.res.annotations) ? c.res.annotations : []))
+      .flatMap((c) => {
+        const chunkAllowedNorms = new Set(
+          c.chunkSubQuestions.map((k) => normKey(canonicalSubKey(baseQ, k))).filter(Boolean)
+        );
+        const list = Array.isArray(c.res.annotations) ? c.res.annotations : [];
+        return list.filter((a: any) => {
+          if (chunkAllowedNorms.size > 0 && a?.subQuestion) {
+            const aNorm = normKey(canonicalSubKey(baseQ, String(a.subQuestion)));
+            if (aNorm && aNorm !== parentNorm && !chunkAllowedNorms.has(aNorm)) {
+              return false;
+            }
+          }
+          const anchorId = a?.line_id || a?.linked_ocr_id;
+          if (anchorId) {
+            const dedupKey = `${normKey(a?.subQuestion)}|${a?.pageIndex ?? ''}|${anchorId}|${String(a?.text || '').trim()}|${a?.marks ?? ''}`;
+            if (seenAnnoKeys.has(dedupKey)) return false;
+            seenAnnoKeys.add(dedupKey);
+          }
+          return true;
+        });
+      })
       .sort((a: any, b: any) => {
         const subDiff = getQuestionSortValue(a?.subQuestion) - getQuestionSortValue(b?.subQuestion);
         if (subDiff !== 0) return subDiff;
@@ -602,8 +837,13 @@ export function reassembleChunkedQuestionResults(
       }
     }
 
-    const awardedMarks = chunks.reduce((s, c) => s + Number(c.res.score?.awardedMarks ?? (c.res as any).awardedMarks ?? 0), 0);
-    const totalMarks = chunks.reduce((s, c) => s + Number(c.res.score?.totalMarks ?? (c.res as any).totalMarks ?? 0), 0);
+    const rawAwardedMarks = chunks.reduce((s, c) => s + Number(c.res.score?.awardedMarks ?? (c.res as any).awardedMarks ?? 0), 0);
+    const rawTotalMarks = chunks.reduce((s, c) => s + Number(c.res.score?.totalMarks ?? (c.res as any).totalMarks ?? 0), 0);
+    const parentSchemeTotal = Number(
+      parentTask.markingScheme?.totalMarks || parentTask.markingScheme?.parentQuestionMarks || 0
+    );
+    const totalMarks = parentSchemeTotal > 0 && rawTotalMarks > parentSchemeTotal ? parentSchemeTotal : rawTotalMarks;
+    const awardedMarks = totalMarks > 0 ? Math.min(rawAwardedMarks, totalMarks) : rawAwardedMarks;
     const usageTokens = chunks.reduce((s, c) => s + Number(c.res.usageTokens ?? 0), 0);
     const inputTokens = chunks.reduce((s, c) => s + Number((c.res as any).inputTokens ?? 0), 0);
     const outputTokens = chunks.reduce((s, c) => s + Number((c.res as any).outputTokens ?? 0), 0);
@@ -644,7 +884,7 @@ export function reassembleChunkedQuestionResults(
       studentWork: parentTask.classificationStudentWork || chunks[0].res.studentWork || '',
       questionText: parentTask.questionText || chunks[0].res.questionText || '',
       databaseQuestionText: parentTask.databaseQuestionText || chunks[0].res.databaseQuestionText || '',
-      markingScheme: chunks[0].res.markingScheme,
+      markingScheme: parentTask.markingScheme || chunks[0].res.markingScheme,
       _scoreReconciledByAuditor: true,
       _secondPassAdjusted: chunks.some((c) => Boolean((c.res as any)._secondPassAdjusted)),
       overallPerformanceSummary: feedbackParts.join(' '),

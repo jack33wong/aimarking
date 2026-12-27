@@ -610,7 +610,12 @@ export class MarkingTaskFactory {
             const siblingQuotedExtracts: string[] = [];
             for (const [sibQNum, sibGroup] of sortedQuestionGroups) {
                 const sibText = String(sibGroup.mainQuestion?.text || '').trim();
-                if (sibText.length > 150 && /from\s+lines?\s+\d+|extract|source/i.test(sibText)) {
+                const isLikelyMcq =
+                    Number(sibGroup.markingScheme?.totalMarks || 0) <= 1 ||
+                    /\bA\b[\s\S]{1,140}\bB\b[\s\S]{1,140}\bC\b[\s\S]{1,140}\bD\b/.test(sibText);
+                const hasExplicitExtractCitation =
+                    /from\s+lines?\s+\d+|look\s+in\s+detail\s+at\s+this\s+extract|read\s+the\s+following\s+extract|lines?\s+\d+\s*(?:to|-|–)\s*\d+\s+of\s+the\s+(?:source|extract|passage)/i.test(sibText);
+                if (!isLikelyMcq && sibText.length > 150 && hasExplicitExtractCitation) {
                     siblingQuotedExtracts.push(`[Sibling Q${sibQNum} Source Extract Context]:\n${sibText}`);
                 }
             }

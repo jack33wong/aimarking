@@ -20,6 +20,7 @@ import {
     attachStimulusAndReferencePages,
     reassembleChunkedQuestionResults
 } from '../../../domain/marking/MarkingChunkPlanner.js';
+import { guardExpandedMarkingTasks } from '../../../domain/marking/PipelineCircuitBreaker.js';
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { emitEarlyExit } from './PipelineExitService.js';
 
@@ -559,10 +560,18 @@ export async function executeMarkingTasksBatch(params: {
         }
     }
 
+    // Runtime circuit breaker: cap per-question chunks & global marking calls before hitting the LLM
+    const guarded = guardExpandedMarkingTasks({
+        parentTasks: tasksWithSchemes,
+        expandedTasks,
+        parentTasksByNumber
+    });
+    const safeExpandedTasks = guarded.tasks;
+
     // Implement Worker Pool for Marking (Concurrency Limit: Global)
     // This prevents "thundering herd" on the API and network saturation
     const MARKING_CONCURRENCY = PROCESSING_CONSTANTS.CONCURRENCY_LIMIT;
-    const nonChunkedTasks = expandedTasks.filter((t: any) => !(t?._chunkCount > 1));
+    const nonChunkedTasks = safeExpandedTasks.filter((t: any) => !(t?._chunkCount > 1));
     const mcqPrecomputed = await precomputeObjectiveMcqBatches(
         nonChunkedTasks,
         actualModel as ModelType,
@@ -579,7 +588,7 @@ export async function executeMarkingTasksBatch(params: {
         studentInstructionOpts
     );
     const results: QuestionResult[] = [];
-    const queue = [...expandedTasks];
+    const queue = [...safeExpandedTasks];
 
     const runSingleMarkingTask = async (task: any): Promise<void> => {
         const mockRes = {

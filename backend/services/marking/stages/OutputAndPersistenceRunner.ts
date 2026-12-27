@@ -7,6 +7,7 @@ import UsageTracker from '../../../utils/UsageTracker.js';
 import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { MULTI_IMAGE_STEPS, getRealModelName, getRealApiName, type PipelineExecutionContext } from './PipelineTypes.js';
+import { evaluatePipelineHealth } from '../../../domain/marking/PipelineCircuitBreaker.js';
 
 export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext): Promise<any> {
     let {
@@ -460,6 +461,12 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     logAnnotationSummary(allQuestionResults, markingTasks);
     logPerformanceSummary(stepTimings, totalProcessingTime, actualModel, 'unified');
     console.log(usageTracker.getSummary(actualModel));
+    const pipelineHealth = evaluatePipelineHealth({
+        questionResults: allQuestionResults,
+        totalPossibleScore,
+        usageSnapshot: usageTracker.toJSON(actualModel)
+    });
+    console.log(pipelineHealth.summaryLine);
 
     console.log(`\n🏁 ========== UNIFIED PIPELINE END ==========`);
     console.log(`🏁 ==========================================\n`);

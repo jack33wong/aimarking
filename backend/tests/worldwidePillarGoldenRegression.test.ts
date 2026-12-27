@@ -33,6 +33,12 @@ import {
   buildPrimitiveRuleBlocks,
 } from '../domain/marking/MarkingPrimitives.js';
 import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
+import { normalizeMarkingScheme } from '../services/marking/MarkingInstructionService.js';
+import { scopeDuplicateMapperPages } from '../services/marking/DuplicateQuestionScopeService.js';
+import {
+  guardExpandedMarkingTasks,
+  evaluatePipelineHealth,
+} from '../domain/marking/PipelineCircuitBreaker.js';
 import { UNIVERSAL_BYOMS_MARKING_SYSTEM_PROMPT } from '../config/prompts/universal_byoms_marking_prompt.js';
 import { SecondPassVerifier } from '../services/marking/verification/SecondPassVerifier.js';
 import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
@@ -574,6 +580,381 @@ describe('Worldwide 4-Pillar Generic Fix & Golden Folder Regression Suite', () =
       expect(
         planMarkingChunksForTask(compactBioTask, { subjectProfile: resolveSubjectProfile({ subject: 'Biology' }) })
       ).toHaveLength(1);
+    });
+  });
+
+  // =========================================================================
+  // PRODUCTION REGRESSION GUARDS (WEC11 sub-1798366546474-a4ra5o)
+  // =========================================================================
+  describe('Production Regression Guards (WEC11 sub-1798366546474-a4ra5o)', () => {
+    it('never explodes Q12 into 16 chunks or leaks nested questionMarks sub-questions across chunks', () => {
+      const q12Task: any = {
+        questionNumber: '12',
+        questionText: 'Study Extracts A, B and C and Figure 1 in the Source Booklet before answering Question 12.',
+        sourcePages: [9, 10, 11, 12, 13, 14, 15, 16],
+        images: Array.from({ length: 8 }, (_, i) => `img_${i + 9}`),
+        classificationStudentWork: [
+          '[SUB-QUESTION 12a]',
+          '[ID: p10_q12a_1] External costs are costs to third parties.',
+          '[SUB-QUESTION 12b]',
+          '[ID: p10_q12b_1] Supply of semiconductors is inelastic due to 3-year time lag.',
+          '[SUB-QUESTION 12c]',
+          '[ID: p12_q12c_1] Demand surged for laptops and cars while supply fell.',
+          '[SUB-QUESTION 12d]',
+          '[ID: p14_q12d_1] Higher input costs and production delays for car makers.',
+          '[SUB-QUESTION 12e]',
+          '[ID: p16_q12e_1] Subsidies shift supply rightward and lower equilibrium price.',
+        ].join('\n'),
+        subQuestionMetadata: {
+          hasSubQuestions: true,
+          subQuestions: [
+            { part: '12a', text: 'Define external costs (2)' },
+            { part: '12b', text: 'Explain inelastic supply (4)' },
+            { part: '12c', text: 'Analyse two reasons (6)' },
+            { part: '12d', text: 'Examine two likely effects (8)' },
+            { part: '12e', text: 'Discuss microeconomic effects of subsidies (14)' },
+          ],
+        },
+        subQuestionPageMap: {
+          '12a': [10],
+          '12b': [10],
+          '12c': [12],
+          '12d': [14],
+          '12e': [16],
+        },
+        markingScheme: {
+          questionNumber: '12',
+          totalMarks: 34,
+          // REAL Unified Pipeline shape: paper-wide foreign question keys ("1".."11", "13", "14")
+          // co-exist alongside Q12's sub-questions!
+          subQuestionMaxScores: {
+            '1': 1, '2': 1, '3': 1, '4': 1, '5': 1, '6': 1,
+            '7': 4, '8': 4, '9': 4, '10': 4, '11': 4,
+            '12a': 2, '12b': 4, '12c': 6, '12d': 8, '12e': 14,
+            '13': 20, '14': 20,
+          },
+          // Nested questionMarks wrapper (takes precedence in normalizeMarkingScheme!)
+          questionMarks: {
+            totalMarks: 34,
+            subQuestionNumbers: ['12a', '12b', '12c', '12d', '12e'],
+            subQuestionMarks: {
+              '12a': { marks: [{ mark: 'K1', answer: 'Costs to third parties' }, { mark: 'K1', answer: 'Not reflected in price' }] },
+              '12b': { marks: [{ mark: 'K2', answer: 'Define inelastic supply' }, { mark: 'A2', answer: '3-year lag in factories' }] },
+              '12c': { marks: [{ mark: 'K2', answer: 'Demand shock' }, { mark: 'A4', answer: 'Diagram shift' }] },
+              '12d': { marks: [{ mark: 'K2', answer: 'Output fall' }, { mark: 'E6', answer: 'Evaluation' }] },
+              '12e': { marks: [{ mark: 'K8', answer: 'Subsidy analysis' }, { mark: 'E6', answer: 'Evaluation' }] },
+            },
+          },
+          subQuestionTexts: {
+            '12a': "Define the term 'external costs' (Extract C, line 11). (2)",
+            '12b': 'With reference to Extract A, explain inelastic supply. (4)',
+            '12c': 'With reference to Extract A, analyse two reasons. (6)',
+            '12d': 'With reference to Extract B and Figure 1, examine two likely effects. (8)',
+            '12e': 'With reference to Extract C, discuss subsidies. (14)',
+          },
+          subQuestionMetadata: {
+            '12e': { paradigm: 'LEVEL_OF_RESPONSE', maxScore: 14 },
+          },
+        },
+      };
+
+      const expectedScores: Record<string, number> = {
+        '12a': 2,
+        '12b': 4,
+        '12c': 6,
+        '12d': 8,
+        '12e': 14,
+      };
+
+      const chunks = planMarkingChunksForTask(q12Task, {
+        subjectProfile: resolveSubjectProfile({ subject: 'Economics', paperCode: 'WEC11/01' }),
+      });
+
+      expect(chunks.length).toBeGreaterThanOrEqual(2);
+      expect(chunks.length).toBeLessThanOrEqual(4);
+      const chunkTotalSum = chunks.reduce((s, c) => s + Number(c.markingScheme?.totalMarks || 0), 0);
+      expect(chunkTotalSum).toBe(34);
+
+      const allSubKeys = ['12a', '12b', '12c', '12d', '12e'];
+      for (const chunk of chunks as any[]) {
+        const allowed: string[] = chunk._chunkSubQuestions;
+        expect(allowed.length).toBeGreaterThan(0);
+
+        // Run REAL normalizeMarkingScheme -> formatMarkingSchemeForPrompt pipeline
+        const normalized = normalizeMarkingScheme(chunk.markingScheme);
+        expect(normalized).not.toBeNull();
+        expect(Object.keys(normalized!.subQuestionMarks || {}).sort()).toEqual([...allowed].sort());
+
+        for (const k of allowed) {
+          expect(normalized!.subQuestionMaxScores?.[k]).toBe(expectedScores[k]);
+        }
+
+        const formatted = MarkingPromptService.formatMarkingSchemeForPrompt(normalized!, {
+          subjectFamily: 'HUMANITIES_ESSAY',
+          subjectName: 'Economics',
+          paperTitle: 'WEC11/01',
+        });
+        for (const k of allSubKeys) {
+          if (allowed.includes(k)) {
+            expect(formatted).toContain(`[MAX SCORE: ${expectedScores[k]}]`);
+          } else {
+            expect(formatted).not.toContain(`[${k}]`);
+          }
+        }
+
+        // Every physical p{N}_ ID in chunk.classificationStudentWork MUST exist in chunk.sourcePages
+        const work = String(chunk.classificationStudentWork || '');
+        const pageSet = new Set<number>(chunk.sourcePages || []);
+        const re = /\[ID:\s*p(\d+)_/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(work)) !== null) {
+          expect(pageSet.has(parseInt(m[1], 10))).toBe(true);
+        }
+      }
+
+      // Reassemble with a deliberately leaked cross-chunk duplicate annotation
+      const parentMap = new Map([[String(q12Task.questionNumber), q12Task]]);
+      const fakeResults = chunks.map((c: any, idx: number) => ({
+        questionNumber: '12',
+        score: { awardedMarks: Math.min(2, c.markingScheme.totalMarks), totalMarks: c.markingScheme.totalMarks },
+        annotations: [
+          { subQuestion: c._chunkSubQuestions[0], pageIndex: c.sourcePages[0], line_id: `p${c.sourcePages[0]}_l1`, text: '+1', marks: 1, action: 'tick', bbox: [0, 10, 10, 10] },
+          // Deliberate leak from 12a into later chunks
+          ...(idx > 0
+            ? [{ subQuestion: '12a', pageIndex: 10, line_id: 'p10_l1', text: '+1', marks: 1, action: 'tick', bbox: [0, 10, 10, 10] }]
+            : []),
+        ],
+        _parentQuestionNumber: '12',
+        _chunkIndex: idx,
+        _chunkCount: chunks.length,
+        _chunkSubQuestions: c._chunkSubQuestions,
+      })) as any[];
+
+      const merged = reassembleChunkedQuestionResults(fakeResults, parentMap);
+      expect(merged).toHaveLength(1);
+      expect(merged[0].score.totalMarks).toBe(34);
+      expect(merged[0].annotations).toHaveLength(chunks.length); // leaked 12a dropped!
+      expect(Object.keys((merged[0].markingScheme as any).questionMarks.subQuestionMarks).sort()).toEqual(allSubKeys);
+    });
+
+    it('excludes Source Booklet cover page (RefPage_29) while attaching RefPage_30 and RefPage_31', () => {
+      const q12Task: any = {
+        questionNumber: '12',
+        questionText: 'Study Extracts A, B and C and Figure 1 in the Source Booklet before answering Question 12.',
+        sourcePages: [9, 10, 11],
+        markingScheme: { questionNumber: '12', totalMarks: 34, subQuestionTexts: {} },
+      };
+
+      attachStimulusAndReferencePages({
+        tasks: [q12Task],
+        standardizedPages: [
+          { pageIndex: 28, imageData: 'cover_img' },
+          { pageIndex: 29, imageData: 'ext_ab_fig1_img' },
+          { pageIndex: 30, imageData: 'ext_c_img' },
+          { pageIndex: 31, imageData: 'blank_img' },
+        ],
+        geometryResults: [
+          { is_reference_insert: true },
+          { is_reference_insert: true },
+          { is_reference_insert: true },
+          { is_reference_insert: true },
+        ],
+        pageTextByPageIndex: new Map([
+          [28, 'Pearson Edexcel International Advanced Level WEC11/01 Source Booklet. Do not return this Booklet with the question paper.'],
+          [29, 'Extract A: Semiconductor market shortages. Extract B: Automotive supply chains. Figure 1: Lead times.'],
+          [30, 'Extract C: US subsidy legislation for domestic manufacturing.'],
+          [31, 'BLANK PAGE'],
+        ]),
+      });
+
+      const ids = (q12Task.markingScheme.sourceExtracts || []).map((e: any) => e.id);
+      expect(ids).toEqual(['RefPage_30', 'RefPage_31']);
+      expect(ids).not.toContain('RefPage_29');
+      expect(ids).not.toContain('RefPage_32');
+    });
+
+    it('keeps WEC11 Section D Q13/Q14 choice-box and continuation pages unscoped end-to-end (no S2-14/S3-13/S4-13/S5-13)', () => {
+      const choiceText =
+        'Indicate which question you are answering by marking a cross in the box. Chosen question number: Question 13 / Question 14. Write your answer here:';
+
+      const maps = ClassificationMapper.buildDigitalPageMapsFromTextResult({
+        pagesQuestionLists: [['13', '14'], [], [], [], []],
+        pageIndices: [20, 21, 22, 23, 24],
+        geometryResults: [
+          { has_printed_questions: true, has_handwriting: false },
+          { has_printed_questions: true, has_handwriting: true },
+          { has_printed_questions: false, has_handwriting: true },
+          { has_printed_questions: false, has_handwriting: true },
+          { has_printed_questions: false, has_handwriting: true },
+        ],
+        pageTexts: [
+          { pageIndex: 20, text: 'SECTION D Answer ONE question from this section. Question 13 ... Question 14 ...' },
+          { pageIndex: 21, text: choiceText },
+          { pageIndex: 22, text: 'lined answer sheet' },
+          { pageIndex: 23, text: 'lined answer sheet' },
+          { pageIndex: 24, text: 'lined answer sheet' },
+        ],
+      });
+
+      const scoped = scopeDuplicateMapperPages(maps);
+      expect(scoped.didScope).toBe(false);
+      expect(scoped.scopedCount).toBe(0);
+      for (const pm of scoped.pageMaps) {
+        for (const q of pm.questions) {
+          expect(q.questionNumber).not.toMatch(/^S\d+-/);
+        }
+      }
+    });
+
+    it('enforces runtime circuit breakers (per-question chunk cap, global cap, denominator warning)', () => {
+      // 1. Per-question chunk cap: Q12 expanded into 16 chunks reverts to 1 parent task
+      const q12Parent: any = { questionNumber: '12', markingScheme: { totalMarks: 34 } };
+      const q12Chunks: any[] = Array.from({ length: 16 }, (_, i) => ({
+        questionNumber: '12',
+        _parentQuestionNumber: '12',
+        _chunkIndex: i,
+        _chunkCount: 16,
+        markingScheme: { totalMarks: 2 },
+      }));
+      const parentMap1 = new Map([['12', q12Parent]]);
+      const res1 = guardExpandedMarkingTasks({
+        parentTasks: [q12Parent],
+        expandedTasks: q12Chunks,
+        parentTasksByNumber: parentMap1,
+      });
+      expect(res1.tripped).toBe(true);
+      expect(res1.tasks).toHaveLength(1);
+      expect(res1.reasons.some((r) => r.includes('PER_QUESTION_CHUNK_CAP'))).toBe(true);
+      expect(parentMap1.has('12')).toBe(false);
+
+      // 2. Global marking call cap: > parentTasks.length * 2 + 4 (and > 24) reverts ALL chunking
+      const manyParents: any[] = Array.from({ length: 10 }, (_, i) => ({
+        questionNumber: String(i + 1),
+        markingScheme: { totalMarks: 4 },
+      }));
+      const manyExpanded: any[] = manyParents.flatMap((p) =>
+        Array.from({ length: 3 }, (_, ci) => ({
+          ...p,
+          _parentQuestionNumber: p.questionNumber,
+          _chunkIndex: ci,
+          _chunkCount: 3,
+        }))
+      ); // 30 > max(10*2+4=24, 24)
+      const parentMap2 = new Map(manyParents.map((p) => [p.questionNumber, p]));
+      const res2 = guardExpandedMarkingTasks({
+        parentTasks: manyParents,
+        expandedTasks: manyExpanded,
+        parentTasksByNumber: parentMap2,
+      });
+      expect(res2.tripped).toBe(true);
+      expect(res2.tasks).toHaveLength(10);
+      expect(res2.reasons.some((r) => r.includes('GLOBAL_MARKING_CALL_CAP'))).toBe(true);
+      expect(parentMap2.size).toBe(0);
+
+      // 3. Denominator anomaly warning (205m vs 80m)
+      const res3 = guardExpandedMarkingTasks({
+        parentTasks: [{ questionNumber: '13', markingScheme: { totalMarks: 205 } } as any],
+        expandedTasks: [{ questionNumber: '13', markingScheme: { totalMarks: 205 } } as any],
+        parentTasksByNumber: new Map(),
+        expectedPaperTotalMarks: 80,
+      });
+      expect(res3.warnings.some((w) => w.includes('DENOMINATOR_ANOMALY'))).toBe(true);
+
+      // 4. Normal WEC11 expansion (14 parents, Q12 split into 3 chunks = 16 tasks, 100m vs 80m)
+      const wecParents: any[] = [
+        ...Array.from({ length: 11 }, (_, i) => ({
+          questionNumber: String(i + 1),
+          markingScheme: { totalMarks: i < 6 ? 1 : 4 },
+        })),
+        { questionNumber: '12', markingScheme: { totalMarks: 34 } },
+        { questionNumber: '13', markingScheme: { totalMarks: 20 } },
+        { questionNumber: '14', markingScheme: { totalMarks: 20 } },
+      ];
+      const wecExpanded: any[] = [
+        ...wecParents.slice(0, 11),
+        { questionNumber: '12', _parentQuestionNumber: '12', _chunkIndex: 0, _chunkCount: 3, markingScheme: { totalMarks: 12 } },
+        { questionNumber: '12', _parentQuestionNumber: '12', _chunkIndex: 1, _chunkCount: 3, markingScheme: { totalMarks: 8 } },
+        { questionNumber: '12', _parentQuestionNumber: '12', _chunkIndex: 2, _chunkCount: 3, markingScheme: { totalMarks: 14 } },
+        wecParents[12],
+        wecParents[13],
+      ];
+      const res4 = guardExpandedMarkingTasks({
+        parentTasks: wecParents,
+        expandedTasks: wecExpanded,
+        parentTasksByNumber: new Map([['12', wecParents[11]]]),
+        expectedPaperTotalMarks: 80,
+      });
+      expect(res4.tripped).toBe(false);
+      expect(res4.warnings).toEqual([]);
+      expect(res4.tasks).toHaveLength(16);
+    });
+
+    it('caps SecondPassVerifier calls at 4 per submission to prevent cascades', async () => {
+      const llmSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
+        content: JSON.stringify({ confirmed: true, adjustedAwardedMarks: 10, auditNote: 'OK' }),
+      } as any);
+      const sharedTracker = {} as any;
+
+      const results = [];
+      for (let i = 1; i <= 5; i++) {
+        results.push(
+          await SecondPassVerifier.verifyIfEligible({
+            questionId: `12-dup-${i}`,
+            isLoRQuestion: true,
+            totalMarks: 14,
+            firstPassAwardedMarks: 10,
+            studentWorkText: 'Subsidies lower production costs and shift supply rightward in the semiconductor market.',
+            tracker: sharedTracker,
+            forceEnableInTest: true,
+          })
+        );
+      }
+
+      expect(results.slice(0, 4).every((r) => r.triggered)).toBe(true);
+      expect(results[4].triggered).toBe(false);
+      expect(llmSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('flags all 4 anomalies in [PIPELINE-HEALTH] for sub-1798366546474-a4ra5o and passes healthy runs', () => {
+      const healthy = evaluatePipelineHealth({
+        questionResults: Array.from({ length: 12 }, (_, i) => ({
+          questionNumber: String(i + 1),
+          score: { totalMarks: i === 11 ? 34 : 4 },
+          annotations: Array.from({ length: 2 }, () => ({ pageIndex: i })),
+        })),
+        totalPossibleScore: 80,
+        expectedPaperTotalMarks: 80,
+        usageSnapshot: { totalCostUsd: 0.31, phases: { marking: { requestCount: 11, costUsd: 0.14 } } },
+      });
+      expect(healthy.healthy).toBe(true);
+      expect(healthy.flags).toEqual([]);
+      expect(healthy.summaryLine.startsWith('💚 [PIPELINE-HEALTH] OK')).toBe(true);
+
+      const broken = evaluatePipelineHealth({
+        questionResults: [
+          {
+            questionNumber: '12',
+            score: { totalMarks: 99 },
+            annotations: Array.from({ length: 150 }, () => ({ pageIndex: 10 })),
+          },
+          ...Array.from({ length: 10 }, (_, i) => ({
+            questionNumber: String(i + 1),
+            score: { totalMarks: 10 },
+            annotations: [],
+          })),
+        ],
+        totalPossibleScore: 205,
+        expectedPaperTotalMarks: 80,
+        usageSnapshot: { totalCostUsd: 1.1623, phases: { marking: { requestCount: 39, costUsd: 1.0373 } } },
+      });
+      expect(broken.healthy).toBe(false);
+      expect(broken.flags).toEqual([
+        'HIGH_COST',
+        'EXCESSIVE_MARKING_CALLS',
+        'DENOMINATOR_ANOMALY',
+        'ANNOTATION_FLOOD',
+      ]);
+      expect(broken.summaryLine.startsWith('🚨 [PIPELINE-HEALTH] ANOMALY')).toBe(true);
     });
   });
 });

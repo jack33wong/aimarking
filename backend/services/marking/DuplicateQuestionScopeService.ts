@@ -165,6 +165,7 @@ export function scopeDuplicateMapperPages(
     const seenInCurrentSectionByCat = new Map<string, Map<string, { pageIndex: number; subParts: string[]; orderPos: number }>>();
     let globalOrderPos = 0;
     let lastActiveRawBaseByCat = new Map<string, string>();
+    const prevPageInfoByCat = new Map<string, { pageIndex: number; bases: Set<string>; isChoiceBoxPage: boolean }>();
     // For sourcePaperId-based scoping without packQuestionNumber: map `${sourcePaperId}::${rawBase}` -> assigned scoped key
     const keyBySourceAndBase = new Map<string, string>();
     const sourceOccurrenceCounterByBase = new Map<string, number>();
@@ -192,6 +193,11 @@ export function scopeDuplicateMapperPages(
         if (!seenInCurrentSectionByCat.has(catGroup)) {
             seenInCurrentSectionByCat.set(catGroup, new Map());
         }
+        const isCurrentChoiceBox = Boolean((pm as any).isChoiceBoxPage);
+        const currentPageBases = new Set(
+            pm.questions.map(mq => getBaseQuestionNumber(mq.questionNumber)).filter(Boolean)
+        );
+        const prevPageInfo = prevPageInfoByCat.get(catGroup);
 
         // Track raw bases & their normalized sub-parts already seen ON THIS PAGE so same-page duplicate
         // entries (e.g. Ex 1A Q1 + Ex 1B Q1) trigger a new section scope, while distinct non-opening
@@ -317,11 +323,28 @@ export function scopeDuplicateMapperPages(
                     prevSeen.subParts.length > 0 &&
                     !subParts.some(sp => prevSeen.subParts.includes(sp));
 
+                const isSameExactMultiCandidateSet =
+                    Boolean(prevPageInfo) &&
+                    pm.pageIndex === prevPageInfo!.pageIndex + 1 &&
+                    currentPageBases.size >= 2 &&
+                    !currentPageBases.has('1') &&
+                    currentPageBases.size === prevPageInfo!.bases.size &&
+                    Array.from(currentPageBases).every(b => prevPageInfo!.bases.has(b));
+
+                const isChoiceBoxOrSameCandidateContinuation =
+                    !isStandaloneDuplicateInCompiledPack &&
+                    prevSeen.subParts.length === 0 &&
+                    subParts.length === 0 &&
+                    (
+                        ((isCurrentChoiceBox || Boolean(prevPageInfo?.isChoiceBoxPage)) && pm.pageIndex <= prevSeen.pageIndex + 2) ||
+                        (currentSection === 1 && isSameExactMultiCandidateSet)
+                    );
+
                 if (isAdjacentContinuationSheet) {
                     isInsertedContinuationSheet = true;
                 }
 
-                if (!isImmediateContinuation && !isAdjacentContinuationSheet && !isNonOpeningSubPartContinuation) {
+                if (!isImmediateContinuation && !isAdjacentContinuationSheet && !isNonOpeningSubPartContinuation && !isChoiceBoxOrSameCandidateContinuation) {
                     // Intervening questions appeared between prevSeen and now (e.g. Q1..Q6 -> Q1..Q9)
                     const interveningQuestions = globalOrderPos - prevSeen.orderPos > 1;
                     // Or sub-parts explicitly reset back to opening part (a)/(i)/(1) on a later page
@@ -362,6 +385,13 @@ export function scopeDuplicateMapperPages(
 
         if (didScope) {
             rebuildFlatQuestions(pm);
+        }
+        if (currentPageBases.size > 0) {
+            prevPageInfoByCat.set(catGroup, {
+                pageIndex: pm.pageIndex,
+                bases: currentPageBases,
+                isChoiceBoxPage: isCurrentChoiceBox
+            });
         }
     }
 

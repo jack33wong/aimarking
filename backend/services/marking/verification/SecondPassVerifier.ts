@@ -18,6 +18,7 @@ import { ModelProvider } from '../../../utils/ModelProvider.js';
 import type UsageTracker from '../../../utils/UsageTracker.js';
 import { MarkingPromptService } from '../MarkingPromptService.js';
 import type { UserInstructionProfile } from '../MarkingScopeUtils.js';
+import { MAX_SECOND_PASS_CALLS_PER_SUBMISSION } from '../../../domain/marking/PipelineCircuitBreaker.js';
 
 export interface SecondPassVerificationInput {
   questionId: string | number;
@@ -37,6 +38,7 @@ export interface SecondPassVerificationInput {
   pageImages?: string[];
   model?: any;
   tracker?: UsageTracker;
+  maxCallsPerSubmission?: number;
   forceEnableInTest?: boolean;
 }
 
@@ -52,6 +54,27 @@ export interface SecondPassVerificationResult {
 }
 
 export class SecondPassVerifier {
+  private static submissionCallCounts = new WeakMap<object, number>();
+
+  private static tryReserveSubmissionSlot(
+    tracker: UsageTracker | undefined,
+    maxCalls?: number
+  ): { allowed: boolean; used: number; limit: number } {
+    const limit = Math.max(
+      1,
+      Number(maxCalls ?? process.env.MAX_SECOND_PASS_VERIFICATIONS ?? MAX_SECOND_PASS_CALLS_PER_SUBMISSION)
+    );
+    if (!tracker || typeof tracker !== 'object') {
+      return { allowed: true, used: 0, limit };
+    }
+    const used = this.submissionCallCounts.get(tracker) || 0;
+    if (used >= limit) {
+      return { allowed: false, used, limit };
+    }
+    this.submissionCallCounts.set(tracker, used + 1);
+    return { allowed: true, used: used + 1, limit };
+  }
+
   static getQualifyingCompositeLoRKeys(subQuestionRubrics?: Record<string, any> | null, minMarks = 10): string[] {
     if (!subQuestionRubrics || typeof subQuestionRubrics !== 'object') return [];
     const keys: string[] = [];
@@ -171,6 +194,13 @@ First-Pass Sub-Rubric: ${JSON.stringify(sr).slice(0, 1500)}
 First-Pass Score: ${firstSubAwarded}/${subTotalMax}`;
 
         try {
+          const slot = this.tryReserveSubmissionSlot(input.tracker, input.maxCallsPerSubmission);
+          if (!slot.allowed) {
+            console.warn(
+              `🛑 [CIRCUIT-BREAKER] SecondPassVerifier submission cap reached (${slot.used}/${slot.limit}) — skipping Q${input.questionId} (${subKey}).`
+            );
+            break;
+          }
           const resp = await ModelProvider.callGeminiChat(
             sysPrompt,
             usrPrompt,
@@ -338,6 +368,20 @@ ${input.rubricEvaluation ? JSON.stringify(input.rubricEvaluation).slice(0, 2000)
         Array.isArray(input.pageImages) &&
         input.pageImages.length > 0;
       const verifierImages = needsVerifierImages ? input.pageImages!.slice(0, 2) : [];
+
+      const slot = this.tryReserveSubmissionSlot(input.tracker, input.maxCallsPerSubmission);
+      if (!slot.allowed) {
+        console.warn(
+          `🛑 [CIRCUIT-BREAKER] SecondPassVerifier submission cap reached (${slot.used}/${slot.limit}) — skipping Q${input.questionId}.`
+        );
+        return {
+          triggered: false,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+        };
+      }
 
       const resp = await ModelProvider.callGeminiChat(
         systemPrompt,

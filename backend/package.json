@@ -14,6 +14,7 @@
     "build:watch": "tsc --watch --project tsconfig.json",
     "test": "jest",
     "test:golden-replay": "jest tests/goldenThreePaperReplay.test.ts",
+    "test:golden": "tsc --noEmit && jest --runInBand tests/worldwidePillarGoldenRegression.test.ts tests/goldenThreePaperReplay.test.ts tests/duplicateQuestionScoping.test.ts tests/duplicateMarkSchemeQuestions.test.ts tests/geoLogSystemBugFixes.test.ts tests/promptAnchoringAndDiagramGuard.test.ts tests/subjectGateDetection.test.ts tests/markingPipelineV2Fixes.test.ts tests/historyCourseworkTariffAndSortFixes.test.ts tests/universalByomsCompositeLoR.test.ts tests/sourceBookletAndReferenceQpFixes.test.ts tests/phase4AutoCatalogEngineAndFixes.test.ts tests/worldwideAllSubjectPipelineAudit.test.ts",
     "type-check": "tsc --noEmit --project tsconfig.dev.json",
     "deploy:prepare": "npm run build:deploy",
     "cleanup-sessions": "tsx scripts/cleanup-sessions.ts",
