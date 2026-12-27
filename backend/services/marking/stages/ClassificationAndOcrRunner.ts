@@ -36,7 +36,8 @@ import {
 } from '../../../domain/curriculum/index.js';
 import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers, isContinuationHeaderOnly } from './ClassificationMappingStage.js';
 import { resolveArtifactForFile } from './DocumentIngestor.js';
-import { backfillSchemeExamDetailsFromCover, parseUploadedMarkScheme } from './SchemeResolver.js';
+import { detectMarkSchemePageFromText } from '../../../domain/marking/MarkSchemePageDetector.js';
+import { backfillSchemeExamDetailsFromCover, parseUploadedMarkScheme, formatUploadedSchemeFileNames } from './SchemeResolver.js';
 import { dispatchAutoCatalogJob } from '../catalog/AutoCatalogEngine.js';
 import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
@@ -66,6 +67,270 @@ export function hasSufficientDigitalTextForPrintedPages(
         printedQuestionPages < 2 ||
         emptyPrintedPages / printedQuestionPages <= 0.25;
     return { sufficient, printedQuestionPages, emptyPrintedPages };
+}
+
+function collectExplicitUserStudentIndices(
+    standardizedPages: Array<any>,
+    fileRoles?: Record<string, string>
+): Set<number> {
+    const indices = new Set<number>();
+    if (!fileRoles || Object.keys(fileRoles).length === 0) return indices;
+    for (let i = 0; i < standardizedPages.length; i++) {
+        const p: any = standardizedPages[i];
+        const srcIdx = p?._sourceIndex ?? p?._fileIndex;
+        const lowerName = String(p?.originalFileName || '').toLowerCase().trim();
+        const role =
+            (typeof srcIdx === 'number' && fileRoles[String(srcIdx)]) ||
+            (lowerName && fileRoles[lowerName]) ||
+            undefined;
+        if (role === 'student_work' || role === 'question_paper') {
+            indices.add(i);
+        }
+    }
+    return indices;
+}
+
+/**
+ * Identifies leaked mark-scheme pages caught by downstream Helium (`Mapper` or `Classification`)
+ * across any language/subject — while protecting explicit user `fileRoles`, handwritten 2-page spreads,
+ * and refusing to eject every page in a submission.
+ */
+export function extractHeliumRectifiedMarkSchemePages(
+    allClassificationResults: Array<{ pageIndex: number; mapperCategory?: string; result?: { category?: string } }>,
+    geometryResults: Array<{ is_marking_scheme?: boolean; has_handwriting?: boolean; is_two_page_spread?: boolean } | undefined>,
+    explicitUserStudentIndices: Set<number> = new Set()
+): number[] {
+    const totalPages = Math.max(allClassificationResults?.length || 0, geometryResults?.length || 0);
+    if (totalPages <= 1) return [];
+
+    const rectified: number[] = [];
+    const seen = new Set<number>();
+    for (const entry of allClassificationResults || []) {
+        const idx = entry?.pageIndex;
+        if (typeof idx !== 'number' || idx < 0 || seen.has(idx)) continue;
+        const isMs = entry?.result?.category === 'markScheme' || entry?.mapperCategory === 'markScheme';
+        if (!isMs) continue;
+        if (explicitUserStudentIndices.has(idx)) continue;
+        const geo = geometryResults?.[idx];
+        if (geo?.is_marking_scheme) continue;
+        // Zero-false-positive guard: never eject a 2-page photographed handwritten exam spread
+        if (geo?.is_two_page_spread === true && geo?.has_handwriting === true) continue;
+        seen.add(idx);
+        rectified.push(idx);
+    }
+
+    // Never eject every page in the upload (must leave at least 1 student/question page)
+    if (rectified.length >= totalPages) return [];
+    return rectified.sort((a, b) => a - b);
+}
+
+/**
+ * Atomically ejects rectified mark-scheme pages into `interceptedSchemeImages` / `interceptedSchemeMeta`
+ * and re-indexes all parallel pipeline arrays (`standardizedPages`, `lightweightPages`, `geometryResults`,
+ * `allClassificationResults` including nested question/line indices, `allPagesOcrData`, `pageDimensionsMap`)
+ * to consecutive 0-based indices so downstream stages remain strictly 1:1 aligned.
+ */
+export function ejectRectifiedMarkSchemePagesFromPipelineArrays(params: {
+    ejectedPageIndices: number[];
+    standardizedPages: StandardizedPage[];
+    lightweightPages: StandardizedPage[];
+    geometryResults: any[];
+    allClassificationResults: any[];
+    allPagesOcrData?: PageOcrResult[];
+    pageDimensionsMap?: Map<number, any>;
+    interceptedSchemeImages: string[];
+    interceptedSchemeMeta: any[];
+}): {
+    standardizedPages: StandardizedPage[];
+    lightweightPages: StandardizedPage[];
+    geometryResults: any[];
+    allClassificationResults: any[];
+    allPagesOcrData?: PageOcrResult[];
+    pageDimensionsMap?: Map<number, any>;
+    oldToNewIndex: Map<number, number>;
+    rescuedImages: string[];
+} {
+    const ejectedSet = new Set(params.ejectedPageIndices);
+    const rescuedImages: string[] = [];
+
+    for (const idx of params.ejectedPageIndices) {
+        const p: any = params.standardizedPages[idx];
+        const geo = params.geometryResults[idx];
+        if (geo) {
+            geo.is_marking_scheme = true;
+            geo.document_role = 'mark_scheme';
+            geo.is_supported_doc = true;
+        }
+        if (p?.imageData) {
+            params.interceptedSchemeImages.push(p.imageData);
+            rescuedImages.push(p.imageData);
+            params.interceptedSchemeMeta.push({
+                imageData: p.imageData,
+                sourceIndex: p._sourceIndex ?? p._fileIndex,
+                rawPageIndex: p._rawPageIndex ?? p.pageIndex,
+                originalFileName: p.originalFileName,
+                paperCodeHint: geo?.paper_code_hint || undefined,
+                evidenceText: geo?.evidence_text_snippet || undefined,
+                detectedSubject: geo?.detected_subject === 'UNSUPPORTED_SUBJECT'
+                    ? (geo?.unsupported_subject_name || undefined)
+                    : geo?.detected_subject
+            });
+        }
+    }
+
+    const oldToNewIndex = new Map<number, number>();
+    const newStandardizedPages: StandardizedPage[] = [];
+    const newLightweightPages: StandardizedPage[] = [];
+    const newGeometryResults: any[] = [];
+
+    for (let oldIdx = 0; oldIdx < params.standardizedPages.length; oldIdx++) {
+        if (ejectedSet.has(oldIdx)) continue;
+        const newIdx = newStandardizedPages.length;
+        oldToNewIndex.set(oldIdx, newIdx);
+        newStandardizedPages.push({
+            ...params.standardizedPages[oldIdx],
+            pageIndex: newIdx
+        });
+        if (params.lightweightPages[oldIdx]) {
+            newLightweightPages.push({
+                ...params.lightweightPages[oldIdx],
+                pageIndex: newIdx
+            });
+        }
+        if (params.geometryResults[oldIdx] !== undefined) {
+            newGeometryResults.push(params.geometryResults[oldIdx]);
+        }
+    }
+
+    const remapNodeIndices = (node: any, fallbackNewIdx: number) => {
+        if (!node || typeof node !== 'object') return;
+        const mappedNodeIdx = typeof node.pageIndex === 'number'
+            ? (oldToNewIndex.get(node.pageIndex) ?? fallbackNewIdx)
+            : fallbackNewIdx;
+        node.pageIndex = mappedNodeIdx;
+        if (typeof node.sourceImageIndex === 'number') {
+            node.sourceImageIndex = oldToNewIndex.get(node.sourceImageIndex) ?? mappedNodeIdx;
+        }
+        if (Array.isArray(node.sourceImageIndices)) {
+            node.sourceImageIndices = node.sourceImageIndices
+                .map((si: number) => oldToNewIndex.get(si))
+                .filter((si: number | undefined): si is number => si !== undefined);
+            if (node.sourceImageIndices.length === 0) {
+                node.sourceImageIndices = [mappedNodeIdx];
+            }
+        }
+        if (Array.isArray(node.studentWorkLines)) {
+            for (const line of node.studentWorkLines) {
+                if (!line || typeof line !== 'object') continue;
+                const lineNewIdx = typeof line.pageIndex === 'number'
+                    ? (oldToNewIndex.get(line.pageIndex) ?? mappedNodeIdx)
+                    : mappedNodeIdx;
+                line.pageIndex = lineNewIdx;
+                if (line.position && typeof line.position === 'object') {
+                    line.position.pageIndex = typeof line.position.pageIndex === 'number'
+                        ? (oldToNewIndex.get(line.position.pageIndex) ?? lineNewIdx)
+                        : lineNewIdx;
+                }
+            }
+        }
+        if (Array.isArray(node.subQuestions)) {
+            for (const sq of node.subQuestions) {
+                remapNodeIndices(sq, mappedNodeIdx);
+            }
+        }
+    };
+
+    const newAllClassificationResults = (params.allClassificationResults || [])
+        .filter((entry: any) => !ejectedSet.has(entry?.pageIndex))
+        .map((entry: any) => {
+            const newIdx = oldToNewIndex.get(entry.pageIndex) ?? entry.pageIndex;
+            const clonedQuestions = Array.isArray(entry?.result?.questions)
+                ? entry.result.questions.map((q: any) => {
+                      const clonedQ = { ...q };
+                      remapNodeIndices(clonedQ, newIdx);
+                      return clonedQ;
+                  })
+                : [];
+            return {
+                ...entry,
+                pageIndex: newIdx,
+                result: {
+                    ...entry.result,
+                    questions: clonedQuestions
+                }
+            };
+        });
+
+    let newAllPagesOcrData: PageOcrResult[] | undefined = undefined;
+    if (Array.isArray(params.allPagesOcrData)) {
+        newAllPagesOcrData = params.allPagesOcrData
+            .filter(entry => !ejectedSet.has(entry?.pageIndex))
+            .map(entry => ({
+                ...entry,
+                pageIndex: oldToNewIndex.get(entry.pageIndex) ?? entry.pageIndex
+            }));
+    }
+
+    let newPageDimensionsMap: Map<number, any> | undefined = undefined;
+    if (params.pageDimensionsMap instanceof Map) {
+        newPageDimensionsMap = new Map<number, any>();
+        params.pageDimensionsMap.forEach((val, oldKey) => {
+            const newKey = oldToNewIndex.get(oldKey);
+            if (newKey !== undefined) {
+                newPageDimensionsMap!.set(newKey, val);
+            }
+        });
+    }
+
+    return {
+        standardizedPages: newStandardizedPages,
+        lightweightPages: newLightweightPages,
+        geometryResults: newGeometryResults,
+        allClassificationResults: newAllClassificationResults,
+        allPagesOcrData: newAllPagesOcrData,
+        pageDimensionsMap: newPageDimensionsMap,
+        oldToNewIndex,
+        rescuedImages
+    };
+}
+
+/**
+ * Post-OCR safety net (Hook 1B): identifies any remaining student page whose Stage-3 OCR text
+ * strongly matches a printed/screenshot Mark Scheme (e.g. when Vision Orientation was deferred
+ * before Stage 2 or Pre-Flight missed a dense screenshot).
+ */
+export function findLeakedMarkSchemePagesInOcr(
+    allPagesOcrData: Array<{ pageIndex: number; ocrData?: { text?: string; mathBlocks?: any[] } }>,
+    geometryResults: Array<{ is_marking_scheme?: boolean; has_handwriting?: boolean; is_two_page_spread?: boolean; is_cover_page?: boolean } | undefined>,
+    explicitUserStudentIndices: Set<number> = new Set()
+): Array<{ pageIndex: number; matchedSignals: string[]; score: number }> {
+    const leaked: Array<{ pageIndex: number; matchedSignals: string[]; score: number }> = [];
+    for (const pageOcr of allPagesOcrData || []) {
+        const idx = pageOcr?.pageIndex;
+        if (typeof idx !== 'number' || idx < 0) continue;
+        if (explicitUserStudentIndices.has(idx)) continue;
+        const geo = geometryResults?.[idx];
+        if (geo?.is_marking_scheme) continue;
+
+        let text = String(pageOcr?.ocrData?.text || '').trim();
+        if (!text && Array.isArray(pageOcr?.ocrData?.mathBlocks)) {
+            text = pageOcr.ocrData.mathBlocks
+                .map((b: any) => String(b?.googleVisionText || b?.mathpixLatex || b?.text || '').trim())
+                .filter(Boolean)
+                .join(' ');
+        }
+        if (!text) continue;
+
+        const det = detectMarkSchemePageFromText(text, {
+            hasHandwriting: geo?.has_handwriting,
+            isTwoPageSpread: geo?.is_two_page_spread,
+            isCoverPage: geo?.is_cover_page
+        });
+        if (det.confidence === 'high') {
+            leaked.push({ pageIndex: idx, matchedSignals: det.matchedSignals, score: det.score });
+        }
+    }
+    return leaked;
 }
 
 export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
@@ -255,6 +520,41 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     );
 
     logClassificationComplete();
+
+    // 🛡️ [HELIUM-MS-RECTIFY]: Downstream Helium (Mapper & Classification) saw every page (any language/subject)
+    // and may flag leaked mark-scheme pages that Lite Pre-Flight + OCR regex missed.
+    // Eject them cleanly BEFORE ModeSplit, OCR, and schemeParserPromise so they are parsed as the user's MS
+    // and never transcribed as student work!
+    const preOcrExplicitStudentIndices = collectExplicitUserStudentIndices(standardizedPages, options.fileRoles);
+    const heliumRectifiedIndices = extractHeliumRectifiedMarkSchemePages(
+        allClassificationResults,
+        geometryResults,
+        preOcrExplicitStudentIndices
+    );
+    if (heliumRectifiedIndices.length > 0 && standardizedPages.length > heliumRectifiedIndices.length) {
+        console.log(
+            `🛡️ [HELIUM-MS-RECTIFY] Downstream Helium rectified ${heliumRectifiedIndices.length} leaked mark-scheme page(s) before OCR/Marking: [${heliumRectifiedIndices.map(i => `p${i}(${standardizedPages[i]?.originalFileName || 'image'})`).join(', ')}]`
+        );
+        const ejected = ejectRectifiedMarkSchemePagesFromPipelineArrays({
+            ejectedPageIndices: heliumRectifiedIndices,
+            standardizedPages,
+            lightweightPages,
+            geometryResults,
+            allClassificationResults,
+            pageDimensionsMap,
+            interceptedSchemeImages,
+            interceptedSchemeMeta
+        });
+        standardizedPages = ejected.standardizedPages;
+        lightweightPages = ejected.lightweightPages;
+        geometryResults = ejected.geometryResults;
+        allClassificationResults = ejected.allClassificationResults;
+        if (ejected.pageDimensionsMap) {
+            pageDimensionsMap = ejected.pageDimensionsMap;
+        }
+        pagesEjected = true;
+        hasUploadedMarkingScheme = true;
+    }
 
     // Refine subjectProfile using extracted classification question text BEFORE Stage 3 OCR runs
     if (subjectProfile.key === 'MATHS') {
@@ -1657,7 +1957,11 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             const schemeParserModel = resolveExecutionPlan('fast', 'markingScheme').modelName;
             const logQmSchemeParserComplete = logStep('Custom Scheme Parsing', schemeParserModel);
             try {
-                const sourceFileName = deferredSchemePdfFiles[0]?.originalname || files?.find(isExplicitMarkSchemePdfFile)?.originalname;
+                const sourceFileName = formatUploadedSchemeFileNames([
+                ...deferredSchemePdfFiles.map((f) => f?.originalname),
+                ...(interceptedSchemeMeta || []).map((m: any) => m?.originalFileName),
+                files?.find(isExplicitMarkSchemePdfFile)?.originalname,
+            ]);
                 const parsedRes = await parseUploadedMarkScheme({
                     pdfFiles: deferredSchemePdfFiles,
                     schemeImages: interceptedSchemeImages,
@@ -1867,12 +2171,16 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     }
 
     // 🧠 [4-TIER SCHEME PARSER]: Runs concurrently with OCR below via unified SchemeResolver.
-    const schemeParserPromise: Promise<any | null> = (async () => {
+    let schemeParserPromise: Promise<any | null> = (async () => {
         if (!pagesEjected || (interceptedSchemeImages.length === 0 && deferredSchemePdfFiles.length === 0)) return null;
         const schemeParserModel = resolveExecutionPlan('fast', 'markingScheme').modelName;
         const logSchemeParserComplete = logStep('Custom Scheme Parsing', schemeParserModel);
         try {
-            const sourceFileName = deferredSchemePdfFiles[0]?.originalname || files?.find(isExplicitMarkSchemePdfFile)?.originalname;
+            const sourceFileName = formatUploadedSchemeFileNames([
+                ...deferredSchemePdfFiles.map((f) => f?.originalname),
+                ...(interceptedSchemeMeta || []).map((m: any) => m?.originalFileName),
+                files?.find(isExplicitMarkSchemePdfFile)?.originalname,
+            ]);
             const studentTargetQs = Array.from(
                 new Set(
                     (individualQuestions || [])
@@ -2033,6 +2341,73 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     allPagesOcrData = await runPrecisionOcrBatched();
     logOcrComplete();
 
+    // 🛡️ [HOOK 1B — POST-OCR MARK-SCHEME SAFETY NET]:
+    // Covers deferred-Vision-Orientation paths or pages that only obtained OCR text in Stage 3.
+    const explicitUserStudentIndices = collectExplicitUserStudentIndices(standardizedPages, options.fileRoles);
+    const leakedMsPages = findLeakedMarkSchemePagesInOcr(
+        allPagesOcrData,
+        geometryResults,
+        explicitUserStudentIndices
+    );
+    if (leakedMsPages.length > 0 && standardizedPages.length > leakedMsPages.length) {
+        console.log(
+            `🚨 [POST-OCR-MS-RESCUE] Intercepted ${leakedMsPages.length} leaked mark-scheme page(s) after Stage-3 OCR: ${leakedMsPages.map(l => `p${l.pageIndex}[${l.matchedSignals.join(',')}]`).join(', ')}`
+        );
+        const ejected = ejectRectifiedMarkSchemePagesFromPipelineArrays({
+            ejectedPageIndices: leakedMsPages.map(l => l.pageIndex),
+            standardizedPages,
+            lightweightPages,
+            geometryResults,
+            allClassificationResults,
+            allPagesOcrData,
+            pageDimensionsMap,
+            interceptedSchemeImages,
+            interceptedSchemeMeta
+        });
+        standardizedPages = ejected.standardizedPages;
+        lightweightPages = ejected.lightweightPages;
+        geometryResults = ejected.geometryResults;
+        allClassificationResults = ejected.allClassificationResults;
+        if (ejected.allPagesOcrData) {
+            allPagesOcrData = ejected.allPagesOcrData;
+        }
+        if (ejected.pageDimensionsMap) {
+            pageDimensionsMap = ejected.pageDimensionsMap;
+        }
+        const rescuedImagesForParse = ejected.rescuedImages;
+        if (rescuedImagesForParse.length > 0) {
+            pagesEjected = true;
+            hasUploadedMarkingScheme = true;
+        }
+        if (rescuedImagesForParse.length > 0 && deferredSchemePdfFiles.length === 0) {
+            const previousSchemePromise = schemeParserPromise;
+            schemeParserPromise = (async () => {
+                const prev = await previousSchemePromise.catch(() => null);
+                if (prev && Object.keys(prev).length > 0) return prev;
+                const parsedRes = await parseUploadedMarkScheme({
+                    pdfFiles: [],
+                    schemeImages: interceptedSchemeImages,
+                    usageTracker,
+                    userId,
+                    sessionId: options.sessionId || submissionId,
+                    ctxForArtifacts: ctx,
+                    maxRasterPages: MAX_RAW_COMBINED_PAGES,
+                    maxPagesErrorMessage: getPageLimitErrorMessage,
+                    rasterDensity: 120,
+                    targetQuestionNumbers: Array.from(
+                        new Set((individualQuestions || []).map(q => String(q?.questionNumber || '').trim()).filter(Boolean))
+                    ),
+                    allowScopedSlicing: false,
+                    logPrefix: '[POST-OCR-SCHEME-PARSER]'
+                });
+                return parsedRes.parsedScheme && Object.keys(parsedRes.parsedScheme).length > 0
+                    ? parsedRes.parsedScheme
+                    : null;
+            })();
+            schemeParserPromise.catch(() => {});
+        }
+    }
+
     // Backfill the globalQuestionText that we now have from the completed Classification pass
     allPagesOcrData.forEach(ocr => {
          ocr.classificationText = globalQuestionText;
@@ -2068,6 +2443,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
 
     Object.assign(ctx, {
         actualModel, totalLLMTokens, questionOnlyResult, inputMarkingScheme, inputMarkingSchemeCameFromDb,
+        hasUploadedMarkingScheme,
         standardizedPages, lightweightPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta,
         pagesEjected, allPagesOcrData, pageDimensionsMap,
         geoSubjectVote, geoPaperCodeHint, uploadedFileNames, subjectProfile, markingScope,

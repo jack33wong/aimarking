@@ -153,6 +153,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [preInspectRejected, setPreInspectRejected] = useState<boolean>(false);
   const [fileRolesByKey, setFileRolesByKey] = useState<Record<string, 'student_work' | 'mark_scheme' | 'question_paper'>>({});
   const [hasUserEditedFileRoles, setHasUserEditedFileRoles] = useState(false);
+  const manualFileRoleKeysRef = useRef<Set<string>>(new Set());
   const [attachingProgress, setAttachingProgress] = useState<{ completed: number; total: number } | null>(null);
   const createdObjectUrlsRef = useRef<Set<string>>(new Set());
 
@@ -1719,6 +1720,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     setFileSizeWarning(null);
     setFileRolesByKey({});
     setHasUserEditedFileRoles(false);
+    manualFileRoleKeysRef.current.clear();
     const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
     if (fileInput) {
       fileInput.value = '';
@@ -1798,6 +1800,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectRejected(false);
       setFileRolesByKey({});
       setHasUserEditedFileRoles(false);
+      manualFileRoleKeysRef.current.clear();
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
       if (attachedFilesList.length === 0) {
@@ -1836,6 +1839,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectRejected(false);
       setFileRolesByKey({});
       setHasUserEditedFileRoles(false);
+      manualFileRoleKeysRef.current.clear();
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
       setPreInspectResult(localResult);
@@ -1893,9 +1897,11 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
               if (summary) {
                 const k = fileKey(f);
                 inspectedFileMapRef.current.set(k, summary);
-                if (summary.role === 'mark_scheme') autoRoles[k] = 'mark_scheme';
-                else if (summary.role === 'question_paper') autoRoles[k] = 'question_paper';
-                else autoRoles[k] = 'student_work';
+                if (summary.inspected !== false) {
+                  if (summary.role === 'mark_scheme') autoRoles[k] = 'mark_scheme';
+                  else if (summary.role === 'question_paper') autoRoles[k] = 'question_paper';
+                  else autoRoles[k] = 'student_work';
+                }
               }
             });
             setFileRolesByKey((prev) => {
@@ -2055,6 +2061,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectRejected(false);
       setFileRolesByKey({});
       setHasUserEditedFileRoles(false);
+      manualFileRoleKeysRef.current.clear();
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
       const fileInput = document.getElementById('unified-file-input') as HTMLInputElement | null;
@@ -2104,6 +2111,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     const resolvedFileRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> = {};
     attachedFilesList.forEach((f, idx) => {
       const k = `${f.name}:${f.size}:${f.lastModified}`;
+      if (!manualFileRoleKeysRef.current.has(k)) return;
       const r = fileRolesByKey[k];
       if (r) {
         resolvedFileRoles[String(idx)] = r;
@@ -2242,6 +2250,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPreInspectRejected(false);
       setFileRolesByKey({});
       setHasUserEditedFileRoles(false);
+      manualFileRoleKeysRef.current.clear();
       setIsPaperPickerOpen(false);
       setPaperPickerQuery('');
 
@@ -3716,6 +3725,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           ? 'question_paper'
                           : 'student_work';
                     setFileRolesByKey((prev) => ({ ...prev, [fKey]: nextRole }));
+                    manualFileRoleKeysRef.current.add(fKey);
                     setHasUserEditedFileRoles(true);
                   };
                   if (isPDF(file)) {
@@ -3802,6 +3812,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           ? 'question_paper'
                           : 'student_work';
                     setFileRolesByKey((prev) => ({ ...prev, [fKey]: nextRole }));
+                    manualFileRoleKeysRef.current.add(fKey);
                     setHasUserEditedFileRoles(true);
                   };
                   return (
@@ -3852,6 +3863,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           ? 'question_paper'
                           : 'student_work';
                     setFileRolesByKey((prev) => ({ ...prev, [fKey]: nextRole }));
+                    manualFileRoleKeysRef.current.add(fKey);
                     setHasUserEditedFileRoles(true);
                   };
                   return (

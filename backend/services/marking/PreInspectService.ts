@@ -180,6 +180,18 @@ interface CachedPreInspectEntry {
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_CACHE_ENTRIES = 500;
 const MAX_INSPECTED_IMAGES = 2;
+const MAX_INSPECTED_IMAGES_BATCH = 3;
+
+function getNormalizedImageGroup(file?: { mimetype?: string; originalname?: string }): string {
+  const mime = String(file?.mimetype || '').toLowerCase().trim();
+  if (mime === 'image/jpg') return 'image/jpeg';
+  if (mime.startsWith('image/')) return mime;
+  const extMatch = String(file?.originalname || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = extMatch?.[1] || '';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext) return `ext:${ext}`;
+  return 'image/unknown';
+}
 
 export function selectStrategicLooseImageIndices(imageCount: number): number[] {
   if (imageCount <= 0) return [];
@@ -187,6 +199,85 @@ export function selectStrategicLooseImageIndices(imageCount: number): number[] {
   if (imageCount === 2) return [0, 1];
   // 3+ loose images: inspect first page (cover / Q1) + middle page (interior questions) for higher DB match rate
   return [0, Math.floor(imageCount / 2)];
+}
+
+/**
+ * Selects which loose image file indices to inspect during Pre-Inspect:
+ * - Preserves incremental same-MIME caching (returns [] when >= 2 cached and every MIME group is represented).
+ * - When a new distinct MIME/extension group is added (e.g. .png MS screenshots after .jpeg photos), inspects it immediately.
+ * - On fresh multi-image batches (>= 3 images), samples [0, mid, last] (max 3) and guarantees at least 1 file per MIME group.
+ * - Never discards real-byte uploads in favor of 1-byte client placeholders (byte-sync guard).
+ */
+export function selectLooseImageIndicesToInspect(
+  files: Array<{ mimetype?: string; originalname?: string; buffer?: Buffer }>,
+  imageFileIndices: number[],
+  cachedImageFileIdxSet: Set<number> = new Set()
+): number[] {
+  if (imageFileIndices.length === 0) return [];
+
+  const groupFirstIdx = new Map<string, number>();
+  const groupFirstRealByteIdx = new Map<string, number>();
+  const cachedGroups = new Set<string>();
+  const realByteIndices: number[] = [];
+
+  for (const idx of imageFileIndices) {
+    const file = files[idx];
+    const group = getNormalizedImageGroup(file);
+    const hasRealBytes = Boolean(file?.buffer && file.buffer.length > 1);
+    if (!groupFirstIdx.has(group)) groupFirstIdx.set(group, idx);
+    if (hasRealBytes) {
+      realByteIndices.push(idx);
+      if (!groupFirstRealByteIdx.has(group)) groupFirstRealByteIdx.set(group, idx);
+    }
+    if (cachedImageFileIdxSet.has(idx)) {
+      cachedGroups.add(group);
+    }
+  }
+
+  const uncachedGroups = Array.from(groupFirstIdx.keys()).filter((g) => !cachedGroups.has(g));
+
+  // Incremental same-MIME upload guard: do not shift midpoint and re-inspect once >= 2 are cached
+  if (cachedImageFileIdxSet.size >= MAX_INSPECTED_IMAGES) {
+    if (uncachedGroups.length === 0) return [];
+    // New distinct MIME/extension group attached (e.g. .png mark scheme screenshots after .jpeg photos)
+    return uncachedGroups
+      .slice(0, 2)
+      .map((g) => groupFirstRealByteIdx.get(g) ?? groupFirstIdx.get(g)!)
+      .filter((idx): idx is number => idx !== undefined);
+  }
+
+  const hasClientPlaceholders = realByteIndices.length > 0 && realByteIndices.length < imageFileIndices.length;
+  if (hasClientPlaceholders) {
+    // Byte-sync guard: honor real-byte images the client actually compressed & uploaded (never pick a 1-byte placeholder)
+    const selected = new Set<number>();
+    for (const idx of realByteIndices) {
+      if (selected.size >= MAX_INSPECTED_IMAGES_BATCH) break;
+      selected.add(idx);
+    }
+    return Array.from(selected).sort((a, b) => a - b);
+  }
+
+  const selected: number[] = [];
+  const add = (idx: number | undefined) => {
+    if (idx !== undefined && !selected.includes(idx)) selected.push(idx);
+  };
+
+  // Start with strategic positions: [0, last, mid] (keeping <= 3; ensuring every MIME group is covered)
+  const count = imageFileIndices.length;
+  const firstIdx = imageFileIndices[0];
+  const lastIdx = count >= 2 ? imageFileIndices[count - 1] : undefined;
+  const midIdx = count >= 3 ? imageFileIndices[Math.floor(count / 2)] : undefined;
+
+  add(firstIdx);
+  // Guarantee at least 1 index from every distinct MIME/extension group
+  for (const [, idx] of groupFirstIdx.entries()) {
+    if (selected.length >= MAX_INSPECTED_IMAGES_BATCH) break;
+    add(idx);
+  }
+  if (selected.length < MAX_INSPECTED_IMAGES_BATCH) add(lastIdx);
+  if (selected.length < MAX_INSPECTED_IMAGES_BATCH) add(midIdx);
+
+  return selected.sort((a, b) => a - b);
 }
 
 export function selectStrategicPdfPageIndices(pageCount: number): number[] {
@@ -422,15 +513,42 @@ export class PreInspectService {
         cachedImageFileIdxSet.add(idx);
       }
     }
-    const selectedFileIdxSet = new Set<number>();
-    if (cachedImageFileIdxSet.size < MAX_INSPECTED_IMAGES) {
-      const selectedLoosePositions = selectStrategicLooseImageIndices(imageFileIndices.length);
-      for (const pos of selectedLoosePositions) {
-        const idx = imageFileIndices[pos];
-        if (idx !== undefined) selectedFileIdxSet.add(idx);
-      }
-    }
+    const selectedFileIdxList = selectLooseImageIndicesToInspect(files, imageFileIndices, cachedImageFileIdxSet);
+    const selectedFileIdxSet = new Set<number>(selectedFileIdxList);
     const shouldInspectImageAtIndex = files.map((_file, idx) => selectedFileIdxSet.has(idx));
+
+    // Batch all selected, uncached loose images into a single ImageGeometryService.analyzeBatch call
+    // (delegates to analyze() automatically when spied/mocked in Jest tests).
+    const preBatchedLooseGeoByIdx = new Map<number, { geo: GeometryAnalysisResult; lightImg: string }>();
+    const uncachedSelectedLooseTargets: Array<{ fileIdx: number; lightImg: string }> = [];
+    for (const fileIdx of selectedFileIdxList) {
+      const file = files[fileIdx];
+      if (!file || !file.buffer || file.buffer.length <= 1) continue;
+      const fileCacheKey = `${userId}:${precomputedFileHashes[fileIdx]}`;
+      const cachedFile = this.fileCache.get(fileCacheKey);
+      if (cachedFile && cachedFile.expiresAt > Date.now() && cachedFile.geometryByPageIndex.size > 0) {
+        continue;
+      }
+      const base64DataUrl = `data:${file.mimetype || 'image/jpeg'};base64,${file.buffer.toString('base64')}`;
+      const lightImg = file.buffer.length > 350_000
+        ? await ImageUtils.createLightweightCopy(base64DataUrl, 768)
+        : base64DataUrl;
+      uncachedSelectedLooseTargets.push({ fileIdx, lightImg });
+    }
+    if (uncachedSelectedLooseTargets.length > 0) {
+      const batchedLooseGeos = await ImageGeometryService.analyzeBatch(
+        uncachedSelectedLooseTargets.map((t) => ({ imageData: t.lightImg })),
+        'lite',
+        usageTracker,
+        'preInspect'
+      );
+      uncachedSelectedLooseTargets.forEach((target, bIdx) => {
+        const geo = batchedLooseGeos[bIdx];
+        if (geo) {
+          preBatchedLooseGeoByIdx.set(target.fileIdx, { geo, lightImg: target.lightImg });
+        }
+      });
+    }
 
     // Process all files in PARALLEL (huge latency win for multi-PDF / Paper + MS uploads!)
     const perFileResults = await Promise.all(
@@ -623,23 +741,32 @@ export class PreInspectService {
           }
         } else if (shouldInspectImageAtIndex[fileIdx] && file.buffer && file.buffer.length > 1) {
           sampledPages = [0];
-          const base64DataUrl = `data:${file.mimetype || 'image/jpeg'};base64,${file.buffer.toString('base64')}`;
-          const lightImg = file.buffer.length > 350_000
-            ? await ImageUtils.createLightweightCopy(base64DataUrl, 768)
-            : base64DataUrl;
-          const geo = await ImageGeometryService.analyze(
-            lightImg,
-            undefined,
-            undefined,
-            'lite',
-            usageTracker,
-            'preInspect'
-          );
-          if (!geo._analysisFailed) {
-            geometryByPageIndex.set(0, geo);
+          const preBatched = preBatchedLooseGeoByIdx.get(fileIdx);
+          if (preBatched) {
+            if (!preBatched.geo._analysisFailed) {
+              geometryByPageIndex.set(0, preBatched.geo);
+            }
+            sampledImagesByPageIndex.set(0, preBatched.lightImg);
+            pageDimensionsByPageIndex.set(0, {});
+          } else {
+            const base64DataUrl = `data:${file.mimetype || 'image/jpeg'};base64,${file.buffer.toString('base64')}`;
+            const lightImg = file.buffer.length > 350_000
+              ? await ImageUtils.createLightweightCopy(base64DataUrl, 768)
+              : base64DataUrl;
+            const geo = await ImageGeometryService.analyze(
+              lightImg,
+              undefined,
+              undefined,
+              'lite',
+              usageTracker,
+              'preInspect'
+            );
+            if (!geo._analysisFailed) {
+              geometryByPageIndex.set(0, geo);
+            }
+            sampledImagesByPageIndex.set(0, lightImg);
+            pageDimensionsByPageIndex.set(0, {});
           }
-          sampledImagesByPageIndex.set(0, lightImg);
-          pageDimensionsByPageIndex.set(0, {});
         }
 
         const entries = Array.from(geometryByPageIndex.entries());

@@ -179,7 +179,7 @@ export interface MarkingInstructions {
 }
 
 export interface ImageClassification {
-  category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage";
+  category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage" | "markScheme";
   reasoning: string;
   apiUsed: string;
   extractedQuestionText?: string; // Legacy support

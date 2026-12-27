@@ -66,13 +66,31 @@ export function extractBookletPageNumber(pageOcrBlocks: any[], baseQuestionNumbe
         break;
       }
     }
-    for (let i = footerNumStart; i < barcodeCutoff; i++) {
-      const raw = getBlockText(pageOcrBlocks[i]);
-      const txt = raw.replace(/\s+/g, '');
-      if (/^\d{1,2}$/.test(txt)) {
-        const num = parseInt(txt, 10);
-        if (num >= 1 && num <= 100 && !(i < 2 && num === baseQuestionNumber)) {
-          return num;
+    // When a barcode block is present, scan forward so the printed page number (e.g. "43")
+    // wins over a trailing total-marks box digit (e.g. "4") right above the barcode.
+    // When NO barcode is present (e.g. cropped/loose photo), scan backward so the bottom-most
+    // printed page number (e.g. "26") wins over misread handwritten words (e.g. "so" -> "60").
+    const hasBarcodeCutoff = barcodeCutoff < pageOcrBlocks.length;
+    if (hasBarcodeCutoff) {
+      for (let i = footerNumStart; i < barcodeCutoff; i++) {
+        const raw = getBlockText(pageOcrBlocks[i]);
+        const txt = raw.replace(/\s+/g, '');
+        if (/^\d{1,2}$/.test(txt)) {
+          const num = parseInt(txt, 10);
+          if (num >= 1 && num <= 100 && !(i < 2 && num === baseQuestionNumber)) {
+            return num;
+          }
+        }
+      }
+    } else {
+      for (let i = barcodeCutoff - 1; i >= footerNumStart; i--) {
+        const raw = getBlockText(pageOcrBlocks[i]);
+        const txt = raw.replace(/\s+/g, '');
+        if (/^\d{1,2}$/.test(txt)) {
+          const num = parseInt(txt, 10);
+          if (num >= 1 && num <= 100 && !(i < 2 && num === baseQuestionNumber)) {
+            return num;
+          }
         }
       }
     }

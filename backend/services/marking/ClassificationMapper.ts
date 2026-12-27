@@ -13,7 +13,7 @@ export interface PageMap {
         sourcePaperId?: string;
         printedQuestionNumber?: string;
     }>;
-    category?: "frontPage" | "questionAnswer" | "questionOnly" | "metadata";
+    category?: "frontPage" | "questionAnswer" | "questionOnly" | "metadata" | "markScheme";
     flatQuestions?: string[]; // For backward compatibility in Pass 2
     isStandaloneNewAnswer?: boolean; // True when an unnumbered questionAnswer page starts a fresh separate essay/question
     startsNewPaper?: boolean; // True when a compiled PDF starts a brand-new exam paper on this page
@@ -116,8 +116,9 @@ export class ClassificationMapper {
                 if (rawCat === 'qa') return 'questionAnswer';
                 if (rawCat === 'qo') return 'questionOnly';
                 if (rawCat === 'fp') return 'frontPage';
+                if (rawCat === 'ms' || rawCat === 'markScheme' || rawCat === 'mark_scheme') return 'markScheme';
                 if (rawCat === 'm' || rawCat === 'meta') return 'metadata';
-                if (rawCat === 'questionAnswer' || rawCat === 'questionOnly' || rawCat === 'frontPage' || rawCat === 'metadata') {
+                if (rawCat === 'questionAnswer' || rawCat === 'questionOnly' || rawCat === 'frontPage' || rawCat === 'metadata' || rawCat === 'markScheme') {
                     return rawCat;
                 }
                 return undefined;
@@ -276,13 +277,21 @@ export class ClassificationMapper {
                     }
                 });
 
+                // If Mapper detected a mark scheme page, drop any leaked question entries so it never routes to student work extraction.
+                if (rawCategory === 'markScheme') {
+                    structuredQuestions.length = 0;
+                    flatQuestions.length = 0;
+                }
+
                 // If Mapper found 0 questions and classified the page as 'questionOnly' (no student work),
                 // normalize it to 'metadata' (blank/additional lined page or continuation filler)
                 // so empty booklet pages are not scheduled as question tasks, forced into OCR,
                 // or mistaken for an exam front cover and sorted before Q1.
-                const normalizedCategory = (flatQuestions.length === 0 && rawCategory === 'questionOnly')
-                    ? 'metadata'
-                    : rawCategory;
+                const normalizedCategory = rawCategory === 'markScheme'
+                    ? 'markScheme'
+                    : (flatQuestions.length === 0 && rawCategory === 'questionOnly')
+                        ? 'metadata'
+                        : rawCategory;
 
                 const result: PageMap = {
                     pageIndex: img.pageIndex, // ✅ CORRECT: Global Index (e.g., 10)

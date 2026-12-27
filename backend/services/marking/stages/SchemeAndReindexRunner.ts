@@ -14,7 +14,7 @@ import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvi
 import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { resolveArtifactForFile as resolveSharedArtifactForFile } from './DocumentIngestor.js';
-import { backfillSchemeExamDetailsFromCover, resolveSchemeResolution, attachExaminerReportInsights } from './SchemeResolver.js';
+import { backfillSchemeExamDetailsFromCover, resolveSchemeResolution, attachExaminerReportInsights, formatUploadedSchemeFileNames } from './SchemeResolver.js';
 import { dispatchAutoCatalogJob } from '../catalog/AutoCatalogEngine.js';
 import { emitEarlyExit } from './PipelineExitService.js';
 
@@ -292,7 +292,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             console.warn(
                 `⏸️ [USER-MS-CHECK] 0/${studentBaseQs.length} student questions matched uploaded mark scheme keys [${uploadedKeys.slice(0, 6).join(', ')}]. Pausing with 0 credits so user can confirm or replace.`
             );
-            const schemeName = deferredSchemePdfFiles[0]?.originalname || (ctx.interceptedSchemeMeta?.[0] as any)?.originalFileName || 'uploaded mark scheme';
+            const schemeName = formatUploadedSchemeFileNames([
+                ...deferredSchemePdfFiles.map((f) => f?.originalname),
+                ...(ctx.interceptedSchemeMeta || []).map((m: any) => m?.originalFileName),
+            ]) || 'uploaded mark scheme';
             return await emitEarlyExit({
                 ctx,
                 mode: 'Question',
@@ -755,10 +758,10 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         ctx.parsedUserUploadedScheme = inputMarkingScheme;
     }
     ctx.uncoveredSchemeQuestions = uncoveredSchemeQuestions;
-    const uploadedSchemeFileName =
-        deferredSchemePdfFiles[0]?.originalname ||
-        (ctx.interceptedSchemeMeta?.[0] as any)?.originalFileName ||
-        undefined;
+    const uploadedSchemeFileName = formatUploadedSchemeFileNames([
+        ...deferredSchemePdfFiles.map((f) => f?.originalname),
+        ...(ctx.interceptedSchemeMeta || []).map((m: any) => m?.originalFileName),
+    ]);
     if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && !parsedCustomScheme && !inputMarkingScheme) {
         console.warn(`⚠️ [SCHEME-RESOLVER] User-uploaded mark scheme "${uploadedSchemeFileName || 'uploaded file'}" failed to parse (parseStatus=failed).`);
     }

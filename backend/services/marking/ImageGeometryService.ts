@@ -272,7 +272,12 @@ Analyze the image and return ONLY valid JSON matching the schema below.
    - "2x2": Four FULL separate exam pages cleanly tiled in a symmetric 2×2 grid (4-up print-to-PDF), each quadrant with its own distinct page border/footer/barcode.
    - "unsupported_canvas": Asymmetric infinite-canvas / OneNote Printout export where shrunk exam pages sit in one column (e.g. left ~40–55% with huge blank/scribbled whitespace on the right) OR >2 stacked/sliced exam pages with drifting/cut-off page breaks (e.g. OneNote "New Section ... Page N" footer).
 3c. unsupported_layout_reason (string): Short reason ONLY if \`page_layout\` is "unsupported_canvas"; else "".
-4. is_marking_scheme (boolean): true ONLY for an official **printed/typeset** mark scheme or rubric table containing printed grading codes (M1, A1, B1, AO1–AO3, Level descriptors), table columns ("Question | Answers | Extra information | Mark"), or examiner guidance ("allow", "ignore", "oe", "cao"). Return **false** for:
+4. is_marking_scheme (boolean): true ONLY for an official or teacher **printed/typeset** mark scheme, rubric table, or **phone/tablet/desktop screenshot** of a mark scheme/rubric containing:
+   - printed grading codes (M1, A1, B1, AO1–AO4, KAA/EV), table columns ("Question | Answers | Extra information | Mark" or "Level | Mark | Descriptor" / "Band | Marks | Criteria"),
+   - Level-of-Response rubric vocabulary ("Indicative content", "Indicative content guidance", "No rewardable material", "NB Award a maximum of Level...", "General marking guidance", "Answers must be credited", "Knowledge, application and analysis (X marks)", "Evaluation (X marks)"), or
+   - examiner guidance ("allow", "ignore", "oe", "cao").
+   - Return **true** for screenshots of mark scheme tables **even if** the top row reprints the question stem or the screenshot includes mobile scroll UI arrows.
+   Return **false** for:
    - exam question/answer booklets (lined answer spaces, "DO NOT WRITE IN THIS AREA", "Question X continued", "Leave blank", "(Total for Question X is Y marks)", or Pearson/AQA/OCR barcode footers)
    - **teacher-marked / graded student scripts** where red/green/black handwritten marks (e.g. M1, A1, B1, ticks, or scores) are written alongside student handwriting
    - 2-page photographed exam booklet spreads, exam cover pages ("For Examiner's Use" tally grids), and active exam pages with maps, diagrams, reading inserts (Source A/B), or question numbers.
@@ -526,6 +531,15 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                         : 'student_paper';
         if (resolvedDocumentRole === 'examiner_report') {
             resolvedIsMarkingScheme = false;
+        } else if (resolvedDocumentRole === 'mark_scheme' && !resolvedIsMarkingScheme) {
+            resolvedIsMarkingScheme = sanitizeIsMarkingScheme({
+                rawIsMarkingScheme: true,
+                isTwoPageSpread: resolvedIsTwoPageSpread,
+                hasHandwriting: Boolean(parsed.has_handwriting),
+                hasPrintedQuestions: parsed.has_printed_questions === undefined ? undefined : Boolean(parsed.has_printed_questions),
+                visualObservations: parsed.visual_observations,
+                evidenceTextSnippet: parsed.evidence_text_snippet
+            });
         }
 
         return {
@@ -594,7 +608,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
      * - Automatically falls back to individual per-page `analyze()` calls if a batch fails or mismatches length.
      */
     static async analyzeBatch(
-        items: Array<{ imageData: string; width?: number; height?: number }>,
+        items: Array<{ imageData: string; width?: number; height?: number; ocrSnippet?: string }>,
         model: ModelType | 'fast' | 'thinking' | 'pro' | 'auto' = 'fast',
         tracker?: any,
         phase: ModelPhase = 'preFlight',
@@ -614,7 +628,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
         }
 
         const basePrompt = this.getSystemPrompt();
-        const chunks: Array<Array<{ item: { imageData: string; width?: number; height?: number }; origIdx: number }>> = [];
+        const chunks: Array<Array<{ item: { imageData: string; width?: number; height?: number; ocrSnippet?: string }; origIdx: number }>> = [];
         for (let i = 0; i < items.length; i += resolvedBatchSize) {
             chunks.push(
                 items.slice(i, i + resolvedBatchSize).map((item, offset) => ({ item, origIdx: i + offset }))
@@ -675,7 +689,15 @@ Use ONLY these compact keys (and **OMIT** any key equal to its default to save t
 - ev: string (evidence_text_snippet; OMIT on normal interior pages except cover, rejected, unofficial, unsupported with pq=false, or first 2 pages of batch)
 
 Keep all non-default booleans, numbers, layout, b, pc, es, hw, pq, bp, fq accurate on every page.`;
-            const batchUserPrompt = `Analyze all ${chunk.length} attached page images in order (Image 1 through Image ${chunk.length}) and return compact {"pages":[...]} with exactly ${chunk.length} entries.`;
+            const ocrExcerpts = chunk
+                .map((c, idx) => {
+                    const snippet = String(c.item.ocrSnippet || '').replace(/\s+/g, ' ').trim();
+                    return snippet ? `Image ${idx + 1} OCR excerpt (for text legibility): """${snippet.slice(0, 400)}"""` : '';
+                })
+                .filter(Boolean);
+            const batchUserPrompt =
+                `Analyze all ${chunk.length} attached page images in order (Image 1 through Image ${chunk.length}) and return compact {"pages":[...]} with exactly ${chunk.length} entries.` +
+                (ocrExcerpts.length > 0 ? `\n\n${ocrExcerpts.join('\n')}` : '');
 
             try {
                 const response = await ModelProvider.callGeminiChat(
@@ -1040,7 +1062,8 @@ Extract "board" (e.g. "Pearson Edexcel","AQA","OCR","CIE","WJEC","Eduqas"), "pap
         height?: number,
         model: ModelType | 'fast' | 'thinking' | 'pro' | 'auto' = 'fast',
         tracker?: any,
-        phase: ModelPhase = 'preFlight'
+        phase: ModelPhase = 'preFlight',
+        options?: { escalateToHelium?: boolean; ocrSnippet?: string }
     ): Promise<GeometryAnalysisResult> {
         try {
             const prompt = this.getSystemPrompt();
@@ -1051,12 +1074,18 @@ Extract "board" (e.g. "Pearson Edexcel","AQA","OCR","CIE","WJEC","Eduqas"), "pap
                 console.log(prompt);
                 console.log(`========================================================\n`);
             }
+
+            const targetModel = options?.escalateToHelium ? 'fast' : 'lite';
+            const ocrSnippet = String(options?.ocrSnippet || '').replace(/\s+/g, ' ').trim();
+            const userPrompt = ocrSnippet
+                ? `Analyze this image and return the JSON.\n\nOCR excerpt (for text legibility): """${ocrSnippet.slice(0, 450)}"""`
+                : "Analyze this image and return the JSON.";
             
             const response = await ModelProvider.callGeminiChat(
                 prompt,
-                "Analyze this image and return the JSON.",
+                userPrompt,
                 base64Image,
-                'lite',
+                targetModel,
                 true, // forceJsonResponse
                 tracker,
                 phase

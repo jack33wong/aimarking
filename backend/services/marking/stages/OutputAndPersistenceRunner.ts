@@ -8,6 +8,7 @@ import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { MULTI_IMAGE_STEPS, getRealModelName, getRealApiName, type PipelineExecutionContext } from './PipelineTypes.js';
 import { evaluatePipelineHealth } from '../../../domain/marking/PipelineCircuitBreaker.js';
+import { detectMarkSchemePageFromText } from '../../../domain/marking/MarkSchemePageDetector.js';
 
 export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext): Promise<any> {
     let {
@@ -461,9 +462,28 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     logAnnotationSummary(allQuestionResults, markingTasks);
     logPerformanceSummary(stepTimings, totalProcessingTime, actualModel, 'unified');
     console.log(usageTracker.getSummary(actualModel));
+    let leakedMarkSchemePageCount = 0;
+    if (interceptedSchemeImages.length === 0 && deferredSchemePdfFiles.length === 0 && Array.isArray(allPagesOcrData)) {
+        for (const pageOcr of allPagesOcrData) {
+            const pIdx = pageOcr?.pageIndex ?? -1;
+            const geo = pIdx >= 0 ? geometryResults[pIdx] : undefined;
+            if (geo?.is_marking_scheme) continue;
+            const pageText = String(pageOcr?.ocrData?.text || '');
+            if (!pageText) continue;
+            const det = detectMarkSchemePageFromText(pageText, {
+                hasHandwriting: geo?.has_handwriting,
+                isTwoPageSpread: geo?.is_two_page_spread,
+                isCoverPage: geo?.is_cover_page
+            });
+            if (det.confidence === 'high') {
+                leakedMarkSchemePageCount++;
+            }
+        }
+    }
     const pipelineHealth = evaluatePipelineHealth({
         questionResults: allQuestionResults,
         totalPossibleScore,
+        leakedMarkSchemePageCount,
         usageSnapshot: usageTracker.toJSON(actualModel)
     });
     console.log(pipelineHealth.summaryLine);

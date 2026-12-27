@@ -1,4 +1,7 @@
-import { preInspectUploadedFiles } from './preInspectService';
+import {
+  preInspectUploadedFiles,
+  selectLooseImageIndicesForPreInspect,
+} from './preInspectService';
 
 jest.mock('../config/api', () => ({
   __esModule: true,
@@ -55,5 +58,48 @@ describe('preInspectUploadedFiles credit exhaustion handling', () => {
     });
 
     await expect(preInspectUploadedFiles([pdf])).resolves.toBeNull();
+  });
+});
+
+describe('selectLooseImageIndicesForPreInspect', () => {
+  const mkFile = (name: string, type: string) =>
+    new File([new Uint8Array([1, 2, 3])], name, { type });
+
+  it('includes the first .png screenshot index for a 4 .jpeg + 2 .png fresh upload', () => {
+    const files = [
+      mkFile('IMG_7072.jpeg', 'image/jpeg'),
+      mkFile('IMG_7073.jpeg', 'image/jpeg'),
+      mkFile('IMG_7074.jpeg', 'image/jpeg'),
+      mkFile('IMG_7075.jpeg', 'image/jpeg'),
+      mkFile('IMG_7076.png', 'image/png'),
+      mkFile('IMG_7077.png', 'image/png'),
+    ];
+    expect(selectLooseImageIndicesForPreInspect(files)).toEqual([0, 4, 5]);
+  });
+
+  it('selects [0, 3, 5] (first, mid, last) for 6 all-.jpeg files', () => {
+    const files = Array.from({ length: 6 }, (_, i) =>
+      mkFile(`IMG_${7072 + i}.jpeg`, 'image/jpeg')
+    );
+    expect(selectLooseImageIndicesForPreInspect(files)).toEqual([0, 3, 5]);
+  });
+
+  it('adds newly attached .png screenshot index even when 2 .jpeg files are already inspected', () => {
+    const files = [
+      mkFile('IMG_7072.jpeg', 'image/jpeg'),
+      mkFile('IMG_7073.jpeg', 'image/jpeg'),
+      mkFile('IMG_7074.jpeg', 'image/jpeg'),
+      mkFile('IMG_7075.jpeg', 'image/jpeg'),
+      mkFile('IMG_7076.png', 'image/png'),
+      mkFile('IMG_7077.png', 'image/png'),
+    ];
+    expect(selectLooseImageIndicesForPreInspect(files, new Set([0, 2]))).toEqual([0, 2, 4]);
+  });
+
+  it('keeps existing 2 indices on incremental same-MIME .jpeg upload', () => {
+    const files = Array.from({ length: 6 }, (_, i) =>
+      mkFile(`IMG_${7072 + i}.jpeg`, 'image/jpeg')
+    );
+    expect(selectLooseImageIndicesForPreInspect(files, new Set([0, 1]))).toEqual([0, 1]);
   });
 });

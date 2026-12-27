@@ -4,6 +4,7 @@ import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import sharp from 'sharp';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
 import { ImageGeometryService, type GeometryAnalysisResult, type PdfDocumentRoleResult } from '../ImageGeometryService.js';
+import { detectMarkSchemePageFromText, extractTextFromVisionAnnotation } from '../../../domain/marking/MarkSchemePageDetector.js';
 import { resolveDocumentLayoutPolicy, formatUnsupportedLayoutMessage, hasOneNotePrintoutSignature, resolvePageLimits, type UserConfirmedPaperPayload } from '../PreFlightRules.js';
 import { PreInspectService } from '../PreInspectService.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
@@ -1192,6 +1193,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
         imageData: string;
         width?: number;
         height?: number;
+        ocrSnippet?: string;
         isVerifiedDigitalSchemeSource: boolean;
     }> = [];
 
@@ -1242,18 +1244,25 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 `🔄 [PRE-INSPECT CACHE INVALIDATED] Page ${stdPage?.pageIndex ?? idx} was rotated ${visionRotatedDegrees}° by Vision Orientation — re-running upright geometry check.`
             );
         }
+        const cachedVisionText = extractTextFromVisionAnnotation(stdPage?._cachedVisionFullTextAnnotation);
         uncachedGeoTargets.push({
             slotIdx: idx,
             imageData: page.imageData,
             width: page.width,
             height: page.height,
+            ocrSnippet: cachedVisionText ? cachedVisionText.slice(0, 450) : undefined,
             isVerifiedDigitalSchemeSource
         });
     });
 
     if (uncachedGeoTargets.length > 0) {
         const batchedGeoResults = await ImageGeometryService.analyzeBatch(
-            uncachedGeoTargets.map(t => ({ imageData: t.imageData, width: t.width, height: t.height })),
+            uncachedGeoTargets.map(t => ({
+                imageData: t.imageData,
+                width: t.width,
+                height: t.height,
+                ...(t.ocrSnippet ? { ocrSnippet: t.ocrSnippet } : {})
+            })),
             'lite',
             usageTracker,
             'preFlight'
@@ -1268,6 +1277,59 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     }
 
     geometryResults = resolvedGeoSlots as GeometryAnalysisResult[];
+
+    // 🛡️ [HOOK 1A — ZERO-COST VISION OCR MARK-SCHEME RESCUE]:
+    // Runs BEFORE explicit user `fileRoles` overrides so user selection always wins.
+    // Prevents tall mobile screenshots / small rubric tables missed by flash-lite from leaking into student work.
+    for (let i = 0; i < standardizedPages.length; i++) {
+        const stdPage: any = standardizedPages[i];
+        const geo = geometryResults[i];
+        if (!geo || geo.is_marking_scheme) continue;
+        const visionText = extractTextFromVisionAnnotation(stdPage?._cachedVisionFullTextAnnotation);
+        if (!visionText) continue;
+        const ocrMsCheck = detectMarkSchemePageFromText(visionText, {
+            hasHandwriting: geo.has_handwriting,
+            isTwoPageSpread: geo.is_two_page_spread,
+            isCoverPage: geo.is_cover_page,
+            originalFileName: stdPage?.originalFileName
+        });
+        if (ocrMsCheck.confidence === 'high') {
+            geo.is_marking_scheme = true;
+            geo.document_role = 'mark_scheme';
+            geo.is_supported_doc = true;
+            console.log(
+                `🛡️ [OCR-MS-RESCUE] Promoted Page ${i} ("${stdPage?.originalFileName || 'image'}") to mark_scheme via Vision OCR signals [${ocrMsCheck.matchedSignals.join(', ')}] (score=${ocrMsCheck.score})`
+            );
+        } else if (ocrMsCheck.confidence === 'medium' && geo.has_handwriting !== true && standardizedPages.length > 1) {
+            console.log(
+                `🔍 [OCR-MS-CHECK] Page ${i} ("${stdPage?.originalFileName || 'image'}") has ambiguous MS OCR signals [${ocrMsCheck.matchedSignals.join(', ')}]; re-verifying single page with Helium.`
+            );
+            try {
+                const rechecked = await ImageGeometryService.analyze(
+                    stdPage.imageData,
+                    stdPage.width,
+                    stdPage.height,
+                    'lite',
+                    usageTracker,
+                    'preFlight',
+                    { escalateToHelium: true, ocrSnippet: visionText.slice(0, 450) }
+                );
+                if (rechecked && !rechecked._analysisFailed && rechecked.is_marking_scheme) {
+                    geo.is_marking_scheme = true;
+                    geo.document_role = 'mark_scheme';
+                    geo.is_supported_doc = true;
+                    console.log(
+                        `🛡️ [OCR-MS-RESCUE] Confirmed Page ${i} ("${stdPage?.originalFileName || 'image'}") as mark_scheme after full-res single-page Helium re-check.`
+                    );
+                }
+            } catch (recheckErr) {
+                console.warn(
+                    `⚠️ [OCR-MS-CHECK] Single-page re-check failed for Page ${i}:`,
+                    recheckErr instanceof Error ? recheckErr.message : String(recheckErr)
+                );
+            }
+        }
+    }
 
     // Honor explicit user fileRoles overrides on every page (user selection ALWAYS wins over auto-detection)
     if (options.fileRoles && Object.keys(options.fileRoles).length > 0) {
@@ -1285,6 +1347,24 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
                 geo.is_marking_scheme = false;
             }
         }
+    }
+
+    // 📋 Concise Pre-Flight audit log for rapid diagnosis of role/MS misclassifications
+    if (standardizedPages.length <= 12) {
+        for (let i = 0; i < standardizedPages.length; i++) {
+            const geo = geometryResults[i];
+            if (!geo) continue;
+            const fileName = standardizedPages[i]?.originalFileName || `page-${i}`;
+            console.log(
+                `📋 [PRE-FLIGHT AUDIT] Page ${i} (${fileName}) | role=${geo.document_role || 'student_paper'} | ms=${Boolean(geo.is_marking_scheme)} | hw=${Boolean(geo.has_handwriting)} | pq=${geo.has_printed_questions !== false} | subj=${geo.unsupported_subject_name || geo.detected_subject || 'N/A'}`
+            );
+        }
+    } else {
+        const msCount = geometryResults.filter(g => g?.is_marking_scheme).length;
+        const hwCount = geometryResults.filter(g => g?.has_handwriting).length;
+        console.log(
+            `📋 [PRE-FLIGHT AUDIT] Summary: ${standardizedPages.length} pages | ms=${msCount} | hw=${hwCount}`
+        );
     }
 
     lastRejectionReason = 'Image is blurry, blank, unreadable, or not mathematics content.';

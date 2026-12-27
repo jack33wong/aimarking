@@ -128,6 +128,79 @@ export class ModeSplitService {
             console.log('🔀 [MODE ROUTING] Mixed mode - using comprehensive structures for pipeline');
         } else if (hasMarkingData) {
             mode = 'marking';
+            const hasSparseIndices = markingPages.some((p, idx) => p.pageIndex !== idx);
+            if (hasSparseIndices) {
+                const oldToNew = new Map<number, number>();
+                const sparseList = markingPages.map(p => p.pageIndex);
+                const compactedPages = markingPages.map((p, newIdx) => {
+                    oldToNew.set(p.pageIndex, newIdx);
+                    return {
+                        ...p,
+                        pageIndex: newIdx,
+                        originalPageIndex: p.originalPageIndex ?? p.pageIndex
+                    };
+                });
+                const remapNode = (node: any, fallbackIdx: number) => {
+                    if (!node || typeof node !== 'object') return;
+                    const mappedIdx = typeof node.pageIndex === 'number'
+                        ? (oldToNew.get(node.pageIndex) ?? fallbackIdx)
+                        : fallbackIdx;
+                    node.pageIndex = mappedIdx;
+                    if (typeof node.sourceImageIndex === 'number') {
+                        node.sourceImageIndex = oldToNew.get(node.sourceImageIndex) ?? mappedIdx;
+                    }
+                    if (Array.isArray(node.sourceImageIndices)) {
+                        const remapped = node.sourceImageIndices
+                            .map((si: number) => oldToNew.get(si))
+                            .filter((si: number | undefined): si is number => si !== undefined);
+                        node.sourceImageIndices = remapped.length > 0 ? remapped : [mappedIdx];
+                    }
+                    if (Array.isArray(node.studentWorkLines)) {
+                        for (const line of node.studentWorkLines) {
+                            if (!line || typeof line !== 'object') continue;
+                            const lineIdx = typeof line.pageIndex === 'number'
+                                ? (oldToNew.get(line.pageIndex) ?? mappedIdx)
+                                : mappedIdx;
+                            line.pageIndex = lineIdx;
+                            if (line.position && typeof line.position === 'object') {
+                                line.position.pageIndex = typeof line.position.pageIndex === 'number'
+                                    ? (oldToNew.get(line.position.pageIndex) ?? lineIdx)
+                                    : lineIdx;
+                            }
+                        }
+                    }
+                    if (Array.isArray(node.subQuestions)) {
+                        for (const sq of node.subQuestions) {
+                            remapNode(sq, mappedIdx);
+                        }
+                    }
+                };
+                const compactedResults = markingClassificationResults.map(entry => {
+                    const newIdx = oldToNew.get(entry.pageIndex) ?? entry.pageIndex;
+                    const clonedQuestions = Array.isArray(entry?.result?.questions)
+                        ? entry.result.questions.map((q: any) => {
+                              const clonedQ = { ...q };
+                              remapNode(clonedQ, newIdx);
+                              return clonedQ;
+                          })
+                        : [];
+                    return {
+                        ...entry,
+                        pageIndex: newIdx,
+                        result: {
+                            ...entry.result,
+                            questions: clonedQuestions
+                        }
+                    };
+                });
+                console.log(
+                    `🩹 [MODE-SPLIT] Compacting sparse page indices [${sparseList.join(',')}] -> [0..${compactedPages.length - 1}] to prevent OCR/annotation page-shift.`
+                );
+                markingPages.length = 0;
+                markingPages.push(...compactedPages);
+                markingClassificationResults.length = 0;
+                markingClassificationResults.push(...compactedResults);
+            }
             finalPages = markingPages;
             finalClassificationResults = markingClassificationResults;
             console.log('🎯 [MODE ROUTING] Pure marking mode');

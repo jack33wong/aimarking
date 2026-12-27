@@ -300,6 +300,72 @@ async function sliceOversizedPdfForPreInspect(
   }
 }
 
+function getNormalizedImageGroupClient(file?: File): string {
+  const mime = String(file?.type || '').toLowerCase().trim();
+  if (mime === 'image/jpg') return 'image/jpeg';
+  if (mime.startsWith('image/')) return mime;
+  const extMatch = String(file?.name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = extMatch?.[1] || '';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext) return `ext:${ext}`;
+  return 'image/unknown';
+}
+
+/**
+ * Selects which loose image indices to compress and upload for Pre-Inspect:
+ * - On fresh multi-image attach (>= 3 images): samples [0, mid, last] (max 3) and ensures >= 1 per MIME/ext group.
+ * - On incremental attach where >= 2 images are already inspected: keeps existing 2 AND adds 1 per newly attached MIME/ext group.
+ */
+export function selectLooseImageIndicesForPreInspect(
+  files: File[],
+  alreadyInspectedIndices?: Set<number>
+): number[] {
+  const imageFileIndices: number[] = [];
+  files.forEach((f, idx) => {
+    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+    if (!isPdf) imageFileIndices.push(idx);
+  });
+  if (imageFileIndices.length === 0) return [];
+
+  const groupFirstIdx = new Map<string, number>();
+  const inspectedGroups = new Set<string>();
+  const alreadyInspectedLoose: number[] = [];
+  for (const idx of imageFileIndices) {
+    const group = getNormalizedImageGroupClient(files[idx]);
+    if (!groupFirstIdx.has(group)) groupFirstIdx.set(group, idx);
+    if (alreadyInspectedIndices?.has(idx)) {
+      alreadyInspectedLoose.push(idx);
+      inspectedGroups.add(group);
+    }
+  }
+
+  if (alreadyInspectedLoose.length >= 2) {
+    const selected = new Set<number>(alreadyInspectedLoose.slice(0, 2));
+    groupFirstIdx.forEach((idx, group) => {
+      if (!inspectedGroups.has(group)) {
+        selected.add(idx);
+      }
+    });
+    return Array.from(selected).sort((a, b) => a - b);
+  }
+
+  const MAX_BATCH = 3;
+  const selected: number[] = [];
+  const add = (idx: number | undefined) => {
+    if (idx !== undefined && !selected.includes(idx)) selected.push(idx);
+  };
+  const count = imageFileIndices.length;
+  add(imageFileIndices[0]);
+  groupFirstIdx.forEach((idx) => {
+    if (selected.length < MAX_BATCH) {
+      add(idx);
+    }
+  });
+  if (count >= 2 && selected.length < MAX_BATCH) add(imageFileIndices[count - 1]);
+  if (count >= 3 && selected.length < MAX_BATCH) add(imageFileIndices[Math.floor(count / 2)]);
+  return selected.sort((a, b) => a - b);
+}
+
 export async function preInspectUploadedFiles(
   files: File[],
   options?: { sessionId?: string | null; signal?: AbortSignal; alreadyInspectedIndices?: Set<number> }
@@ -318,32 +384,11 @@ export async function preInspectUploadedFiles(
     return null;
   }
 
-  // Mirror backend loose-image sampling ([0, mid] for >= 3 images) so the exact 2 inspected images are compressed & uploaded.
-  // If >= 2 loose images in this batch were already inspected in an earlier incremental upload, keep those 2
-  // instead of shifting the midpoint and compressing/inspecting a new photo every 2nd attachment.
-  const imageFileIndices: number[] = [];
-  eligibleFiles.forEach((f, idx) => {
-    const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
-    if (!isPdf) imageFileIndices.push(idx);
-  });
-  const alreadyInspectedLooseIndices = options?.alreadyInspectedIndices
-    ? imageFileIndices.filter((idx) => options.alreadyInspectedIndices!.has(idx))
-    : [];
-  const selectedFileIdxSet = new Set<number>();
-  if (alreadyInspectedLooseIndices.length >= 2) {
-    alreadyInspectedLooseIndices.slice(0, 2).forEach((idx) => selectedFileIdxSet.add(idx));
-  } else {
-    const selectedLoosePositions =
-      imageFileIndices.length <= 1
-        ? [0]
-        : imageFileIndices.length === 2
-          ? [0, 1]
-          : [0, Math.floor(imageFileIndices.length / 2)];
-    selectedLoosePositions
-      .map((pos) => imageFileIndices[pos])
-      .filter((idx): idx is number => idx !== undefined)
-      .forEach((idx) => selectedFileIdxSet.add(idx));
-  }
+  // Mirror backend loose-image sampling ([0, mid, last] + >= 1 per MIME/ext group) so appended
+  // mark-scheme screenshots (e.g. .png mixed with .jpeg photos) are always compressed & inspected.
+  const selectedFileIdxSet = new Set<number>(
+    selectLooseImageIndicesForPreInspect(eligibleFiles, options?.alreadyInspectedIndices)
+  );
   const shouldCompressImageAtIdx = eligibleFiles.map((_f, idx) => selectedFileIdxSet.has(idx));
 
   const createPlaceholderFile = (file: File) =>

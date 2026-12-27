@@ -56,7 +56,7 @@ export function normalizeOptionalGroups(raw: any): OptionalQuestionGroup[] | und
 }
 
 export interface ClassificationResult {
-  category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage";
+  category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage" | "markScheme";
   reasoning: string;
   apiUsed: string;
   questions?: Array<{
@@ -237,7 +237,7 @@ export class ClassificationService {
     model: ModelType = 'fast',
     debug: boolean = false,
     tracker?: UsageTracker,  // UsageTracker (optional)
-    pageMapsOrVerbatim?: Array<{ pageIndex: number; questions: string[]; category?: "frontPage" | "questionAnswer" | "questionOnly" }> | boolean,
+    pageMapsOrVerbatim?: Array<{ pageIndex: number; questions: string[]; category?: "frontPage" | "questionAnswer" | "questionOnly" | "metadata" | "markScheme" }> | boolean,
     isVerbatimProseArg?: boolean,
     markingScope?: MarkingScope | null,
     allowDuplicateQuestionScoping: boolean = false,
@@ -1066,6 +1066,7 @@ ${pageHints}
           const expandPageCategory = (cat: any): string => {
             if (cat === 'qa') return 'questionAnswer';
             if (cat === 'qo') return 'questionOnly';
+            if (cat === 'ms' || cat === 'markScheme' || cat === 'mark_scheme') return 'markScheme';
             if (cat === 'meta') return 'metadata';
             return typeof cat === 'string' && cat ? cat : 'questionAnswer';
           };
@@ -1223,12 +1224,16 @@ ${pageHints}
             )
           );
           const heliumCategory = typeof pageResult.category === 'string' && pageResult.category ? pageResult.category : undefined;
+          const isHeliumMarkScheme = heliumCategory === 'markScheme' && rawMapperCategory !== 'frontPage';
           const baseCategory = (heliumCategory === 'questionAnswer' || hasHeliumStudentWork)
             ? 'questionAnswer'
             : rawMapperCategory;
-          const effectiveCategory = (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
-            ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
-            : baseCategory;
+          const effectiveCategory = isHeliumMarkScheme
+            ? 'markScheme'
+            : (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
+              ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
+              : baseCategory;
+          const finalQuestions = isHeliumMarkScheme ? [] : safeProcessedQuestions;
 
           const normalizedOptionalGroups = normalizeOptionalGroups(pageResult.optionalGroups ?? pageResult.og);
 
@@ -1237,8 +1242,10 @@ ${pageHints}
             mapperCategory: effectiveCategory,  // Add mapper category for mode detection
             result: {
               category: effectiveCategory, // Downgrade to metadata (preserving true frontPage) if both passes confirmed 0 questions/work
-              reasoning: pageResult.reasoning || `Question ${questionNumber} extraction`,
-              questions: safeProcessedQuestions,
+              reasoning: isHeliumMarkScheme
+                ? 'Mark scheme page detected by Classification (Helium) — excluded from student work'
+                : (pageResult.reasoning || `Question ${questionNumber} extraction`),
+              questions: finalQuestions,
               apiUsed,
               usageTokens: isFirstPageOfQuestion ? totalUsageTokens : 0,
               llmInputTokens: isFirstPageOfQuestion ? totalInputTokens : 0,
@@ -1448,6 +1455,19 @@ ${pageHints}
                 apiUsed: "Map Pass Detection",
                 usageTokens: 0
               } as any
+            });
+          } else if (rawCategory === "markScheme") {
+            results.push({
+              pageIndex: i,
+              mapperCategory: 'markScheme',
+              result: {
+                category: 'markScheme',
+                reasoning: "Mark scheme page detected by Map Pass (Helium) — excluded from student work",
+                questions: [],
+                mapperHints: [],
+                apiUsed: "Map Pass Detection",
+                usageTokens: 0
+              }
             });
           } else {
             const category: "questionOnly" | "questionAnswer" | "metadata" | "frontPage" =

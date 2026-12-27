@@ -114,6 +114,7 @@ export interface EvaluatePipelineHealthParams {
   }>;
   totalPossibleScore?: number;
   expectedPaperTotalMarks?: number;
+  leakedMarkSchemePageCount?: number;
   usageSnapshot: {
     totalCostUsd: number;
     phases?: { marking?: { requestCount?: number; costUsd?: number } };
@@ -128,12 +129,19 @@ export interface PipelineHealthReport {
     markingCalls: number;
     totalMarksDenominator: number;
     maxAnnotationsPerPage: number;
+    leakedMarkSchemePageCount: number;
   };
   summaryLine: string;
 }
 
 export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): PipelineHealthReport {
-  const { questionResults, totalPossibleScore, expectedPaperTotalMarks, usageSnapshot } = params;
+  const {
+    questionResults,
+    totalPossibleScore,
+    expectedPaperTotalMarks,
+    leakedMarkSchemePageCount = 0,
+    usageSnapshot,
+  } = params;
   const totalCostUsd = Number(usageSnapshot?.totalCostUsd || 0);
   const markingCalls = Number(usageSnapshot?.phases?.marking?.requestCount || 0);
   const questionCount = Array.isArray(questionResults) ? questionResults.length : 0;
@@ -170,9 +178,13 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
   if (maxAnnotationsPerPage > 40) {
     flags.push('ANNOTATION_FLOOD');
   }
+  if (leakedMarkSchemePageCount > 0) {
+    flags.push('LEAKED_MARK_SCHEME_IN_STUDENT_WORK');
+  }
 
   const healthy = flags.length === 0;
-  const stats = `cost=$${totalCostUsd.toFixed(4)} | markingCalls=${markingCalls} | totalMarks=${totalMarksDenominator} | maxAnnosPerPage=${maxAnnotationsPerPage}`;
+  const leakedPart = leakedMarkSchemePageCount > 0 ? ` | leakedMsPages=${leakedMarkSchemePageCount}` : '';
+  const stats = `cost=$${totalCostUsd.toFixed(4)} | markingCalls=${markingCalls} | totalMarks=${totalMarksDenominator} | maxAnnosPerPage=${maxAnnotationsPerPage}${leakedPart}`;
   const summaryLine = healthy
     ? `💚 [PIPELINE-HEALTH] OK | ${stats}`
     : `🚨 [PIPELINE-HEALTH] ANOMALY [${flags.join(', ')}] | ${stats}`;
@@ -185,6 +197,7 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
       markingCalls,
       totalMarksDenominator,
       maxAnnotationsPerPage,
+      leakedMarkSchemePageCount,
     },
     summaryLine,
   };

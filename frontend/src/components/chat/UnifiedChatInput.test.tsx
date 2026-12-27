@@ -1804,4 +1804,108 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     expect(screen.getByRole('button', { name: 'Strict' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Attempted only' })).toBeInTheDocument();
   });
+
+  it('sends fileRoles: null on submit when user did not manually edit any role pill (prevents fake student_work override on skipped MS screenshots)', async () => {
+    const { preInspectUploadedFiles, setPendingPreInspectContext } = require('../../services/preInspectService');
+    setPendingPreInspectContext.mockClear();
+
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-mixed-ms',
+      overallStatus: 'ready',
+      docType: 'student_work',
+      isWarning: false,
+      markSchemeSource: 'user_attached',
+      hasMarkScheme: true,
+      bannerTitle: 'Economics · Using your attached mark scheme · Ready to mark',
+      suggestions: [],
+      perFileRoles: [
+        { fileName: 'IMG_7075_page_4.jpeg', role: 'student_paper', pageCount: 1, sampledPages: [0], inspected: true },
+        { fileName: 'IMG_7076_page_5.png', role: 'mark_scheme', pageCount: 1, sampledPages: [0], inspected: true },
+        { fileName: 'IMG_7077_page_6.png', role: 'student_paper', pageCount: 1, sampledPages: [], inspected: false },
+      ],
+    });
+
+    const { container } = renderInput({ mode: 'first-time' });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const f1 = createMockFile('IMG_7075_page_4.jpeg', 'image/jpeg', 2048);
+    const f2 = createMockFile('IMG_7076_page_5.png', 'image/png', 2048);
+    const f3 = createMockFile('IMG_7077_page_6.png', 'image/png', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [f1, f2, f3] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('send-button')).not.toBeDisabled();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+
+    const submitCall = setPendingPreInspectContext.mock.calls.find(
+      (call: any[]) => call[0] && call[0].preInspectToken === 'tok-mixed-ms' && 'fileRoles' in call[0]
+    );
+    expect(submitCall).toBeTruthy();
+    expect(submitCall[0].fileRoles).toBeNull();
+  });
+
+  it('sends ONLY the manually edited file in fileRoles when user clicks one role pill in a multi-file upload', async () => {
+    const { preInspectUploadedFiles, setPendingPreInspectContext } = require('../../services/preInspectService');
+    setPendingPreInspectContext.mockClear();
+
+    preInspectUploadedFiles.mockResolvedValueOnce({
+      preInspectToken: 'tok-manual-one',
+      overallStatus: 'ready',
+      docType: 'student_work',
+      isWarning: false,
+      markSchemeSource: 'user_attached',
+      hasMarkScheme: true,
+      bannerTitle: 'Economics · Using your attached mark scheme · Ready to mark',
+      suggestions: [],
+      perFileRoles: [
+        { fileName: 'IMG_7075_page_4.jpeg', role: 'student_paper', pageCount: 1, sampledPages: [0], inspected: true },
+        { fileName: 'IMG_7076_page_5.png', role: 'mark_scheme', pageCount: 1, sampledPages: [0], inspected: true },
+        { fileName: 'IMG_7077_page_6.png', role: 'student_paper', pageCount: 1, sampledPages: [], inspected: false },
+      ],
+    });
+
+    const { container } = renderInput({ mode: 'first-time' });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const f1 = createMockFile('IMG_7075_page_4.jpeg', 'image/jpeg', 2048);
+    const f2 = createMockFile('IMG_7076_page_5.png', 'image/png', 2048);
+    const f3 = createMockFile('IMG_7077_page_6.png', 'image/png', 2048);
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [f1, f2, f3] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('send-button')).not.toBeDisabled();
+    });
+
+    // Click the role pill ONLY on the 3rd file (IMG_7077_page_6.png: student_work -> mark_scheme)
+    const rolePills = Array.from(container.querySelectorAll('.attachment-tile-role-pill')) as HTMLButtonElement[];
+    expect(rolePills.length).toBe(3);
+    await act(async () => {
+      fireEvent.click(rolePills[2]);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+
+    const submitCall = setPendingPreInspectContext.mock.calls.find(
+      (call: any[]) => call[0] && call[0].preInspectToken === 'tok-manual-one' && 'fileRoles' in call[0]
+    );
+    expect(submitCall).toBeTruthy();
+    expect(submitCall[0].fileRoles).toEqual({
+      '2': 'mark_scheme',
+      'img_7077_page_6.png': 'mark_scheme',
+    });
+    expect(submitCall[0].fileRoles['0']).toBeUndefined();
+    expect(submitCall[0].fileRoles['1']).toBeUndefined();
+  });
 });

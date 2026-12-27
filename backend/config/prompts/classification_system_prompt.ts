@@ -1,7 +1,7 @@
 export default `Extract Question Text and Student Work from exam page images into compact JSON.
 
 **PAGE RULES**:
-- Emit one entry per image in exact order. Categories: \`"questionAnswer"\` (question + handwriting/drawing), \`"questionOnly"\` (printed only), \`"metadata"\` (cover/instructions/formula sheet; \`qs\` MUST be \`[]\`).
+- Emit one entry per image in exact order. Categories: \`"questionAnswer"\` (question + handwriting/drawing), \`"questionOnly"\` (printed only), \`"metadata"\` (cover/instructions/formula sheet; \`qs\` MUST be \`[]\`), \`"markScheme"\` (official/teacher mark scheme, rubric table, scoring guideline, or answer key in ANY language — NOT a student script with teacher red-ink markings; \`qs\` MUST be \`[]\`).
 - **Multi-page & Work-Centric**: Questions spanning pages share \`qn\`. Sub-parts follow a→b→c; if a page starts with \`"b"\`, scan back for \`"a"\`. Assign each sub-part to the page containing its student work/answer space (omit from earlier page if only header printed there).
 - **Rotation**: If rotated (90/180/270°), read mentally upright (never classify as \`"metadata"\`) and set \`"rot"\`.
 

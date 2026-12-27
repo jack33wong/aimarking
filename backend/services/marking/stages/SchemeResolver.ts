@@ -63,6 +63,21 @@ export interface ParseUploadedMarkSchemeResult {
 const PLACEHOLDER_EXAM_DETAIL_REGEX = /^(uploaded|unknown|custom|n\/a|none|general|general subject)$/i;
 
 /**
+ * Deduplicates and formats uploaded mark-scheme filenames for UI badges and audit logs.
+ * Returns `undefined` when empty, the single filename for 1 file, or `"first.png +N more"` for 2+.
+ */
+export function formatUploadedSchemeFileNames(
+  fileNames: Array<string | undefined | null>
+): string | undefined {
+  const unique = Array.from(
+    new Set(fileNames.map((n) => String(n || '').trim()).filter(Boolean))
+  );
+  if (unique.length === 0) return undefined;
+  if (unique.length === 1) return unique[0];
+  return `${unique[0]} +${unique.length - 1} more`;
+}
+
+/**
  * Backfills missing or placeholder `examDetails` (e.g. `paperCode: "Uploaded"`) on a parsed
  * marking scheme using cover metadata extracted from the question paper / geometry pass.
  * Shared across Marking Mode and Question Mode.
