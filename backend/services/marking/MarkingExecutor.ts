@@ -16,7 +16,12 @@ import { ScoreAuditor } from './core/ScoreAuditor.js';
 // Utils
 import { enrichAnnotationsWithPositions } from './AnnotationEnrichmentService.js';
 import { sanitizeAiLineId, getQuestionSortValue } from './MarkingHelpers.js';
-import { combineQuestionAndPart, getScopedBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
+import {
+  combineQuestionAndPart,
+  extractQuestionScopePrefix,
+  getScopedBaseQuestionNumber,
+  stripQuestionScopePrefix
+} from '../../utils/TextNormalizationUtils.js';
 import { resolveAnnotationSubQuestionLabel, parseAwardedMarkValue } from '../../domain/curriculum/index.js';
 import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
 import { extractPrintedTotalMarksFromQuestionText } from './stages/PipelineQuotaHelpers.js';
@@ -62,6 +67,56 @@ export function extractPrintedMarksTotal(questionText: string): number {
     }
   }
   return total;
+}
+
+/**
+ * Filters a (potentially whole-paper) `subQuestionMaxScores` map strictly to entries belonging
+ * to `questionId` (either bare sub-part keys like `a`/`bi`/`(ii)`, matching scoped base keys, or
+ * unscoped keys matching the unscoped base when `questionId` carries a scope prefix like `S2-4`).
+ */
+export function filterSubQuestionMaxScoresForQuestion(
+  rawSubMaxScores: Record<string, number>,
+  questionId: string | number
+): Array<{ rawKey: string; key: string; maxVal: number }> {
+  const normKey = (k: string | number) =>
+    String(k || '').replace(/^q/i, '').replace(/[().\s]/g, '').toLowerCase();
+  const qRaw = String(questionId || '').trim();
+  const qPrefix = normKey(qRaw);
+  const targetBase = normKey(getScopedBaseQuestionNumber(qRaw) || qRaw);
+  const unscopedQ = stripQuestionScopePrefix(qRaw);
+  const unscopedTargetBase = normKey(getScopedBaseQuestionNumber(unscopedQ) || unscopedQ);
+  const withPrefix = (nk: string) =>
+    qPrefix && nk && !nk.startsWith(qPrefix) ? `${qPrefix}${nk}` : nk;
+
+  return Object.entries(rawSubMaxScores || {})
+    .filter(([rawKey]) => {
+      const cleanedRaw = String(rawKey || '').trim().replace(/^q/i, '').trim();
+      if (!cleanedRaw) return false;
+      const keyPrefix = extractQuestionScopePrefix(cleanedRaw);
+      const isBareSubPart = !keyPrefix && /^[(\[]?[a-z]/i.test(cleanedRaw);
+      if (isBareSubPart) return true;
+      const keyScopedBase = normKey(getScopedBaseQuestionNumber(cleanedRaw));
+      if (targetBase && keyScopedBase === targetBase) return true;
+      if (!keyPrefix && unscopedTargetBase && keyScopedBase === unscopedTargetBase) return true;
+      return false;
+    })
+    .map(([rawKey, rawVal]) => {
+      const cleanedRaw = String(rawKey || '').trim();
+      const unscopedNorm = normKey(stripQuestionScopePrefix(cleanedRaw));
+      const fullNorm = normKey(cleanedRaw);
+      const qScopePrefix = extractQuestionScopePrefix(qRaw);
+      const keyScopePrefix = extractQuestionScopePrefix(cleanedRaw);
+      const normalized =
+        qScopePrefix && !keyScopePrefix && unscopedTargetBase && unscopedNorm.startsWith(unscopedTargetBase)
+          ? `${normKey(qScopePrefix)}${unscopedNorm}`
+          : withPrefix(fullNorm);
+      return {
+        rawKey: cleanedRaw,
+        key: normalized,
+        maxVal: Number(rawVal) || 0
+      };
+    })
+    .filter(e => e.key && e.key !== qPrefix && e.maxVal > 0);
 }
 
 /**
@@ -907,13 +962,7 @@ export async function executeMarkingForQuestion(
         const withPrefix = (nk: string) =>
           qPrefix && nk && !nk.startsWith(qPrefix) ? `${qPrefix}${nk}` : nk;
 
-        const allSubEntries = Object.entries(rawSubMaxScores)
-          .map(([rawKey, rawVal]) => ({
-            rawKey: String(rawKey || '').trim(),
-            key: withPrefix(normKey(rawKey)),
-            maxVal: Number(rawVal) || 0
-          }))
-          .filter(e => e.key && e.key !== qPrefix && e.maxVal > 0);
+        const allSubEntries = filterSubQuestionMaxScoresForQuestion(rawSubMaxScores, questionId);
 
         // Ignore container keys (e.g. "5a" when "5ai"/"5aii" are also present) to avoid double-counting
         const schemeSubEntries = allSubEntries.filter(

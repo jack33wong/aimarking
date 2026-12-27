@@ -164,6 +164,7 @@ export function scopeDuplicateMapperPages(
     // followed by Separate Handwritten Answer Sheets does NOT trigger a section bump.
     const seenInCurrentSectionByCat = new Map<string, Map<string, { pageIndex: number; subParts: string[]; orderPos: number }>>();
     let globalOrderPos = 0;
+    const seenOrderLog: Array<{ orderPos: number; rawBase: string }> = [];
     let lastActiveRawBaseByCat = new Map<string, string>();
     const prevPageInfoByCat = new Map<string, { pageIndex: number; bases: Set<string>; isChoiceBoxPage: boolean }>();
     // For sourcePaperId-based scoping without packQuestionNumber: map `${sourcePaperId}::${rawBase}` -> assigned scoped key
@@ -242,6 +243,7 @@ export function scopeDuplicateMapperPages(
                 q.questionNumber = scopedKey;
                 didScope = true;
                 scopedCount++;
+                seenOrderLog.push({ orderPos: globalOrderPos, rawBase });
                 globalOrderPos++;
                 lastActiveRawBaseByCat.set(catGroup, rawBase);
                 recordRawBaseOnPage();
@@ -263,6 +265,7 @@ export function scopeDuplicateMapperPages(
                     didScope = true;
                     scopedCount++;
                 }
+                seenOrderLog.push({ orderPos: globalOrderPos, rawBase });
                 globalOrderPos++;
                 lastActiveRawBaseByCat.set(catGroup, rawBase);
                 recordRawBaseOnPage();
@@ -316,11 +319,11 @@ export function scopeDuplicateMapperPages(
                     (globalOrderPos - prevSeen.orderPos) <= 2;
 
                 // Non-opening, non-overlapping sub-part continuation (e.g. Q6d on Page 7 continuing Q6a-c from Page 5
-                // after an inserted graph sheet for Q5 on Page 6) is a continuation, never a new section.
+                // after an inserted graph sheet for Q5 on Page 6, or Q3bi following bare stimulus page Q3)
+                // is a continuation, never a new section.
                 const isNonOpeningSubPartContinuation =
                     subParts.length > 0 &&
                     !subParts.some(isOpeningSubPart) &&
-                    prevSeen.subParts.length > 0 &&
                     !subParts.some(sp => prevSeen.subParts.includes(sp));
 
                 const isSameExactMultiCandidateSet =
@@ -345,8 +348,11 @@ export function scopeDuplicateMapperPages(
                 }
 
                 if (!isImmediateContinuation && !isAdjacentContinuationSheet && !isNonOpeningSubPartContinuation && !isChoiceBoxOrSameCandidateContinuation) {
-                    // Intervening questions appeared between prevSeen and now (e.g. Q1..Q6 -> Q1..Q9)
-                    const interveningQuestions = globalOrderPos - prevSeen.orderPos > 1;
+                    // Only a DIFFERENT base question number appearing between prevSeen and now counts as intervening
+                    // (not another page of the same question in a different categoryGroup).
+                    const interveningQuestions = seenOrderLog.some(
+                        entry => entry.orderPos > prevSeen.orderPos && entry.rawBase !== rawBase
+                    );
                     // Or sub-parts explicitly reset back to opening part (a)/(i)/(1) on a later page
                     const prevHadOpening = prevSeen.subParts.some(isOpeningSubPart);
                     const currHasOpening = subParts.some(isOpeningSubPart);
@@ -370,6 +376,7 @@ export function scopeDuplicateMapperPages(
                 subParts: [...(activeSectionMap.get(rawBase)?.subParts || []), ...subParts],
                 orderPos: globalOrderPos
             });
+            seenOrderLog.push({ orderPos: globalOrderPos, rawBase });
             globalOrderPos++;
             if (!isInsertedContinuationSheet) {
                 lastActiveRawBaseByCat.set(catGroup, rawBase);

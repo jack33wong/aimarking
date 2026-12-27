@@ -64,6 +64,29 @@ function normKey(k: string | number | undefined | null): string {
 }
 
 /**
+ * True only when `parentNorm` is a genuine container parent of `childNorm` (e.g. `5a` -> `5ai`,
+ * `7b` -> `7bi`), and false for sibling collisions like `1.1` vs `1.10` or `7bi` vs `7bii`/`7biii`.
+ */
+function isContainerParentOf(parentNorm: string, childNorm: string): boolean {
+  if (childNorm === parentNorm || !childNorm.startsWith(parentNorm) || childNorm.length <= parentNorm.length) {
+    return false;
+  }
+  const remainder = childNorm.slice(parentNorm.length);
+  const lastParentChar = parentNorm[parentNorm.length - 1];
+  const firstChildChar = remainder[0];
+
+  // Numeric sibling guard: "1.1" is NOT a container parent of "1.10"
+  if (/\d/.test(lastParentChar) && /\d/.test(firstChildChar)) {
+    return false;
+  }
+  // Roman-numeral sibling guard: "7bi" is NOT a container parent of "7bii"/"7biii" (nor "7ei" of "7eii")
+  if (/[ivx]/i.test(lastParentChar) && /^[ivx]+$/i.test(remainder)) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Strict ownership guard preventing paper-wide foreign question keys (e.g. "1".."11", "13", "14"
  * stored on `scheme.subQuestionMaxScores` for Q12) from being misread as sub-questions of `baseQ`.
  */
@@ -197,7 +220,7 @@ function collectCanonicalSubQuestions(task: MarkingTask): {
   const allNormalized = Array.from(byNorm.keys());
   // Keep only leaf sub-questions (exclude container parents like "5a" when "5ai"/"5aii" exist)
   const leafNorms = allNormalized.filter(
-    (nk) => !allNormalized.some((other) => other !== nk && other.startsWith(nk) && other.length > nk.length)
+    (nk) => !allNormalized.some((other) => isContainerParentOf(nk, other))
   );
 
   const pageMap = task.subQuestionPageMap || {};
@@ -291,7 +314,7 @@ function filterRecordByChunkKeys<T>(
     if (!belongsToBaseQuestion(baseQ, k, explicitRelativeNumericParts)) continue;
     const ck = canonicalSubKey(baseQ, k);
     const nk = normKey(ck);
-    if (allowedNorms.has(nk) || Array.from(allowedNorms).some((an) => an.startsWith(nk) && nk !== normKey(baseQ))) {
+    if (allowedNorms.has(nk) || Array.from(allowedNorms).some((an) => isContainerParentOf(nk, an) && nk !== normKey(baseQ))) {
       out[k] = v;
     }
   }
@@ -350,6 +373,24 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     return [task];
   }
   if (!task.subQuestionMetadata?.hasSubQuestions) {
+    return [task];
+  }
+
+  // Skip chunking completely blank questions so MarkingExecutor's $0 short-circuit preserves full totalMarks.
+  const hasClsWork = (task.classificationBlocks || []).some(
+    (b: any) => b?.isHandwritten || (typeof b?.text === 'string' && b.text.trim().length > 0 && !b?.isPrinted)
+  );
+  const hasCleanedWork = (task.classificationStudentWork || '')
+    .replace(/^Student's Work:\s*/i, '')
+    .replace(/\[SUB-QUESTION[^\]]*\]/gi, '')
+    .trim().length > 0;
+  const hasHandwrittenOcr = (task.mathBlocks || []).some((b: any) => b?.isHandwritten === true);
+  if (
+    !hasClsWork &&
+    !hasCleanedWork &&
+    !hasHandwrittenOcr &&
+    (task.classificationBlocks !== undefined || task.mathBlocks !== undefined)
+  ) {
     return [task];
   }
 
@@ -586,7 +627,8 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
   if (
     plannedChunks.length > slices.length ||
     hasEmptyChunkMaxScores ||
-    (effectiveTotal > 0 && chunkTotalSum > effectiveTotal)
+    (effectiveTotal > 0 && chunkTotalSum > effectiveTotal) ||
+    (parentHasOwnedSubScores && effectiveTotal > 0 && chunkTotalSum < effectiveTotal)
   ) {
     console.warn(
       `⚠️ [CHUNK-PLANNER] Safety guard aborted chunking for Q${task.questionNumber}: chunks=${plannedChunks.length}, slices=${slices.length}, sum=${chunkTotalSum}, effectiveTotal=${effectiveTotal}, emptyMaxScores=${hasEmptyChunkMaxScores}`
