@@ -450,7 +450,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   const [showPlusMenu, setShowPlusMenu] = useState<boolean>(false);
   const [plusMenuOpenUpward, setPlusMenuOpenUpward] = useState<boolean>(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
-  const [qpAction, setQpAction] = useState<'model_answer' | 'explain_ms' | 'mark'>('model_answer');
+  const [qpAction, setQpAction] = useState<'model_answer' | 'explain_ms' | 'mark'>('mark');
   const [showQpMenu, setShowQpMenu] = useState<boolean>(false);
   const [qpMenuOpenUpward, setQpMenuOpenUpward] = useState<boolean>(false);
   const qpMenuRef = useRef<HTMLDivElement>(null);
@@ -477,7 +477,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [showQpMenu]);
 
   useEffect(() => {
-    setQpAction('model_answer');
+    setQpAction(preInspectResult?.docType === 'question_paper' ? 'model_answer' : 'mark');
     setShowQpMenu(false);
   }, [preInspectResult]);
 
@@ -1981,29 +1981,26 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
   }, [userConfirmedPaper, selectedPaperAsMatched, preInspectRejected, preInspectResult]);
 
   const hasQpMarkScheme = Boolean(preInspectResult?.hasMarkScheme || effectiveMarkSchemeSource !== 'none');
-  const showQpPill =
+  const showActionPill =
     mode === 'first-time' &&
     attachedFilesList.length > 0 &&
-    preInspectResult?.docType === 'question_paper' &&
-    !isPreInspecting &&
     !isModelAnswerMode &&
     !isMarkingSchemeMode &&
     !isProcessing;
   const effectiveQpAction: 'model_answer' | 'explain_ms' | 'mark' =
-    qpAction === 'explain_ms' && !hasQpMarkScheme ? 'model_answer' : qpAction;
+    qpAction === 'explain_ms' && !hasQpMarkScheme
+      ? (preInspectResult?.docType === 'question_paper' ? 'model_answer' : 'mark')
+      : qpAction;
 
   const getComposerPlaceholder = useCallback((): string => {
-    if (preInspectResult?.docType === 'question_paper' && effectiveQpAction !== 'mark') {
+    if (effectiveQpAction !== 'mark') {
       return 'Add a note (e.g. Q1–Q3)';
     }
-    if (
-      (effectiveQpAction === 'mark' || preInspectResult?.docType === 'student_work') &&
-      effectiveMarkSchemeSource !== 'none'
-    ) {
+    if (effectiveMarkSchemeSource !== 'none') {
       return 'Add a marking note';
     }
     return 'Add a note or paste a mark scheme';
-  }, [preInspectResult?.docType, effectiveQpAction, effectiveMarkSchemeSource]);
+  }, [effectiveQpAction, effectiveMarkSchemeSource]);
 
   const runPaperAction = useCallback(async (
     action: 'generate_model_answer' | 'explain_marking_scheme',
@@ -2039,7 +2036,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPaperSuggestionDismissed(false);
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(false);
-      setQpAction('model_answer');
+      setQpAction('mark');
       setShowQpMenu(false);
       revokeAllCreatedObjectUrls();
       setPreviewImage(null);
@@ -2082,7 +2079,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       }
       return;
     }
-    if (showQpPill && effectiveQpAction !== 'mark') {
+    if (showActionPill && effectiveQpAction !== 'mark') {
       const noteText = typeof overrideText === 'string' ? overrideText.trim() : chatInput.trim();
       await runPaperAction(
         effectiveQpAction === 'explain_ms' ? 'explain_marking_scheme' : 'generate_model_answer',
@@ -2226,7 +2223,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
       setPaperSuggestionDismissed(false);
       setIsModelAnswerMode(false);
       setIsMarkingSchemeMode(false);
-      setQpAction('model_answer');
+      setQpAction('mark');
       setShowQpMenu(false);
       revokeAllCreatedObjectUrls();
       setPreviewImage(null);
@@ -2265,7 +2262,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
     onAnalyzeImage, onFollowUpImage, onAnalyzeMultiImage, onFollowUpMultiImage, onSendMessage,
     onGenerateModelAnswer, onExplainMarkingScheme, isModelAnswerMode, isMarkingSchemeMode, handleNegativeCreditsRedirect,
     user, preInspectResult, userConfirmedPaper, preInspectRejected, attachedFilesList, formatPaperDisplayLabel, selectedPaper, matchedPaper, metadata.paperMeta,
-    showQpPill, effectiveQpAction, chatInput, runPaperAction
+    showActionPill, effectiveQpAction, chatInput, runPaperAction
   ]);
 
   const preInspectPickerOptions = useMemo(() => {
@@ -3149,7 +3146,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       : preInspectResult.bannerTitle;
 
                     const userMsTitle = userSelectedMsFileName
-                      ? `${[preInspectResult.examBoard, preInspectResult.paperCode, preInspectResult.subject].filter(Boolean).join(' · ') || 'Paper'} · Using your attached mark scheme (${truncateMiddleFileName(userSelectedMsFileName)})`
+                      ? [preInspectResult.paperCode, preInspectResult.subject, truncateMiddleFileName(userSelectedMsFileName)].filter(Boolean).join(' · ')
                       : preInspectResult.bannerTitle;
 
                     const titleClassName = isWarn
@@ -3311,7 +3308,8 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       });
                     const visibleSuggestions = (preInspectResult.suggestions || []).filter((suggestion) => {
                       if (
-                        showQpPill &&
+                        showActionPill &&
+                        preInspectResult?.docType === 'question_paper' &&
                         (suggestion.action === 'generate_model_answer' ||
                           suggestion.action === 'explain_marking_scheme' ||
                           suggestion.action === 'attach_file')
@@ -3708,7 +3706,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 {isExpanded && isMultiImage && imageFiles.map((file, index) => {
                   const fKey = `${file.name}:${file.size}:${file.lastModified}`;
                   const currentRole = fileRolesByKey[fKey] || 'student_work';
-                  const roleLabel = currentRole === 'mark_scheme' ? 'Mark Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
+                  const roleLabel = currentRole === 'mark_scheme' ? 'Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
                   const cycleRole = (e: React.MouseEvent) => {
                     e.stopPropagation();
                     const nextRole =
@@ -3794,7 +3792,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 {isExpanded && !isMultiImage && imageFile && isPDF(imageFile) && (() => {
                   const fKey = `${imageFile.name}:${imageFile.size}:${imageFile.lastModified}`;
                   const currentRole = fileRolesByKey[fKey] || 'student_work';
-                  const roleLabel = currentRole === 'mark_scheme' ? 'Mark Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
+                  const roleLabel = currentRole === 'mark_scheme' ? 'Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
                   const cycleRole = (e: React.MouseEvent) => {
                     e.stopPropagation();
                     const nextRole =
@@ -3843,7 +3841,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                 {isExpanded && !isMultiImage && !(imageFile && isPDF(imageFile)) && previewImage && (() => {
                   const fKey = imageFile ? `${imageFile.name}:${imageFile.size}:${imageFile.lastModified}` : '';
                   const currentRole = (fKey && fileRolesByKey[fKey]) || 'student_work';
-                  const roleLabel = currentRole === 'mark_scheme' ? 'Mark Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
+                  const roleLabel = currentRole === 'mark_scheme' ? 'Scheme' : currentRole === 'question_paper' ? 'Question' : 'Student';
                   const cycleRole = (e: React.MouseEvent) => {
                     e.stopPropagation();
                     if (!fKey) return;
@@ -4142,7 +4140,7 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                       )}
                     </div>
 
-                    {showQpPill && (
+                    {showActionPill && (
                       <div className="composer-mode-pill-anchor" ref={qpMenuRef}>
                         <button
                           type="button"
@@ -4159,6 +4157,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                           aria-expanded={showQpMenu}
                           aria-label="Action"
                         >
+                          {effectiveQpAction === 'mark' && (
+                            <>
+                              <Pencil size={13} className="composer-mode-pill-icon" />
+                              <span className="composer-mode-pill-label">Mark paper</span>
+                            </>
+                          )}
                           {effectiveQpAction === 'model_answer' && (
                             <>
                               <Sparkles size={13} className="composer-mode-pill-icon" />
@@ -4171,17 +4175,27 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                               <span className="composer-mode-pill-label">Explain mark scheme</span>
                             </>
                           )}
-                          {effectiveQpAction === 'mark' && (
-                            <>
-                              <Pencil size={13} className="composer-mode-pill-icon" />
-                              <span className="composer-mode-pill-label">Mark as student work</span>
-                            </>
-                          )}
                           <ChevronDown size={13} className="composer-mode-pill-chevron" />
                         </button>
 
                         {showQpMenu && (
                           <div className={`plus-dropdown-menu${qpMenuOpenUpward ? ' open-upward' : ''}`} role="menu">
+                            <button
+                              type="button"
+                              className={`plus-dropdown-item${effectiveQpAction === 'mark' ? ' active' : ''}`}
+                              role="menuitem"
+                              onClick={() => {
+                                setQpAction('mark');
+                                setShowQpMenu(false);
+                              }}
+                            >
+                              <Pencil size={15} className="plus-dropdown-icon" />
+                              <span className="plus-dropdown-text">
+                                <span className="plus-dropdown-label">Mark paper</span>
+                              </span>
+                              {effectiveQpAction === 'mark' && <Check size={14} className="plus-dropdown-check" />}
+                            </button>
+
                             <button
                               type="button"
                               className={`plus-dropdown-item${effectiveQpAction === 'model_answer' ? ' active' : ''}`}
@@ -4215,30 +4229,12 @@ const UnifiedChatInput: React.FC<UnifiedChatInputProps> = ({
                                 {effectiveQpAction === 'explain_ms' && <Check size={14} className="plus-dropdown-check" />}
                               </button>
                             )}
-
-                            <div className="plus-dropdown-divider" />
-
-                            <button
-                              type="button"
-                              className={`plus-dropdown-item${effectiveQpAction === 'mark' ? ' active' : ''}`}
-                              role="menuitem"
-                              onClick={() => {
-                                setQpAction('mark');
-                                setShowQpMenu(false);
-                              }}
-                            >
-                              <Pencil size={15} className="plus-dropdown-icon" />
-                              <span className="plus-dropdown-text">
-                                <span className="plus-dropdown-label">Mark as student work</span>
-                              </span>
-                              {effectiveQpAction === 'mark' && <Check size={14} className="plus-dropdown-check" />}
-                            </button>
                           </div>
                         )}
                       </div>
                     )}
 
-                    {!isProcessing && (imageFile || imageFiles.length > 0) && (!showQpPill || effectiveQpAction === 'mark') && (
+                    {!isProcessing && (imageFile || imageFiles.length > 0) && (!showActionPill || effectiveQpAction === 'mark') && (
                       <div className="quick-instruction-chips">
                         {[
                           { label: 'Strict', phrase: 'Mark strictly.' },

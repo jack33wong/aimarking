@@ -1584,8 +1584,9 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       fireEvent.change(fileInput, { target: { files: [pdf] } });
     });
 
-    const pill = await screen.findByRole('button', { name: 'Action' });
-    expect(pill).toHaveTextContent('Model answers');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Model answers');
+    });
     expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a note (e.g. Q1–Q3)');
     expect(screen.queryByRole('button', { name: /Attach answers/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Strict$/i })).not.toBeInTheDocument();
@@ -1624,7 +1625,7 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
 
     expect(screen.getByRole('menuitem', { name: /Model answers/i })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /Explain mark scheme/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: /Mark as student work/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Mark paper/i })).toBeInTheDocument();
   });
 
   test('routes send to model answers, explain mark scheme, and student marking from mode pill', async () => {
@@ -1667,7 +1668,9 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await act(async () => {
         fireEvent.change(fileInput, { target: { files: [pdf] } });
       });
-      await screen.findByRole('button', { name: 'Action' });
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Model answers');
+      });
       expect(screen.getByTestId('send-button')).not.toBeDisabled();
 
       await act(async () => {
@@ -1687,7 +1690,10 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
       await act(async () => {
         fireEvent.change(fileInput, { target: { files: [pdf] } });
       });
-      fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Model answers');
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Action' }));
       fireEvent.click(screen.getByRole('menuitem', { name: /Explain mark scheme/i }));
       expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Explain mark scheme');
 
@@ -1705,16 +1711,19 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
         instructions: 'Only Q1–Q3',
       });
 
-      // 3. Mark as student work escape hatch
+      // 3. Mark paper escape hatch
       mockOnGenerateModelAnswer.mockClear();
       mockOnExplainMarkingScheme.mockClear();
       preInspectUploadedFiles.mockResolvedValueOnce(qpResult);
       await act(async () => {
         fireEvent.change(fileInput, { target: { files: [pdf] } });
       });
-      fireEvent.click(await screen.findByRole('button', { name: 'Action' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: /Mark as student work/i }));
-      expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Mark as student work');
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Model answers');
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Action' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Mark paper/i }));
+      expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Mark paper');
       expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a marking note');
       expect(screen.getByRole('button', { name: 'Strict' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Attempted only' })).toBeInTheDocument();
@@ -1759,9 +1768,17 @@ describe('UnifiedChatInput — Multi-File Finder Paste, Local Path Interception 
     await waitFor(() => {
       expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a marking note');
     });
-    expect(screen.queryByRole('button', { name: 'Action' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Mark paper');
     expect(screen.getByRole('button', { name: 'Strict' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Attempted only' })).toBeInTheDocument();
+
+    // Switching pill to Model answers updates placeholder and hides marking chips
+    fireEvent.click(screen.getByRole('button', { name: 'Action' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Model answers/i }));
+    expect(screen.getByRole('button', { name: 'Action' })).toHaveTextContent('Model answers');
+    expect(container.querySelector('textarea')).toHaveAttribute('placeholder', 'Add a note (e.g. Q1–Q3)');
+    expect(screen.queryByRole('button', { name: 'Strict' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Attempted only' })).not.toBeInTheDocument();
 
     // Switch to student_work without mark scheme
     preInspectUploadedFiles.mockResolvedValueOnce({

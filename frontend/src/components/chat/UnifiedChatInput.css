@@ -2985,7 +2985,8 @@
 }
 
 .pre-inspect-title--user-ms {
-  color: var(--text-blue);
+  color: var(--text-secondary, #94a3b8);
+  font-weight: 500;
 }
 
 .pre-inspect-title--warning {
