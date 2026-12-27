@@ -308,9 +308,15 @@ export async function executeMarkingForQuestion(
       if (b.isHandwritten !== true) return false;
       const txt = ((b as any).text || (b as any).mathpixLatex || '').trim();
       if (txt.length === 0) return false;
+      const bPage = Number((b as any).pageIndex ?? task.sourcePages?.[0] ?? 0);
+      // Ignore printed exam footer/barcode/QT tokens occasionally flagged as handwritten on blank prompt pages
+      // (e.g. "[QT Q14]", "P 72 1 4", "A 020 2 8", or standalone page number matching PDF pageIndex + 1).
+      const isFooterOrBarcodeNoise =
+        /^\[QT\b|^P\s*\d{2,}|^[A-Z]\s*0\d/i.test(txt) ||
+        (/^\d{1,2}$/.test(txt) && Number(txt) === bPage + 1);
+      if (isFooterOrBarcodeNoise) return false;
       if (questionZonesFlat.length === 0) return true;
       const bY = b.coordinates?.y ?? (Array.isArray((b as any).bbox) ? (b as any).bbox[1] : undefined);
-      const bPage = Number((b as any).pageIndex ?? task.sourcePages?.[0] ?? 0);
       if (bY === undefined) return true;
       return questionZonesFlat.some((z: any) =>
         (z.pageIndex === undefined || Number(z.pageIndex) === bPage) &&

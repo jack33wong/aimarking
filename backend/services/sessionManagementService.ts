@@ -860,7 +860,11 @@ export class SessionManagementService {
 
         console.log(`\n======================================================`);
         console.log(`[FRONTEND UI SORT SIMULATION] How the UI will order the tabs/rendering based on pageIndex:`);
-        const uiSortOrder = [...responseAiMessage.questionResponses].sort((a, b) => (a.pageIndex || 0) - (b.pageIndex || 0));
+        const uiSortOrder = [...responseAiMessage.questionResponses].sort(
+          (a, b) =>
+            (a.pageIndex || 0) - (b.pageIndex || 0) ||
+            getQuestionSortValue(a.questionNumber) - getQuestionSortValue(b.questionNumber)
+        );
         uiSortOrder.forEach(qr => {
           console.log(`   -> Renders on Page: ${qr.pageIndex} | Q${qr.questionNumber}`);
         });

@@ -829,7 +829,13 @@ export class MarkingTaskFactory {
                         Array.isArray(eq.targetPages) &&
                         eq.targetPages.includes(Number(firstPageIdx))
                 );
-                if (!hasSegOnFirstPage && !hasOcrOnFirstPage && hasSegOrOcrOnLaterPage && !firstPageOwnsSubQuestion) {
+                const firstPageSharedWithLaterQuestion = sortedQuestionGroups
+                    .slice(idx + 1)
+                    .some(([, laterGroup]) =>
+                        Array.isArray(laterGroup?.sourceImageIndices) &&
+                        laterGroup.sourceImageIndices.some((p: any) => Number(p) === Number(firstPageIdx))
+                    );
+                if (!hasSegOnFirstPage && !hasOcrOnFirstPage && hasSegOrOcrOnLaterPage && !firstPageOwnsSubQuestion && !firstPageSharedWithLaterQuestion) {
                     const candidatePages = effectiveSourceImageIndices.slice(1);
                     const stillHasImages = candidatePages.some(imageIdx =>
                         Boolean(standardizedPages.find(p => p.pageIndex === imageIdx)?.imageData)

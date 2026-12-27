@@ -361,12 +361,13 @@ export class ScoreAuditor {
         const evalMax = Number(rubricEvaluation?.maxMarks || 0);
         let totalMarks = schemeMax > 0 ? schemeMax : (evalMax > 0 ? evalMax : parsedFallback.totalMarks);
 
-        const getAoAwarded = (item: any) => item?.awardedMarks ?? item?.marks ?? item?.score;
+        const getAoAwarded = (item: any) => item?.awardedMarks ?? item?.awarded ?? item?.marks ?? item?.score;
+        const getAoMax = (item: any) => item?.maxMarks ?? item?.max ?? 0;
         const aoBreakdown: any[] = Array.isArray(rubricEvaluation?.aoBreakdown)
             ? rubricEvaluation.aoBreakdown
             : [];
         const hasNumericAoBreakdown = aoBreakdown.some(
-            item => item && typeof item === 'object' && (Number(item.maxMarks) > 0 || Number(getAoAwarded(item)) > 0)
+            item => item && typeof item === 'object' && (Number(getAoMax(item)) > 0 || Number(getAoAwarded(item)) > 0)
         );
 
         let awardedMarks = Number(rubricEvaluation?.awardedMarks ?? parsedFallback.awardedMarks ?? 0);
@@ -381,7 +382,7 @@ export class ScoreAuditor {
                 if (rawAward !== undefined && rawAward !== null && rawAward !== '' && !Number.isNaN(Number(rawAward))) {
                     anyExplicitAoAward = true;
                 }
-                const itemMax = Math.max(0, Number(item.maxMarks || 0));
+                const itemMax = Math.max(0, Number(getAoMax(item) || 0));
                 const itemAwarded = Math.max(0, Math.min(Number(rawAward || 0), itemMax > 0 ? itemMax : 99));
                 item.awardedMarks = itemAwarded;
                 item.maxMarks = itemMax;

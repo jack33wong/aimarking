@@ -15,6 +15,7 @@ import {
   assignFallbackQuestionNumbers,
 } from '../services/marking/stages/ClassificationMappingStage.js';
 import { ScoreAuditor } from '../services/marking/core/ScoreAuditor.js';
+import { MarkingTaskFactory } from '../services/marking/core/MarkingTaskFactory.js';
 import {
   ClassificationMapper,
   detectChoiceBoxCandidateQuestions,
@@ -1224,6 +1225,87 @@ describe('Worldwide 4-Pillar Generic Fix & Golden Folder Regression Suite', () =
       const q12dAnnos = merged[0].annotations.filter((a: any) => a.subQuestion === '12d');
       expect(q12cAnnos).toHaveLength(6); // All 4 diagram ticks + 2 text ticks preserved!
       expect(q12dAnnos).toHaveLength(1);
+    });
+
+    it('keeps Q13 anchored on shared Section D intro page 19 so Q13 never sorts after sibling Q14', () => {
+      const classificationResult = {
+        questions: [
+          {
+            questionNumber: '13',
+            text: 'Evaluate the advantages of a free market economy. (20)',
+            sourceImageIndex: 19,
+            sourceImageIndices: [19, 20, 21, 22, 23],
+            studentWorkLines: [
+              { id: 'p20_l1', text: 'Free market economy allocates resources through the price mechanism.', pageIndex: 20 },
+              { id: 'p23_l1', text: 'In conclusion, it depends on how Hong Kong uses government spending.', pageIndex: 23 },
+            ],
+          },
+          {
+            questionNumber: '14',
+            text: 'Evaluate the advantages of state provision of goods and services. (20)',
+            sourceImageIndex: 19,
+            sourceImageIndices: [19],
+            studentWorkLines: [],
+          },
+        ],
+      };
+      const allPagesOcrData = [19, 20, 21, 22, 23].map((pIdx) => ({
+        pageIndex: pIdx,
+        ocrData: {
+          mathBlocks: pIdx === 19 ? [] : [{ text: `Essay line on page ${pIdx}`, isHandwritten: true, pageIndex: pIdx }],
+        },
+      }));
+      const markingSchemesMap = new Map<string, any>([
+        ['13_0', { questionNumber: '13', totalMarks: 20, isGeneric: false }],
+        ['14_0', { questionNumber: '14', totalMarks: 20, isGeneric: false }],
+      ]);
+      const pageDimensionsMap = new Map([19, 20, 21, 22, 23].map((pIdx) => [pIdx, { width: 1700, height: 2400 }]));
+      const standardizedPages = [19, 20, 21, 22, 23].map((pIdx) => ({
+        pageIndex: pIdx,
+        imageData: `img_${pIdx}`,
+      }));
+
+      const tasks = MarkingTaskFactory.createTasksFromClassification(
+        classificationResult,
+        allPagesOcrData,
+        markingSchemesMap,
+        pageDimensionsMap,
+        standardizedPages
+      );
+      const q13Task = tasks.find((t) => String(t.questionNumber) === '13')!;
+      const q14Task = tasks.find((t) => String(t.questionNumber) === '14')!;
+      expect(q13Task).toBeDefined();
+      expect(q14Task).toBeDefined();
+      expect(q13Task.sourcePages![0]).toBe(19);
+      expect(q14Task.sourcePages![0]).toBe(19);
+      expect(q13Task.sourcePages![0]).toBeLessThanOrEqual(q14Task.sourcePages![0]);
+    });
+
+    it('reconciles Q12e DUAL_AO_LOR aoBreakdown using "awarded"/"max" aliases (lgmo8z)', () => {
+      const res = ScoreAuditor.reconcileLevelOfResponseScore(
+        {
+          type: 'DUAL_AO_LOR',
+          awardedLevel: 2,
+          levelLabel: 'Level 2 (KAA L2 + EV L2)',
+          awardedMarks: 10,
+          maxMarks: 14,
+          aoBreakdown: [
+            { ao: 'KAA', level: 2, awarded: 6, max: 8 },
+            { ao: 'EV', level: 2, awarded: 4, max: 6 },
+          ],
+        },
+        { awardedMarks: 10, totalMarks: 14, scoreText: '10/14' },
+        { totalMarks: 14 },
+        [],
+        '12e'
+      );
+      expect(res.awardedMarks).toBe(10);
+      expect(res.totalMarks).toBe(14);
+      expect(res.scoreText).toBe('10/14');
+      expect(res.rubricEvaluation.aoBreakdown[0].awardedMarks).toBe(6);
+      expect(res.rubricEvaluation.aoBreakdown[0].maxMarks).toBe(8);
+      expect(res.rubricEvaluation.aoBreakdown[1].awardedMarks).toBe(4);
+      expect(res.rubricEvaluation.aoBreakdown[1].maxMarks).toBe(6);
     });
   });
 });
