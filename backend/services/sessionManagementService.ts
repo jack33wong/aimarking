@@ -831,7 +831,10 @@ export class SessionManagementService {
             : qr.annotations,
           studentWork: qr.studentWork,
           pageIndex: qr.pageIndex, // [SYNC FIX] Ensure navigator knows where this question is
-          overallPerformanceSummary: qr.overallPerformanceSummary || qr.feedback
+          overallPerformanceSummary: qr.overallPerformanceSummary || qr.feedback,
+          ...(Array.isArray((qr as any).excludedSubQuestions) && (qr as any).excludedSubQuestions.length > 0
+            ? { excludedSubQuestions: (qr as any).excludedSubQuestions }
+            : {})
         }));
         
         // [SORT FIX] Sort the overall array by questionNumber so UI tabs are perfectly sequential

@@ -71,6 +71,38 @@ export function flattenBlankPageQuestionsResponse(
         return Number.isInteger(n) && n >= 1 && n <= 60 ? n : undefined;
     };
 
+    const resolveMarksWithSpag = (
+        baseMarks: number | undefined,
+        explicitSpagRaw: any,
+        text: string
+    ): number | undefined => {
+        if (baseMarks === undefined) return undefined;
+        const explicitSpag = Number(explicitSpagRaw);
+        const hasExplicitSpag = Number.isInteger(explicitSpag) && explicitSpag >= 1 && explicitSpag <= 10;
+        const spagTextMatch = text.match(/\[\s*\+\s*(\d{1,2})\s*spag\s*marks?\s*\]/i);
+        const textSpag = spagTextMatch ? parseInt(spagTextMatch[1], 10) : 0;
+        const spagMarks = hasExplicitSpag ? explicitSpag : (textSpag >= 1 && textSpag <= 10 ? textSpag : 0);
+        if (spagMarks <= 0) return baseMarks;
+
+        if (hasExplicitSpag) {
+            // Avoid double-counting when the printed content bracket clearly sums with spagMarks to a lower number than baseMarks
+            const contentMatch = text.match(/\[\s*(\d{1,2})\s*marks?\s*\]/i);
+            const contentVal = contentMatch ? parseInt(contentMatch[1], 10) : null;
+            if (contentVal !== null && baseMarks === contentVal + spagMarks) {
+                return baseMarks;
+            }
+            return baseMarks + spagMarks;
+        }
+
+        // Only inferred from text: add SPaG ONLY if the text also explicitly prints `[N marks]` equal to baseMarks
+        const contentMatch = text.match(/\[\s*(\d{1,2})\s*marks?\s*\]/i);
+        const contentVal = contentMatch ? parseInt(contentMatch[1], 10) : null;
+        if (contentVal !== null && contentVal === baseMarks) {
+            return baseMarks + spagMarks;
+        }
+        return baseMarks;
+    };
+
     const toPageIndices = (v: any): number[] | undefined => {
         if (!Array.isArray(v)) return undefined;
         const nums = Array.from(
@@ -93,7 +125,11 @@ export function flattenBlankPageQuestionsResponse(
                 .replace(/^\.+/, '')
                 .replace(/([a-z])\.([a-z])/gi, '$1$2');
             const subText = String(sq.text ?? sq.question_text ?? '').trim();
-            const subMarks = toMarks(sq.marks ?? sq.maxMarks);
+            const subMarks = resolveMarksWithSpag(
+                toMarks(sq.marks ?? sq.maxMarks),
+                sq.spagMarks ?? sq.spag_marks,
+                subText
+            );
             const subPages = toPageIndices(sq.pageIndices ?? sq.pages) ?? inheritedPages;
             const nestedSubs = Array.isArray(sq.subQuestions)
                 ? sq.subQuestions
@@ -143,7 +179,11 @@ export function flattenBlankPageQuestionsResponse(
         const baseNum = String(q?.questionNumber ?? q?.question_number ?? '').trim();
         if (!baseNum) continue;
         const parentText = String(q?.text ?? q?.question_text ?? '').trim();
-        const parentMarks = toMarks(q?.marks ?? q?.maxMarks);
+        const parentMarks = resolveMarksWithSpag(
+            toMarks(q?.marks ?? q?.maxMarks),
+            q?.spagMarks ?? q?.spag_marks,
+            parentText
+        );
         const parentPages = toPageIndices(q?.pageIndices ?? q?.pages);
         if (parentText) {
             flattened.push({

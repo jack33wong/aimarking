@@ -7,6 +7,7 @@ import { MarkingPromptService } from './MarkingPromptService.js';
 import { MarkingResultParser } from './MarkingResultParser.js';
 import { MarkingZoneService } from './MarkingZoneService.js';
 import { MarkingPromptAdapter } from './core/MarkingPromptAdapter.js';
+import { getQuestionSortValue } from './MarkingHelpers.js';
 import {
   resolveSubjectProfile,
   resolveSubjectFamily,
@@ -979,7 +980,7 @@ export class MarkingInstructionService {
         structuredQuestionText += `**[${baseQNum}]**: ${questionText}\n\n`;
       }
       if (normalizedScheme?.subQuestionTexts) {
-        Object.keys(normalizedScheme.subQuestionTexts).sort().forEach(key => {
+        Object.keys(normalizedScheme.subQuestionTexts).sort((a, b) => getQuestionSortValue(a) - getQuestionSortValue(b)).forEach(key => {
           const text = normalizedScheme.subQuestionTexts![key];
           if (text) {
             const displayKey = combineQuestionAndPart(baseQNum, key);
@@ -1053,7 +1054,7 @@ export class MarkingInstructionService {
       // Always append subQuestionTexts (matching English & Maths branches) because
       // MarkingPromptAdapter compacts printed question lines in RAW OCR BLOCKS to `[QT ...]` dividers.
       if (normalizedScheme?.subQuestionTexts) {
-        Object.keys(normalizedScheme.subQuestionTexts).sort().forEach(key => {
+        Object.keys(normalizedScheme.subQuestionTexts).sort((a, b) => getQuestionSortValue(a) - getQuestionSortValue(b)).forEach(key => {
           const text = normalizedScheme.subQuestionTexts![key];
           if (text) {
             const displayKey = combineQuestionAndPart(baseQNum, key);
@@ -1112,7 +1113,7 @@ export class MarkingInstructionService {
       }
 
       if (normalizedScheme.subQuestionTexts) {
-        Object.keys(normalizedScheme.subQuestionTexts).sort().forEach(key => {
+        Object.keys(normalizedScheme.subQuestionTexts).sort((a, b) => getQuestionSortValue(a) - getQuestionSortValue(b)).forEach(key => {
           const text = normalizedScheme.subQuestionTexts![key];
           if (text) {
             const displayKey = combineQuestionAndPart(baseQNum, key);

@@ -462,6 +462,7 @@ export interface MarkingContextQuestionResult {
   pageIndex?: number;        // Page index for navigation
   parts: QuestionPart[];     // Nested parts (main + sub-questions)
   rubricEvaluation?: any;    // Level-of-Response rubric evaluation & 3-part coaching block
+  excludedSubQuestions?: Array<{ subQuestion: string; reason?: string; maxMarks?: number }>; // Scoped-mode unattempted/excluded parts not counted in denominator
 }
 
 

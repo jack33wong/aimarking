@@ -651,11 +651,23 @@ export async function executeMarkingForQuestion(
     );
 
     const skippedSubQuestionsInScopedMode = new Set<string>();
+    const excludedSubQuestionsInScopedMode: Array<{ subQuestion: string; reason: string; maxMarks?: number }> = [];
+    const seenExcludedKeys = new Set<string>();
     if ((task as any).isScopedMarking) {
       enrichedAnnotations.forEach((anno: any) => {
         if (anno.action === 'not_attempted' || anno.isUnattempted) {
-          const sqKey = String(anno.subQuestion || '').replace(/[()\s]/g, '').toLowerCase();
-          if (sqKey) skippedSubQuestionsInScopedMode.add(sqKey);
+          const rawSq = String(anno.subQuestion || '').trim();
+          const sqKey = rawSq.replace(/[()\s]/g, '').toLowerCase();
+          if (sqKey) {
+            skippedSubQuestionsInScopedMode.add(sqKey);
+            if (!seenExcludedKeys.has(sqKey)) {
+              seenExcludedKeys.add(sqKey);
+              excludedSubQuestionsInScopedMode.push({
+                subQuestion: rawSq,
+                reason: String(anno.reasoning || 'Not attempted').trim()
+              });
+            }
+          }
         }
       });
       enrichedAnnotations = enrichedAnnotations.filter(
@@ -769,6 +781,7 @@ export async function executeMarkingForQuestion(
 
         const allSubEntries = Object.entries(rawSubMaxScores)
           .map(([rawKey, rawVal]) => ({
+            rawKey: String(rawKey || '').trim(),
             key: withPrefix(normKey(rawKey)),
             maxVal: Number(rawVal) || 0
           }))
@@ -813,23 +826,66 @@ export async function executeMarkingForQuestion(
             const unannotatedSibling = !hasParentLevelAnnotation && markedSubQuestions.size > 0;
             if (excludedUpstream || unannotatedSibling) {
               effectiveSkippedSubQuestions.add(entry.key);
+              if (!seenExcludedKeys.has(entry.key)) {
+                seenExcludedKeys.add(entry.key);
+                excludedSubQuestionsInScopedMode.push({
+                  subQuestion: entry.rawKey,
+                  reason: excludedUpstream ? 'Skipped / not detected in scope' : 'Not attempted',
+                  maxMarks: entry.maxVal
+                });
+              }
             }
           }
         }
 
-        if (effectiveSkippedSubQuestions.size > 0) {
+        if (effectiveSkippedSubQuestions.size > 0 && schemeSubEntries.length > 0) {
           let deductedSkippedMarks = 0;
+          let schemeFullSubSum = 0;
           const countedKeys = new Set<string>();
+          const countedLabels: string[] = [];
+          const entryByNormKey = new Map<string, { rawKey: string; key: string; maxVal: number }>();
+
           for (const entry of schemeSubEntries) {
+            schemeFullSubSum += entry.maxVal;
+            entryByNormKey.set(entry.key, entry);
             if (effectiveSkippedSubQuestions.has(entry.key) && !countedKeys.has(entry.key)) {
               countedKeys.add(entry.key);
+              countedLabels.push(entry.rawKey);
               deductedSkippedMarks += entry.maxVal;
             }
           }
-          if (deductedSkippedMarks > 0 && parsedScore.totalMarks > deductedSkippedMarks) {
-            const adjustedTotal = Math.max(parsedScore.awardedMarks, parsedScore.totalMarks - deductedSkippedMarks);
+
+          // Account for separate SPaG max marks on included LoR sub-questions when scheme maxVal is content-only
+          let extraIncludedSpagMax = 0;
+          const subRubricsObj = (markingResult as any).subQuestionRubrics;
+          if (subRubricsObj && typeof subRubricsObj === 'object') {
+            for (const [rk, rv] of Object.entries(subRubricsObj)) {
+              const nk = withPrefix(normKey(rk));
+              if (!nk || countedKeys.has(nk)) continue;
+              const spagMax = Number((rv as any)?.spag?.maxMarks || 0);
+              const contentMax = Number((rv as any)?.maxMarks || 0);
+              const schemeEntry = entryByNormKey.get(nk);
+              if (spagMax > 0 && contentMax > 0 && schemeEntry && schemeEntry.maxVal === contentMax) {
+                extraIncludedSpagMax += spagMax;
+              }
+            }
+          }
+
+          // Enrich excludedSubQuestionsInScopedMode with maxMarks where matched
+          for (const ex of excludedSubQuestionsInScopedMode) {
+            const nk = withPrefix(normKey(ex.subQuestion));
+            const matchEntry = entryByNormKey.get(nk);
+            if (matchEntry && !ex.maxMarks) {
+              ex.maxMarks = matchEntry.maxVal;
+            }
+          }
+
+          const expectedIncludedTotal = schemeFullSubSum - deductedSkippedMarks + extraIncludedSpagMax;
+          if (deductedSkippedMarks > 0 && expectedIncludedTotal > 0 && parsedScore.totalMarks > expectedIncludedTotal) {
+            const adjustedTotal = Math.max(parsedScore.awardedMarks, expectedIncludedTotal);
+            const actualDelta = parsedScore.totalMarks - adjustedTotal;
             console.log(
-              `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${Array.from(countedKeys).join(', ')}] (-${deductedSkippedMarks} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
+              `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${countedLabels.join(', ')}] (-${actualDelta} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
             );
             parsedScore.totalMarks = adjustedTotal;
             parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;
@@ -950,6 +1006,7 @@ export async function executeMarkingForQuestion(
       semanticZones: semanticZones,
       rubricEvaluation: reconciledRubricEval,
       subQuestionRubrics: (markingResult as any).subQuestionRubrics || undefined,
+      ...(excludedSubQuestionsInScopedMode.length > 0 ? { excludedSubQuestions: excludedSubQuestionsInScopedMode } : {}),
       meta: (markingResult as any).meta,
       isError: (markingResult as any).isError,
       hasDensityError: (markingResult as any).hasDensityError,

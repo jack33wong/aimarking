@@ -507,6 +507,114 @@ export function reconcileAndValidatePaperBudgets(params: {
         }
       }
     }
+
+    // 4. Deterministic In-Scope Missing Sub-Question Recovery (e.g. prevents dropped Q1.8)
+    // Only triggers for generic/digital-structure tasks where a sub-question known in DigitalPaperStructure
+    // is missing from the task's extracted sub-questions AND confirmed present in OCR on task.sourcePages.
+    if (
+      scheme.isGeneric &&
+      digitalPaperStructure?.questions?.length &&
+      Array.isArray(task.sourcePages) &&
+      task.sourcePages.length > 0 &&
+      Array.isArray(task.mathBlocks) &&
+      task.mathBlocks.length > 0
+    ) {
+      const knownSubNorms = new Set<string>();
+      const addKnown = (raw: string) => {
+        const nk = normQuestionKey(String(raw || '').trim());
+        if (nk && nk !== normQuestionKey(baseQNum)) knownSubNorms.add(nk);
+      };
+      Object.keys(task.subQuestionPageMap || {}).forEach(addKnown);
+      Object.keys(scheme.subQuestionTexts || {}).forEach(addKnown);
+      if (Array.isArray(scheme.subQuestionNumbers)) {
+        scheme.subQuestionNumbers.forEach(addKnown);
+      }
+
+      const sourcePageSet = new Set<number>(task.sourcePages.map((p: any) => Number(p)));
+      const pageOcrTextByPage = new Map<number, string>();
+      for (const b of task.mathBlocks) {
+        const pIdx = Number((b as any)?.pageIndex);
+        if (!sourcePageSet.has(pIdx)) continue;
+        const txt = String((b as any)?.text || (b as any)?.mathpixLatex || (b as any)?.googleVisionText || '').trim();
+        if (!txt) continue;
+        pageOcrTextByPage.set(pIdx, `${pageOcrTextByPage.get(pIdx) || ''} ${txt}`);
+      }
+
+      const recoveredLabels: string[] = [];
+      for (const dq of digitalPaperStructure.questions) {
+        const rawDqKey = String(dq?.questionNumber || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+        if (!rawDqKey || rawDqKey === baseQNum) continue;
+        if (cleanBaseNumber(rawDqKey) !== baseQNum) continue;
+        const fullKey = normalizeQuestionKeyForBase(baseQNum, rawDqKey);
+        const dqNorm = normQuestionKey(fullKey);
+        if (!fullKey || fullKey === baseQNum || knownSubNorms.has(dqNorm)) continue;
+        const dqMarks = toPositiveMark(dq?.marks);
+        if (!dqMarks) continue;
+
+        const dqText = String(dq?.text || '').trim();
+        const dotPartMatch = fullKey.match(/^(\d+)\.(\d+)$/);
+        const paddedMajor = dotPartMatch ? `0?${dotPartMatch[1]}` : '';
+        const partRegex = dotPartMatch
+          ? new RegExp(`(?:^|\\s)${paddedMajor}\\s*[.\\s]\\s*${dotPartMatch[2]}(?:\\s|$)`)
+          : null;
+        const textSnippet = dqText.toLowerCase().replace(/\s+/g, ' ').slice(0, 28);
+
+        let matchedPage: number | null = null;
+        for (const [pIdx, pOcr] of pageOcrTextByPage.entries()) {
+          const ocrLower = pOcr.toLowerCase().replace(/\s+/g, ' ');
+          const matchedByNumber = Boolean(partRegex && partRegex.test(ocrLower));
+          const matchedByText = textSnippet.length >= 16 && ocrLower.includes(textSnippet);
+          if (matchedByNumber || matchedByText) {
+            matchedPage = pIdx;
+            break;
+          }
+        }
+        if (matchedPage === null) continue;
+
+        knownSubNorms.add(dqNorm);
+        if (!scheme.subQuestionMaxScores || typeof scheme.subQuestionMaxScores !== 'object') {
+          scheme.subQuestionMaxScores = {};
+        }
+        scheme.subQuestionMaxScores[fullKey] = dqMarks;
+        if (!scheme.subQuestionTexts || typeof scheme.subQuestionTexts !== 'object') {
+          scheme.subQuestionTexts = {};
+        }
+        if (dqText && !scheme.subQuestionTexts[fullKey]) {
+          scheme.subQuestionTexts[fullKey] = dqText;
+        }
+        if (!Array.isArray(scheme.subQuestionNumbers)) {
+          scheme.subQuestionNumbers = [];
+        }
+        if (!scheme.subQuestionNumbers.includes(fullKey)) {
+          scheme.subQuestionNumbers.push(fullKey);
+        }
+        if (!task.subQuestionPageMap || typeof task.subQuestionPageMap !== 'object') {
+          task.subQuestionPageMap = {};
+        }
+        task.subQuestionPageMap[fullKey] = [matchedPage];
+
+        const workMarker = `[SUB-QUESTION ${fullKey}]`;
+        const currentWork = String(task.classificationStudentWork || '');
+        if (!currentWork.toLowerCase().includes(workMarker.toLowerCase())) {
+          task.classificationStudentWork =
+            `${currentWork}${currentWork.trim() ? '\n\n' : ''}${workMarker}\n(Check attached page image and RAW OCR BLOCKS for student answer)`;
+        }
+        recoveredLabels.push(fullKey);
+      }
+
+      if (recoveredLabels.length > 0) {
+        const updatedChildEntries = getChildEntries(scheme.subQuestionMaxScores || {});
+        if (updatedChildEntries.length > 0) {
+          const updatedSum = updatedChildEntries.reduce((acc, [, v]) => acc + v, 0);
+          scheme.totalMarks = updatedSum;
+          scheme.parentQuestionMarks = updatedSum;
+        }
+        if (!repairedQuestions.includes(baseQNum)) repairedQuestions.push(baseQNum);
+        console.log(
+          `🔧 [SUBQ-RECOVERY] Q${baseQNum}: Recovered missing in-scope sub-question(s) [${recoveredLabels.join(', ')}] from DigitalPaperStructure.`
+        );
+      }
+    }
   }
 
   const sumOfTasks = markingTasks.reduce((acc, t) => acc + Number(t?.markingScheme?.totalMarks || 0), 0);

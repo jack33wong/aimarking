@@ -184,11 +184,15 @@ describe('MarkingPipelineService V2 5-Fix Suite', () => {
             expect(wA).toBeCloseTo(11.01, 5);
             expect(wB).toBeCloseTo(11.02, 5);
             expect(wRomanI).toBeCloseTo(11.0001, 5);
-            expect(wNumeric).toBeCloseTo(11.1, 5);
-            expect(wDecimal).toBeCloseTo(11.1002, 5);
+            expect(wNumeric).toBeCloseTo(11.001, 5);
+            expect(wDecimal).toBeCloseTo(11.0010002, 7);
             expect(wPrefixed).toBeCloseTo(11.03, 5);
             expect(wA).toBeLessThan(wB);
             expect(wB).toBeLessThan(wPrefixed);
+            expect(wNumeric).toBeLessThan(wDecimal);
+            expect(getInstanceMinWeight({ subQuestions: [{ part: '2' }] }, '11')).toBeLessThan(
+                getInstanceMinWeight({ subQuestions: [{ part: '10' }] }, '11')
+            );
         });
     });
 

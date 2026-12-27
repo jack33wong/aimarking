@@ -14,6 +14,23 @@ import {
     type SubjectProfile
 } from '../../config/subjectProfiles.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
+import { getQuestionSortValue } from './MarkingHelpers.js';
+
+function truncateCleanly(text: string, maxChars: number): string {
+    const str = String(text || '');
+    if (str.length <= maxChars) return str;
+    const slice = str.slice(0, maxChars);
+    const lastNewline = slice.lastIndexOf('\n');
+    const lastPeriod = slice.lastIndexOf('. ');
+    const lastSpace = slice.lastIndexOf(' ');
+    const minCut = Math.floor(maxChars * 0.7);
+    const cutIdx =
+        lastNewline >= minCut ? lastNewline :
+        lastPeriod >= minCut ? lastPeriod + 1 :
+        lastSpace >= minCut ? lastSpace :
+        maxChars;
+    return `${slice.slice(0, cutIdx).trimEnd()}... [truncated]`;
+}
 
 /**
  * Service to build and format marking context for follow-up chat.
@@ -113,9 +130,11 @@ export class ChatContextBuilder {
                             ? cleanMappedLine
                             : rawStudentText;
 
-                // Rescue tiny trailing fragments (e.g. "this") using clean sub-question lines when available
+                // Rescue tiny trailing fragments (e.g. "this") ONLY when cleanMappedLine did not match a distinct line
+                // so separate short lines inside a sub-question (e.g. Q1.6 line 1 "Warm temperature of seas",
+                // line 2 "Strong winds") are never concatenated together.
                 const wordCount = studentWork ? studentWork.split(/\s+/).filter(Boolean).length : 0;
-                if (studentWork.length < 15 && wordCount <= 2 && part && typeof qr.studentWork === 'string') {
+                if (!cleanMappedLine && studentWork.length < 15 && wordCount <= 2 && part && typeof qr.studentWork === 'string') {
                     const normalizedPart = part.toLowerCase().startsWith(questionNumber.toLowerCase())
                         ? part
                         : `${questionNumber}${part}`;
@@ -127,17 +146,17 @@ export class ChatContextBuilder {
                     );
                     const sectionMatch = qr.studentWork.match(sectionRe);
                     if (sectionMatch && sectionMatch[1]) {
-                        const cleanJoined = sectionMatch[1]
+                        const cleanLines = sectionMatch[1]
                             .split('\n')
                             .map((line: string) => line.replace(/\[ID:[^\]]+\]\s*/g, '').trim())
-                            .filter(Boolean)
-                            .join(' ')
-                            .replace(/\s+/g, ' ')
-                            .trim();
-                        if (cleanJoined.length > studentWork.length) {
-                            studentWork = cleanJoined.length > 120
-                                ? `${cleanJoined.slice(0, 117).trimEnd()}…`
-                                : cleanJoined;
+                            .filter(Boolean);
+                        if (cleanLines.length === 1) {
+                            const cleanJoined = cleanLines[0].replace(/\s+/g, ' ').trim();
+                            if (cleanJoined.length > studentWork.length) {
+                                studentWork = cleanJoined.length > 120
+                                    ? `${cleanJoined.slice(0, 117).trimEnd()}…`
+                                    : cleanJoined;
+                            }
                         }
                     }
                 }
@@ -197,6 +216,13 @@ export class ChatContextBuilder {
                     if (a.part === '') return -1;
                     if (b.part === '') return 1;
 
+                    // Numeric/decimal sub-questions (e.g. "1.1", "1.2", "1.10") use canonical numeric ordering
+                    if (/\d/.test(a.part) || /\d/.test(b.part)) {
+                        const diff = getQuestionSortValue(a.part) - getQuestionSortValue(b.part);
+                        if (diff !== 0) return diff;
+                        return a.part.localeCompare(b.part, undefined, { numeric: true, sensitivity: 'base' });
+                    }
+
                     // Smart sort for sub-questions: ai, aii, b, etc.
                     // Extract letter (a, b, c) and roman numeral (i, ii, iii)
                     const parseSubQ = (subQ: string) => {
@@ -222,9 +248,13 @@ export class ChatContextBuilder {
                     return parsedA.roman - parsedB.roman;
                 });
 
+            const excludedSubQuestions = Array.isArray((qr as any).excludedSubQuestions) && (qr as any).excludedSubQuestions.length > 0
+                ? (qr as any).excludedSubQuestions
+                : undefined;
+
             return {
                 number: String(qr.questionNumber),
-                text: (qr.databaseQuestionText || questionText).substring(0, 1000),
+                text: truncateCleanly(qr.databaseQuestionText || questionText, 4000),
                 scheme: qr.promptMarkingScheme || schemeSummary || '',
                 totalMarks: qr.score?.totalMarks || 0,
                 earnedMarks: qr.score?.awardedMarks || 0,
@@ -232,7 +262,8 @@ export class ChatContextBuilder {
                 pageIndex: qr.pageIndex,
                 parts: parts,
                 studentWork: typeof qr.studentWork === 'string' ? qr.studentWork : undefined,
-                rubricEvaluation: (qr as any).rubricEvaluation || undefined
+                rubricEvaluation: (qr as any).rubricEvaluation || undefined,
+                ...(excludedSubQuestions ? { excludedSubQuestions } : {})
             };
         });
 
@@ -782,6 +813,14 @@ export class ChatContextBuilder {
                         prompt += `  - [${m.icon}] ${m.code}${workLabel} ${cleanReasoning ? `(${cleanReasoning})` : ''}\n`;
                     });
                 });
+
+                // Explicitly report excluded/unattempted sub-questions omitted from the denominator so chat never claims they scored 0/1
+                if (Array.isArray(q.excludedSubQuestions) && q.excludedSubQuestions.length > 0) {
+                    const summary = q.excludedSubQuestions
+                        .map(e => `${e.subQuestion}${e.reason ? ` — ${e.reason}` : ''}`)
+                        .join('; ');
+                    prompt += `*(Excluded from score denominator — not penalized: ${summary})*\n`;
+                }
 
                 // Flag skipped lettered sub-questions (e.g. 10a,10b,10c,10e,10f -> missing 10d) when below full marks
                 if (q.earnedMarks < q.totalMarks && Array.isArray(q.parts) && q.parts.length >= 2) {

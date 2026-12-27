@@ -663,9 +663,17 @@ export function logAnnotationSummary(allQuestionResults: QuestionResult[], marki
         }
         let subAwarded: number;
         if (matchedRubric && typeof matchedRubric.awardedMarks === 'number') {
-          subAwarded = matchedRubric.awardedMarks;
-          if (subTotal <= 0 && typeof matchedRubric.maxMarks === 'number' && matchedRubric.maxMarks > 0) {
-            subTotal = matchedRubric.maxMarks;
+          const spagAw = matchedRubric.spag && typeof matchedRubric.spag.awardedMarks === 'number'
+            ? Math.max(0, matchedRubric.spag.awardedMarks)
+            : 0;
+          const spagMax = matchedRubric.spag && typeof matchedRubric.spag.maxMarks === 'number'
+            ? Math.max(0, matchedRubric.spag.maxMarks)
+            : 0;
+          subAwarded = matchedRubric.awardedMarks + spagAw;
+          if (spagMax > 0 && subTotal > 0 && typeof matchedRubric.maxMarks === 'number' && subTotal === matchedRubric.maxMarks) {
+            subTotal = subTotal + spagMax;
+          } else if (subTotal <= 0 && typeof matchedRubric.maxMarks === 'number' && matchedRubric.maxMarks > 0) {
+            subTotal = matchedRubric.maxMarks + spagMax;
           }
         } else {
           subAwarded = countAwardedMarksFromAnnotationTexts(subs.get(key)!, subTotal > 0 ? subTotal : undefined);
@@ -1299,18 +1307,22 @@ export function getQuestionSortValue(questionNumber: string | number | null | un
   const paperOffset = paperMatch ? (parseInt(paperMatch[1], 10) - 1) * 1000 : 0;
   const cleanQStr = paperMatch ? str.slice(paperMatch[0].length).trim() : str;
 
-  // 🛑 THE FIX: Find the first occurrence of a number to handle "q5", "Question 2.8", etc.
-  const baseMatch = cleanQStr.match(/(\d+(?:\.\d+)?)/);
+  // 🛑 THE FIX: Parse major.minor separately so "1.10" (1.010) sorts AFTER "1.2" (1.002) and "1.9" (1.009)
+  const baseMatch = cleanQStr.match(/(\d+)(?:\.(\d+))?/);
   if (!baseMatch) return Infinity;
-  const baseNum = parseFloat(baseMatch[1]);
+  const major = parseInt(baseMatch[1], 10);
+  const minor = baseMatch[2] !== undefined ? parseInt(baseMatch[2], 10) : null;
 
-  let remaining = cleanQStr.substring(baseMatch.index! + baseMatch[1].length).replace(/[\(\)\[\]]/g, '').trim();
-  let weight = baseNum;
+  let remaining = cleanQStr.substring(baseMatch.index! + baseMatch[0].length).replace(/[\(\)\[\]]/g, '').trim();
+  let weight = major + (minor !== null ? minor * 0.001 : 0);
 
   // 🛡️ [GENERIC OFFSET]: Pure numbers (e.g. "2") are continuations. 
   // ⚠️ [WARNING]: This is now handled in the MarkingPipelineService via Density-Aware sorting.
   // We keep weights standard here to avoid breaking GCSE stem hierarchy.
   if (!remaining) return paperOffset + weight;
+
+  const alphaScale = minor !== null ? 0.00001 : 0.01;
+  const secondaryScale = minor !== null ? 0.0000001 : 0.0001;
 
   // 2. Extract Alpha Part (e.g. "a" from "ai")
   // Only extract as alpha if it's NOT a standalone roman numeral
@@ -1318,7 +1330,7 @@ export function getQuestionSortValue(questionNumber: string | number | null | un
   const alphaMatch = remaining.match(/^([a-z])/i);
   if (alphaMatch && !isRomanOnly) {
     const letter = alphaMatch[1].toLowerCase();
-    weight += (letter.charCodeAt(0) - 'a'.charCodeAt(0) + 1) * 0.01;
+    weight += (letter.charCodeAt(0) - 'a'.charCodeAt(0) + 1) * alphaScale;
     remaining = remaining.substring(alphaMatch[1].length);
   }
 
@@ -1332,12 +1344,12 @@ export function getQuestionSortValue(questionNumber: string | number | null | un
   };
 
   if (romanMap[remaining]) {
-    weight += romanMap[remaining] * 0.0001;
+    weight += romanMap[remaining] * secondaryScale;
   } else {
     // Check for numeric sub-part anywhere in the remaining string (e.g. 1, 2 from "(1)", or "SUB-QUESTION 2")
     const numMatch = remaining.match(/(\d+)/);
     if (numMatch) {
-      weight += parseInt(numMatch[1]) * 0.0001;
+      weight += parseInt(numMatch[1]) * secondaryScale;
     }
   }
 

@@ -137,14 +137,24 @@ export class ScoreAuditor {
                 anns.forEach(a => survivorList.push(a));
                 const contentAwarded = Math.max(0, Number(matchedRubric.awardedMarks || 0));
                 const spagAwarded = matchedRubric.spag ? Math.max(0, Number(matchedRubric.spag.awardedMarks || 0)) : 0;
-                const rubricMax = Math.max(0, Number(matchedRubric.maxMarks || 0)) + (matchedRubric.spag ? Math.max(0, Number(matchedRubric.spag.maxMarks || 0)) : 0);
-                const cap = hasExplicitSubBudget ? budget : (rubricMax > 0 ? rubricMax : effectiveSubBudget);
-                const subAwarded = cap < 99 ? Math.min(contentAwarded + spagAwarded, cap) : (contentAwarded + spagAwarded);
+                const spagMax = matchedRubric.spag ? Math.max(0, Number(matchedRubric.spag.maxMarks || 0)) : 0;
+                const contentMaxFromRubric = Math.max(0, Number(matchedRubric.maxMarks || 0));
+                const rubricMax = contentMaxFromRubric + spagMax;
+                const effectiveBudgetWithSpag = (
+                    hasExplicitSubBudget && spagMax > 0 && contentMaxFromRubric > 0 && budget === contentMaxFromRubric
+                )
+                    ? budget + spagMax
+                    : (hasExplicitSubBudget ? budget : (rubricMax > 0 ? rubricMax : effectiveSubBudget));
+                const clampedContent = contentMaxFromRubric > 0 ? Math.min(contentAwarded, contentMaxFromRubric) : contentAwarded;
+                const clampedSpag = spagMax > 0 ? Math.min(spagAwarded, spagMax) : spagAwarded;
+                const subAwarded = effectiveBudgetWithSpag < 99
+                    ? Math.min(clampedContent + clampedSpag, effectiveBudgetWithSpag)
+                    : (clampedContent + clampedSpag);
                 grandTotal += subAwarded;
                 rubricMap.delete(normalizedBucketKey);
 
                 if (hasExplicitSubBudget && !bypassSubGuillotineForGeneric) {
-                    inferredTotalMarks += budget;
+                    inferredTotalMarks += effectiveBudgetWithSpag;
                 } else if (rubricMax > 0) {
                     inferredTotalMarks += rubricMax;
                 }

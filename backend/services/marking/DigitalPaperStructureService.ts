@@ -25,6 +25,7 @@ import {
 } from '../../domain/marking/QuestionBudgetResolver.js';
 import { combineQuestionAndPart, getBaseQuestionNumber, normalizeSubQuestionPart } from '../../utils/TextNormalizationUtils.js';
 import { flattenBlankPageQuestionsResponse } from './MarkingSchemeParserService.js';
+import { CatalogCompletenessValidator } from './catalog/CatalogCompletenessValidator.js';
 
 function stripJsonCodeFences(raw: string): string {
   return String(raw || '')
@@ -262,6 +263,7 @@ Rules:
 - Nested letter/roman parts: Question 7 (a)(i) -> questionNumber "7", part "ai".
 - Single-part questions: set "subQuestions": [] and put integer "marks" at root.
 - Multi-part questions: set root "marks": null and put exact integer "marks" on EVERY sub-question (read "[1 mark]", "[2 marks]", "(4)", etc.).
+- If a question/sub-question explicitly prints separate SPaG marks (e.g. "[9 marks] [+3 SPaG marks]"), set "marks" to the combined total (e.g. 12) or include "spagMarks": 3 alongside content "marks": 9.
 - Ignore cover pages, candidate instructions, blank pages, copyright notices, barcodes, and "DO NOT WRITE IN THIS AREA".
 - Include EVERY question present in this chunk verbatim.`;
 
@@ -376,8 +378,36 @@ Rules:
       let chosenQuestions = liteQuestions;
       let chosenMaps = buildStructureMapsFromQuestions(liteQuestions);
 
-      // Mathematical Checksum + Automatic Lite -> Helium Escalation
+      // Mathematical Checksum + Multi-Option Verification + Automatic Lite -> Helium Escalation
+      let multiOptionVerified = false;
       if (coverTotalMarks && coverTotalMarks > 0 && chosenMaps.extractedTotalMarks !== coverTotalMarks) {
+        if (chosenMaps.extractedTotalMarks > coverTotalMarks) {
+          const coverEvidenceText = pageTexts
+            .slice(0, 2)
+            .map((p) => String(p.text || ''))
+            .join('\n');
+          const validation = CatalogCompletenessValidator.assessStandaloneQuestionPaperCompleteness({
+            extractedQuestions: chosenQuestions,
+            paperStatedTotal: coverTotalMarks,
+            subject: label,
+            paperCode: normCode || paperCode,
+            coverEvidenceText,
+          });
+          if (validation.isComplete) {
+            multiOptionVerified = true;
+            console.log(
+              `⚡ [DIGITAL-STRUCTURE] Multi-option paper verified (${chosenMaps.extractedTotalMarks} raw extracted > ${coverTotalMarks} candidate total) for ${label} — skipping Helium escalation.`
+            );
+          }
+        }
+      }
+
+      if (
+        !multiOptionVerified &&
+        coverTotalMarks &&
+        coverTotalMarks > 0 &&
+        chosenMaps.extractedTotalMarks !== coverTotalMarks
+      ) {
         console.warn(
           `⚠️ [DIGITAL-STRUCTURE] Lite checksum mismatch (${chosenMaps.extractedTotalMarks}/${coverTotalMarks}) for ${label} — escalating once to gemini-helium (0 Vision tokens)...`
         );
@@ -408,7 +438,7 @@ Rules:
 
       const pageQuestionLists = this.buildPageQuestionLists(chosenQuestions, pageTexts.length, geometryResults);
       const checksumMatched = Boolean(
-        !coverTotalMarks || coverTotalMarks <= 0 || chosenMaps.extractedTotalMarks === coverTotalMarks
+        multiOptionVerified || !coverTotalMarks || coverTotalMarks <= 0 || chosenMaps.extractedTotalMarks === coverTotalMarks
       );
 
       console.log(

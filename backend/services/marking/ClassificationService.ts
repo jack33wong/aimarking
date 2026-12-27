@@ -641,6 +641,19 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
             if (isFullPage || hasInScopeQuestion) {
               scopedTasks.push(task);
             }
+          } else if (markingScope.type === 'attempted_only') {
+            const allPagesBlank =
+              Array.isArray(task.pageIndices) &&
+              task.pageIndices.length > 0 &&
+              Array.isArray(resolvedPageMaps) &&
+              resolvedPageMaps.length > 0 &&
+              task.pageIndices.every((pIdx: number) => {
+                const mapEntry = resolvedPageMaps.find((m: any) => m?.pageIndex === pIdx);
+                return mapEntry?.category === 'questionOnly';
+              });
+            if (!allPagesBlank) {
+              scopedTasks.push(task);
+            }
           } else {
             scopedTasks.push(task);
           }
