@@ -672,6 +672,12 @@ export class ExamCatalogRepository {
           `⚠️ [AUTO-CATALOG] ${missingTextKeys.length} sub-question(s) present in mark scheme but no stem text was extracted: ${missingTextKeys.join(', ')} (saved with text_missing=true)`
         );
       }
+      if (totalSubQuestions >= 4 && missingTextKeys.length / totalSubQuestions > 0.5) {
+        console.warn(
+          `🚫 [AUTO-CATALOG] Skipping QP persistence for ${docId}: ${missingTextKeys.length}/${totalSubQuestions} sub-questions missing stem text (>50%) — refusing to save corrupted QP.`
+        );
+        return;
+      }
       if (schemeHasKeys && reconciledTotal !== totalPaperMarks) {
         console.warn(`⚠️ [AUTO-CATALOG] Reconciled question marks (${reconciledTotal}) != mark scheme total (${totalPaperMarks}) for ${docId}`);
       }

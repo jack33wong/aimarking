@@ -640,7 +640,8 @@ export function extractDeterministicInstructionProfile(customText?: string): Par
 
   // 5. Focus areas
   const focusAreas: string[] = [];
-  if (/\bunits?\b/i.test(raw)) focusAreas.push('Units accuracy');
+  const rawWithoutExamUnits = raw.replace(/\bunit\s*\d+[a-z]?\b/gi, '');
+  if (/\bunits?\b/i.test(rawWithoutExamUnits)) focusAreas.push('Units accuracy');
   if (/\b(?:method\s+marks?|working\s+out|show(?:ing)?\s+working)\b/i.test(raw)) focusAreas.push('Method & working marks');
   if (/\b(?:weakness(?:es)?|mistakes?|errors?|where\s+i\s+lost\s+marks?)\b/i.test(raw)) focusAreas.push('Weaknesses & mark losses');
   if (/\b(?:spag|spelling|punctuation|grammar)\b/i.test(raw)) focusAreas.push('SPaG / technical accuracy');

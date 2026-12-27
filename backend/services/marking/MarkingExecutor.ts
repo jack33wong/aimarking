@@ -17,7 +17,7 @@ import { ScoreAuditor } from './core/ScoreAuditor.js';
 import { enrichAnnotationsWithPositions } from './AnnotationEnrichmentService.js';
 import { sanitizeAiLineId, getQuestionSortValue } from './MarkingHelpers.js';
 import { combineQuestionAndPart, getScopedBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
-import { resolveAnnotationSubQuestionLabel } from '../../domain/curriculum/index.js';
+import { resolveAnnotationSubQuestionLabel, parseAwardedMarkValue } from '../../domain/curriculum/index.js';
 import { SecondPassVerifier } from './verification/SecondPassVerifier.js';
 import { extractPrintedTotalMarksFromQuestionText } from './stages/PipelineQuotaHelpers.js';
 import { sanitizeStudentInstructionText } from './MarkingPromptService.js';
@@ -27,6 +27,92 @@ export interface StudentInstructionOpts {
   isMultiPaperDeferred?: boolean;
   markedFileName?: string;
   profile?: UserInstructionProfile | null;
+}
+
+/**
+ * Sums explicit printed mark allocations (e.g. `(3)`, `[4 marks]`, `(2 marks)`) in question text,
+ * ignoring `(Total for Question X = N marks)` banners so totals are never double-counted.
+ */
+export function extractPrintedMarksTotal(questionText: string): number {
+  const raw = String(questionText || '').trim();
+  if (!raw) return 0;
+
+  let total = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    if (/\btotal\s+for\s+(?:question|section|paper)\b/i.test(line)) continue;
+
+    // 1. Explicit [N mark(s)] / (N mark(s)) anywhere on the line
+    let lineMatchedExplicit = false;
+    for (const m of line.matchAll(/[\[(]\s*(\d{1,2})\s*marks?\s*[\])]/gi)) {
+      const val = Number(m[1]);
+      if (val >= 1 && val <= 30) {
+        total += val;
+        lineMatchedExplicit = true;
+      }
+    }
+    if (lineMatchedExplicit) continue;
+
+    // 2. Trailing parenthesized mark count at end of line, e.g. "... evolution. (4)"
+    const trailing = line.match(/(?:^|\s)\((\d{1,2})\)\s*$/);
+    if (trailing) {
+      const val = Number(trailing[1]);
+      if (val >= 1 && val <= 30) {
+        total += val;
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Reconciles point-based annotations after `SecondPassVerifier` adjusts `awardedMarks`
+ * so the rendered ticks on the page stay consistent with the verified score.
+ */
+export function reconcileAnnotationsWithVerifiedScore(
+  finalAnnotations: any[],
+  preCapAnnotations: any[],
+  verifiedAwardedMarks: number
+): any[] {
+  const target = Math.max(0, Number(verifiedAwardedMarks) || 0);
+  const result = Array.isArray(finalAnnotations) ? [...finalAnnotations] : [];
+  const candidates = Array.isArray(preCapAnnotations) ? preCapAnnotations : [];
+
+  const tickValue = (a: any): number => {
+    if (!a || a.action !== 'tick' || a.isUnattempted) return 0;
+    const v = Number(parseAwardedMarkValue(a.text || '0', a.action));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  };
+  const annoKey = (a: any): string =>
+    a?.id
+      ? `id:${a.id}`
+      : `pos:${String(a?.line_id || a?.step_id || '')}|${String(a?.subQuestion || '')}|${String(a?.reasoning || '')}`;
+
+  const existingKeys = new Set(result.map(annoKey));
+  let currentTickSum = result.reduce((sum, a) => sum + tickValue(a), 0);
+
+  if (target > currentTickSum) {
+    for (const cand of candidates) {
+      if (currentTickSum >= target) break;
+      const val = tickValue(cand);
+      if (val <= 0) continue;
+      const key = annoKey(cand);
+      if (existingKeys.has(key)) continue;
+      if (currentTickSum + val <= target) {
+        result.push(cand);
+        existingKeys.add(key);
+        currentTickSum += val;
+      }
+    }
+  } else if (target < currentTickSum) {
+    for (let i = result.length - 1; i >= 0 && currentTickSum > target; i--) {
+      const val = tickValue(result[i]);
+      if (val <= 0) continue;
+      result.splice(i, 1);
+      currentTickSum -= val;
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -730,7 +816,32 @@ export async function executeMarkingForQuestion(
       (task.markingScheme as any)?.isUserUploadedLocked ||
       (task.markingScheme as any)?.paperTitle === 'Custom Uploaded Marking Scheme'
     );
-    const isSchemeMismatchOverride = !isLockedUserUploadedScheme && Boolean((markingResult as any).schemeMismatchOverride);
+    const rawSmo = Boolean((markingResult as any).schemeMismatchOverride);
+    const schemeTotalForSmo = Number(
+      (task.markingScheme as any)?.totalMarks ||
+      (task.markingScheme as any)?.parentQuestionMarks ||
+      0
+    );
+    const printedMarksTotal =
+      rawSmo && isLockedUserUploadedScheme
+        ? extractPrintedMarksTotal(sanitizedQuestionText)
+        : 0;
+    const hasVerifiedPrintedMismatch = Boolean(
+      rawSmo &&
+      isLockedUserUploadedScheme &&
+      printedMarksTotal > 0 &&
+      parsedScore.totalMarks > 0 &&
+      printedMarksTotal === parsedScore.totalMarks &&
+      schemeTotalForSmo > 0 &&
+      printedMarksTotal !== schemeTotalForSmo
+    );
+    if (hasVerifiedPrintedMismatch) {
+      console.warn(
+        `⚠️ [SCHEME-MISMATCH-VERIFIED] Q${questionId}: Honoring smo=true under locked user-uploaded scheme (printed=${printedMarksTotal}m matches AI total=${parsedScore.totalMarks}m, contradicts scheme=${schemeTotalForSmo}m).`
+      );
+    }
+    const isSchemeMismatchOverride =
+      (!isLockedUserUploadedScheme && rawSmo) || hasVerifiedPrintedMismatch;
 
     let effectiveSchemeForAudit = task.markingScheme;
     if (isSchemeMismatchOverride) {
@@ -955,6 +1066,13 @@ export async function executeMarkingForQuestion(
       parsedScore.scoreText = secondPassResult.scoreText;
       if (secondPassResult.rubricEvaluation) {
         reconciledRubricEval = secondPassResult.rubricEvaluation;
+      }
+      if (!isLoRQuestion) {
+        finalAnnotationsForSorting = reconcileAnnotationsWithVerifiedScore(
+          finalAnnotationsForSorting,
+          enrichedAnnotations,
+          secondPassResult.awardedMarks
+        );
       }
     }
 

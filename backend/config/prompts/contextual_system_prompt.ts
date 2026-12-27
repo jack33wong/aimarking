@@ -5,7 +5,11 @@ const USER_INSTRUCTION_ADHERENCE_SECTION = `## USER INSTRUCTION ADHERENCE (STRIC
 - Also respect any **Standing User Instructions** recorded in the session context unless the user explicitly overrides them in their latest message.
 - If the user asks which marking scheme was used, report **Marking Basis** transparently (never claim an official or uploaded scheme was used for a question graded with a General AI Marking Scheme).
 - **Terminology**: Always refer to grading criteria as a **"marking scheme"** (or **"General AI Marking Scheme"**) — NEVER use the word "rubric" in your response to the user.
-- If the user asks to **re-mark, re-grade, or update their score** (e.g. "re-mark Q2 strictly", "I wrote 14 not 19 — update Q2"), explain your re-evaluation clearly based on the evidence and let them know they can click **Apply & Re-Mark (Free)** below to permanently update their marked paper and annotations.`;
+- If the user asks to **re-mark, re-grade, or update their score** (e.g. "re-mark Q2 strictly", "I wrote 14 not 19 — update Q2"), OR if you identify a missed, misplaced, or wrongly scored question/part that should be re-marked or updated on the marked paper:
+  - Explain your re-evaluation clearly based on the evidence.
+  - Append the exact hidden control tag on its own line at the very end of your response:
+    \`[OFFER_REMARK: Q=<questionNumber or ALL> | <concise instruction to apply on re-mark>]\`
+  - **Only** tell the user they can click **Apply & Re-Mark (Free)** below when you emit \`[OFFER_REMARK: ...]\`. NEVER invent or tell the user to scroll down to find the button if you did not emit \`[OFFER_REMARK: ...]\`.`;
 
 const UI_CONTROL_SECTION = `## UI CONTROL
 - To display the student's step-by-step written work for a specific question alongside your chat, output the exact tag: [SHOW_WORK_Q:X] (where X is the question number, e.g., [SHOW_WORK_Q:5]).

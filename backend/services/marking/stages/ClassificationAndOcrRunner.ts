@@ -42,6 +42,32 @@ import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
+/**
+ * Vision-backed cross-check before trusting text-only `FAST-DIGITAL-MAPPER`.
+ * Returns `false` when more than 25% of pages that Vision Pre-Flight flagged as containing
+ * printed questions lack embedded PDF text (< 30 non-whitespace chars), indicating a hybrid
+ * scanned-paper-with-typed-answers PDF that must route through the Vision Mapper.
+ */
+export function hasSufficientDigitalTextForPrintedPages(
+    digitalMapperTexts: Array<{ pageIndex: number; text: string }>,
+    geometryResults: Array<{ has_printed_questions?: boolean } | null | undefined>
+): { sufficient: boolean; printedQuestionPages: number; emptyPrintedPages: number } {
+    let printedQuestionPages = 0;
+    let emptyPrintedPages = 0;
+    for (let i = 0; i < geometryResults.length; i++) {
+        if (geometryResults[i]?.has_printed_questions !== true) continue;
+        printedQuestionPages++;
+        const compactLen = String(digitalMapperTexts[i]?.text || '').replace(/\s+/g, '').length;
+        if (compactLen < 30) {
+            emptyPrintedPages++;
+        }
+    }
+    const sufficient =
+        printedQuestionPages < 2 ||
+        emptyPrintedPages / printedQuestionPages <= 0.25;
+    return { sufficient, printedQuestionPages, emptyPrintedPages };
+}
+
 export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep,
@@ -154,6 +180,18 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 pageIndex: lightweightPages[i].pageIndex,
                 text: art.pageTexts[localPdfIdx] || '',
             });
+        }
+        if (allPagesDigitalAndUnique && digitalMapperTexts.length === lightweightPages.length) {
+            const textCoverageCheck = hasSufficientDigitalTextForPrintedPages(
+                digitalMapperTexts,
+                geometryResults
+            );
+            if (!textCoverageCheck.sufficient) {
+                console.warn(
+                    `⚠️ [FAST-DIGITAL-MAPPER] Aborting text-only mapper: ${textCoverageCheck.emptyPrintedPages}/${textCoverageCheck.printedQuestionPages} printed-question page(s) lack embedded PDF text — falling back to Vision Mapper.`
+                );
+                allPagesDigitalAndUnique = false;
+            }
         }
         if (allPagesDigitalAndUnique && digitalMapperTexts.length === lightweightPages.length) {
             const coverGeo = geometryResults.find((g) => g?.is_cover_page);

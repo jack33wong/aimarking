@@ -371,7 +371,8 @@
   background: var(--background-nav);
   border-radius: 12px;
   border: 1px solid var(--border-main);
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   margin-top: 16px;
   box-shadow: var(--shadow-S);
 }
@@ -384,7 +385,7 @@
 
 .admin-table__header {
   background: var(--background-gray-main);
-  padding: 24px;
+  padding: 14px 12px;
   text-align: left;
   font-weight: 600;
   color: var(--text-secondary);
@@ -461,6 +462,7 @@
 
 .actions-cell {
   white-space: nowrap;
+  min-width: 96px;
 }
 
 .actions-cell-wrapper {

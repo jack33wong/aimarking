@@ -45,10 +45,15 @@ export function buildIntakePdfArtifact(params: {
     const hasCorruptedGlyphs = Boolean(params.extracted?.hasCorruptedGlyphs);
     const nonEmptyPageCount = pages.filter((p) => String(p || '').replace(/\s+/g, '').length >= 40).length;
     const avgCharsPerPage = pageCount > 0 ? totalChars / pageCount : 0;
+    const nonEmptyRatio = pageCount > 0 ? nonEmptyPageCount / pageCount : 0;
+    const hasSufficientCoverage =
+        pageCount >= 4
+            ? nonEmptyRatio >= 0.5
+            : (nonEmptyRatio >= 0.5 || avgCharsPerPage >= 80);
     const hasDigitalTextLayer = Boolean(
         params.extracted &&
         pageCount > 0 &&
-        ((nonEmptyPageCount / pageCount) >= 0.5 || avgCharsPerPage >= 80) &&
+        hasSufficientCoverage &&
         totalChars >= 120
     );
     const isDigitalTextRich = hasDigitalTextLayer && !hasCorruptedGlyphs;

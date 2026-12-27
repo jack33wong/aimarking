@@ -80,6 +80,35 @@ export function detectRemarkIntentFromChat(
 }
 
 /**
+ * Extracts and strips structured `[OFFER_REMARK: Q=<num|ALL> | <instruction>]` control tags emitted
+ * by the follow-up tutor so the UI button is strictly coupled to what the AI promises.
+ */
+export function extractRemarkOfferTag(text: string): {
+  cleanedText: string;
+  remarkAction: { instruction: string; targetQuestionNumber: string | null } | null;
+} {
+  const raw = String(text || '');
+  if (!raw || !/\[OFFER_REMARK:/i.test(raw)) {
+    return { cleanedText: raw, remarkAction: null };
+  }
+  const tagRegex = /\[OFFER_REMARK:\s*(?:Q\s*=\s*([^|\]]+?)\s*\|\s*)?([^\]]+)\]/gi;
+  let remarkAction: { instruction: string; targetQuestionNumber: string | null } | null = null;
+  for (const m of raw.matchAll(tagRegex)) {
+    const rawQ = String(m[1] || '').trim().replace(/^q/i, '');
+    const instruction = String(m[2] || '').trim();
+    if (!instruction) continue;
+    const isAll = !rawQ || /^all$/i.test(rawQ);
+    remarkAction = {
+      instruction,
+      targetQuestionNumber: isAll ? null : rawQ
+    };
+    break;
+  }
+  const cleanedText = raw.replace(/\s*\[OFFER_REMARK:[^\]]*\]/gi, '').trim();
+  return { cleanedText, remarkAction };
+}
+
+/**
  * Format "Your Work" section from marking context using clean nested structure
  */
 function formatYourWorkSection(parts: QuestionPart[], questionNumber: string): string {
@@ -382,6 +411,8 @@ router.post('/chat', optionalAuth, async (req, res) => {
       customUserInstructions?: string;
     } | undefined = undefined;
     let suggestedRemarkAction: { instruction: string; targetQuestionNumber: string | null } | null = null;
+    let hasActiveMarkingContextInSession = false;
+    let effectiveRemarkContextQ: string | null = null;
     const startTime = Date.now();
 
     let capturedChatLogs: CapturedLogResult | null = null;
@@ -447,6 +478,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
               // INJECT: Find rich marking context from the assistant's marking result
               const lastMarkingMessage = [...existingSession.messages].reverse().find(msg => (msg as any).markingContext);
               const hasActiveMarkingContext = Boolean(lastMarkingMessage && (lastMarkingMessage as any).markingContext);
+              hasActiveMarkingContextInSession = hasActiveMarkingContext;
 
               // Extract any question numbers explicitly mentioned in the student's message (e.g. "Why did I lose marks on Question 1c and Question 3a?" -> ["1", "3"])
               const referencedQuestionIds = hasActiveMarkingContext
@@ -471,6 +503,7 @@ router.post('/chat', optionalAuth, async (req, res) => {
               const effectiveContextQuestionId = targetContextQuestionIds.length === 1
                 ? targetContextQuestionIds[0]
                 : (targetContextQuestionIds.length > 1 ? targetContextQuestionIds[0] : undefined);
+              effectiveRemarkContextQ = effectiveContextQuestionId || null;
 
               const totalExistingMsgs = existingSession.messages.length;
               // Always keep the immediately preceding 2 exchanges (4 messages) even when ContextQ switches
@@ -733,8 +766,31 @@ router.post('/chat', optionalAuth, async (req, res) => {
       throw error;
     }
 
-    // Prepend "Your Work" section if applicable and strip all [SHOW_WORK_Q: X] tags cleanly
+    // Extract and strip [OFFER_REMARK: ...] tag so the UI button is coupled to the AI's promise
     let finalResponse = aiResponse;
+    if (aiResponse) {
+      const extractedOffer = extractRemarkOfferTag(aiResponse);
+      if (extractedOffer.cleanedText !== aiResponse) {
+        aiResponse = extractedOffer.cleanedText;
+        finalResponse = aiResponse;
+      }
+      if (hasActiveMarkingContextInSession && extractedOffer.remarkAction && !suggestedRemarkAction) {
+        suggestedRemarkAction = extractedOffer.remarkAction;
+      }
+      // Safety net: never let the AI tell the user to click "Apply & Re-Mark (Free)" without rendering the button
+      if (
+        hasActiveMarkingContextInSession &&
+        !suggestedRemarkAction &&
+        /Apply\s*&\s*Re-?Mark\s*\(Free\)/i.test(aiResponse)
+      ) {
+        suggestedRemarkAction = {
+          instruction: String(message || '').trim() || 'Re-mark and update score based on feedback.',
+          targetQuestionNumber: effectiveRemarkContextQ
+        };
+      }
+    }
+
+    // Prepend "Your Work" section if applicable and strip all [SHOW_WORK_Q: X] tags cleanly
     const showWorkQuestionNumbers: string[] = [];
     if (aiResponse) {
       const allShowWorkMatches = Array.from(aiResponse.matchAll(/\[SHOW_WORK_Q:\s*(\d+)\]/gi));
