@@ -19,14 +19,15 @@ export function isContinuationHeaderOnly(text: string): boolean {
 export function extractBookletPageNumber(pageOcrBlocks: any[], baseQuestionNumber?: number): number | null {
   if (!Array.isArray(pageOcrBlocks) || pageOcrBlocks.length === 0) return null;
 
-  const footerStart = Math.max(0, pageOcrBlocks.length - 4);
-  for (let i = footerStart; i < pageOcrBlocks.length; i++) {
-    const raw = (
-      pageOcrBlocks[i]?.googleVisionText ||
-      pageOcrBlocks[i]?.mathpixLatex ||
-      pageOcrBlocks[i]?.text ||
-      ''
-    ).trim();
+  const getBlockText = (b: any): string =>
+    (b?.googleVisionText || b?.mathpixLatex || b?.text || '').trim();
+
+  const footerStart = Math.max(0, pageOcrBlocks.length - 8);
+  const footerBlocks = pageOcrBlocks.slice(footerStart);
+
+  // 1a. Check individual footer blocks for intact Edexcel barcode (e.g. "P 86176 A 04444")
+  for (const b of footerBlocks) {
+    const raw = getBlockText(b);
     const barcodeMatch = raw.match(/P\s*\d{5}\s*[A-Z]\s*0(\d{2})(\d{2})\b/i);
     if (barcodeMatch) {
       const pageNum = parseInt(barcodeMatch[1], 10);
@@ -37,15 +38,36 @@ export function extractBookletPageNumber(pageOcrBlocks: any[], baseQuestionNumbe
     }
   }
 
+  // 1b. Join trailing footer blocks to recover fragmented Pearson/Edexcel barcodes
+  // (e.g. ["P 72 1", "4", "3", "A 0 1", "8", "2 8"] -> page 18 of 28).
+  // Require NO extra digit immediately following the 4-digit page+total payload so out-of-order
+  // OCR fragments (e.g. "A 0 1 1 3 2 8") never misparse a shifted page number (like 11 instead of 13).
+  const trailingJoined = footerBlocks.map(getBlockText).filter(Boolean).join(' ');
+  const fragmentedBarcodeMatch = trailingJoined.match(
+    /P\s*\d[\d\s]{3,8}[A-Z]\s*0\s*(\d)\s*(\d)\s*(\d)\s*(\d)(?!\s*\d)/i
+  );
+  if (fragmentedBarcodeMatch) {
+    const pageNum = parseInt(fragmentedBarcodeMatch[1] + fragmentedBarcodeMatch[2], 10);
+    const totalNum = parseInt(fragmentedBarcodeMatch[3] + fragmentedBarcodeMatch[4], 10);
+    if (pageNum >= 1 && pageNum <= 100 && totalNum >= pageNum && totalNum <= 100) {
+      return pageNum;
+    }
+  }
+
+  // 2. Fallback numeric footer scan, stopping BEFORE the first barcode-prefix block
+  // so fragmented barcode digits ("4", "3", "2", "8") are never mistaken for booklet page numbers.
   if (pageOcrBlocks.length > 3) {
-    const footerNumStart = Math.max(1, pageOcrBlocks.length - 4);
+    const footerNumStart = Math.max(1, pageOcrBlocks.length - 8);
+    let barcodeCutoff = pageOcrBlocks.length;
     for (let i = footerNumStart; i < pageOcrBlocks.length; i++) {
-      const raw = (
-        pageOcrBlocks[i]?.googleVisionText ||
-        pageOcrBlocks[i]?.mathpixLatex ||
-        pageOcrBlocks[i]?.text ||
-        ''
-      ).trim();
+      const raw = getBlockText(pageOcrBlocks[i]);
+      if (/^P\s*\d{2,}/i.test(raw) || /^A\s*0\d?/i.test(raw)) {
+        barcodeCutoff = i;
+        break;
+      }
+    }
+    for (let i = footerNumStart; i < barcodeCutoff; i++) {
+      const raw = getBlockText(pageOcrBlocks[i]);
       const txt = raw.replace(/\s+/g, '');
       if (/^\d{1,2}$/.test(txt)) {
         const num = parseInt(txt, 10);
@@ -196,8 +218,12 @@ export function computeIsScrambledPdf(params: {
   }>;
   isPdf: boolean;
   isMultiplePdfs: boolean;
+  isSingleStudentPdf?: boolean;
+  isBornDigitalSinglePdf?: boolean;
 }): { majorQuestionInversions: number; hasDisplacedFrontCover: boolean; isScrambledPdf: boolean } {
-  const { pageSortMap, isPdf, isMultiplePdfs } = params;
+  const { pageSortMap, isPdf, isMultiplePdfs, isSingleStudentPdf, isBornDigitalSinglePdf } = params;
+  const effectiveSinglePdf =
+    isSingleStudentPdf !== undefined ? isSingleStudentPdf : (isPdf && !isMultiplePdfs);
   const trailingInsertStart = findTrailingReferenceBookletStartIdx(pageSortMap);
   const mainBody = (trailingInsertStart >= 0 ? pageSortMap.slice(0, trailingInsertStart) : pageSortMap).filter(
     (p) => p.isReferenceInsert !== true
@@ -211,7 +237,7 @@ export function computeIsScrambledPdf(params: {
     }
   }
   const firstQuestionPageIdx = mainBody.findIndex((p) => p.minQ < 999999 && !p.isFrontCover);
-  const firstPageIsAlreadyCover = Boolean(isPdf && !isMultiplePdfs && mainBody[0]?.isFrontCover === true);
+  const firstPageIsAlreadyCover = Boolean(effectiveSinglePdf && mainBody[0]?.isFrontCover === true);
   const hasDisplacedFrontCover = firstPageIsAlreadyCover
     ? false
     : mainBody.some(
@@ -222,17 +248,21 @@ export function computeIsScrambledPdf(params: {
   // intentionally keep each question's original past-paper number (non-monotonic across pages).
   // Re-sorting them by question number scrambles their physical booklet order.
   const isSequentialScopedCompilationPdf =
-    isPdf &&
-    !isMultiplePdfs &&
+    effectiveSinglePdf &&
     !hasDisplacedFrontCover &&
     mainBody.some((p) => typeof p.debugQ === 'string' && /\bS[2-9]\d*-/i.test(p.debugQ));
+
+  // Single born-digital student PDFs (including BYOMS uploads where an attached mark scheme PDF
+  // sets isMultiplePdfs=true) preserve their exact physical booklet sequence.
+  const isProtectedBornDigitalSinglePdf = Boolean(
+    effectiveSinglePdf && isBornDigitalSinglePdf && !hasDisplacedFrontCover
+  );
 
   const bookletPages = mainBody
     .filter((p) => typeof p.bookletPage === 'number' && p.bookletPage > 0)
     .map((p) => p.bookletPage as number);
   let hasStrictlyIncreasingBookletPages =
-    isPdf &&
-    !isMultiplePdfs &&
+    effectiveSinglePdf &&
     !hasDisplacedFrontCover &&
     bookletPages.length >= Math.max(3, Math.floor(mainBody.length * 0.5));
   if (hasStrictlyIncreasingBookletPages) {
@@ -246,6 +276,7 @@ export function computeIsScrambledPdf(params: {
 
   const isScrambledPdf =
     (isPdf || isMultiplePdfs) &&
+    !isProtectedBornDigitalSinglePdf &&
     !hasStrictlyIncreasingBookletPages &&
     !isSequentialScopedCompilationPdf &&
     (majorQuestionInversions >= 2 || (majorQuestionInversions >= 1 && hasDisplacedFrontCover));

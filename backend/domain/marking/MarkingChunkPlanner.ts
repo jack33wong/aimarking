@@ -792,14 +792,15 @@ export function reassembleChunkedQuestionResults(
     const baseQ = getScopedBaseQuestionNumber(parentNum) || parentNum;
     const parentNorm = normKey(baseQ);
 
-    const seenAnnoKeys = new Set<string>();
+    const seenCrossChunkAnnoKeys = new Set<string>();
     const allAnnotations = chunks
       .flatMap((c) => {
         const chunkAllowedNorms = new Set(
           c.chunkSubQuestions.map((k) => normKey(canonicalSubKey(baseQ, k))).filter(Boolean)
         );
         const list = Array.isArray(c.res.annotations) ? c.res.annotations : [];
-        return list.filter((a: any) => {
+        const thisChunkKeys: string[] = [];
+        const kept = list.filter((a: any) => {
           if (chunkAllowedNorms.size > 0 && a?.subQuestion) {
             const aNorm = normKey(canonicalSubKey(baseQ, String(a.subQuestion)));
             if (aNorm && aNorm !== parentNorm && !chunkAllowedNorms.has(aNorm)) {
@@ -808,12 +809,18 @@ export function reassembleChunkedQuestionResults(
           }
           const anchorId = a?.line_id || a?.linked_ocr_id;
           if (anchorId) {
-            const dedupKey = `${normKey(a?.subQuestion)}|${a?.pageIndex ?? ''}|${anchorId}|${String(a?.text || '').trim()}|${a?.marks ?? ''}`;
-            if (seenAnnoKeys.has(dedupKey)) return false;
-            seenAnnoKeys.add(dedupKey);
+            const dedupKey = `${normKey(a?.subQuestion)}|${a?.pageIndex ?? ''}|${a?.line_id || ''}|${a?.linked_ocr_id || ''}|${String(a?.text || '').trim()}|${a?.marks ?? ''}|${String(a?.reasoning || '').trim().toLowerCase()}`;
+            if (seenCrossChunkAnnoKeys.has(dedupKey)) return false;
+            thisChunkKeys.push(dedupKey);
           }
           return true;
         });
+        // Commit keys only AFTER finishing this chunk so distinct annotations inside the same
+        // chunk (e.g. 4 diagram ticks sharing line_id="p3_visual_drawing_12_32") are never dropped.
+        for (const k of thisChunkKeys) {
+          seenCrossChunkAnnoKeys.add(k);
+        }
+        return kept;
       })
       .sort((a: any, b: any) => {
         const subDiff = getQuestionSortValue(a?.subQuestion) - getQuestionSortValue(b?.subQuestion);

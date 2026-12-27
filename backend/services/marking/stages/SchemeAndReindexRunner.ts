@@ -1096,11 +1096,30 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     // Loose images are always straightened. Sequential PDFs preserve their exact physical sequence,
     // while PDFs generated from out-of-order phone photos (multiple question inversions or displaced cover)
     // are automatically straightened into logical question order.
+    const uniqueStudentFilenames = new Set(pageSortMap.map(p => p.filename).filter(Boolean));
+    const isSingleStudentPdf = Boolean((isPdf || isMultiplePdfs) && uniqueStudentFilenames.size === 1);
+    let isBornDigitalSinglePdf = false;
+    if (isSingleStudentPdf && ctx.intakePdfArtifacts && ctx.intakePdfArtifacts.size > 0) {
+        const singleName = Array.from(uniqueStudentFilenames)[0];
+        for (const art of ctx.intakePdfArtifacts.values()) {
+            if (art && art.originalName === singleName && (art.isDigitalTextRich || art.hasDigitalTextLayer)) {
+                isBornDigitalSinglePdf = true;
+                break;
+            }
+        }
+    }
+
     const {
         majorQuestionInversions,
         hasDisplacedFrontCover,
         isScrambledPdf
-    } = computeIsScrambledPdf({ pageSortMap, isPdf, isMultiplePdfs });
+    } = computeIsScrambledPdf({
+        pageSortMap,
+        isPdf,
+        isMultiplePdfs,
+        isSingleStudentPdf,
+        isBornDigitalSinglePdf
+    });
 
     if ((!isPdf && !isMultiplePdfs) || isScrambledPdf) {
         if (isScrambledPdf) {

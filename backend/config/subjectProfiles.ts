@@ -267,6 +267,17 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
     .join(' ');
 
   // 1. Explicit LLM English Literature / English Language
+  // Guard: unambiguous Edexcel IAL Maths paper codes (WMA14/01, WME01/01, WST02/01, etc.)
+  // override noisy cover-page ENGLISH_LANGUAGE votes.
+  const codeAndFileContext = [hints.paperCode || '', hints.paperTitle || '', ...(hints.fileNames || [])]
+    .filter(Boolean)
+    .join(' ');
+  if (
+    explicitKey === 'ENGLISH_LANGUAGE' &&
+    /(?<![A-Za-z0-9])W(?:MA|ME|ST|FM|DM)\d{2}(?:[\/_-]\d{2}[A-Z]?)?(?![A-Za-z0-9])/i.test(codeAndFileContext)
+  ) {
+    return SUBJECT_PROFILES.MATHS;
+  }
   if (explicitKey === 'ENGLISH_LITERATURE') return SUBJECT_PROFILES.ENGLISH_LITERATURE;
   if (explicitKey === 'ENGLISH_LANGUAGE') return SUBJECT_PROFILES.ENGLISH_LANGUAGE;
 

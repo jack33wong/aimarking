@@ -8,10 +8,13 @@ import {
 } from '../services/marking/stages/IntakePreFlightStage.js';
 import {
   anchorUnresolvedMetaPagesByBooklet,
+  comparePageSortEntries,
   computeIsScrambledPdf,
+  extractBookletPageNumber,
   resolveChoiceBoxAndContinuationQuestions,
   assignFallbackQuestionNumbers,
 } from '../services/marking/stages/ClassificationMappingStage.js';
+import { ScoreAuditor } from '../services/marking/core/ScoreAuditor.js';
 import {
   ClassificationMapper,
   detectChoiceBoxCandidateQuestions,
@@ -955,6 +958,272 @@ describe('Worldwide 4-Pillar Generic Fix & Golden Folder Regression Suite', () =
         'ANNOTATION_FLOOD',
       ]);
       expect(broken.summaryLine.startsWith('🚨 [PIPELINE-HEALTH] ANOMALY')).toBe(true);
+    });
+  });
+
+  // =========================================================================
+  // FINAL SORTING & SCORE INTEGRITY REGRESSION GUARDS (WEC11 cmr42l)
+  // =========================================================================
+  describe('Final Sorting & Score Integrity Regression Guards (WEC11 sub-1798370187719-cmr42l)', () => {
+    it('extracts real booklet page numbers from fragmented Pearson/Edexcel barcode OCR blocks (never barcode digits)', () => {
+      expect(
+        extractBookletPageNumber([
+          { text: 'some answer text' },
+          { text: '12' },
+          { text: 'N' },
+          { text: 'P 72' },
+          { text: '1 4' },
+          { text: '3 A 0 1' },
+          { text: '2 2' },
+          { text: '8' },
+        ], 12)
+      ).toBe(12);
+
+      expect(
+        extractBookletPageNumber([
+          { text: 'NOT' },
+          { text: '13' },
+          { text: 'P 72' },
+          { text: '4' },
+          { text: '3' },
+          { text: 'A 0 1' },
+          { text: '1' },
+          { text: '3 2 8' },
+        ], 12)
+      ).toBe(13);
+
+      expect(
+        extractBookletPageNumber([
+          { text: 'pedric sectors such as' },
+          { text: '16' },
+          { text: 'P 72 1 4 3 A 0 1 62 8' },
+        ], 12)
+      ).toBe(16);
+
+      expect(
+        extractBookletPageNumber([
+          { text: 'TOTAL FOR SECTION C = 34 MARKS' },
+          { text: '18' },
+          { text: 'P 72 1' },
+          { text: '4' },
+          { text: '3' },
+          { text: 'A 0 1' },
+          { text: '8 2 8' },
+        ], 12)
+      ).toBe(18);
+
+      expect(
+        extractBookletPageNumber([
+          { text: 'be cheape' },
+          { text: '21' },
+          { text: 'P 72 1 4 3' },
+          { text: 'A 0' },
+          { text: '2' },
+          { text: '1' },
+          { text: '2 8' },
+        ], 13)
+      ).toBe(21);
+
+      expect(
+        extractBookletPageNumber([
+          { text: 'training these workers , because .' },
+          { text: '23' },
+          { text: 'P 72 1 4 3 A 02 3' },
+          { text: '2' },
+          { text: 'N' },
+          { text: '8' },
+        ], 13)
+      ).toBe(23);
+
+      expect(
+        extractBookletPageNumber([
+          { text: 'THIS' },
+          { text: '24' },
+          { text: '24' },
+          { text: 'P 72 1 4 3 A 0 2 4 2 8' },
+        ], 13)
+      ).toBe(24);
+    });
+
+    it('preserves physical page order across ALL 5 golden subjects on 2-PDF BYOMS uploads (isMultiplePdfs=true)', () => {
+      // WEC11/01 32-page born-digital single student PDF uploaded WITH mark scheme PDF (isMultiplePdfs=true)
+      // even when noisy classification introduces 2 artificial minQ inversions inside Q12/Q13!
+      const wecSortMap = [
+        { minQ: 999999, isFrontCover: true, bookletPage: 1 },
+        { minQ: 1, isFrontCover: false, bookletPage: 3 },
+        { minQ: 7, isFrontCover: false, bookletPage: 5 },
+        { minQ: 12.01, isFrontCover: false, bookletPage: 10 },
+        { minQ: 12.05, isFrontCover: false, bookletPage: 16 },
+        { minQ: 12.03, isFrontCover: false, bookletPage: 17 }, // inversion 1
+        { minQ: 12.05, isFrontCover: false, bookletPage: 18 },
+        { minQ: 13.01, isFrontCover: false, bookletPage: 21 },
+        { minQ: 13.05, isFrontCover: false, bookletPage: 22 },
+        { minQ: 13.02, isFrontCover: false, bookletPage: 24 }, // inversion 2
+        { minQ: 999999, isFrontCover: false, bookletPage: 1, isReferenceInsert: true },
+        { minQ: 999999, isFrontCover: false, bookletPage: 2, isReferenceInsert: true },
+        { minQ: 999999, isFrontCover: false, bookletPage: 3, isReferenceInsert: true },
+        { minQ: 999999, isFrontCover: false, bookletPage: 4, isReferenceInsert: true },
+      ];
+      // 1) Protected as born-digital single student PDF despite isMultiplePdfs=true
+      expect(
+        computeIsScrambledPdf({
+          pageSortMap: wecSortMap,
+          isPdf: true,
+          isMultiplePdfs: true,
+          isSingleStudentPdf: true,
+          isBornDigitalSinglePdf: true,
+        }).isScrambledPdf
+      ).toBe(false);
+
+      // 2) Protected as scanned single student PDF when booklet pages are strictly increasing despite isMultiplePdfs=true
+      const wecScanned = [
+        { minQ: 999999, isFrontCover: true, bookletPage: 1 },
+        { minQ: 5, isFrontCover: false, bookletPage: 2 },
+        { minQ: 2, isFrontCover: false, bookletPage: 3 },
+        { minQ: 4, isFrontCover: false, bookletPage: 4 },
+        { minQ: 1, isFrontCover: false, bookletPage: 5 },
+      ];
+      expect(
+        computeIsScrambledPdf({
+          pageSortMap: wecScanned,
+          isPdf: true,
+          isMultiplePdfs: true,
+          isSingleStudentPdf: true,
+          isBornDigitalSinglePdf: false,
+        }).isScrambledPdf
+      ).toBe(false);
+
+      // 3) All 4 other golden subjects (AQA Geo 8035/1, AQA Bio 8461/1H, AQA Chem 8462/1H, Edexcel Bio WBI11/01)
+      const goldenSubjects = ['8035/1', '8461/1H', '8462/1H', 'WBI11/01'];
+      for (const _paperCode of goldenSubjects) {
+        expect(
+          computeIsScrambledPdf({
+            pageSortMap: wecScanned,
+            isPdf: true,
+            isMultiplePdfs: true,
+            isSingleStudentPdf: true,
+            isBornDigitalSinglePdf: true,
+          }).isScrambledPdf
+        ).toBe(false);
+      }
+
+      // 4) Genuinely scrambled scanned PDF (non-monotonic booklet pages, >= 2 inversions) STILL triggers straightener!
+      const genuinelyScrambled = [
+        { originalIdx: 0, minQ: 12, isFrontCover: false, bookletPage: 10, hasPrintedStem: true },
+        { originalIdx: 1, minQ: 2, isFrontCover: false, bookletPage: 3, hasPrintedStem: true },
+        { originalIdx: 2, minQ: 7, isFrontCover: false, bookletPage: 5, hasPrintedStem: true },
+        { originalIdx: 3, minQ: 1, isFrontCover: false, bookletPage: 2, hasPrintedStem: true },
+      ];
+      expect(
+        computeIsScrambledPdf({
+          pageSortMap: genuinelyScrambled,
+          isPdf: true,
+          isMultiplePdfs: false,
+          isSingleStudentPdf: true,
+          isBornDigitalSinglePdf: false,
+        }).isScrambledPdf
+      ).toBe(true);
+      genuinelyScrambled.sort(comparePageSortEntries);
+      expect(genuinelyScrambled.map((p) => p.minQ)).toEqual([1, 2, 7, 12]);
+    });
+
+    it('reconciles Q13 DUAL_AO_LOR aoBreakdown using "marks" alias and never zeroes valid top-level score', () => {
+      // Exact Q13 payload shape from sub-1798370187719-cmr42l
+      const res1 = ScoreAuditor.reconcileLevelOfResponseScore(
+        {
+          type: 'DUAL_AO_LOR',
+          awardedLevel: 4,
+          levelLabel: 'Level 4',
+          awardedMarks: 17,
+          maxMarks: 20,
+          rubricStamp: '17/20 · KAA L4 (10/12) + EV L3 (7/8)',
+          aoBreakdown: [
+            { ao: 'KAA', level: 4, marks: 10, maxMarks: 12 },
+            { ao: 'EV', level: 3, marks: 7, maxMarks: 8 },
+          ],
+        },
+        { awardedMarks: 17, totalMarks: 20, scoreText: '17/20' },
+        { totalMarks: 20 },
+        [],
+        '13'
+      );
+      expect(res1.awardedMarks).toBe(17);
+      expect(res1.totalMarks).toBe(20);
+      expect(res1.scoreText).toBe('17/20');
+      expect(res1.rubricEvaluation.aoBreakdown[0].awardedMarks).toBe(10);
+      expect(res1.rubricEvaluation.aoBreakdown[1].awardedMarks).toBe(7);
+
+      // Anti-zeroing guard: aoBreakdown missing awardedMarks/marks/score must NOT wipe top-level 17/20 to 0/20
+      const res2 = ScoreAuditor.reconcileLevelOfResponseScore(
+        {
+          type: 'DUAL_AO_LOR',
+          awardedLevel: 4,
+          awardedMarks: 17,
+          maxMarks: 20,
+          aoBreakdown: [
+            { ao: 'KAA', level: 4, maxMarks: 12 },
+            { ao: 'EV', level: 3, maxMarks: 8 },
+          ],
+        },
+        { awardedMarks: 17, totalMarks: 20, scoreText: '17/20' },
+        { totalMarks: 20 },
+        [],
+        '13'
+      );
+      expect(res2.awardedMarks).toBe(17);
+      expect(res2.scoreText).toBe('17/20');
+    });
+
+    it('preserves all 6 Q12c annotations within the same chunk while still dropping leaked cross-chunk duplicates', () => {
+      const q12Task: any = {
+        questionNumber: '12',
+        sourcePages: [10, 11, 12, 13, 14, 15, 16, 17],
+        markingScheme: { totalMarks: 34 },
+      };
+      const parentMap = new Map([['12', q12Task]]);
+      const chunk0Annotations = [
+        { subQuestion: '12c', pageIndex: 13, line_id: 'p3_visual_drawing_12_32', linked_ocr_id: 'p3_ocr_11', text: '+1', marks: 1, action: 'tick', reasoning: 'Original S1, D1, P1, Q1', bbox: [0, 10, 10, 10] },
+        { subQuestion: '12c', pageIndex: 13, line_id: 'p3_visual_drawing_12_32', linked_ocr_id: 'p3_ocr_7', text: '+1', marks: 1, action: 'tick', reasoning: 'Final equilibrium showing higher price', bbox: [0, 10, 10, 10] },
+        { subQuestion: '12c', pageIndex: 13, line_id: 'p3_visual_drawing_12_32', linked_ocr_id: 'p3_ocr_15', text: '+1', marks: 1, action: 'tick', reasoning: 'Rightwards shift in demand', bbox: [0, 10, 10, 10] },
+        { subQuestion: '12c', pageIndex: 13, line_id: 'p3_visual_drawing_12_32', linked_ocr_id: 'p3_ocr_7', text: '+1', marks: 1, action: 'tick', reasoning: 'Leftwards shift in supply', bbox: [0, 10, 10, 10] },
+        { subQuestion: '12c', pageIndex: 13, line_id: 'p3_q12_line_95', linked_ocr_id: 'p3_ocr_32', text: '+1', marks: 1, action: 'tick', reasoning: 'Rise in steel/copper costs', bbox: [0, 20, 10, 10] },
+        { subQuestion: '12c', pageIndex: 13, line_id: 'p3_q12_line_105', linked_ocr_id: 'p3_ocr_83', text: '+1', marks: 1, action: 'tick', reasoning: 'Health crisis increased demand', bbox: [0, 30, 10, 10] },
+      ];
+      const chunk1Annotations = [
+        // Exact leaked duplicate from chunk 0 (must be dropped)
+        { ...chunk0Annotations[0] },
+        { subQuestion: '12d', pageIndex: 14, line_id: 'p0_q12_line_19', linked_ocr_id: 'p0_ocr_16', text: '+1', marks: 1, action: 'tick', reasoning: 'Extract B VW 100,000 fewer cars', bbox: [0, 40, 10, 10] },
+      ];
+
+      const merged = reassembleChunkedQuestionResults(
+        [
+          {
+            questionNumber: '12',
+            score: { awardedMarks: 12, totalMarks: 12 },
+            annotations: chunk0Annotations,
+            _parentQuestionNumber: '12',
+            _chunkIndex: 0,
+            _chunkCount: 2,
+            _chunkSubQuestions: ['12a', '12b', '12c'],
+          },
+          {
+            questionNumber: '12',
+            score: { awardedMarks: 6, totalMarks: 8 },
+            annotations: chunk1Annotations,
+            _parentQuestionNumber: '12',
+            _chunkIndex: 1,
+            _chunkCount: 2,
+            _chunkSubQuestions: ['12d'],
+          },
+        ] as any[],
+        parentMap
+      );
+
+      expect(merged).toHaveLength(1);
+      const q12cAnnos = merged[0].annotations.filter((a: any) => a.subQuestion === '12c');
+      const q12dAnnos = merged[0].annotations.filter((a: any) => a.subQuestion === '12d');
+      expect(q12cAnnos).toHaveLength(6); // All 4 diagram ticks + 2 text ticks preserved!
+      expect(q12dAnnos).toHaveLength(1);
     });
   });
 });

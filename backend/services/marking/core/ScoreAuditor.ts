@@ -361,11 +361,12 @@ export class ScoreAuditor {
         const evalMax = Number(rubricEvaluation?.maxMarks || 0);
         let totalMarks = schemeMax > 0 ? schemeMax : (evalMax > 0 ? evalMax : parsedFallback.totalMarks);
 
+        const getAoAwarded = (item: any) => item?.awardedMarks ?? item?.marks ?? item?.score;
         const aoBreakdown: any[] = Array.isArray(rubricEvaluation?.aoBreakdown)
             ? rubricEvaluation.aoBreakdown
             : [];
         const hasNumericAoBreakdown = aoBreakdown.some(
-            item => item && typeof item === 'object' && (Number(item.maxMarks) > 0 || Number(item.awardedMarks) > 0)
+            item => item && typeof item === 'object' && (Number(item.maxMarks) > 0 || Number(getAoAwarded(item)) > 0)
         );
 
         let awardedMarks = Number(rubricEvaluation?.awardedMarks ?? parsedFallback.awardedMarks ?? 0);
@@ -374,9 +375,14 @@ export class ScoreAuditor {
         if (hasNumericAoBreakdown) {
             let sumAwarded = 0;
             let sumMax = 0;
+            let anyExplicitAoAward = false;
             aoBreakdown.forEach(item => {
+                const rawAward = getAoAwarded(item);
+                if (rawAward !== undefined && rawAward !== null && rawAward !== '' && !Number.isNaN(Number(rawAward))) {
+                    anyExplicitAoAward = true;
+                }
                 const itemMax = Math.max(0, Number(item.maxMarks || 0));
-                const itemAwarded = Math.max(0, Math.min(Number(item.awardedMarks || 0), itemMax > 0 ? itemMax : 99));
+                const itemAwarded = Math.max(0, Math.min(Number(rawAward || 0), itemMax > 0 ? itemMax : 99));
                 item.awardedMarks = itemAwarded;
                 item.maxMarks = itemMax;
                 sumAwarded += itemAwarded;
@@ -385,8 +391,10 @@ export class ScoreAuditor {
             if (sumMax > 0 && totalMarks === 0) {
                 totalMarks = sumMax;
             }
-            if (aoBreakdown.length > 1 || sumAwarded > 0) {
-                awardedMarks = sumAwarded;
+            if (anyExplicitAoAward && (aoBreakdown.length > 1 || sumAwarded > 0)) {
+                if (sumAwarded > 0 || awardedMarks === 0) {
+                    awardedMarks = sumAwarded;
+                }
             }
         }
 
