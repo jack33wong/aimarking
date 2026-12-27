@@ -14,6 +14,7 @@ import { runWithLogCapture } from '../utils/RequestLogCapture.js';
 import { UserFacingError } from '../utils/UserFacingError.js';
 import { FirestoreService } from '../services/firestoreService.js';
 import { SessionManagementService } from '../services/sessionManagementService.js';
+import { sanitizeIncomingFileRoles } from '../services/marking/stages/PolicyCompiler.js';
 
 // Global HTTPS Agent with Keep-Alive enabled
 const keepAliveAgent = new https.Agent({
@@ -629,21 +630,20 @@ export class MarkingController {
                 req.body.preInspectRejected === true || req.body.preInspectRejected === 'true';
 
             let fileRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> | undefined = undefined;
+            const fileRolesManual =
+                req.body.fileRolesManual === true || req.body.fileRolesManual === 'true';
             if (req.body.fileRoles) {
                 try {
-                    const parsedRoles = typeof req.body.fileRoles === 'string'
-                        ? JSON.parse(req.body.fileRoles)
-                        : req.body.fileRoles;
-                    if (parsedRoles && typeof parsedRoles === 'object') {
-                        const normalizedRoles: Record<string, 'student_work' | 'mark_scheme' | 'question_paper'> = {};
-                        for (const [k, v] of Object.entries(parsedRoles)) {
-                            if (v === 'student_work' || v === 'mark_scheme' || v === 'question_paper') {
-                                normalizedRoles[String(k)] = v;
-                            }
-                        }
-                        if (Object.keys(normalizedRoles).length > 0) {
-                            fileRoles = normalizedRoles;
-                        }
+                    const sanitized = sanitizeIncomingFileRoles({
+                        rawFileRoles: req.body.fileRoles,
+                        fileRolesManual,
+                        fileCount: files.length
+                    });
+                    fileRoles = sanitized.fileRoles;
+                    if (sanitized.strippedLegacyStudentDefaults > 0) {
+                        console.log(
+                            `🛡️ [STALE-CLIENT-GUARD] Stripped ${sanitized.strippedLegacyStudentDefaults} legacy non-manual student_work fileRoles default(s) across ${files.length} file(s) so Pre-Flight / Helium mark-scheme detection is not suppressed.`
+                        );
                     }
                 } catch {
                     console.warn('⚠️ [MARKING] Ignoring invalid fileRoles payload');

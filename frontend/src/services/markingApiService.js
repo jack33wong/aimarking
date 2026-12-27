@@ -1080,6 +1080,9 @@ class SimpleSessionService {
       }
       if (preInspectCtx.fileRoles && !formData.has('fileRoles')) {
         formData.append('fileRoles', JSON.stringify(preInspectCtx.fileRoles));
+        if (!formData.has('fileRolesManual')) {
+          formData.append('fileRolesManual', 'true');
+        }
       }
 
 
@@ -1285,6 +1288,9 @@ class SimpleSessionService {
       }
       if (preInspectCtx.fileRoles && !formData.has('fileRoles')) {
         formData.append('fileRoles', JSON.stringify(preInspectCtx.fileRoles));
+        if (!formData.has('fileRolesManual')) {
+          formData.append('fileRolesManual', 'true');
+        }
       }
 
       const response = await fetch(`${API_CONFIG.BASE_URL}/api/marking/process`, {

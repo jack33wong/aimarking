@@ -233,6 +233,25 @@ export function ejectRectifiedMarkSchemePagesFromPipelineArrays(params: {
                 }
             }
         }
+        if (Array.isArray(node.studentDrawingPages)) {
+            node.studentDrawingPages = node.studentDrawingPages
+                .map((d: any) => {
+                    if (!d || typeof d !== 'object') return null;
+                    const dNewIdx = typeof d.pageIndex === 'number'
+                        ? oldToNewIndex.get(d.pageIndex)
+                        : mappedNodeIdx;
+                    if (dNewIdx === undefined) return null;
+                    return {
+                        ...d,
+                        pageIndex: dNewIdx,
+                        ...(d.position && typeof d.position === 'object' && typeof d.position.pageIndex === 'number'
+                            ? { position: { ...d.position, pageIndex: oldToNewIndex.get(d.position.pageIndex) ?? dNewIdx } }
+                            : {})
+                    };
+                })
+                .filter(Boolean)
+                .sort((a: any, b: any) => a.pageIndex - b.pageIndex);
+        }
         if (Array.isArray(node.subQuestions)) {
             for (const sq of node.subQuestions) {
                 remapNodeIndices(sq, mappedNodeIdx);
@@ -997,6 +1016,20 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                         }
                     });
                 }
+                if (Array.isArray(node.studentDrawingPages)) {
+                    node.studentDrawingPages = node.studentDrawingPages
+                        .map((d: any) => {
+                            if (!d || typeof d !== 'object') return null;
+                            return {
+                                ...d,
+                                pageIndex: newIdx,
+                                ...(d.position && typeof d.position === 'object' && typeof d.position.pageIndex === 'number'
+                                    ? { position: { ...d.position, pageIndex: newIdx } }
+                                    : {})
+                            };
+                        })
+                        .filter(Boolean);
+                }
                 if (Array.isArray(node.subQuestions)) {
                     node.subQuestions.forEach((sq: any) => remapNodePageIdx(sq, newIdx));
                 }
@@ -1427,6 +1460,21 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                         if (!existing.studentDrawingPosition && subQ.studentDrawingPosition) {
                             existing.studentDrawingPosition = subQ.studentDrawingPosition;
                         }
+                        if (!Array.isArray(existing.studentDrawingPages)) {
+                            existing.studentDrawingPages = [];
+                        }
+                        const existingDrawingEntry = existing.studentDrawingPages.find((d: any) => d && d.pageIndex === pIdx);
+                        if (existingDrawingEntry) {
+                            if (!existingDrawingEntry.position && subQ.studentDrawingPosition) {
+                                existingDrawingEntry.position = subQ.studentDrawingPosition;
+                            }
+                        } else {
+                            existing.studentDrawingPages.push({
+                                pageIndex: pIdx,
+                                ...(subQ.studentDrawingPosition ? { position: subQ.studentDrawingPosition } : {})
+                            });
+                            existing.studentDrawingPages.sort((a: any, b: any) => a.pageIndex - b.pageIndex);
+                        }
                         if (existing.studentWork && !existing.studentWork.includes('[DRAWING]')) {
                             existing.studentWork += '\n[DRAWING]';
                         } else if (!existing.studentWork) {
@@ -1487,6 +1535,22 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             ].sort((a, b) => a - b);
 
             const anyParentDrawing = questionInstances.some(({ question }) => Boolean(question.hasStudentDrawing));
+            const parentDrawingPagesMap = new Map<number, { pageIndex: number; position?: any }>();
+            questionInstances.forEach(({ question, pageIndex }) => {
+                if (!Boolean(question.hasStudentDrawing)) return;
+                const existingEntry = parentDrawingPagesMap.get(pageIndex);
+                if (existingEntry) {
+                    if (!existingEntry.position && question.studentDrawingPosition) {
+                        existingEntry.position = question.studentDrawingPosition;
+                    }
+                } else {
+                    parentDrawingPagesMap.set(pageIndex, {
+                        pageIndex,
+                        ...(question.studentDrawingPosition ? { position: question.studentDrawingPosition } : {})
+                    });
+                }
+            });
+            const parentDrawingPages = Array.from(parentDrawingPagesMap.values()).sort((a, b) => a.pageIndex - b.pageIndex);
             const drawingInst =
                 questionInstances.find(({ question }) => Boolean(question.hasStudentDrawing && question.studentDrawingPosition)) ||
                 questionInstances.find(({ question }) => Boolean(question.hasStudentDrawing));
@@ -1518,6 +1582,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 studentWork: mergedParentStudentWork,
                 studentWorkLines: combinedParentLines.length > 0 ? combinedParentLines : (firstInstanceWithWork.question.studentWorkLines || []),
                 hasStudentDrawing: anyParentDrawing || pageWithText.question.hasStudentDrawing,
+                ...(parentDrawingPages.length > 0 ? { studentDrawingPages: parentDrawingPages } : {}),
                 ...(pageWithText.question.studentDrawingPosition || drawingInst?.question?.studentDrawingPosition
                     ? { studentDrawingPosition: pageWithText.question.studentDrawingPosition || drawingInst?.question?.studentDrawingPosition }
                     : {}),

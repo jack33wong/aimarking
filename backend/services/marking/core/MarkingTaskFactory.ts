@@ -688,6 +688,12 @@ export class MarkingTaskFactory {
                     const newId = `p${pIdx}_q${baseQNum}_line_${sortedLineSeq++}`;
                     seg.line_id = newId;
                     seg.blockId = newId;
+                } else if (seg.content === '[DRAWING]' && typeof seg.line_id === 'string') {
+                    const pIdx = seg.pageIndex ?? 0;
+                    seg.line_id = seg.line_id.replace(/^p\d+_/, `p${pIdx}_`);
+                    if (typeof seg.blockId === 'string') {
+                        seg.blockId = seg.blockId.replace(/^p\d+_/, `p${pIdx}_`);
+                    }
                 }
             });
 

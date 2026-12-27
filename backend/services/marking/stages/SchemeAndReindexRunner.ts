@@ -18,6 +18,94 @@ import { backfillSchemeExamDetailsFromCover, resolveSchemeResolution, attachExam
 import { dispatchAutoCatalogJob } from '../catalog/AutoCatalogEngine.js';
 import { emitEarlyExit } from './PipelineExitService.js';
 
+export function reindexClassificationNodeIndices(node: any, originalToNewIndexMap: Map<number, number>): void {
+    if (!node || typeof node !== 'object' || node._reindexed) return;
+    node._reindexed = true;
+
+    // Update Page Index if present
+    if (node.pageIndex !== undefined) {
+        node.pageIndex = originalToNewIndexMap.get(node.pageIndex) ?? node.pageIndex;
+    }
+
+    // Update Source Image Index (Legacy)
+    if (node.sourceImageIndex !== undefined) {
+        node.sourceImageIndex = originalToNewIndexMap.get(node.sourceImageIndex) ?? node.sourceImageIndex;
+    }
+
+    // Update Array of Indices
+    if (node.sourceImageIndices && Array.isArray(node.sourceImageIndices)) {
+        node.sourceImageIndices = node.sourceImageIndices
+            .map((idx: number) => originalToNewIndexMap.get(idx) ?? idx)
+            .sort((a: number, b: number) => a - b);
+    }
+
+    // Update per-page drawing locations
+    if (Array.isArray(node.studentDrawingPages)) {
+        node.studentDrawingPages = node.studentDrawingPages
+            .map((d: any) => {
+                if (!d || typeof d !== 'object') return null;
+                const newPageIdx = typeof d.pageIndex === 'number'
+                    ? (originalToNewIndexMap.get(d.pageIndex) ?? d.pageIndex)
+                    : d.pageIndex;
+                return {
+                    ...d,
+                    pageIndex: newPageIdx,
+                    ...(d.position && typeof d.position === 'object' && typeof d.position.pageIndex === 'number'
+                        ? { position: { ...d.position, pageIndex: originalToNewIndexMap.get(d.position.pageIndex) ?? newPageIdx } }
+                        : {})
+                };
+            })
+            .filter(Boolean)
+            .sort((a: any, b: any) => (a.pageIndex ?? 0) - (b.pageIndex ?? 0));
+    }
+
+    // CRITICAL: Update Student Work Lines
+    const directWorkLinePages: number[] = [];
+    if (node.studentWorkLines && Array.isArray(node.studentWorkLines)) {
+        node.studentWorkLines.forEach((line: any) => {
+            if (!line || typeof line !== 'object' || line._reindexed) return;
+            line._reindexed = true;
+
+            if (line.pageIndex !== undefined) {
+                const newPageIdx = originalToNewIndexMap.get(line.pageIndex) ?? line.pageIndex;
+                line.pageIndex = newPageIdx;
+                if (typeof newPageIdx === 'number') {
+                    directWorkLinePages.push(newPageIdx);
+                }
+                if (line.position && typeof line.position === 'object') {
+                    line.position.pageIndex = newPageIdx;
+                }
+
+                // 2. REWRITE THE ID STRING
+                // We must change "p3_q1_line_1" to "p5_q1_line_1"
+                // Otherwise, the detector parses "p3" and discards it.
+                if (line.id && typeof line.id === 'string') {
+                    const oldId = line.id;
+                    line.id = line.id.replace(/^p\d+_/, `p${newPageIdx}_`);
+
+                    if (line.id !== oldId && Math.random() < 0.05) {
+                        console.log(`   🔧 [ID-REWRITE] ${oldId} -> ${line.id}`);
+                    }
+                }
+                if (line.globalBlockId) {
+                    line.globalBlockId = line.globalBlockId.replace(/^p\d+_/, `p${newPageIdx}_`);
+                }
+            }
+        });
+    }
+
+    // If this node has direct studentWorkLines, anchor sourceImageIndex to its earliest logical work page
+    // (fixes shuffled multi-page essays where sourceImageIndex was stuck on the first uploaded page).
+    if (directWorkLinePages.length > 0) {
+        node.sourceImageIndex = Math.min(...directWorkLinePages);
+    }
+
+    // Recurse into SubQuestions
+    if (node.subQuestions && Array.isArray(node.subQuestions)) {
+        node.subQuestions.forEach((sq: any) => reindexClassificationNodeIndices(sq, originalToNewIndexMap));
+    }
+}
+
 export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, logStep,
@@ -1201,61 +1289,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     });
 
     const updateNodeIndices = (node: any) => {
-        if (!node || typeof node !== 'object' || node._reindexed) return;
-        node._reindexed = true;
-
-        // Update Page Index if present
-        if (node.pageIndex !== undefined) {
-            node.pageIndex = originalToNewIndexMap.get(node.pageIndex) ?? node.pageIndex;
-        }
-
-        // Update Source Image Index (Legacy)
-        if (node.sourceImageIndex !== undefined) {
-            node.sourceImageIndex = originalToNewIndexMap.get(node.sourceImageIndex) ?? node.sourceImageIndex;
-        }
-
-        // Update Array of Indices
-        if (node.sourceImageIndices && Array.isArray(node.sourceImageIndices)) {
-            node.sourceImageIndices = node.sourceImageIndices
-                .map((idx: number) => originalToNewIndexMap.get(idx) ?? idx)
-                .sort((a, b) => a - b);
-        }
-
-        // CRITICAL: Update Student Work Lines
-        if (node.studentWorkLines && Array.isArray(node.studentWorkLines)) {
-            node.studentWorkLines.forEach((line: any) => {
-                if (!line || typeof line !== 'object' || line._reindexed) return;
-                line._reindexed = true;
-
-                if (line.pageIndex !== undefined) {
-                    const newPageIdx = originalToNewIndexMap.get(line.pageIndex) ?? line.pageIndex;
-                    line.pageIndex = newPageIdx;
-                    if (line.position && typeof line.position === 'object') {
-                        line.position.pageIndex = newPageIdx;
-                    }
-
-                    // 2. REWRITE THE ID STRING
-                    // We must change "p3_q1_line_1" to "p5_q1_line_1"
-                    // Otherwise, the detector parses "p3" and discards it.
-                    if (line.id && typeof line.id === 'string') {
-                        const oldId = line.id;
-                        line.id = line.id.replace(/^p\d+_/, `p${newPageIdx}_`);
-
-                        if (line.id !== oldId && Math.random() < 0.05) {
-                            console.log(`   🔧 [ID-REWRITE] ${oldId} -> ${line.id}`);
-                        }
-                    }
-                    if (line.globalBlockId) {
-                        line.globalBlockId = line.globalBlockId.replace(/^p\d+_/, `p${newPageIdx}_`);
-                    }
-                }
-            });
-        }
-
-        // Recurse into SubQuestions
-        if (node.subQuestions && Array.isArray(node.subQuestions)) {
-            node.subQuestions.forEach(updateNodeIndices);
-        }
+        reindexClassificationNodeIndices(node, originalToNewIndexMap);
     };
 
     if (classificationResult && classificationResult.questions) {

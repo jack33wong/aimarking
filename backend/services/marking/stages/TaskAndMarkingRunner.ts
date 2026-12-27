@@ -24,6 +24,120 @@ import { guardExpandedMarkingTasks } from '../../../domain/marking/PipelineCircu
 import { MULTI_IMAGE_STEPS, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { emitEarlyExit } from './PipelineExitService.js';
 
+export function injectDrawingPlaceholdersIntoClassification(classificationResult: any): void {
+    if (!classificationResult || !classificationResult.questions || !Array.isArray(classificationResult.questions)) {
+        return;
+    }
+
+    const computeLinesUnion = (lines: any[], targetPage: number): { x: number; y: number; width: number; height: number } | undefined => {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        let found = false;
+        for (const l of lines) {
+            if (!l || l.text === '[DRAWING]') continue;
+            if (l.pageIndex !== undefined && l.pageIndex !== targetPage) continue;
+            const x = l.position?.x ?? (Array.isArray(l.p) ? l.p[0] : undefined);
+            const y = l.position?.y ?? (Array.isArray(l.p) ? l.p[1] : undefined);
+            const w = l.position?.width ?? (Array.isArray(l.p) ? l.p[2] : undefined);
+            const h = l.position?.height ?? (Array.isArray(l.p) ? l.p[3] : undefined);
+            if (typeof x === 'number' && typeof y === 'number' && typeof w === 'number' && typeof h === 'number') {
+                minX = Math.min(minX, x);
+                minY = Math.min(minY, y);
+                maxX = Math.max(maxX, x + w);
+                maxY = Math.max(maxY, y + h);
+                found = true;
+            }
+        }
+        if (found && maxX > minX && maxY > minY) {
+            return {
+                x: Math.round(minX * 10) / 10,
+                y: Math.round(minY * 10) / 10,
+                width: Math.round((maxX - minX) * 10) / 10,
+                height: Math.round((maxY - minY) * 10) / 10
+            };
+        }
+        return undefined;
+    };
+
+    const resolveDrawingBox = (targetNode: any, parentNode?: any, lines?: any[], targetPage: number = 0) => {
+        let box = targetNode?.studentDrawingPosition || parentNode?.studentDrawingPosition;
+        if (!box && lines && lines.length > 0) {
+            box = computeLinesUnion(lines, targetPage);
+        }
+        return box;
+    };
+
+    const ensureDrawingLinesForNode = (node: any, parentNode: any | undefined, fallbackPage: number) => {
+        if (!node?.hasStudentDrawing) return;
+
+        if (node.studentWork) {
+            if (!node.studentWork.includes('[DRAWING]')) {
+                node.studentWork += '\n[DRAWING]';
+            }
+        } else {
+            node.studentWork = '[DRAWING]';
+        }
+
+        const targetsMap = new Map<number, { pageIndex: number; position?: any }>();
+        if (Array.isArray(node.studentDrawingPages) && node.studentDrawingPages.length > 0) {
+            for (const entry of node.studentDrawingPages) {
+                if (!entry || typeof entry !== 'object') continue;
+                const pIdx = typeof entry.pageIndex === 'number' ? entry.pageIndex : fallbackPage;
+                const existing = targetsMap.get(pIdx);
+                if (existing) {
+                    if (!existing.position && entry.position) {
+                        existing.position = entry.position;
+                    }
+                } else {
+                    targetsMap.set(pIdx, { pageIndex: pIdx, position: entry.position });
+                }
+            }
+        }
+        const drawingTargets = targetsMap.size > 0
+            ? Array.from(targetsMap.values()).sort((a, b) => a.pageIndex - b.pageIndex)
+            : [{ pageIndex: fallbackPage, position: node.studentDrawingPosition }];
+
+        if (!Array.isArray(node.studentWorkLines)) {
+            node.studentWorkLines = [];
+        }
+
+        for (const { pageIndex: targetPage, position: entryPos } of drawingTargets) {
+            const drawingBox = entryPos || resolveDrawingBox(node, parentNode, node.studentWorkLines, targetPage);
+            const existingDrawing = node.studentWorkLines.find(
+                (l: any) =>
+                    l &&
+                    l.text &&
+                    l.text.includes('[DRAWING]') &&
+                    (l.pageIndex === targetPage || (l.pageIndex === undefined && drawingTargets.length === 1))
+            );
+            if (!existingDrawing) {
+                node.studentWorkLines.push({
+                    text: '[DRAWING]',
+                    confidence: 1.0,
+                    pageIndex: targetPage,
+                    position: drawingBox ? { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height } : undefined,
+                    p: drawingBox ? [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height] : undefined
+                });
+            } else {
+                existingDrawing.pageIndex = targetPage;
+                if (!existingDrawing.position && drawingBox) {
+                    existingDrawing.position = { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height };
+                    existingDrawing.p = [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height];
+                }
+            }
+        }
+    };
+
+    classificationResult.questions.forEach((q: any) => {
+        ensureDrawingLinesForNode(q, undefined, q.sourceImageIndex ?? 0);
+
+        if (q.subQuestions && Array.isArray(q.subQuestions)) {
+            q.subQuestions.forEach((sq: any) => {
+                ensureDrawingLinesForNode(sq, q, sq.pageIndex ?? sq.sourceImageIndex ?? q.sourceImageIndex ?? 0);
+            });
+        }
+    });
+}
+
 export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep,
@@ -81,129 +195,7 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
     // Create marking tasks directly from classification results (bypass segmentation)
     try {
         // PATCH: Ensure [DRAWING] token exists in classificationResult if hasStudentDrawing is true
-        if (classificationResult && classificationResult.questions && Array.isArray(classificationResult.questions)) {
-            const computeLinesUnion = (lines: any[], targetPage: number): { x: number; y: number; width: number; height: number } | undefined => {
-                let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-                let found = false;
-                for (const l of lines) {
-                    if (!l || l.text === '[DRAWING]') continue;
-                    if (l.pageIndex !== undefined && l.pageIndex !== targetPage) continue;
-                    const x = l.position?.x ?? (Array.isArray(l.p) ? l.p[0] : undefined);
-                    const y = l.position?.y ?? (Array.isArray(l.p) ? l.p[1] : undefined);
-                    const w = l.position?.width ?? (Array.isArray(l.p) ? l.p[2] : undefined);
-                    const h = l.position?.height ?? (Array.isArray(l.p) ? l.p[3] : undefined);
-                    if (typeof x === 'number' && typeof y === 'number' && typeof w === 'number' && typeof h === 'number') {
-                        minX = Math.min(minX, x);
-                        minY = Math.min(minY, y);
-                        maxX = Math.max(maxX, x + w);
-                        maxY = Math.max(maxY, y + h);
-                        found = true;
-                    }
-                }
-                if (found && maxX > minX && maxY > minY) {
-                    return {
-                        x: Math.round(minX * 10) / 10,
-                        y: Math.round(minY * 10) / 10,
-                        width: Math.round((maxX - minX) * 10) / 10,
-                        height: Math.round((maxY - minY) * 10) / 10
-                    };
-                }
-                return undefined;
-            };
-
-            const resolveDrawingBox = (targetNode: any, parentNode?: any, lines?: any[], targetPage: number = 0) => {
-                let box = targetNode?.studentDrawingPosition || parentNode?.studentDrawingPosition;
-                if (!box && lines && lines.length > 0) {
-                    box = computeLinesUnion(lines, targetPage);
-                }
-                return box;
-            };
-
-            classificationResult.questions.forEach((q: any) => {
-                // Check main question
-                if (q.hasStudentDrawing) {
-                    if (q.studentWork) {
-                        if (!q.studentWork.includes('[DRAWING]')) {
-                            q.studentWork += '\n[DRAWING]';
-                        }
-                    } else {
-                        q.studentWork = '[DRAWING]';
-                    }
-
-                    const targetPage = q.sourceImageIndex ?? 0;
-                    const drawingBox = resolveDrawingBox(q, undefined, q.studentWorkLines, targetPage);
-
-                    // Ensure studentWorkLines has a line with [DRAWING]
-                    if (!q.studentWorkLines || q.studentWorkLines.length === 0) {
-                        q.studentWorkLines = [{
-                            text: '[DRAWING]',
-                            confidence: 1.0,
-                            pageIndex: targetPage,
-                            position: drawingBox ? { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height } : undefined,
-                            p: drawingBox ? [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height] : undefined
-                        }];
-                    } else {
-                        // Check if any line has [DRAWING]
-                        const existingDrawing = q.studentWorkLines.find((l: any) => l.text && l.text.includes('[DRAWING]'));
-                        if (!existingDrawing) {
-                            q.studentWorkLines.push({
-                                text: '[DRAWING]',
-                                confidence: 1.0,
-                                pageIndex: targetPage,
-                                position: drawingBox ? { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height } : undefined,
-                                p: drawingBox ? [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height] : undefined
-                            });
-                        } else if (!existingDrawing.position && drawingBox) {
-                            existingDrawing.position = { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height };
-                            existingDrawing.p = [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height];
-                        }
-                    }
-                }
-
-                // Check sub-questions
-                if (q.subQuestions && Array.isArray(q.subQuestions)) {
-                    q.subQuestions.forEach((sq: any) => {
-                        if (sq.hasStudentDrawing) {
-                            if (sq.studentWork) {
-                                if (!sq.studentWork.includes('[DRAWING]')) {
-                                    sq.studentWork += '\n[DRAWING]';
-                                }
-                            } else {
-                                sq.studentWork = '[DRAWING]';
-                            }
-
-                            const targetPage = sq.pageIndex ?? sq.sourceImageIndex ?? q.sourceImageIndex ?? 0;
-                            const drawingBox = resolveDrawingBox(sq, q, sq.studentWorkLines, targetPage);
-
-                            // Update lines for sub-question too
-                            if (!sq.studentWorkLines || sq.studentWorkLines.length === 0) {
-                                sq.studentWorkLines = [{
-                                    text: '[DRAWING]',
-                                    confidence: 1.0,
-                                    pageIndex: targetPage,
-                                    position: drawingBox ? { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height } : undefined,
-                                    p: drawingBox ? [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height] : undefined
-                                }];
-                            } else {
-                                const existingDrawing = sq.studentWorkLines.find((l: any) => l.text && l.text.includes('[DRAWING]'));
-                                if (!existingDrawing) {
-                                    sq.studentWorkLines.push({
-                                        text: '[DRAWING]',
-                                        confidence: 1.0,
-                                        pageIndex: targetPage,
-                                        position: drawingBox ? { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height } : undefined,
-                                        p: drawingBox ? [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height] : undefined
-                                    });
-                                } else if (!existingDrawing.position && drawingBox) {
-                                    existingDrawing.position = { x: drawingBox.x, y: drawingBox.y, width: drawingBox.width, height: drawingBox.height };
-                                    existingDrawing.p = [drawingBox.x, drawingBox.y, drawingBox.width, drawingBox.height];
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-        }
+        injectDrawingPlaceholdersIntoClassification(classificationResult);
 
         // ========================= OCR HANDWRITTEN RE-TAGGING =========================
         // [REMOVED] Superseded by SpatialShieldService's Semantic Tagging

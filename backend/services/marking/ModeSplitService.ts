@@ -169,6 +169,25 @@ export class ModeSplitService {
                             }
                         }
                     }
+                    if (Array.isArray(node.studentDrawingPages)) {
+                        node.studentDrawingPages = node.studentDrawingPages
+                            .map((d: any) => {
+                                if (!d || typeof d !== 'object') return null;
+                                const dIdx = typeof d.pageIndex === 'number'
+                                    ? oldToNew.get(d.pageIndex)
+                                    : mappedIdx;
+                                if (dIdx === undefined) return null;
+                                return {
+                                    ...d,
+                                    pageIndex: dIdx,
+                                    ...(d.position && typeof d.position === 'object' && typeof d.position.pageIndex === 'number'
+                                        ? { position: { ...d.position, pageIndex: oldToNew.get(d.position.pageIndex) ?? dIdx } }
+                                        : {})
+                                };
+                            })
+                            .filter(Boolean)
+                            .sort((a: any, b: any) => a.pageIndex - b.pageIndex);
+                    }
                     if (Array.isArray(node.subQuestions)) {
                         for (const sq of node.subQuestions) {
                             remapNode(sq, mappedIdx);

@@ -2859,6 +2859,132 @@
   cursor: not-allowed;
 }
 
+.rectification-compact-bar {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-main);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+html.dark .rectification-compact-bar {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.rectification-compact-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.rectification-compact-label strong {
+  color: var(--text-primary);
+}
+
+.rectification-compact-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rectification-compact-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  transition: all 0.16s ease;
+}
+
+.rectification-compact-primary-btn:hover:not(:disabled) {
+  background: var(--bg-surface-3);
+  border-color: var(--text-secondary);
+}
+
+html.dark .rectification-compact-primary-btn {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary, #f3f4f6);
+  box-shadow: none;
+}
+
+html.dark .rectification-compact-primary-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.rectification-compact-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.65);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.rectification-compact-secondary-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: var(--text-secondary);
+}
+
+html.dark .rectification-compact-secondary-btn {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: var(--text-secondary, #d1d5db);
+}
+
+html.dark .rectification-compact-secondary-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--text-primary, #f3f4f6);
+}
+
+.rectification-compact-primary-btn:disabled,
+.rectification-compact-secondary-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rectification-compact-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.rectification-compact-dismiss-btn:hover {
+  background: var(--bg-surface-3);
+  color: var(--text-primary);
+}
+
 .followup-rectification-wrapper {
   margin-top: 14px;
   margin-bottom: 4px;

@@ -133,3 +133,70 @@ export function refineMarkingPolicyWithIntent(
     profile: Object.freeze(mergedProfile),
   });
 }
+
+export type IncomingFileRole = 'student_work' | 'mark_scheme' | 'question_paper';
+
+/**
+ * Guards against unrefreshed pre-`c7892d21` cached clients auto-stamping EVERY attached file
+ * (often defaulting skipped files to `'student_work'`).
+ * When `fileRolesManual` is false on a multi-file upload (`fileCount >= 2`) and every index `'0'..String(fileCount - 1)`
+ * is populated, strips all `'student_work'` entries (keeping explicit `'mark_scheme'` / `'question_paper'` hints)
+ * so Pre-Flight & Helium mark-scheme detection is never suppressed.
+ */
+export function sanitizeIncomingFileRoles(params: {
+  rawFileRoles: unknown;
+  fileRolesManual: boolean;
+  fileCount: number;
+}): {
+  fileRoles?: Record<string, IncomingFileRole>;
+  strippedLegacyStudentDefaults: number;
+} {
+  if (!params.rawFileRoles) {
+    return { fileRoles: undefined, strippedLegacyStudentDefaults: 0 };
+  }
+  let parsedRoles: unknown = params.rawFileRoles;
+  if (typeof parsedRoles === 'string') {
+    parsedRoles = JSON.parse(parsedRoles);
+  }
+  if (!parsedRoles || typeof parsedRoles !== 'object' || Array.isArray(parsedRoles)) {
+    return { fileRoles: undefined, strippedLegacyStudentDefaults: 0 };
+  }
+
+  const normalized: Record<string, IncomingFileRole> = {};
+  for (const [k, v] of Object.entries(parsedRoles as Record<string, unknown>)) {
+    if (v === 'student_work' || v === 'mark_scheme' || v === 'question_paper') {
+      normalized[String(k)] = v;
+    }
+  }
+  if (Object.keys(normalized).length === 0) {
+    return { fileRoles: undefined, strippedLegacyStudentDefaults: 0 };
+  }
+
+  let coversAllIndices = params.fileCount >= 2;
+  if (coversAllIndices) {
+    for (let i = 0; i < params.fileCount; i++) {
+      if (!(String(i) in normalized)) {
+        coversAllIndices = false;
+        break;
+      }
+    }
+  }
+
+  if (!params.fileRolesManual && coversAllIndices) {
+    const kept: Record<string, IncomingFileRole> = {};
+    let stripped = 0;
+    for (const [k, v] of Object.entries(normalized)) {
+      if (v === 'student_work') {
+        stripped++;
+      } else {
+        kept[k] = v;
+      }
+    }
+    return {
+      fileRoles: Object.keys(kept).length > 0 ? kept : undefined,
+      strippedLegacyStudentDefaults: stripped,
+    };
+  }
+
+  return { fileRoles: normalized, strippedLegacyStudentDefaults: 0 };
+}

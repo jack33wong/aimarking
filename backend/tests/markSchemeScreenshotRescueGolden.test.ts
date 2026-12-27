@@ -29,6 +29,10 @@ import {
 } from '../services/marking/stages/ClassificationMappingStage.js';
 import { evaluatePipelineHealth } from '../domain/marking/PipelineCircuitBreaker.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
+import { reindexClassificationNodeIndices } from '../services/marking/stages/SchemeAndReindexRunner.js';
+import { injectDrawingPlaceholdersIntoClassification } from '../services/marking/stages/TaskAndMarkingRunner.js';
+import { MarkingTaskFactory } from '../services/marking/core/MarkingTaskFactory.js';
+import { sanitizeIncomingFileRoles } from '../services/marking/stages/PolicyCompiler.js';
 
 const GOLDEN_DIR = path.join(
   __dirname,
@@ -829,5 +833,298 @@ describe('Golden: Edexcel Economics MS Screenshots Rescue (sub-1798395009627-l9o
     expect(split.finalClassificationResults[1].result.questions[0].sourceImageIndices).toEqual([1]);
     expect(split.finalClassificationResults[1].result.questions[0].studentWorkLines[0].pageIndex).toBe(1);
     expect(split.finalClassificationResults[1].result.questions[0].studentWorkLines[0].position.pageIndex).toBe(1);
+  });
+
+  it('re-indexes shuffled multi-page Q13 drawing placeholder onto logical page 0 (Page 24), not page 3 (Page 27)', () => {
+    // Upload order: [p27 (0), p24 (1), p25 (2), p26 (3)] -> sorted order: [p24 (0), p25 (1), p26 (2), p27 (3)]
+    const originalToNew = new Map<number, number>([
+      [0, 3],
+      [1, 0],
+      [2, 1],
+      [3, 2],
+    ]);
+
+    const q13: any = {
+      questionNumber: '13',
+      text: 'Evaluate the likely microeconomic effects of the introduction of this indirect tax on fuel.',
+      pageIndex: 0,
+      sourceImageIndex: 0, // stuck on first uploaded page (Page 27)
+      sourceImageIndices: [0, 1, 2, 3],
+      hasStudentDrawing: true,
+      studentDrawingPages: [
+        { pageIndex: 1, position: { x: 8, y: 60, width: 42, height: 28 } }, // Page 24 diagram
+      ],
+      studentDrawingPosition: { x: 8, y: 60, width: 42, height: 28 },
+      studentWorkLines: [
+        { id: 'p0_q13_line_1', text: 'So to increase their revenue', pageIndex: 0, position: { pageIndex: 0, x: 10, y: 12, width: 60, height: 4 } },
+        { id: 'p1_q13_line_2', text: 'Indirect tax - government tax', pageIndex: 1, position: { pageIndex: 1, x: 10, y: 20, width: 60, height: 4 } },
+        { id: 'p2_q13_line_3', text: 'while equilibrium price will increase', pageIndex: 2, position: { pageIndex: 2, x: 10, y: 15, width: 60, height: 4 } },
+        { id: 'p3_q13_line_4', text: 'Government could use revenue', pageIndex: 3, position: { pageIndex: 3, x: 10, y: 15, width: 60, height: 4 } },
+      ],
+      subQuestions: [],
+    };
+
+    const classificationResult = { questions: [q13] };
+    reindexClassificationNodeIndices(q13, originalToNew);
+
+    expect(q13.sourceImageIndex).toBe(0);
+    expect(q13.studentDrawingPages[0].pageIndex).toBe(0);
+
+    injectDrawingPlaceholdersIntoClassification(classificationResult);
+
+    const dims = new Map<number, { width: number; height: number }>([
+      [0, { width: 1000, height: 1400 }],
+      [1, { width: 1000, height: 1400 }],
+      [2, { width: 1000, height: 1400 }],
+      [3, { width: 1000, height: 1400 }],
+    ]);
+    const pages = [0, 1, 2, 3].map((i) => ({
+      pageIndex: i,
+      originalFileName: `page_${i + 24}.jpg`,
+      imageData: `data:image/jpeg;base64,img${i}`,
+      width: 1000,
+      height: 1400,
+    }));
+    const ocrPages = [0, 1, 2, 3].map((i) => ({
+      pageIndex: i,
+      ocrData: { text: `Page ${i + 24}`, mathBlocks: [] },
+    }));
+    const schemes = new Map<string, any>([
+      ['13_main', { questionNumber: '13', totalMarks: 20, isGeneric: false }],
+    ]);
+
+    const tasks = MarkingTaskFactory.createTasksFromClassification(
+      classificationResult,
+      ocrPages,
+      schemes,
+      dims,
+      pages
+    );
+
+    expect(tasks).toHaveLength(1);
+    const task = tasks[0];
+    expect(task.classificationStudentWork).toContain('p0_visual_drawing_13_');
+    expect(task.classificationStudentWork).not.toContain('p3_visual_drawing_13_');
+    const drawingSegs = ((task.aiSegmentationResults || []) as any[]).filter((s: any) => s.content === '[DRAWING]');
+    expect(drawingSegs).toHaveLength(1);
+    expect(drawingSegs[0].pageIndex).toBe(0);
+  });
+
+  it('emits separate [DRAWING] placeholders for multi-page drawings (Page 24 and Page 26)', () => {
+    const originalToNew = new Map<number, number>([
+      [0, 3],
+      [1, 0],
+      [2, 1],
+      [3, 2],
+    ]);
+
+    const q13: any = {
+      questionNumber: '13',
+      text: 'Evaluate the indirect tax with diagrams.',
+      pageIndex: 0,
+      sourceImageIndex: 0,
+      sourceImageIndices: [0, 1, 2, 3],
+      hasStudentDrawing: true,
+      studentDrawingPages: [
+        { pageIndex: 1, position: { x: 8, y: 60, width: 42, height: 28 } }, // Page 24 -> 0
+        { pageIndex: 3, position: { x: 10, y: 40, width: 40, height: 25 } }, // Page 26 -> 2
+      ],
+      studentWorkLines: [
+        { id: 'p1_q13_line_1', text: 'Diagram 1 text', pageIndex: 1, position: { pageIndex: 1, x: 10, y: 20, width: 60, height: 4 } },
+        { id: 'p3_q13_line_2', text: 'Diagram 2 text', pageIndex: 3, position: { pageIndex: 3, x: 10, y: 20, width: 60, height: 4 } },
+      ],
+      subQuestions: [],
+    };
+
+    const classificationResult = { questions: [q13] };
+    reindexClassificationNodeIndices(q13, originalToNew);
+    injectDrawingPlaceholdersIntoClassification(classificationResult);
+
+    const dims = new Map<number, { width: number; height: number }>([
+      [0, { width: 1000, height: 1400 }],
+      [1, { width: 1000, height: 1400 }],
+      [2, { width: 1000, height: 1400 }],
+      [3, { width: 1000, height: 1400 }],
+    ]);
+    const pages = [0, 1, 2, 3].map((i) => ({
+      pageIndex: i,
+      originalFileName: `page_${i + 24}.jpg`,
+      imageData: `data:image/jpeg;base64,img${i}`,
+      width: 1000,
+      height: 1400,
+    }));
+    const ocrPages = [0, 1, 2, 3].map((i) => ({
+      pageIndex: i,
+      ocrData: { text: `Page ${i + 24}`, mathBlocks: [] },
+    }));
+    const schemes = new Map<string, any>([
+      ['13_main', { questionNumber: '13', totalMarks: 20, isGeneric: false }],
+    ]);
+
+    const tasks = MarkingTaskFactory.createTasksFromClassification(
+      classificationResult,
+      ocrPages,
+      schemes,
+      dims,
+      pages
+    );
+
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].classificationStudentWork).toContain('p0_visual_drawing_13_');
+    expect(tasks[0].classificationStudentWork).toContain('p2_visual_drawing_13_');
+    expect(tasks[0].classificationStudentWork).not.toContain('p3_visual_drawing_13_');
+    const drawingPages = (tasks[0].aiSegmentationResults || [])
+      .filter((s: any) => s.content === '[DRAWING]')
+      .map((s: any) => s.pageIndex)
+      .sort((a: number, b: number) => a - b);
+    expect(drawingPages).toEqual([0, 2]);
+  });
+
+  it('places [DRAWING] on the second page for a 2-page sub-question whose drawing is only on page 2', () => {
+    const subQ: any = {
+      part: 'c',
+      text: 'Illustrate your answer with a supply and demand diagram.',
+      pageIndex: 0,
+      sourceImageIndex: 0,
+      sourceImageIndices: [0, 1],
+      hasStudentDrawing: true,
+      studentDrawingPages: [
+        { pageIndex: 1, position: { x: 10, y: 20, width: 50, height: 35 } },
+      ],
+      studentWorkLines: [
+        { id: 'p0_q12_line_1', text: 'First page explanation', pageIndex: 0, position: { pageIndex: 0, x: 10, y: 70, width: 60, height: 4 } },
+        { id: 'p1_q12_line_2', text: 'Second page diagram labels', pageIndex: 1, position: { pageIndex: 1, x: 10, y: 60, width: 60, height: 4 } },
+      ],
+    };
+    const q12: any = {
+      questionNumber: '12',
+      text: 'Question 12',
+      pageIndex: 0,
+      sourceImageIndex: 0,
+      sourceImageIndices: [0, 1],
+      hasStudentDrawing: false,
+      studentWorkLines: [],
+      subQuestions: [subQ],
+    };
+
+    const classificationResult = { questions: [q12] };
+    injectDrawingPlaceholdersIntoClassification(classificationResult);
+
+    const dims = new Map<number, { width: number; height: number }>([
+      [0, { width: 1000, height: 1400 }],
+      [1, { width: 1000, height: 1400 }],
+    ]);
+    const pages = [0, 1].map((i) => ({
+      pageIndex: i,
+      originalFileName: `p${i}.jpg`,
+      imageData: `data:image/jpeg;base64,img${i}`,
+      width: 1000,
+      height: 1400,
+    }));
+    const ocrPages = [0, 1].map((i) => ({
+      pageIndex: i,
+      ocrData: { text: `Page ${i}`, mathBlocks: [] },
+    }));
+    const schemes = new Map<string, any>([
+      ['12_c', { questionNumber: '12', totalMarks: 6, isGeneric: false }],
+    ]);
+
+    const tasks = MarkingTaskFactory.createTasksFromClassification(
+      classificationResult,
+      ocrPages,
+      schemes,
+      dims,
+      pages
+    );
+
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].classificationStudentWork).toContain('p1_visual_drawing_12_');
+    expect(tasks[0].classificationStudentWork).not.toContain('p0_visual_drawing_12_');
+    const drawingSegs = ((tasks[0].aiSegmentationResults || []) as any[]).filter((s: any) => s.content === '[DRAWING]');
+    expect(drawingSegs).toHaveLength(1);
+    expect(drawingSegs[0].pageIndex).toBe(1);
+  });
+
+  describe('sanitizeIncomingFileRoles (stale cached client guard)', () => {
+    it('strips legacy non-manual all-student_work payload covering all 4 files (8uvml5 / hh8hqg scenario)', () => {
+      const result = sanitizeIncomingFileRoles({
+        rawFileRoles: JSON.stringify({
+          '0': 'student_work',
+          'img_7123.jpeg': 'student_work',
+          '1': 'student_work',
+          'img_7125.jpeg': 'student_work',
+          '2': 'student_work',
+          'img_7126.jpeg': 'student_work',
+          '3': 'student_work',
+          'img_7118.png': 'student_work',
+        }),
+        fileRolesManual: false,
+        fileCount: 4,
+      });
+      expect(result.fileRoles).toBeUndefined();
+      expect(result.strippedLegacyStudentDefaults).toBe(8);
+    });
+
+    it('keeps mark_scheme entries and strips blanket student_work entries in legacy non-manual 6-file payload (nknz96 scenario)', () => {
+      const result = sanitizeIncomingFileRoles({
+        rawFileRoles: {
+          '0': 'student_work',
+          'img_7075_page_4.jpeg': 'student_work',
+          '1': 'mark_scheme',
+          'img_7076_page_5.png': 'mark_scheme',
+          '2': 'student_work',
+          'img_7077_page_6.png': 'student_work',
+          '3': 'student_work',
+          'img_7072_page_1.jpeg': 'student_work',
+          '4': 'student_work',
+          'img_7073_page_2.jpeg': 'student_work',
+          '5': 'student_work',
+          'img_7074_page_3.jpeg': 'student_work',
+        },
+        fileRolesManual: false,
+        fileCount: 6,
+      });
+      expect(result.fileRoles).toEqual({
+        '1': 'mark_scheme',
+        'img_7076_page_5.png': 'mark_scheme',
+      });
+      expect(result.strippedLegacyStudentDefaults).toBe(10);
+    });
+
+    it('preserves every entry untouched when fileRolesManual is true', () => {
+      const payload = {
+        '0': 'student_work',
+        '1': 'student_work',
+        '2': 'student_work',
+        '3': 'student_work',
+      };
+      const result = sanitizeIncomingFileRoles({
+        rawFileRoles: payload,
+        fileRolesManual: true,
+        fileCount: 4,
+      });
+      expect(result.fileRoles).toEqual(payload);
+      expect(result.strippedLegacyStudentDefaults).toBe(0);
+    });
+
+    it('preserves sparse non-manual override on multi-file upload', () => {
+      const result = sanitizeIncomingFileRoles({
+        rawFileRoles: { '2': 'student_work' },
+        fileRolesManual: false,
+        fileCount: 4,
+      });
+      expect(result.fileRoles).toEqual({ '2': 'student_work' });
+      expect(result.strippedLegacyStudentDefaults).toBe(0);
+    });
+
+    it('preserves single-file upload untouched', () => {
+      const result = sanitizeIncomingFileRoles({
+        rawFileRoles: { '0': 'student_work', 'single.png': 'student_work' },
+        fileRolesManual: false,
+        fileCount: 1,
+      });
+      expect(result.fileRoles).toEqual({ '0': 'student_work', 'single.png': 'student_work' });
+      expect(result.strippedLegacyStudentDefaults).toBe(0);
+    });
   });
 });
