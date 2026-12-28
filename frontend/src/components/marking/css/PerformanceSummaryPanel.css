@@ -2670,6 +2670,22 @@ html.dark .tmua-source-label.source-general {
   color: var(--text-secondary, #9ca3af);
 }
 
+@media (max-width: 640px) {
+  .banana-lead-in {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .banana-lead-text {
+    min-width: 0;
+    width: 100%;
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+}
+
 /* ===== ON-DEMAND GRADE 9 UPGRADE REWRITE CTA ===== */
 .coaching-rewrite-cta-wrap {
   margin-top: 10px;

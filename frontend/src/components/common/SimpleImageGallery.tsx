@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Maximize2, Download, Check, X as XIcon, AlertCircle } from 'lucide-react';
+import { Maximize2, Download, Check } from 'lucide-react';
 import { engagementTracker } from '../../utils/engagementTracker';
 import './SimpleImageGallery.css';
 
@@ -54,8 +54,6 @@ const SimpleImageGallery: React.FC<SimpleImageGalleryProps> = ({
   onImageLoad,
   variant = 'default',
   pageScores = [],
-  markChips = [],
-  totalScoreBadge,
   onDownloadImage
 }) => {
   const [imageErrors, setImageErrors] = useState<Set<number>>(new Set());
@@ -113,38 +111,10 @@ const SimpleImageGallery: React.FC<SimpleImageGalleryProps> = ({
     );
   };
 
-  const renderMarkChipsStrip = () => {
-    if (!markChips || markChips.length === 0) return null;
-    return (
-      <div className="banana-mark-chips-strip">
-        {markChips.map((chip, idx) => (
-          <button
-            key={`${chip.q}-${idx}`}
-            type="button"
-            className={`banana-mark-chip status-${chip.status}`}
-            onClick={() => {
-              const targetPage = typeof chip.pageIndex === 'number' && chip.pageIndex >= 0 ? chip.pageIndex : 0;
-              engagementTracker.recordPageView(targetPage);
-              onImageClick?.(targetPage);
-            }}
-          >
-            <span className="banana-chip-icon">
-              {chip.status === 'tick' ? <Check size={12} /> : chip.status === 'partial' ? <AlertCircle size={12} /> : <XIcon size={12} />}
-            </span>
-            <span className="banana-chip-mark">{chip.mark}</span>
-            {chip.label && <span className="banana-chip-label">{chip.label}</span>}
-          </button>
-        ))}
-      </div>
-    );
-  };
-
   // --- NANO BANANA HERO (1 image) ---
   if (variant === 'banana-hero' && images.length === 1) {
     const imageSrc = getImageSrc(images[0]);
     const hasError = imageErrors.has(0);
-    const heroPct = totalScoreBadge?.percentage ?? 0;
-    const heroTone = heroPct >= 99 ? 'full' : heroPct >= 60 ? 'partial' : 'low';
 
     return (
       <div className={`banana-gallery-wrapper banana-hero-wrapper ${className}`}>
@@ -164,12 +134,6 @@ const SimpleImageGallery: React.FC<SimpleImageGalleryProps> = ({
             }
           }}
         >
-          {totalScoreBadge && totalScoreBadge.max > 0 && (
-            <div className={`banana-hero-score-badge tone-${heroTone}`}>
-              {totalScoreBadge.awarded}/{totalScoreBadge.max} · {heroPct}%
-            </div>
-          )}
-
           <div className="banana-floating-pill-bar" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
@@ -209,7 +173,6 @@ const SimpleImageGallery: React.FC<SimpleImageGalleryProps> = ({
             </div>
           )}
         </div>
-        {renderMarkChipsStrip()}
       </div>
     );
   }
@@ -266,7 +229,6 @@ const SimpleImageGallery: React.FC<SimpleImageGalleryProps> = ({
             );
           })}
         </div>
-        {renderMarkChipsStrip()}
       </div>
     );
   }

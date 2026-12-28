@@ -2881,8 +2881,16 @@ html.dark .rectification-compact-bar {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   font-size: 12.5px;
+  line-height: 1.3;
   color: var(--text-secondary);
+}
+
+.rectification-compact-label > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rectification-compact-label strong {
@@ -2892,20 +2900,24 @@ html.dark .rectification-compact-bar {
 .rectification-compact-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
 }
 
 .rectification-compact-primary-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 5px 11px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: #ffffff;
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   transition: all 0.16s ease;
@@ -2931,14 +2943,17 @@ html.dark .rectification-compact-primary-btn:hover:not(:disabled) {
 .rectification-compact-secondary-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 5px 11px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: rgba(255, 255, 255, 0.65);
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.16s ease;
 }
@@ -2970,8 +2985,9 @@ html.dark .rectification-compact-secondary-btn:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
   border-radius: 999px;
   border: none;
   background: transparent;
@@ -2983,6 +2999,50 @@ html.dark .rectification-compact-secondary-btn:hover:not(:disabled) {
 .rectification-compact-dismiss-btn:hover {
   background: var(--bg-surface-3);
   color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  .rectification-compact-bar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 9px 10px;
+    gap: 8px;
+  }
+
+  .rectification-compact-label {
+    width: 100%;
+    font-size: clamp(10.5px, 2.85vw, 11.5px);
+    letter-spacing: -0.015em;
+    gap: 5px;
+  }
+
+  .rectification-compact-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rectification-compact-primary-btn,
+  .rectification-compact-secondary-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    justify-content: center;
+  }
+
+  .rectification-compact-dismiss-btn {
+    margin-left: 0;
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--border-main);
+  }
+
+  html.dark .rectification-compact-dismiss-btn {
+    border-color: rgba(255, 255, 255, 0.14);
+  }
 }
 
 .followup-rectification-wrapper {

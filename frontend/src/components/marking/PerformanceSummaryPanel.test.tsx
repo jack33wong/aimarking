@@ -688,6 +688,52 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(screen.queryByText('Page 2')).not.toBeInTheDocument();
   });
 
+  it('does not render raw markChips strip (L2 Knowledge / [Flaw]) in banana-row variant', () => {
+    const { container } = render(
+      <SimpleImageGallery
+        images={[
+          'data:image/jpeg;base64,A',
+          'data:image/jpeg;base64,B',
+          'data:image/jpeg;base64,C',
+        ]}
+        variant="banana-row"
+        pageScores={[
+          { pageIndex: 0, awarded: 13, max: 20, lost: 7, questions: ['13'] },
+        ]}
+        markChips={[
+          { mark: 'L2 Knowledge', status: 'tick', label: 'Accurate definitions', q: '13', pageIndex: 0 },
+          { mark: '[Flaw]', status: 'cross', label: 'Tax incidence uses Qe instead of Q1', q: '13', pageIndex: 0 },
+        ]}
+      />
+    );
+
+    expect(screen.getByText('Page 1')).toBeInTheDocument();
+    expect(screen.getByText('Page 2')).toBeInTheDocument();
+    expect(screen.getByText('Page 3')).toBeInTheDocument();
+    expect(container.querySelector('.banana-mark-chips-strip')).not.toBeInTheDocument();
+    expect(screen.queryByText('L2 Knowledge')).not.toBeInTheDocument();
+    expect(screen.queryByText('[Flaw]')).not.toBeInTheDocument();
+  });
+
+  it('does not render duplicate score badge overlay in banana-hero variant', () => {
+    const { container } = render(
+      <SimpleImageGallery
+        images={['data:image/jpeg;base64,A']}
+        variant="banana-hero"
+        totalScoreBadge={{ awarded: 13, max: 20, percentage: 65 }}
+        markChips={[
+          { mark: '[Flaw]', status: 'cross', label: 'Tax incidence uses Qe instead of Q1', q: '13', pageIndex: 0 },
+        ]}
+      />
+    );
+
+    expect(screen.getByAltText('Marked homework')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Inspect marked image/i })).toBeInTheDocument();
+    expect(container.querySelector('.banana-hero-score-badge')).not.toBeInTheDocument();
+    expect(container.querySelector('.banana-mark-chips-strip')).not.toBeInTheDocument();
+    expect(screen.queryByText('13/20 · 65%')).not.toBeInTheDocument();
+  });
+
   it('renders dynamic TopicRadarChart labels, awarded/total marks, defensive percentages, and hover/click active state', () => {
     const payload = {
       _type: 'AI_SUMMARY_V2',

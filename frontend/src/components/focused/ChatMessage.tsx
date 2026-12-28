@@ -1368,16 +1368,6 @@ const ChatMessage: React.FC<ChatMessageProps> = React.memo(({
                     images={imgs}
                     variant={galleryVariant}
                     pageScores={Array.isArray(psObj?.pageScores) ? psObj.pageScores : []}
-                    markChips={isHero || isRow ? (Array.isArray(psObj?.markChips) ? psObj.markChips : []) : []}
-                    totalScoreBadge={
-                      psObj?.score?.totalMarks > 0
-                        ? {
-                            awarded: Number(psObj.score.awardedMarks || 0),
-                            max: Number(psObj.score.totalMarks || 0),
-                            percentage: Number(psObj.score.percentage || 0)
-                          }
-                        : undefined
-                    }
                     onImageClick={(idx) => (imgs.length === 1 ? handleImageClick() : handleMultiImageClick(idx))}
                     onImageLoad={onImageLoad}
                   />

@@ -59,6 +59,37 @@ describe('AI Summary & On-Demand Grade 9 Upgrade Rewrite Cost Optimization', () 
     expect(parsed.focusNext).toEqual([]);
   });
 
+  it('prefers holistic overallPerformanceSummary over raw [Flaw] annotation for deterministic headline when marks are lost', async () => {
+    const textSpy = jest.spyOn(ModelProvider, 'callGeminiText');
+
+    const raw = await SessionManagementService.generateMasterPerformanceSummary(
+      [
+        {
+          questionNumber: '13',
+          questionText: 'Evaluate the macroeconomic effects of a 5% fuel tax.',
+          sourcePages: [0, 1, 2],
+          overallPerformanceSummary: 'Strong structure and diagram; tighten tax incidence analysis.',
+          score: { awardedMarks: 13, totalMarks: 20 },
+          annotations: [
+            { action: 'tick', text: 'L2 Knowledge', reasoning: 'Accurate indirect tax definitions', pageIndex: 0 },
+            { action: 'cross', text: '[Flaw]', reasoning: 'Tax incidence uses Qe instead of Q1', pageIndex: 0 },
+          ],
+        },
+      ],
+      'fast',
+      undefined,
+      null,
+      null,
+      null,
+      { awardedMarks: 13, totalMarks: 20 }
+    );
+
+    expect(textSpy).not.toHaveBeenCalled();
+    const parsed = JSON.parse(raw!);
+    expect(parsed.headline).toBe('Strong structure and diagram; tighten tax incidence analysis.');
+    expect(parsed.headline).not.toContain('Tax incidence uses Qe instead of Q1');
+  });
+
   it('uses deterministic $0 path for 3 short questions under 25 marks and accepts masterSummary JSON without mastered/focusNext', async () => {
     const textSpy = jest.spyOn(ModelProvider, 'callText').mockResolvedValueOnce({
       content: JSON.stringify({

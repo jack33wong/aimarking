@@ -1677,12 +1677,11 @@ export class SessionManagementService {
         ? (qr as any).overallPerformanceSummary.trim()
         : '';
       // Never fall back to a green-tick first annotation (e.g. "Correct answer D") when marks were lost!
-      // When a full LoR Coaching Card will be rendered below, prefer the concise overallSummary for the hero headline
-      // instead of repeating the pipe-delimited nextLevelGap verbatim.
-      const hasCoachingCard = Boolean((qr as any).rubricEvaluation?.coaching) || subRubricEntries.some(([, sr]: [string, any]) => Boolean(sr?.coaching));
+      // Prefer the concise holistic overallSummary whenever present so deterministic headlines summarize the attempt
+      // instead of surfacing a single raw [Flaw] snippet; fall back to rubricGap or missedNote when absent.
       const rawNote = String(
         (lost > 0
-          ? (hasCoachingCard && overallSummary ? overallSummary : (rubricGap || missedNote || overallSummary))
+          ? (overallSummary || rubricGap || missedNote)
           : (overallSummary || anyNote || '')) || ''
       )
         .replace(/\*\*/g, '')
