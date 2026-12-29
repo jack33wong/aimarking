@@ -27,6 +27,11 @@ jobs:
         run: npm ci
 
       - name: Run $0.00 golden regression matrix & cassette harness
+        env:
+          CREDIT_CONVERSION_RATE: '0.01'
+          FREE_PLAN_CREDITS: '100'
+          PRO_PLAN_CREDITS: '1000'
+          ULTRA_PLAN_CREDITS: '5000'
         run: npx jest --runInBand tests/goldenRegressionMatrix.test.ts tests/goldenCassetteHarness.test.ts --no-coverage
 
       - name: Build backend TypeScript

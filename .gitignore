@@ -21,7 +21,7 @@ backups/
 *.json
 !package*.json
 !package-lock.json
-!tsconfig*.json
+!backend/tsconfig*.json
 !backend/tests/evals/**/*.json
 !backend/tests/fixtures/golden/**/cassette.json
 backend/tests/evals/**/*.checkpoint.json
