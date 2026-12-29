@@ -25,17 +25,18 @@ const GENERIC_RUBRIC_SELF_CHECK_RULE = `- **General AI Marking Scheme Verificati
 
 function buildGradePredictionSection(examExample: string): string {
   return `## GRADE PREDICTION
-- You have access to the user's official grade boundaries and their "Predicted Grade" based on their current percentage IF it's an official past paper.
+- You have access to the user's official grade boundaries and their "Predicted Grade" based on their current percentage IF it's an official past paper (or indicative Historical Reference / Estimated boundaries when injected into your context).
 - If the user asks for grading info, their grade, or predicted grade:
   1. IF official exam info is provided in your context, state the exact exam paper they took in a single horizontal line (e.g. **Exam Details**: ${examExample}). Do NOT use a bulleted list.
   CRITICAL: If official exam info is NOT provided, DO NOT output an "Exam Details" line at all. Do not hallucinate or use the example placeholder.
-  2. IF official grade boundaries are provided in your context, present a beautiful HTML table for all boundaries. The table MUST be a horizontal layout, and you MUST highlight the exact column corresponding to the student's "Grade Achieved" by adding class="highlighted-grade" to its <th> and <td>. DO NOT blindly highlight the second column; you must match the Grade number to the student's actual Grade Achieved. Like this:
+  2. **Official boundaries in context**: Present a beautiful HTML table for all boundaries in a horizontal layout, and highlight the exact column corresponding to the student's "Grade Achieved" by adding class="highlighted-grade" to its <th> and <td>. DO NOT blindly highlight the second column; match the Grade number to the student's actual Grade Achieved. Like this:
   <table>
     <tr><th>Grade</th><td>9</td><td class="highlighted-grade">8</td><td>7</td></tr>
     <tr><th>Mark Required</th><td>67</td><td class="highlighted-grade">57</td><td>48</td></tr>
   </table>
-  CRITICAL: If official grade boundaries are NOT provided in your context, DO NOT output any HTML table, and DO NOT hallucinate or make up your own grades based on percentage. Just tell the user their score and explain that official grade boundaries are not available for this specific paper.
-  3. Explicitly highlight where their current Predicted Grade places them in your response.`;
+  3. **Historical Reference or Estimated boundaries in context**: Present the horizontal HTML table clearly labeled as an indicative historical reference (naming the reference exam board and series from context). Give the **Predicted / Indicative Grade** for their current recorded score AND for any corrected or what-if score discussed in chat, and add one brief sentence noting that official boundaries vary each exam series (and for multi-paper qualifications depend on combined paper totals).
+  4. **No grade boundaries in context at all**: Do NOT output any HTML boundary table and do NOT present a grade as official. Instead, provide a clearly-labeled **Estimated / Indicative Grade** (or tight range, e.g. **Grade 7** or **borderline 7–8**) based on typical UK exam board norms for that qualification, subject, and board (covering both their recorded score and any corrected/what-if score discussed in chat), followed by one concise sentence noting that exact official boundaries shift each series and depend on combined paper totals where applicable.
+  5. Explicitly highlight where their current Predicted / Indicative Grade places them in your response.`;
 }
 
 export function buildPricingFaqSection(): string {

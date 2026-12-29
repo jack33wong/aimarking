@@ -45,6 +45,12 @@ import { executeAutoCatalogJob } from '../services/marking/catalog/AutoCatalogEn
 import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
 import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
 import { ExamCatalogRepository } from '../services/marking/catalog/ExamCatalogRepository.js';
+import { MarkingResultParser } from '../services/marking/MarkingResultParser.js';
+import { buildUniversalEnglishRubricFallback } from '../config/subjectProfiles.js';
+import { GradeBoundaryService } from '../services/marking/GradeBoundaryService.js';
+import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
+import { buildContextualSystemPrompt } from '../config/prompts/contextual_system_prompt.js';
+import { isGlobalPaperQuery } from '../routes/messages.js';
 
 const GOLDEN_ROOT = path.resolve(process.cwd(), 'tests/fixtures/golden');
 const REPO_ROOT = path.resolve(process.cwd(), '..');
@@ -1194,6 +1200,345 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       const mathTypePage = `${'x + y = 1 '.repeat(10)}\uF0E6\uF0F6\uF075\uF0F2`;
       const mathRes = analyzer([mathTypePage]);
       expect(mathRes.hasCorruptedGlyphs).toBe(true);
+    });
+  });
+
+  // =========================================================================
+  // 9. Session sub-1798551811550-84sa8q Fixes (Red -> Green)
+  // =========================================================================
+  describe('9. POINT_BASED Zero-Annotation Score, out-of-N Max Marks & Follow-Up Predicted Grade', () => {
+    it('Test 1A: preserves POINT_BASED score when annotations is empty, keeps unattempted at 0, and syncs rubricStamp on desync', () => {
+      // Case 1: pre-scored Q1 (1/1, empty annotations, generic 6m scheme)
+      const q1Parsed: any = {
+        studentScore: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' },
+        rubricEvaluation: {
+          scoringType: 'POINT_BASED',
+          awardedMarks: 1,
+          maxMarks: 1,
+          rubricStamp: '[1/1 marks]',
+          aoBreakdown: [{ ao: 'AO1', awardedMarks: 1, maxMarks: 1 }],
+        },
+        annotations: [],
+      };
+      const q1AfterParser = MarkingResultParser.postProcessMarkingResponse(
+        q1Parsed,
+        { isGeneric: true, totalMarks: 6, marks: [], questionNumber: '1' } as any,
+        {},
+        '1'
+      );
+      expect(q1AfterParser.studentScore.awardedMarks).toBe(1);
+      expect(q1AfterParser.studentScore.totalMarks).toBe(1);
+      expect(q1AfterParser.studentScore.scoreText).toBe('1/1');
+
+      const q1Reconciled = (ScoreAuditor.reconcilePointBasedScore as any)({
+        enrichedAnnotations: [],
+        scheme: { isGeneric: true, totalMarks: 6 },
+        studentScore: q1AfterParser.studentScore,
+        rubricEvaluation: q1AfterParser.rubricEvaluation,
+      });
+      expect(q1Reconciled.awardedMarks).toBe(1);
+      expect(q1Reconciled.totalMarks).toBe(1);
+      expect(q1Reconciled.scoreText).toBe('1/1');
+
+      // Case 2: pre-scored Q2 (2/2, empty annotations)
+      const q2Parsed: any = {
+        studentScore: { awardedMarks: 2, totalMarks: 2, scoreText: '2/2' },
+        rubricEvaluation: {
+          scoringType: 'POINT_BASED',
+          awardedMarks: 2,
+          maxMarks: 2,
+          rubricStamp: '[2/2 marks]',
+          aoBreakdown: [{ ao: 'AO1', awardedMarks: 2, maxMarks: 2 }],
+        },
+        annotations: [],
+      };
+      const q2AfterParser = MarkingResultParser.postProcessMarkingResponse(
+        q2Parsed,
+        { isGeneric: true, totalMarks: 6, marks: [], questionNumber: '2' } as any,
+        {},
+        '2'
+      );
+      expect(q2AfterParser.studentScore.awardedMarks).toBe(2);
+      expect(q2AfterParser.studentScore.totalMarks).toBe(2);
+      expect(q2AfterParser.studentScore.scoreText).toBe('2/2');
+
+      const q2Reconciled = (ScoreAuditor.reconcilePointBasedScore as any)({
+        enrichedAnnotations: [],
+        scheme: { isGeneric: true, totalMarks: 6 },
+        studentScore: q2AfterParser.studentScore,
+        rubricEvaluation: q2AfterParser.rubricEvaluation,
+      });
+      expect(q2Reconciled.awardedMarks).toBe(2);
+      expect(q2Reconciled.totalMarks).toBe(2);
+      expect(q2Reconciled.scoreText).toBe('2/2');
+
+      // Case 3: genuine unattempted POINT_BASED stays 0/4
+      const qUnattempted: any = {
+        studentScore: { awardedMarks: 0, totalMarks: 4, scoreText: '0/4' },
+        rubricEvaluation: {
+          scoringType: 'POINT_BASED',
+          awardedMarks: 0,
+          maxMarks: 4,
+          rubricStamp: '[0/4 marks]',
+        },
+        annotations: [],
+      };
+      const unattemptedAfterParser = MarkingResultParser.postProcessMarkingResponse(
+        qUnattempted,
+        { isGeneric: true, totalMarks: 4, marks: [], questionNumber: '3' } as any,
+        {},
+        '3'
+      );
+      expect(unattemptedAfterParser.studentScore.awardedMarks).toBe(0);
+      expect(unattemptedAfterParser.studentScore.totalMarks).toBe(4);
+      const unattemptedReconciled = (ScoreAuditor.reconcilePointBasedScore as any)({
+        enrichedAnnotations: [],
+        scheme: { isGeneric: true, totalMarks: 4 },
+        studentScore: unattemptedAfterParser.studentScore,
+        rubricEvaluation: unattemptedAfterParser.rubricEvaluation,
+      });
+      expect(unattemptedReconciled.awardedMarks).toBe(0);
+      expect(unattemptedReconciled.totalMarks).toBe(4);
+
+      // Case 4: desync guard — annotations exist so annotation sum (1) wins and rubricStamp syncs to 1/2
+      const desyncRubric: any = {
+        scoringType: 'POINT_BASED',
+        awardedMarks: 2,
+        maxMarks: 2,
+        rubricStamp: '[2/2 marks]',
+        aoBreakdown: [{ ao: 'AO1', awardedMarks: 2, maxMarks: 2 }],
+      };
+      const desyncReconciled = (ScoreAuditor.reconcilePointBasedScore as any)({
+        enrichedAnnotations: [{ action: 'tick', text: '+1' }],
+        scheme: { isGeneric: true, totalMarks: 2 },
+        studentScore: { awardedMarks: 2, totalMarks: 2, scoreText: '2/2' },
+        rubricEvaluation: desyncRubric,
+      });
+      expect(desyncReconciled.awardedMarks).toBe(1);
+      expect(desyncReconciled.totalMarks).toBe(2);
+      expect(desyncRubric.awardedMarks).toBe(1);
+      expect(desyncRubric.rubricStamp).toContain('1/2');
+      expect(desyncRubric.aoBreakdown[0].awardedMarks).toBe(1);
+    });
+
+    it('Test 1B: parses "out of N" max marks for smartEstimateMaxMarks and AO1 English fallback', () => {
+      expect((MarkingSchemeOrchestrationService as any).smartEstimateMaxMarks('(Received: 1 out of 1)')).toBe(1);
+      expect((MarkingSchemeOrchestrationService as any).smartEstimateMaxMarks('(Received: 2 out of 2)')).toBe(2);
+
+      const q1Fallback = buildUniversalEnglishRubricFallback({
+        subjectKey: 'ENGLISH_LANGUAGE',
+        questionNumber: '1',
+        questionText: '(Received: 1 out of 1)',
+        totalMarks: 0,
+      });
+      expect(q1Fallback).toContain('POINT_BASED');
+      expect(q1Fallback).toContain('1 Marks');
+      expect(q1Fallback).not.toContain('6 Marks');
+      expect(q1Fallback).not.toContain('LEVEL-OF-RESPONSE');
+
+      const q2Fallback = buildUniversalEnglishRubricFallback({
+        subjectKey: 'ENGLISH_LANGUAGE',
+        questionNumber: '2',
+        questionText: '(Received: 2 out of 2)',
+        totalMarks: 0,
+      });
+      expect(q2Fallback).toContain('POINT_BASED');
+      expect(q2Fallback).toContain('2 Marks');
+      expect(q2Fallback).not.toContain('6 Marks');
+      expect(q2Fallback).not.toContain('LEVEL-OF-RESPONSE');
+    });
+
+    it('Test 1C: infers exam clues for follow-up grade queries, formats Historical Reference boundaries, and allows indicative grades without "Rubric"', () => {
+      const inferFn = (GradeBoundaryService as any).inferExamCluesForGradeLookup;
+      expect(typeof inferFn).toBe('function');
+
+      const gradeClues = inferFn({
+        userMessage: 'What edexcel grade is that',
+        markingContext: {
+          detectedSubject: 'ENGLISH_LANGUAGE',
+          overallScore: { awarded: 44, total: 64 },
+        },
+      });
+      expect(gradeClues).toMatchObject({
+        isGradeQuery: true,
+        examBoard: 'Pearson Edexcel',
+        subject: 'English Language',
+        examCode: '1EN0/01',
+        qualification: 'GCSE',
+      });
+
+      const nonGradeClues = inferFn({
+        userMessage: 'Explain Q3 paragraph 2',
+        markingContext: {
+          detectedSubject: 'ENGLISH_LANGUAGE',
+          overallScore: { awarded: 44, total: 64 },
+        },
+      });
+      expect(nonGradeClues.isGradeQuery).toBe(false);
+
+      const formatted = ChatContextBuilder.formatContextAsPrompt({
+        sessionType: 'Marking',
+        detectedSubject: 'ENGLISH_LANGUAGE',
+        totalQuestionsMarked: 5,
+        overallScore: { awarded: 44, total: 64, percentage: 69, scoreText: '44/64' },
+        grade: {
+          predicted: '7',
+          boundaryType: 'Historical Reference (Pearson Edexcel 1EN0/01 June 2024)',
+          boundaries: { '9': 56, '8': 51, '7': 46 },
+          isHistoricalReference: true,
+          referenceLabel: 'Pearson Edexcel 1EN0/01 (June 2024)',
+        } as any,
+        questionResults: [],
+        followUpHistory: [],
+      } as any);
+      expect(formatted).toContain('Historical Reference');
+      expect(formatted).toContain('Predicted Grade');
+      expect(formatted).toContain('Grade 7: 46 marks');
+
+      const sysPrompt = buildContextualSystemPrompt('ENGLISH_LANGUAGE');
+      expect(sysPrompt).not.toContain('Just tell the user their score and explain that official grade boundaries are not available');
+      expect(sysPrompt.toLowerCase()).toMatch(/indicative|estimated/);
+
+      // Ensure no standalone "rubric" appears outside the negative instruction line
+      const nonRuleRubricLines = sysPrompt
+        .split(/\r?\n/)
+        .filter((l) => /\brubric\b/i.test(l) && !/never use the word\s+["']?rubric["']?/i.test(l));
+      expect(nonRuleRubricLines).toEqual([]);
+    });
+  });
+
+  // =========================================================================
+  // 10. Follow-Up Chat Fixes (sub-1798551811550-84sa8q Turns 1–5 — Red -> Green)
+  // =========================================================================
+  describe('10. Follow-Up Chat: Tariff/Section Focus, Typo Tolerance, Word Count & Prompt Cleanup', () => {
+    it('resolves mark-tariff and section/writing references while ignoring ambiguous tariffs', () => {
+      const questions = [
+        { number: '1', totalMarks: 1, text: '(Received: 1 out of 1)' },
+        { number: '2', totalMarks: 2, text: '(Received: 2 out of 2)' },
+        { number: '3', totalMarks: 6, text: 'How does the writer use language?' },
+        { number: '4', totalMarks: 15, text: 'Evaluate how successfully fear is created.' },
+        { number: '5', totalMarks: 40, text: 'Section B: Imaginative Writing Prompt: Write about a time...' },
+      ];
+      const extract = ChatContextBuilder.extractReferencedQuestionNumbers as any;
+      expect(extract('How many words was the 40 marker', questions)).toEqual(['5']);
+      expect(extract('Explain the 15-mark question', questions)).toEqual(['4']);
+      expect(extract('How can I improve my Section B creative writing?', questions)).toEqual(['5']);
+
+      const ambiguousQuestions = [
+        { number: '2', totalMarks: 6, text: 'Reading Q2' },
+        { number: '3', totalMarks: 6, text: 'Reading Q3' },
+      ];
+      expect(extract('Check the 6 marker please', ambiguousQuestions)).toEqual([]);
+    });
+
+    it('handles "edexel" typo in grade clue inference and treats multi-word grade queries as global', () => {
+      const clues = (GradeBoundaryService as any).inferExamCluesForGradeLookup({
+        userMessage: 'What edexel grade is that',
+        markingContext: {
+          detectedSubject: 'ENGLISH_LANGUAGE',
+          overallScore: { awarded: 44, total: 64 },
+        },
+      });
+      expect(clues).toMatchObject({
+        isGradeQuery: true,
+        examBoard: 'Pearson Edexcel',
+        subject: 'English Language',
+        examCode: '1EN0/01',
+        qualification: 'GCSE',
+      });
+      expect(isGlobalPaperQuery('What edexel grade is that')).toBe(true);
+      expect(isGlobalPaperQuery('What AQA GCSE grade would 52/80 be?')).toBe(true);
+    });
+
+    it('computes deterministic body word counts, slices raw OCR dumps per question, and cleans AO/empty-criteria output', () => {
+      const storyWords = Array.from({ length: 60 }, (_, i) => `word${i + 1}`).join(' ');
+      const q5Work = [
+        'Plan',
+        'Option 1: Cave and monster.',
+        'Candidate Answer (Question 5)',
+        storyWords,
+      ].join('\n');
+
+      const q1RawDump = [
+        '[p0_ocr_0]: "13:42"',
+        '[p0_ocr_1]: "GCSE English Language - Paper 1"',
+        '[p0_ocr_2]: "Question 1"',
+        '[p0_ocr_3]: "( Received : 1 out of 1 )"',
+        '[p0_ocr_4]: "Question 2"',
+        '[p0_ocr_5]: "( Received : 2 out of 2 )"',
+        '[p0_ocr_6]: "Question 3"',
+        '[p0_ocr_7]: "Extract: We went into the complete darkness."',
+        '[p0_ocr_8]: "Trooli"',
+        '[p0_ocr_9]: "Full Fibre Deals"',
+      ].join('\n');
+
+      const formatted = ChatContextBuilder.formatContextAsPrompt({
+        sessionType: 'Marking',
+        detectedSubject: 'ENGLISH_LANGUAGE',
+        totalQuestionsMarked: 3,
+        overallScore: { awarded: 34, total: 47, percentage: 72, scoreText: '34/47' },
+        questionResults: [
+          {
+            number: '1',
+            text: '(Received: 1 out of 1)',
+            totalMarks: 1,
+            earnedMarks: 1,
+            hasScheme: false,
+            parts: [],
+            studentWork: q1RawDump,
+            scheme: '[1]',
+          },
+          {
+            number: '3',
+            text: 'Language analysis',
+            totalMarks: 6,
+            earnedMarks: 5,
+            hasScheme: false,
+            parts: [],
+            studentWork: 'Short answer line.',
+            rubricEvaluation: {
+              rubricStamp: '[Level 3 (Clear, relevant) | 5/6 marks]',
+              aoBreakdown: [
+                {
+                  ao: 'AO2',
+                  skill: '',
+                  level: 3,
+                  levelLabel: 'Level 3 (Clear, relevant)',
+                  awardedMarks: 5,
+                  maxMarks: 6,
+                },
+              ],
+            },
+          },
+          {
+            number: '5',
+            text: 'Section B: Imaginative Writing',
+            totalMarks: 40,
+            earnedMarks: 28,
+            hasScheme: false,
+            parts: [],
+            studentWork: q5Work,
+          },
+        ],
+        followUpHistory: [],
+      } as any);
+
+      // Exact deterministic body word count excluding Plan & Candidate Answer header
+      expect(formatted).toContain('Exact word count: 60 words');
+
+      // Q1 raw OCR slice keeps Q1 line and drops Question 3 extract + Trooli ad
+      const q1Section = formatted.split('### Question 3:')[0];
+      expect(q1Section).toContain('( Received : 1 out of 1 )');
+      expect(q1Section).not.toContain('Trooli');
+      expect(q1Section).not.toContain('complete darkness');
+
+      // Empty generic marking criteria suppressed
+      expect(formatted).not.toContain('STRICTLY follow the provided marking criteria above');
+
+      // Clean AO formatting (no empty () and no duplicated "Level 3 (Level 3")
+      expect(formatted).not.toContain('AO2 ()');
+      expect(formatted).not.toContain('Level 3 (Level 3');
+      expect(formatted).toContain('- AO2: Level 3 (Clear, relevant) — 5/6 marks');
     });
   });
 });

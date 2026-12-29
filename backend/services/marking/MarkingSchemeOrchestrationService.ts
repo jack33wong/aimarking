@@ -118,6 +118,7 @@ export class MarkingSchemeOrchestrationService {
       { re: /\[\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\]/i, min: 1, max: 100 },
       { re: /Total\s*:?\s*(\d{1,3})\s*(?:marks?|pts?|points?)/i, min: 1, max: 100 },
       { re: /\(\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\)/i, min: 1, max: 100 },
+      { re: /\b(?:received\s*:?\s*)?\d{1,3}\s+out\s+of\s+(\d{1,3})\b/i, min: 1, max: 100 },
       { re: /\[\s*(\d{1,2})\s*\]\s*$/m, min: 1, max: 40 },
       { re: /(?:^|[\s.,;:!?])\(\s*(\d{1,2})\s*\)\s*$/m, min: 1, max: 30 }
     ];

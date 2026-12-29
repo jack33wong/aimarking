@@ -742,5 +742,285 @@ export class GradeBoundaryService {
       boundaries: gradeBoundaries
     };
   }
+
+  /**
+   * Infers exam board, subject, paper code, and qualification clues from a follow-up chat
+   * grade query and the session's markingContext so historical DB boundaries can be looked up
+   * when exact series detection was unavailable.
+   */
+  static inferExamCluesForGradeLookup(params: {
+    userMessage: string;
+    markingContext: any;
+  }): {
+    isGradeQuery: boolean;
+    examBoard?: string;
+    subject?: string;
+    examCode?: string;
+    qualification?: string;
+    tier?: string;
+  } {
+    const userMessage = String(params.userMessage || '').trim();
+    const markingContext = params.markingContext || {};
+    const isGradeQuery = /\b(grade|grades|grade\s*boundar|predicted\s*grade|indicative\s*grade|pass\s*mark|boundary)\b/i.test(userMessage);
+    if (!isGradeQuery) {
+      return { isGradeQuery: false };
+    }
+
+    const msgLower = userMessage.toLowerCase();
+    const examInfo = markingContext.examInfo || {};
+    const rawBoardFromInfo = String(examInfo.examBoard || '').trim();
+    const isMeaningful = (v?: string) => Boolean(v && !/^(unknown|n\/a|none|generic|generic question)$/i.test(v.trim()));
+
+    const canonicalizeBoard = (raw: string, allowRawFallback = false): string | undefined => {
+      const l = raw.toLowerCase();
+      if (/\b(edex[cs]?e?ll?|pearson)\b/.test(l)) return 'Pearson Edexcel';
+      if (/\baqa\b/.test(l)) return 'AQA';
+      if (/\bocr\b/.test(l)) return 'OCR';
+      if (/\beduqas\b/.test(l)) return 'Eduqas';
+      if (/\bwjec\b/.test(l)) return 'WJEC';
+      if (/\b(cambridge|cie|caie)\b/.test(l)) return 'Cambridge';
+      if (/\bsqa\b/.test(l)) return 'SQA';
+      return allowRawFallback && isMeaningful(raw) ? raw.trim() : undefined;
+    };
+
+    const examBoard = canonicalizeBoard(msgLower, false) || (isMeaningful(rawBoardFromInfo) ? canonicalizeBoard(rawBoardFromInfo, true) : undefined);
+
+    const detectedSubjectKey = String(markingContext.detectedSubject || '').toUpperCase();
+    let subject: string | undefined = isMeaningful(examInfo.subject) ? String(examInfo.subject).trim() : undefined;
+    if (!subject) {
+      if (detectedSubjectKey === 'ENGLISH_LANGUAGE' || /\benglish\s+lang/i.test(msgLower)) {
+        subject = 'English Language';
+      } else if (detectedSubjectKey === 'ENGLISH_LITERATURE' || /\benglish\s+lit/i.test(msgLower)) {
+        subject = 'English Literature';
+      } else if (detectedSubjectKey === 'MATHS' || /\bmath/i.test(msgLower)) {
+        subject = 'Mathematics';
+      } else if (detectedSubjectKey === 'COMPUTER_SCIENCE' || /\bcomputer\s+science\b/i.test(msgLower)) {
+        subject = 'Computer Science';
+      } else if (detectedSubjectKey === 'ECONOMICS' || /\beconomics\b/i.test(msgLower)) {
+        subject = 'Economics';
+      } else if (detectedSubjectKey === 'BIOLOGY' || /\bbiology\b/i.test(msgLower)) {
+        subject = 'Biology';
+      } else if (detectedSubjectKey === 'CHEMISTRY' || /\bchemistry\b/i.test(msgLower)) {
+        subject = 'Chemistry';
+      } else if (detectedSubjectKey === 'PHYSICS' || /\bphysics\b/i.test(msgLower)) {
+        subject = 'Physics';
+      } else if (detectedSubjectKey === 'GEOGRAPHY' || /\bgeography\b/i.test(msgLower)) {
+        subject = 'Geography';
+      } else if (detectedSubjectKey === 'HISTORY' || /\bhistory\b/i.test(msgLower)) {
+        subject = 'History';
+      }
+    }
+
+    const totalMarks = Number(markingContext.overallScore?.total || 0);
+    let examCode: string | undefined = isMeaningful(examInfo.examCode) ? String(examInfo.examCode).trim() : undefined;
+    let qualification: string | undefined = isMeaningful(examInfo.qualification) ? String(examInfo.qualification).trim() : undefined;
+    const tier: string | undefined = isMeaningful(examInfo.tier) ? String(examInfo.tier).trim() : undefined;
+
+    if (!examCode && subject === 'English Language') {
+      if (examBoard === 'Pearson Edexcel') {
+        if (totalMarks === 64) {
+          examCode = '1EN0/01';
+          qualification = qualification || 'GCSE';
+        } else if (totalMarks === 96) {
+          examCode = '1EN0/02';
+          qualification = qualification || 'GCSE';
+        }
+      } else if (examBoard === 'AQA' && totalMarks === 80) {
+        examCode = '8700/1';
+        qualification = qualification || 'GCSE';
+      } else if (examBoard === 'OCR' && totalMarks === 80) {
+        examCode = 'J351/01';
+        qualification = qualification || 'GCSE';
+      }
+    }
+
+    if (!qualification && !/\ba[- ]?level\b/i.test(msgLower) && !/\bigcse\b/i.test(msgLower)) {
+      if (/^(1EN0|1MA1|8700|8702|8300|J351|J560)\b/i.test(examCode || '')) {
+        qualification = 'GCSE';
+      }
+    } else if (!qualification) {
+      if (/\ba[- ]?level\b/i.test(msgLower)) qualification = 'A-Level';
+      else if (/\bigcse\b/i.test(msgLower)) qualification = 'IGCSE';
+    }
+
+    return {
+      isGradeQuery: true,
+      ...(examBoard ? { examBoard } : {}),
+      ...(subject ? { subject } : {}),
+      ...(examCode ? { examCode } : {}),
+      ...(qualification ? { qualification } : {}),
+      ...(tier ? { tier } : {}),
+    };
+  }
+
+  /**
+   * Finds the most recent official grade boundary entry in Firestore matching the inferred
+   * exam board, subject, and paper code so follow-up chat can give an indicative predicted grade.
+   */
+  static async findLatestHistoricalGradeBoundary(params: {
+    examBoard?: string;
+    subject?: string;
+    examCode?: string;
+    qualification?: string;
+    tier?: string;
+    totalMarks: number;
+    studentScore: number;
+  }): Promise<{
+    examBoard: string;
+    examSeries: string;
+    examCode: string;
+    qualification: string;
+    boundaryType: 'Paper-Specific' | 'Overall-Total';
+    boundaries: { [grade: string]: number };
+    predictedGrade: string | null;
+    referenceLabel: string;
+  } | null> {
+    try {
+      const db = getFirestore();
+      if (!db || !params.examBoard) return null;
+
+      const boardVariants = params.examBoard === 'Pearson Edexcel'
+        ? ['Pearson Edexcel', 'Edexcel']
+        : [params.examBoard];
+
+      const snapshot = await db.collection('gradeBoundaries')
+        .where('exam_board', 'in', boardVariants)
+        .get();
+
+      if (snapshot.empty) return null;
+
+      const seriesRecency = (series?: string): number => {
+        const s = String(series || '');
+        const yearMatch = s.match(/\b(20\d{2})\b/);
+        const year = yearMatch ? parseInt(yearMatch[1], 10) : 0;
+        let month = 6;
+        if (/nov|oct|autumn/i.test(s)) month = 11;
+        else if (/jan|feb|winter/i.test(s)) month = 1;
+        else if (/mar|apr|spring/i.test(s)) month = 3;
+        else if (/may|jun|summer/i.test(s)) month = 6;
+        return year * 100 + month;
+      };
+
+      const targetSubjectCode = params.examCode ? this.extractSubjectCodeFromExamCode(params.examCode) : '';
+      const targetPaperCode = params.examCode ? this.extractPaperCodeFromExamCode(params.examCode) : '';
+      const targetQualNorm = params.qualification ? this.normalizeQualification(params.qualification) : '';
+      const targetSubjNorm = params.subject ? this.normalizeSubjectName(params.subject) : '';
+
+      let best: {
+        entry: GradeBoundaryEntry;
+        subjectObj: GradeBoundaryEntry['subjects'][0];
+        tierObj: GradeBoundaryEntry['subjects'][0]['tiers'][0];
+        specificity: number;
+        recency: number;
+      } | null = null;
+
+      for (const doc of snapshot.docs) {
+        const entry = { id: doc.id, ...doc.data() } as GradeBoundaryEntry;
+        const entryQualNorm = this.normalizeQualification(entry.qualification);
+        const recency = seriesRecency(entry.exam_series);
+
+        for (const s of entry.subjects || []) {
+          const sCodeMatch = Boolean(
+            targetSubjectCode &&
+            s.code &&
+            (s.code.toUpperCase() === targetSubjectCode.toUpperCase() ||
+              String(params.examCode || '').toUpperCase().includes(s.code.toUpperCase()))
+          );
+          const sNameMatch = Boolean(targetSubjNorm && this.normalizeSubjectName(s.name) === targetSubjNorm);
+          if (!sCodeMatch && !sNameMatch) continue;
+
+          let baseScore = (sCodeMatch ? 100 : 0) + (sNameMatch ? 20 : 0);
+          if (targetQualNorm && entryQualNorm) {
+            baseScore += targetQualNorm === entryQualNorm ? 50 : -80;
+          }
+
+          for (const t of s.tiers || []) {
+            let specificity = baseScore;
+            if (params.tier && this.normalizeTier(t.tier_level) === this.normalizeTier(params.tier)) {
+              specificity += 15;
+            }
+            if (targetPaperCode && Array.isArray(t.papers)) {
+              const pNorm = targetPaperCode.toLowerCase();
+              const fullNorm = String(params.examCode || '').trim().toLowerCase();
+              const hasPaper = t.papers.some(p => {
+                const pc = String(p.code || '').trim().toLowerCase();
+                const ps = String(this.extractPaperCodeFromExamCode(p.code) || '').trim().toLowerCase();
+                return pc === pNorm || pc === fullNorm || (ps && ps === pNorm);
+              });
+              if (hasPaper) specificity += 40;
+            }
+
+            if (
+              !best ||
+              specificity > best.specificity ||
+              (specificity === best.specificity && recency > best.recency)
+            ) {
+              best = { entry, subjectObj: s, tierObj: t, specificity, recency };
+            }
+          }
+        }
+      }
+
+      if (!best || best.specificity < 20) return null;
+
+      const { entry, subjectObj, tierObj } = best;
+      const effectiveCode = params.examCode || subjectObj.code || '';
+      const hasPaperSpecific = Array.isArray(tierObj.papers) && tierObj.papers.length > 0;
+      const overallTotalBoundaries: { [grade: string]: number } | undefined =
+        tierObj.overall_total_boundaries ||
+        (tierObj as any).papers_combined_boundaries?.total_raw_mark_required ||
+        (tierObj as any).boundaries;
+
+      if (hasPaperSpecific) {
+        const paperRes = this.calculatePaperSpecificGrade(
+          tierObj,
+          effectiveCode,
+          params.studentScore,
+          params.totalMarks,
+          entry
+        );
+        if (paperRes.boundaries && Object.keys(paperRes.boundaries).length > 0) {
+          const grade = paperRes.predictedGrade || paperRes.grade || null;
+          return {
+            examBoard: entry.exam_board,
+            examSeries: entry.exam_series,
+            examCode: effectiveCode,
+            qualification: entry.qualification,
+            boundaryType: 'Paper-Specific',
+            boundaries: paperRes.boundaries,
+            predictedGrade: grade,
+            referenceLabel: `${entry.exam_board} ${effectiveCode} (${entry.exam_series})`.replace(/\s+/g, ' ').trim(),
+          };
+        }
+      }
+
+      if (overallTotalBoundaries && Object.keys(overallTotalBoundaries).length > 0) {
+        const subjectMaxMark = Number(subjectObj.max_mark) || 0;
+        let resolvedBoundaries = overallTotalBoundaries;
+        if (params.totalMarks > 0 && subjectMaxMark > 0 && params.totalMarks < subjectMaxMark * 0.9) {
+          const scaleRatio = params.totalMarks / subjectMaxMark;
+          resolvedBoundaries = {};
+          for (const [g, mark] of Object.entries(overallTotalBoundaries)) {
+            resolvedBoundaries[g] = Math.round(Number(mark) * scaleRatio);
+          }
+        }
+        const predicted = this.findGradeFromBoundaries(params.studentScore, resolvedBoundaries) ?? 'U';
+        return {
+          examBoard: entry.exam_board,
+          examSeries: entry.exam_series,
+          examCode: effectiveCode,
+          qualification: entry.qualification,
+          boundaryType: 'Paper-Specific',
+          boundaries: resolvedBoundaries,
+          predictedGrade: predicted,
+          referenceLabel: `${entry.exam_board} ${effectiveCode} (${entry.exam_series})`.replace(/\s+/g, ' ').trim(),
+        };
+      }
+
+      return null;
+    } catch {
+      return null;
+    }
+  }
 }
 

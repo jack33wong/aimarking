@@ -1899,6 +1899,8 @@ export function calculateQuestionFirstPageScores(
     awarded: number;
     total: number;
     minPage: number;
+    maxPage: number;
+    hasRubricStamp: boolean;
     annotations: any[];
     subMaxScores: Map<string, number>;
   }>();
@@ -1907,12 +1909,21 @@ export function calculateQuestionFirstPageScores(
   allQuestionResults.forEach(qr => {
     const baseQNum = getScopedBaseQuestionNumber(String(qr.questionNumber || ''));
 
-    // Determine earliest page index for THIS specific result
+    // Determine earliest and latest page index for THIS specific result
     let minPageForThisPart = Infinity;
+    const candidatePages: number[] = [];
+    if (Array.isArray(qr.sourceImageIndices)) {
+      qr.sourceImageIndices.forEach(idx => {
+        if (typeof idx === 'number' && idx >= 0) {
+          candidatePages.push(idx);
+        }
+      });
+    }
     if (qr.annotations && qr.annotations.length > 0) {
       qr.annotations.forEach(anno => {
         if (anno.pageIndex !== undefined && anno.pageIndex >= 0) {
           minPageForThisPart = Math.min(minPageForThisPart, anno.pageIndex);
+          candidatePages.push(anno.pageIndex);
         }
       });
     }
@@ -1921,6 +1932,11 @@ export function calculateQuestionFirstPageScores(
     if (minPageForThisPart === Infinity) {
       minPageForThisPart = getPageIndexFromQuestionResult(qr, classificationResult);
     }
+    if (candidatePages.length === 0) {
+      candidatePages.push(minPageForThisPart);
+    }
+    const maxPageForThisPart = Math.max(...candidatePages);
+    const hasRubricStampForPart = Boolean((qr as any).rubricEvaluation?.rubricStamp);
 
     if (!baseQData.has(baseQNum)) {
       // 🟢 [STAMP FIX] Apply "Total Trap" & authoritative generic score logic here too!
@@ -1930,6 +1946,8 @@ export function calculateQuestionFirstPageScores(
         awarded: 0,
         total: qTotalMarks,
         minPage: minPageForThisPart,
+        maxPage: maxPageForThisPart,
+        hasRubricStamp: hasRubricStampForPart,
         annotations: [],
         subMaxScores: new Map<string, number>()
       });
@@ -1938,6 +1956,8 @@ export function calculateQuestionFirstPageScores(
     const data = baseQData.get(baseQNum)!;
     data.awarded += qr.score?.awardedMarks || 0;
     data.minPage = Math.min(data.minPage, minPageForThisPart);
+    data.maxPage = Math.max(data.maxPage, maxPageForThisPart);
+    data.hasRubricStamp = data.hasRubricStamp || hasRubricStampForPart;
     if (Array.isArray(qr.annotations) && qr.annotations.length > 0) {
       data.annotations.push(...qr.annotations);
     }
@@ -2029,7 +2049,9 @@ export function calculateQuestionFirstPageScores(
     }
 
     if (!splitApplied) {
-      const pageIndex = data.minPage === Infinity ? 0 : data.minPage;
+      const pageIndex = (data.hasRubricStamp && Number.isFinite(data.maxPage) && data.maxPage >= 0)
+        ? data.maxPage
+        : (data.minPage === Infinity ? 0 : data.minPage);
       addPageScore(pageIndex, data.awarded, data.total);
     }
   });

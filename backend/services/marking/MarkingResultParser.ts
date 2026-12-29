@@ -493,15 +493,60 @@ export class MarkingResultParser {
                 awarded += hasExplicitSubBudget ? Math.min(bucketAwarded, subBudget) : bucketAwarded;
             }
 
+            const pointRubric =
+                parsedResponse.rubricEvaluation?.scoringType === 'POINT_BASED'
+                    ? parsedResponse.rubricEvaluation
+                    : null;
+            if (parsedResponse.annotations.length === 0 && subRubricMap.size === 0 && pointRubric) {
+                let rubricAwarded = Number(pointRubric.awardedMarks);
+                if (!Number.isFinite(rubricAwarded) && Array.isArray(pointRubric.aoBreakdown)) {
+                    const finiteVals = pointRubric.aoBreakdown
+                        .map((b: any) => Number(b?.awardedMarks))
+                        .filter((v: number) => Number.isFinite(v));
+                    if (finiteVals.length > 0) {
+                        rubricAwarded = finiteVals.reduce((s: number, v: number) => s + v, 0);
+                    }
+                }
+                if (
+                    Number.isFinite(rubricAwarded) &&
+                    rubricAwarded > 0 &&
+                    Number.isFinite(rawStatedAwarded) &&
+                    rawStatedAwarded > 0
+                ) {
+                    awarded = Math.min(rubricAwarded, rawStatedAwarded);
+                }
+            }
+
             const systemMax = normalizedScheme?.totalMarks || 0;
             const aiScoreTotal = Number(parsedResponse.studentScore?.totalMarks || 0);
             const authoritativeTotal = this.resolveBudget(parsedResponse.meta, systemMax, inputQuestionNumber, aiScoreTotal);
+            const rubricMax = pointRubric ? Number(pointRubric.maxMarks || 0) : 0;
+            const finalTotal = authoritativeTotal || systemMax || rubricMax;
 
-            awarded = Math.min(awarded, authoritativeTotal > 0 ? authoritativeTotal : (systemMax || 99));
+            awarded = Math.min(awarded, finalTotal > 0 ? finalTotal : 99);
 
             parsedResponse.studentScore.awardedMarks = awarded;
-            parsedResponse.studentScore.totalMarks = authoritativeTotal || systemMax;
-            parsedResponse.studentScore.scoreText = `${awarded}/${authoritativeTotal || systemMax}`;
+            parsedResponse.studentScore.totalMarks = finalTotal;
+            parsedResponse.studentScore.scoreText = `${awarded}/${finalTotal}`;
+
+            if (pointRubric) {
+                pointRubric.awardedMarks = awarded;
+                if (finalTotal > 0) {
+                    pointRubric.maxMarks = finalTotal;
+                }
+                if (typeof pointRubric.rubricStamp === 'string') {
+                    const fracMatch = pointRubric.rubricStamp.match(/\b(\d+)\s*\/\s*(\d+)\b/);
+                    if (!fracMatch || `${fracMatch[1]}/${fracMatch[2]}` !== `${awarded}/${finalTotal}`) {
+                        pointRubric.rubricStamp = `[${awarded}/${finalTotal} marks]`;
+                    }
+                }
+                if (Array.isArray(pointRubric.aoBreakdown) && pointRubric.aoBreakdown.length === 1 && pointRubric.aoBreakdown[0]) {
+                    pointRubric.aoBreakdown[0].awardedMarks = awarded;
+                    if (finalTotal > 0) {
+                        pointRubric.aoBreakdown[0].maxMarks = finalTotal;
+                    }
+                }
+            }
         }
 
         // 6. Drawing Box Resize Logic

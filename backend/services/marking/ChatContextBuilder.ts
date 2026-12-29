@@ -485,7 +485,10 @@ export class ChatContextBuilder {
      *       "explain me question 4 and 5" -> ["4", "5"],
      *       "check Q11-13" -> ["11", "12", "13"]).
      */
-    static extractReferencedQuestionNumbers(messageText?: string | null): string[] {
+    static extractReferencedQuestionNumbers(
+        messageText?: string | null,
+        questionResults?: Array<{ number?: string | number; totalMarks?: number; text?: string }>
+    ): string[] {
         if (!messageText || typeof messageText !== 'string') return [];
 
         const ordered: string[] = [];
@@ -536,6 +539,43 @@ export class ChatContextBuilder {
                 }
                 prevNum = num;
                 pendingRange = false;
+            }
+        }
+
+        if (ordered.length === 0 && Array.isArray(questionResults) && questionResults.length > 0) {
+            // 1) Mark-tariff reference (e.g. "the 40 marker", "15-mark question") — only when uniquely matched
+            const tariffRegex = /\b(\d{1,3})\s*[-]?\s*(?:marker|mark(?:s)?\s+(?:question|essay|task|one|writing|answer))\b/gi;
+            for (const tm of messageText.matchAll(tariffRegex)) {
+                const targetMarks = parseInt(tm[1], 10);
+                if (!Number.isFinite(targetMarks) || targetMarks <= 0) continue;
+                const matching = questionResults.filter(q => Number(q?.totalMarks) === targetMarks);
+                if (matching.length === 1 && matching[0]?.number !== undefined) {
+                    const qKey = String(matching[0].number).trim();
+                    if (qKey && !seen.has(qKey)) {
+                        seen.add(qKey);
+                        ordered.push(qKey);
+                    }
+                }
+            }
+
+            // 2) Section / writing / essay reference (e.g. "Section B", "creative writing", "my story")
+            if (
+                ordered.length === 0 &&
+                /\b(?:section\s*b|imaginative\s+writing|creative\s+writing|transactional\s+writing|descriptive\s+writing|narrative\s+writing|the\s+essay|my\s+essay|my\s+story|the\s+story)\b/i.test(messageText)
+            ) {
+                const textMatches = questionResults.filter(q =>
+                    /section\s*b|imaginative\s+writing|creative\s+writing|transactional\s+writing|write\s+about|write\s+a\s+(?:story|description)/i.test(String(q?.text || ''))
+                );
+                const candidates = textMatches.length > 0
+                    ? textMatches
+                    : questionResults.filter(q => Number(q?.totalMarks) >= 24);
+                if (candidates.length === 1 && candidates[0]?.number !== undefined) {
+                    const qKey = String(candidates[0].number).trim();
+                    if (qKey && !seen.has(qKey)) {
+                        seen.add(qKey);
+                        ordered.push(qKey);
+                    }
+                }
             }
         }
 
@@ -621,17 +661,31 @@ export class ChatContextBuilder {
             prompt += `\n** OVERALL PERFORMANCE **\n`;
             prompt += `** Total Score **: ${markingContext.overallScore.scoreText} (${markingContext.overallScore.percentage}%)\n`;
             if (markingContext.grade) {
-                const boundarySourceLabel = markingContext.grade.boundaryType || 'Official';
-                prompt += `** Grade Achieved (${boundarySourceLabel}) **: ${markingContext.grade.achieved || 'N/A'} \n`;
-                if (markingContext.grade.predicted && markingContext.grade.predicted !== markingContext.grade.achieved) {
-                    prompt += `** Predicted Grade **: ${markingContext.grade.predicted} \n`;
-                }
-                if (markingContext.grade.boundaries && Object.keys(markingContext.grade.boundaries).length > 0) {
-                    prompt += `** Grade Boundaries (${boundarySourceLabel}) **: \n`;
-                    const sortedBoundaries = Object.entries(markingContext.grade.boundaries)
-                        .sort((a, b) => Number(b[1]) - Number(a[1]));
-                    for (const [g, mark] of sortedBoundaries) {
-                        prompt += `- Grade ${g}: ${mark} marks\n`;
+                const isHistRef = Boolean((markingContext.grade as any).isHistoricalReference);
+                const refLabel = (markingContext.grade as any).referenceLabel || markingContext.grade.boundaryType || 'Historical Series';
+                if (isHistRef) {
+                    prompt += `** Reference Grade Boundaries (Indicative Historical Reference — exact series not matched) **: ${refLabel}\n`;
+                    prompt += `** Indicative Predicted Grade (for current recorded score) **: ${markingContext.grade.predicted || 'N/A'}\n`;
+                    if (markingContext.grade.boundaries && Object.keys(markingContext.grade.boundaries).length > 0) {
+                        const sortedBoundaries = Object.entries(markingContext.grade.boundaries)
+                            .sort((a, b) => Number(b[1]) - Number(a[1]));
+                        for (const [g, mark] of sortedBoundaries) {
+                            prompt += `- Grade ${g}: ${mark} marks\n`;
+                        }
+                    }
+                } else {
+                    const boundarySourceLabel = markingContext.grade.boundaryType || 'Official';
+                    prompt += `** Grade Achieved (${boundarySourceLabel}) **: ${markingContext.grade.achieved || 'N/A'} \n`;
+                    if (markingContext.grade.predicted && markingContext.grade.predicted !== markingContext.grade.achieved) {
+                        prompt += `** Predicted Grade **: ${markingContext.grade.predicted} \n`;
+                    }
+                    if (markingContext.grade.boundaries && Object.keys(markingContext.grade.boundaries).length > 0) {
+                        prompt += `** Grade Boundaries (${boundarySourceLabel}) **: \n`;
+                        const sortedBoundaries = Object.entries(markingContext.grade.boundaries)
+                            .sort((a, b) => Number(b[1]) - Number(a[1]));
+                        for (const [g, mark] of sortedBoundaries) {
+                            prompt += `- Grade ${g}: ${mark} marks\n`;
+                        }
                     }
                 }
             }
@@ -766,7 +820,54 @@ export class ChatContextBuilder {
                 const isRawPageOcrDump = /^\[p\d+_ocr_\d+\]:/m.test(rawFullTranscript);
                 const useCompactAnchoredWork = isRawPageOcrDump && hasAnchoredMarkWork;
 
-                if (rawFullTranscript && !useCompactAnchoredWork) {
+                const countWords = (text: string): number => {
+                    const cleaned = String(text || '').trim();
+                    if (!cleaned) return 0;
+                    return cleaned.split(/\s+/).filter(Boolean).length;
+                };
+
+                const sliceRawOcrForQuestion = (dump: string, qNumber: string): string => {
+                    const normQ = String(qNumber || '').trim().replace(/^Q/i, '');
+                    if (!normQ) return '';
+                    const lines = dump.split('\n');
+                    const parseOcrText = (line: string): string => {
+                        const m = line.match(/^\[p\d+_ocr_\d+\]:\s*"(.*)"\s*$/);
+                        return (m ? m[1] : line).trim();
+                    };
+                    const isNoise = (txt: string): boolean =>
+                        /^(?:\d{1,2}:\d\d|trooli|full fibre deals|open[‣›>]*|\|\|\||\.\.\.|[a-z0-9\s]{1,2}|[←→]+|\$\s*\d+|m⚫|\]\s*\[\s*q)$/i.test(txt.trim());
+                    const targetHeaderRe = new RegExp(`^(?:question\\s+${normQ}\\b|\\[qt\\s*q?${normQ}\\b)`, 'i');
+                    const anyOtherHeaderRe = /^(?:question\s+(\d+[a-z]?)\b|\[qt\s*q?(\d+[a-z]?)\b)/i;
+
+                    let collecting = false;
+                    const kept: string[] = [];
+                    for (const rawLine of lines) {
+                        const txt = parseOcrText(rawLine);
+                        if (!txt || isNoise(txt)) continue;
+                        if (targetHeaderRe.test(txt)) {
+                            collecting = true;
+                            continue;
+                        }
+                        if (collecting) {
+                            const otherMatch = txt.match(anyOtherHeaderRe);
+                            const otherNum = (otherMatch?.[1] || otherMatch?.[2] || '').toLowerCase();
+                            if (otherNum && otherNum !== normQ.toLowerCase()) {
+                                break;
+                            }
+                            kept.push(txt);
+                        }
+                    }
+                    return kept.join('\n').trim();
+                };
+
+                if (rawFullTranscript && !useCompactAnchoredWork && isRawPageOcrDump) {
+                    const localSlice = sliceRawOcrForQuestion(rawFullTranscript, String(q.number));
+                    if (localSlice) {
+                        prompt += `${localSlice}\n`;
+                    } else {
+                        prompt += `(No separate written answer lines transcribed for Question ${q.number})\n`;
+                    }
+                } else if (rawFullTranscript && !useCompactAnchoredWork) {
                     const transcriptLineCount = rawFullTranscript.split('\n').length;
                     const isLongSharedCandidate =
                         rawFullTranscript.length >= MIN_DEDUP_TRANSCRIPT_CHARS &&
@@ -782,6 +883,16 @@ export class ChatContextBuilder {
                             seenLongTranscripts.set(rawFullTranscript, String(q.number));
                         }
                         prompt += `${rawFullTranscript}\n`;
+                        const totalWords = countWords(rawFullTranscript);
+                        if (totalWords >= 25) {
+                            const candidateHeaderMatch = rawFullTranscript.match(/^(?:candidate\s+answer[^\n]*)\n([\s\S]+)$/im);
+                            if (candidateHeaderMatch && candidateHeaderMatch[1]) {
+                                const bodyWords = countWords(candidateHeaderMatch[1]);
+                                prompt += `*(Exact word count: ${bodyWords} words, excluding plan/headers; ${totalWords} words total)*\n`;
+                            } else {
+                                prompt += `*(Exact word count: ${totalWords} words)*\n`;
+                            }
+                        }
                     }
                 } else {
                     q.parts.forEach(part => {
@@ -856,7 +967,12 @@ export class ChatContextBuilder {
                     if (r.rubricStamp) prompt += `- Level Stamp: ${r.rubricStamp}\n`;
                     if (Array.isArray(r.aoBreakdown) && r.aoBreakdown.length > 0) {
                         for (const ao of r.aoBreakdown) {
-                            prompt += `- ${ao.ao} (${ao.skill || ''}): Level ${ao.level} (${ao.levelLabel || ''}) — ${ao.awardedMarks}/${ao.maxMarks} marks\n`;
+                            const skillPart = ao.skill ? ` (${ao.skill})` : '';
+                            const rawLabel = String(ao.levelLabel || '').trim();
+                            const levelPart = rawLabel && /^level\s+\d/i.test(rawLabel)
+                                ? rawLabel
+                                : (rawLabel ? `Level ${ao.level} (${rawLabel})` : `Level ${ao.level}`);
+                            prompt += `- ${ao.ao}${skillPart}: ${levelPart} — ${ao.awardedMarks}/${ao.maxMarks} marks\n`;
                         }
                     }
                     if (r.coaching) {
@@ -877,7 +993,8 @@ export class ChatContextBuilder {
                         const officialIdx = effectiveScheme.indexOf('[OFFICIAL SCHEME]');
                         effectiveScheme = effectiveScheme.slice(officialIdx).trim();
                     }
-                    if (effectiveScheme) {
+                    const substantiveCriteria = effectiveScheme.replace(/\[\s*\d+[a-z]?\s*\]/gi, '').trim();
+                    if (substantiveCriteria.length >= 8) {
                         prompt += `** Marking criteria **: \n${effectiveScheme} \n`;
                         prompt += `> [!IMPORTANT]\n> STRICTLY follow the provided marking criteria above. Do not deviate. \n`;
                     }

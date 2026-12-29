@@ -269,6 +269,7 @@ export class ScoreAuditor {
         studentScore: any;
         meta?: any;
         subQuestionRubrics?: Record<string, any> | null;
+        rubricEvaluation?: any;
     }): {
         annotations: any[];
         awardedMarks: number;
@@ -276,7 +277,7 @@ export class ScoreAuditor {
         scoreText: string;
         _authoritativeGenericScore?: boolean;
     } {
-        const { enrichedAnnotations, scheme, studentScore, meta, subQuestionRubrics } = params;
+        const { enrichedAnnotations, scheme, studentScore, meta, subQuestionRubrics, rubricEvaluation } = params;
         const parsedScore = this.parseScore(studentScore);
         const strictResult = this.enforceStrictBudget(enrichedAnnotations, scheme, subQuestionRubrics);
 
@@ -312,9 +313,47 @@ export class ScoreAuditor {
             totalMarks = schemeTotal;
         }
 
+        const isPointBasedRubric = rubricEvaluation?.scoringType === 'POINT_BASED';
+        let baseAwarded = strictResult.awardedMarks;
+        if (
+            enrichedAnnotations.length === 0 &&
+            (!subQuestionRubrics || Object.keys(subQuestionRubrics).length === 0) &&
+            isPointBasedRubric
+        ) {
+            const rubricAwarded = Number(rubricEvaluation.awardedMarks);
+            const parsedAwarded = Number(parsedScore.awardedMarks);
+            if (
+                Number.isFinite(rubricAwarded) &&
+                rubricAwarded > 0 &&
+                Number.isFinite(parsedAwarded) &&
+                parsedAwarded > 0
+            ) {
+                baseAwarded = Math.min(rubricAwarded, parsedAwarded);
+            }
+        }
+
         const awardedMarks = totalMarks > 0
-            ? Math.min(strictResult.awardedMarks, totalMarks)
-            : strictResult.awardedMarks;
+            ? Math.min(baseAwarded, totalMarks)
+            : baseAwarded;
+
+        if (isPointBasedRubric) {
+            rubricEvaluation.awardedMarks = awardedMarks;
+            if (totalMarks > 0) {
+                rubricEvaluation.maxMarks = totalMarks;
+            }
+            if (typeof rubricEvaluation.rubricStamp === 'string') {
+                const fracMatch = rubricEvaluation.rubricStamp.match(/\b(\d+)\s*\/\s*(\d+)\b/);
+                if (!fracMatch || `${fracMatch[1]}/${fracMatch[2]}` !== `${awardedMarks}/${totalMarks}`) {
+                    rubricEvaluation.rubricStamp = `[${awardedMarks}/${totalMarks} marks]`;
+                }
+            }
+            if (Array.isArray(rubricEvaluation.aoBreakdown) && rubricEvaluation.aoBreakdown.length === 1 && rubricEvaluation.aoBreakdown[0]) {
+                rubricEvaluation.aoBreakdown[0].awardedMarks = awardedMarks;
+                if (totalMarks > 0) {
+                    rubricEvaluation.aoBreakdown[0].maxMarks = totalMarks;
+                }
+            }
+        }
 
         const result: {
             annotations: any[];

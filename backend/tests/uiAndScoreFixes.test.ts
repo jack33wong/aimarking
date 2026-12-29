@@ -287,4 +287,133 @@ describe('UI & Pipeline Score/Placement Fixes', () => {
       expect(svg).not.toContain('Final score:');
     });
   });
+
+  describe('Session sub-1798551811550-84sa8q circle & stamp placement regressions', () => {
+    it('Test 2A: credits stamped non-split multi-page questions to their completion page (lastPage) so page circles match stamps', () => {
+      const results: any[] = [
+        {
+          questionNumber: '1',
+          pageIndex: 0,
+          sourceImageIndices: [0],
+          score: { awardedMarks: 1, totalMarks: 1 },
+          rubricEvaluation: { scoringType: 'POINT_BASED', awardedMarks: 1, maxMarks: 1, rubricStamp: '[1/1 marks]' },
+          annotations: []
+        },
+        {
+          questionNumber: '2',
+          pageIndex: 0,
+          sourceImageIndices: [0],
+          score: { awardedMarks: 2, totalMarks: 2 },
+          rubricEvaluation: { scoringType: 'POINT_BASED', awardedMarks: 2, maxMarks: 2, rubricStamp: '[2/2 marks]' },
+          annotations: []
+        },
+        {
+          questionNumber: '3',
+          pageIndex: 0,
+          sourceImageIndices: [0, 1],
+          score: { awardedMarks: 5, totalMarks: 6 },
+          rubricEvaluation: { scoringType: 'SINGLE_AO_LOR', awardedMarks: 5, maxMarks: 6, rubricStamp: '[Level 3 (Clear, relevant) | 5/6 marks]' },
+          annotations: [
+            { action: 'tick', text: '[AO2 L3]', pageIndex: 0 },
+            { action: 'tick', text: '[AO2 L3]', pageIndex: 0 }
+          ]
+        },
+        {
+          questionNumber: '4',
+          pageIndex: 1,
+          sourceImageIndices: [1, 2],
+          score: { awardedMarks: 11, totalMarks: 15 },
+          rubricEvaluation: { scoringType: 'SINGLE_AO_LOR', awardedMarks: 11, maxMarks: 15, rubricStamp: '[Level 3 (Clear, relevant) | 11/15 marks]' },
+          annotations: [
+            { action: 'tick', text: '[AO4 L3]', pageIndex: 1 },
+            { action: 'tick', text: '[AO4 L3]', pageIndex: 2 }
+          ]
+        },
+        {
+          questionNumber: '5',
+          pageIndex: 2,
+          sourceImageIndices: [2, 3],
+          score: { awardedMarks: 28, totalMarks: 40 },
+          rubricEvaluation: { scoringType: 'DUAL_AO_LOR', awardedMarks: 28, maxMarks: 40, rubricStamp: '[AO5: 16/24 (L3) + AO6: 12/16 (L3) = 28/40]' },
+          annotations: [
+            { action: 'tick', text: '[AO5 L3]', pageIndex: 2 },
+            { action: 'tick', text: '[AO5 L3]', pageIndex: 3 }
+          ]
+        }
+      ];
+
+      const pageScores = calculateQuestionFirstPageScores(results, null);
+
+      expect(pageScores.get(0)?.[0].scoreText).toBe('3/3');
+      expect(pageScores.get(1)?.[0].scoreText).toBe('5/6');
+      expect(pageScores.get(2)?.[0].scoreText).toBe('11/15');
+      expect(pageScores.get(3)?.[0].scoreText).toBe('28/40');
+
+      let sumAwarded = 0;
+      let sumTotal = 0;
+      for (const scores of pageScores.values()) {
+        for (const s of scores) {
+          sumAwarded += s.awarded;
+          sumTotal += s.total;
+        }
+      }
+      expect(`${sumAwarded}/${sumTotal}`).toBe('47/64');
+    });
+
+    it('Test 2B: keeps rubric stamp anchored near its own question end, immune to bottom mobile ad banners and later questions', () => {
+      const mobileAdInkMap = {
+        getInkDensity: (_rx: number, ry: number, _rw: number, rh: number) => {
+          // Dark mobile ad banner at y=2000..2280
+          const hitsAd = Math.min(ry + rh, 2280) > Math.max(ry, 2000);
+          return hitsAd ? 0.35 : 0.0;
+        }
+      };
+
+      // Case 1: Q5 finishes at y=920 on Page 4, with dark ad banner at y=2000..2280
+      const q5Svg: string = (SVGOverlayService as any).createRubricStampsSVG(
+        [
+          {
+            questionNumber: '5',
+            stampText: '[AO5: 16/24 (L3) + AO6: 12/16 (L3) = 28/40]',
+            questionBottomY: 920
+          }
+        ],
+        1080,
+        2400,
+        [],
+        [{ x: 40, y: 120, w: 980, h: 800 }],
+        mobileAdInkMap
+      );
+      const q5Rect = q5Svg.match(/<rect x="(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)"/);
+      expect(q5Rect).not.toBeNull();
+      const q5Y = parseFloat(q5Rect![2]);
+      expect(q5Y).toBeGreaterThanOrEqual(920);
+      expect(q5Y).toBeLessThan(1400);
+
+      // Case 2: Q3 finishes at y=340, Q4 occupies y=420..1800, ad banner at y=2000..2280
+      const q3Svg: string = (SVGOverlayService as any).createRubricStampsSVG(
+        [
+          {
+            questionNumber: '3',
+            stampText: '[Level 3 (Clear, relevant) | 5/6 marks]',
+            questionBottomY: 340,
+            nextQuestionTopY: 420,
+            hasFollowingQuestion: true
+          }
+        ],
+        1080,
+        2400,
+        [],
+        [
+          { x: 40, y: 200, w: 980, h: 140 },
+          { x: 40, y: 420, w: 980, h: 1380 }
+        ],
+        mobileAdInkMap
+      );
+      const q3Rect = q3Svg.match(/<rect x="(\d+(?:\.\d+)?)" y="(\d+(?:\.\d+)?)"/);
+      expect(q3Rect).not.toBeNull();
+      const q3Y = parseFloat(q3Rect![2]);
+      expect(q3Y).toBeLessThan(520);
+    });
+  });
 });

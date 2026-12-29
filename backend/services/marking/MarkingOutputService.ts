@@ -126,6 +126,135 @@ export class MarkingOutputService {
             });
             const hasDensityError = pageQuestions.some((q: any) => (q.isError && q.errorMessage === 'Too Dense') || q.hasDensityError);
 
+            const pageOcrEntry = (allPagesOcrData || []).find(
+                p => p.pageIndex === pageIndex || (page.originalPageIndex !== undefined && p.pageIndex === page.originalPageIndex)
+            );
+            const pageClassification =
+                (allClassificationResults || []).find(c => c.pageIndex === pageIndex) ||
+                (page.originalPageIndex !== undefined
+                    ? (allClassificationResults || []).find(c => c.pageIndex === page.originalPageIndex)
+                    : undefined);
+
+            // Build per-question Y-bounds on this page so each rubric stamp anchors to its own question end
+            // (immune to bottom mobile ad banners and unrelated following questions).
+            const normBaseQ = (val: any) => String(val || '').trim().replace(/^Q/i, '').replace(/[a-z()[\]\s].*$/i, '');
+            const MOBILE_NOISE_RE = /^(?:13:\d\d|\d{1,2}:\d\d|trooli|open\b|full fibre|\|\|\||\.\.\.)$/i;
+            const questionBoundsOnPage = new Map<string, { topY: number; bottomY: number }>();
+            const expandBounds = (qKey: string, topY: number, bottomY: number) => {
+                if (!qKey || !Number.isFinite(topY) || !Number.isFinite(bottomY) || bottomY <= topY) return;
+                const prev = questionBoundsOnPage.get(qKey);
+                if (!prev) {
+                    questionBoundsOnPage.set(qKey, { topY, bottomY });
+                } else {
+                    prev.topY = Math.min(prev.topY, topY);
+                    prev.bottomY = Math.max(prev.bottomY, bottomY);
+                }
+            };
+            const expandFromPercentPos = (qKey: string, pos: any) => {
+                if (!pos || pos.y == null) return;
+                const py = Number(pos.y);
+                const ph = Number(pos.height ?? pos.h ?? 0);
+                if (!Number.isFinite(py) || !Number.isFinite(ph) || ph <= 0) return;
+                expandBounds(qKey, Math.round((py / 100) * burnH), Math.round(((py + ph) / 100) * burnH));
+            };
+
+            const clsQuestionsForBounds = pageClassification?.result?.questions;
+            if (Array.isArray(clsQuestionsForBounds)) {
+                for (const cq of clsQuestionsForBounds) {
+                    const qKey = normBaseQ(cq?.questionNumber);
+                    if (!qKey) continue;
+                    expandFromPercentPos(qKey, cq?.questionPosition);
+                    expandFromPercentPos(qKey, cq?.position);
+                    if (Array.isArray(cq?.studentWorkLines)) {
+                        cq.studentWorkLines.forEach((line: any) => expandFromPercentPos(qKey, line?.position));
+                    }
+                    if (Array.isArray(cq?.subQuestions)) {
+                        for (const sq of cq.subQuestions) {
+                            expandFromPercentPos(qKey, sq?.position);
+                            if (Array.isArray(sq?.studentWorkLines)) {
+                                sq.studentWorkLines.forEach((line: any) => expandFromPercentPos(qKey, line?.position));
+                            }
+                        }
+                    }
+                }
+            }
+
+            const ocrCandidatesForBounds: any[] = [
+                ...(Array.isArray(pageOcrEntry?.ocrData?.mathBlocks) ? pageOcrEntry.ocrData.mathBlocks : []),
+                ...(Array.isArray(pageOcrEntry?.ocrData?.blocks) ? pageOcrEntry.ocrData.blocks : []),
+                ...(Array.isArray(pageOcrEntry?.ocrData?.rawResponse?.detectedBlocks) ? pageOcrEntry.ocrData.rawResponse.detectedBlocks : []),
+            ];
+
+            for (const q of pageQuestions as any[]) {
+                const qKey = normBaseQ(q?.questionNumber);
+                if (!qKey) continue;
+
+                // 1) Annotations on this page
+                for (const a of (q.annotations || [])) {
+                    if (a?.pageIndex !== pageIndex) continue;
+                    const [, ay, , ah] = a.snappedBbox || a.bbox || [0, 0, 0, 0];
+                    if (ah > 0) expandBounds(qKey, ay, ay + ah);
+                }
+
+                // 2) Semantic zones on this page
+                if (q.semanticZones && typeof q.semanticZones === 'object') {
+                    Object.values(q.semanticZones).forEach((zones: any) => {
+                        if (!Array.isArray(zones)) return;
+                        zones.forEach((z: any) => {
+                            if (z?.pageIndex !== pageIndex) return;
+                            const zBox = MarkingOutputService.extractBlockBbox(z);
+                            if (zBox && zBox.h > 0) expandBounds(qKey, zBox.y, zBox.y + zBox.h);
+                        });
+                    });
+                }
+
+                // 3) Tagged OCR blocks belonging to this page (ignoring mobile status/ad noise)
+                const taggedBlocks: any[] = Array.isArray(q.taggedOcrBlocks) ? q.taggedOcrBlocks : [];
+                const pagePrefix = `p${pageIndex}_`;
+                const validBlockRects: Array<{ topY: number; bottomY: number }> = [];
+                for (const blk of taggedBlocks) {
+                    if (!blk) continue;
+                    const gId = String(blk.globalBlockId || blk.id || '');
+                    const belongsToPage = gId.startsWith(pagePrefix) || blk.pageIndex === pageIndex;
+                    if (!belongsToPage) continue;
+                    const txt = String(blk.text || '').trim();
+                    if (MOBILE_NOISE_RE.test(txt)) continue;
+                    const box = MarkingOutputService.extractBlockBbox(blk);
+                    if (box && box.h > 0 && box.y < burnH * 0.94) {
+                        validBlockRects.push({ topY: box.y, bottomY: box.y + box.h });
+                    }
+                }
+                if (validBlockRects.length > 0) {
+                    validBlockRects.sort((a, b) => a.topY - b.topY);
+                    const gapLimit = Math.round(burnH * 0.22);
+                    let prevBottom = validBlockRects[0].bottomY;
+                    expandBounds(qKey, validBlockRects[0].topY, validBlockRects[0].bottomY);
+                    for (let bi = 1; bi < validBlockRects.length; bi++) {
+                        const br = validBlockRects[bi];
+                        // Ignore isolated ad blocks separated from the question body by a huge gap in the bottom 18%
+                        if (br.topY >= burnH * 0.82 && br.topY - prevBottom > gapLimit) continue;
+                        expandBounds(qKey, br.topY, br.bottomY);
+                        prevBottom = Math.max(prevBottom, br.bottomY);
+                    }
+                }
+
+                // 4) OCR header fallback (e.g. "[QT Q1]" / "Question 1" for 0-annotation questions)
+                if (!questionBoundsOnPage.has(qKey) && ocrCandidatesForBounds.length > 0) {
+                    const qtRe = new RegExp(`(?:\\[QT\\s*Q?${qKey}\\b|\\bQuestion\\s+${qKey}\\b)`, 'i');
+                    for (const item of ocrCandidatesForBounds) {
+                        const txt = String(item?.text || '').trim();
+                        if (!txt || MOBILE_NOISE_RE.test(txt) || !qtRe.test(txt)) continue;
+                        const box = MarkingOutputService.extractBlockBbox(item);
+                        if (box && box.h > 0) {
+                            expandBounds(qKey, box.y, box.y + box.h);
+                        }
+                    }
+                }
+            }
+
+            const sortedQuestionBounds = Array.from(questionBoundsOnPage.entries())
+                .sort((a, b) => a[1].topY - b[1].topY);
+
             // Build End-of-Question Rubric Stamps for Level-of-Response questions whose final page is this pageIndex
             // Skip emitting a duplicate bottom-right rubric box when an inline annotation on this page already
             // displays the same holistic score fraction (e.g. "12/34 · L2 (10/30) + SPaG 2/4").
@@ -157,28 +286,29 @@ export class MarkingOutputService {
                         const [, ay, , ah] = a.snappedBbox || a.bbox || [0, 0, 0, 0];
                         if (ay + ah > (maxBottomY || 0)) maxBottomY = ay + ah;
                     });
+                    const qKey = normBaseQ(q.questionNumber);
+                    const bounds = questionBoundsOnPage.get(qKey);
+                    const questionBottomY = bounds?.bottomY ?? maxBottomY;
+                    const nextEntry = bounds
+                        ? sortedQuestionBounds.find(([otherKey, ob]) => otherKey !== qKey && ob.topY >= bounds.topY + 4)
+                        : undefined;
                     return {
                         questionNumber: String(q.questionNumber || ''),
                         stampText: String(q.rubricEvaluation.rubricStamp),
-                        targetY: maxBottomY
+                        targetY: maxBottomY,
+                        questionBottomY,
+                        nextQuestionTopY: nextEntry?.[1].topY,
+                        hasFollowingQuestion: Boolean(nextEntry)
                     };
                 });
 
             try {
                 const zonesForThisPageArray = Array.from(uniqueZonesMap.values());
-                const pageOcrEntry = (allPagesOcrData || []).find(
-                    p => p.pageIndex === pageIndex || (page.originalPageIndex !== undefined && p.pageIndex === page.originalPageIndex)
-                );
                 const printedFooterRects = MarkingOutputService.extractPrintedBoilerplateRects(pageOcrEntry?.ocrData);
                 const printedPromptRects = MarkingOutputService.extractPrintedPromptRects(pageOcrEntry?.ocrData, pageQuestions);
 
                 // Collect all student work bounding boxes on this page (including unannotated lines) from classification results
                 // so SVGOverlayService avoids placing margin reasoning over unannotated handwriting lines.
-                const pageClassification =
-                    (allClassificationResults || []).find(c => c.pageIndex === pageIndex) ||
-                    (page.originalPageIndex !== undefined
-                        ? (allClassificationResults || []).find(c => c.pageIndex === page.originalPageIndex)
-                        : undefined);
                 const extraStudentRects: Array<{ x: number; y: number; w: number; h: number }> = [];
                 const pushPercentRect = (pos: any) => {
                     if (!pos || pos.x == null || pos.y == null) return;

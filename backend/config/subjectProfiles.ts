@@ -914,6 +914,7 @@ function computeLorBands(max: number) {
     const m =
       questionText.match(/total\s+for\s+question\s+\d+\s*(?:=|is)\s*(\d{1,3})\s*marks?/i) ||
       questionText.match(/[\[(]\s*(\d{1,3})\s*marks?\s*[\])]/i) ||
+      questionText.match(/\b(?:received\s*:?\s*)?\d{1,3}\s+out\s+of\s+(\d{1,3})\b/i) ||
       questionText.trim().match(/(?:\s|^)[\[(]\s*(\d{1,2})\s*[\])]\s*$/);
     return m ? parseInt(m[1], 10) : 0;
   })();

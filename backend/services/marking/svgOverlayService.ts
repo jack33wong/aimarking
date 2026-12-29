@@ -56,6 +56,9 @@ export interface RubricStampItem {
   questionNumber: string;
   stampText: string;
   targetY?: number;
+  questionBottomY?: number;
+  nextQuestionTopY?: number;
+  hasFollowingQuestion?: boolean;
 }
 
 export class SVGOverlayService {
@@ -473,7 +476,7 @@ export class SVGOverlayService {
 
     // --- END-OF-QUESTION RUBRIC STAMPS (LEVEL OF RESPONSE) ---
     if (hasStamps && rubricStamps) {
-      svg += this.createRubricStampsSVG(rubricStamps, actualWidth, actualHeight, occupiedRects, studentWorkRects, inkMap);
+      svg += this.createRubricStampsSVG(rubricStamps, actualWidth, actualHeight, occupiedRects, studentWorkRects, inkMap, printedFooterRects);
     }
 
     return svg + '</svg>';
@@ -1690,7 +1693,8 @@ export class SVGOverlayService {
     imageHeight: number,
     occupiedRects: Rect2D[],
     studentWorkRects: Rect2D[],
-    inkMap?: InkDensityMap
+    inkMap?: InkDensityMap,
+    printedFooterRects?: Rect2D[]
   ): string {
     if (!rubricStamps || rubricStamps.length === 0) return '';
     const scaleFactor = imageHeight / this.CONFIG.baseReferenceHeight;
@@ -1700,28 +1704,34 @@ export class SVGOverlayService {
     const lineHeight = Math.round(fontSize * 1.35);
     const margin = Math.max(24, Math.round(40 * scaleFactor));
 
-    let maxWorkBottomY = 0;
+    let globalWorkBottomY = 0;
     studentWorkRects.forEach(r => {
-      if (r.y + r.h > maxWorkBottomY) maxWorkBottomY = r.y + r.h;
+      if (r.y + r.h > globalWorkBottomY) globalWorkBottomY = r.y + r.h;
     });
 
-    if (inkMap) {
+    const hasUnanchoredStamp = rubricStamps.some(s => Math.max(s.questionBottomY || 0, s.targetY || 0) <= 0);
+    if (inkMap && globalWorkBottomY === 0 && hasUnanchoredStamp) {
       const stripX = Math.round(imageWidth * 0.12);
       const stripW = Math.round(imageWidth * 0.85) - stripX;
       const stripH = Math.round(28 * scaleFactor);
       const scanStep = Math.max(12, Math.round(18 * scaleFactor));
-      const scanStartY = Math.round(imageHeight * 0.88);
-      const scanEndY = Math.round(imageHeight * 0.15);
+      // Cap fallback scan at 78% so bottom mobile ads (~85-92%) and barcode footers are excluded
+      const scanStartY = Math.round(imageHeight * 0.78);
+      const scanEndY = Math.round(imageHeight * 0.12);
 
       for (let sy = scanStartY; sy >= scanEndY; sy -= scanStep) {
         const density = inkMap.getInkDensity(stripX, sy, stripW, stripH);
         if (density > 0.10) {
-          const lowestInkY = sy + stripH;
-          maxWorkBottomY = Math.max(maxWorkBottomY, lowestInkY);
+          globalWorkBottomY = Math.max(globalWorkBottomY, sy + stripH);
           break;
         }
       }
     }
+
+    const obstacleRects: Rect2D[] = [
+      ...occupiedRects,
+      ...(Array.isArray(printedFooterRects) ? printedFooterRects : [])
+    ];
 
     let svg = '';
     rubricStamps.forEach((stamp, idx) => {
@@ -1735,44 +1745,89 @@ export class SVGOverlayService {
 
       const boxX = Math.max(margin, imageWidth - boxW - margin);
 
-      const minPossibleY = Math.max(margin, Math.round(imageHeight * 0.15));
-      const maxPossibleY = Math.max(minPossibleY, imageHeight - boxH - margin);
-      const effectiveBottomY = Math.max(stamp.targetY || 0, maxWorkBottomY);
-      const isPageFull = effectiveBottomY > 0 && (effectiveBottomY + Math.round(24 * scaleFactor) + boxH > imageHeight - margin);
+      const minPossibleY = Math.max(margin, Math.round(imageHeight * 0.08));
+      const maxSafeBottomY = Math.max(minPossibleY, imageHeight - boxH - Math.round(95 * scaleFactor));
+      const maxAdSafeY = Math.max(minPossibleY, Math.round(imageHeight * 0.82) - boxH);
+
+      const ownAnchorY = Math.max(stamp.questionBottomY || 0, stamp.targetY || 0);
+      const hasOwnAnchor = ownAnchorY > 0;
+      const stepY = Math.max(16, Math.round(20 * scaleFactor));
+      const collisionPad = Math.max(5, Math.round(6 * scaleFactor));
 
       let preferredY: number;
-      if (isPageFull) {
-        // Full page: place in clean bottom margin between answer box bottom and barcode footer
-        preferredY = Math.min(maxPossibleY, imageHeight - boxH - Math.round(95 * scaleFactor));
-      } else if (effectiveBottomY > 0) {
-        preferredY = Math.min(maxPossibleY, effectiveBottomY + Math.round(24 * scaleFactor) + idx * (boxH + Math.round(16 * scaleFactor)));
+      let candidates: number[] = [];
+      let applyAboveWorkPenalty = true;
+
+      if (hasOwnAnchor && stamp.hasFollowingQuestion) {
+        // Case A: Another question starts below on the same page — keep this stamp beside/just below
+        // its own question, never pushing it past later questions or into the bottom ad banner.
+        applyAboveWorkPenalty = false;
+        const gap = stamp.nextQuestionTopY ? (stamp.nextQuestionTopY - ownAnchorY) : 0;
+        if (stamp.nextQuestionTopY && gap >= boxH + Math.round(12 * scaleFactor)) {
+          preferredY = ownAnchorY + Math.round(10 * scaleFactor);
+        } else {
+          preferredY = Math.max(minPossibleY, ownAnchorY - boxH + Math.round(6 * scaleFactor));
+        }
+        const clampedPref = Math.max(minPossibleY, Math.min(preferredY, maxSafeBottomY));
+        const bandMin = Math.max(minPossibleY, clampedPref - Math.round(140 * scaleFactor));
+        const bandMax = Math.min(
+          maxSafeBottomY,
+          stamp.nextQuestionTopY
+            ? stamp.nextQuestionTopY + Math.round(40 * scaleFactor)
+            : ownAnchorY + Math.round(140 * scaleFactor)
+        );
+        candidates.push(clampedPref);
+        for (let offset = stepY; offset <= Math.max(bandMax - clampedPref, clampedPref - bandMin); offset += stepY) {
+          if (clampedPref + offset <= bandMax) candidates.push(clampedPref + offset);
+          if (clampedPref - offset >= bandMin) candidates.push(clampedPref - offset);
+        }
+      } else if (hasOwnAnchor) {
+        // Case B: Last question on the page — place directly below its own end, ignoring bottom ads
+        preferredY = ownAnchorY + Math.round(24 * scaleFactor) + idx * (boxH + Math.round(16 * scaleFactor));
+        const clampedPref = Math.max(minPossibleY, Math.min(preferredY, maxSafeBottomY));
+        const downLimit = Math.min(
+          clampedPref <= maxAdSafeY ? maxAdSafeY : maxSafeBottomY,
+          clampedPref + Math.round(320 * scaleFactor)
+        );
+        candidates.push(clampedPref);
+        for (let cy = clampedPref + stepY; cy <= downLimit; cy += stepY) {
+          candidates.push(cy);
+        }
+        for (let cy = clampedPref - stepY; cy >= minPossibleY; cy -= stepY) {
+          candidates.push(cy);
+        }
+        // Only append deeper slots if preferred was inside the lower margin band
+        if (clampedPref > maxAdSafeY && !candidates.includes(maxSafeBottomY)) {
+          candidates.push(maxSafeBottomY);
+        }
       } else {
-        preferredY = Math.max(minPossibleY, imageHeight - boxH - margin - idx * (boxH + Math.round(16 * scaleFactor)));
+        // Case C: Fallback when no per-question anchor is available
+        const isPageFull = globalWorkBottomY > 0 && (globalWorkBottomY + Math.round(24 * scaleFactor) + boxH > imageHeight - margin);
+        if (isPageFull) {
+          preferredY = maxSafeBottomY;
+        } else if (globalWorkBottomY > 0) {
+          preferredY = Math.min(maxSafeBottomY, globalWorkBottomY + Math.round(24 * scaleFactor) + idx * (boxH + Math.round(16 * scaleFactor)));
+        } else {
+          preferredY = Math.max(minPossibleY, imageHeight - boxH - margin - idx * (boxH + Math.round(16 * scaleFactor)));
+        }
+        const clampedPref = Math.max(minPossibleY, Math.min(preferredY, maxSafeBottomY));
+        candidates.push(clampedPref);
+        for (let cy = clampedPref + stepY; cy <= maxSafeBottomY; cy += stepY) {
+          candidates.push(cy);
+        }
+        for (let cy = clampedPref - stepY; cy >= minPossibleY; cy -= stepY) {
+          candidates.push(cy);
+        }
       }
 
-      const clampedPreferredY = Math.max(minPossibleY, Math.min(preferredY, maxPossibleY));
-
-      // Build candidate list starting below work or bottom margin, evaluating ink density
-      const candidates: number[] = [clampedPreferredY];
-      const stepY = Math.max(16, Math.round(20 * scaleFactor));
-
-      for (let cy = clampedPreferredY + stepY; cy <= maxPossibleY; cy += stepY) {
-        candidates.push(cy);
-      }
-      const bottomGutterY = Math.max(minPossibleY, Math.min(imageHeight - boxH - Math.round(95 * scaleFactor), maxPossibleY));
-      if (!candidates.includes(bottomGutterY)) {
-        candidates.push(bottomGutterY);
-      }
-      for (let cy = clampedPreferredY - stepY; cy >= minPossibleY; cy -= stepY) {
-        candidates.push(cy);
-      }
+      const clampedPreferredY = candidates[0] ?? minPossibleY;
+      const effectiveBottomY = hasOwnAnchor ? ownAnchorY : globalWorkBottomY;
 
       let bestCand: { y: number; cost: number } | null = null;
-      const collisionPad = Math.max(5, Math.round(6 * scaleFactor));
 
       for (const candY of candidates) {
         const testRect: Rect2D = { x: boxX, y: candY, w: boxW, h: boxH };
-        const overlapsOccupied = occupiedRects.some(r => this.rectsOverlap(testRect, r, collisionPad));
+        const overlapsOccupied = obstacleRects.some(r => this.rectsOverlap(testRect, r, collisionPad));
         if (overlapsOccupied) continue;
 
         const ink = inkMap ? inkMap.getInkDensity(boxX, candY, boxW, boxH) : 0;
@@ -1781,7 +1836,10 @@ export class SVGOverlayService {
           workOverlap += this.rectIntersectionArea(testRect, sw);
         }
         const workOverlapRatio = Math.min(1, workOverlap / Math.max(1, boxW * boxH));
-        const aboveWorkPenalty = (candY < effectiveBottomY + Math.round(12 * scaleFactor)) ? 2500 : 0;
+        const aboveWorkPenalty =
+          applyAboveWorkPenalty && effectiveBottomY > 0 && candY < effectiveBottomY + Math.round(8 * scaleFactor)
+            ? 2500
+            : 0;
         const distPenalty = Math.abs(candY - clampedPreferredY) * 0.15;
 
         const cost = ink * 1200 + workOverlapRatio * 800 + aboveWorkPenalty + distPenalty;
@@ -1797,6 +1855,7 @@ export class SVGOverlayService {
       const boxY = bestCand ? bestCand.y : clampedPreferredY;
       const finalRect: Rect2D = { x: boxX, y: boxY, w: boxW, h: boxH };
       occupiedRects.push(finalRect);
+      obstacleRects.push(finalRect);
 
       const rx = Math.max(8, Math.round(12 * scaleFactor));
       const strokeW = Math.max(2, Math.round(3.5 * scaleFactor));

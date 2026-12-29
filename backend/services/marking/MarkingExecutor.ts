@@ -1140,7 +1140,8 @@ export async function executeMarkingForQuestion(
         scheme: effectiveSchemeForAudit,
         studentScore: markingResult.studentScore,
         meta: (markingResult as any).meta,
-        subQuestionRubrics: (markingResult as any).subQuestionRubrics
+        subQuestionRubrics: (markingResult as any).subQuestionRubrics,
+        rubricEvaluation: rawRubricEval
       });
       parsedScore.awardedMarks = reconciled.awardedMarks;
       parsedScore.totalMarks = reconciled.totalMarks;
