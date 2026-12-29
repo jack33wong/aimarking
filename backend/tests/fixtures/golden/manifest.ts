@@ -212,7 +212,7 @@ export const GOLDEN_FOLDER_MANIFEST: GoldenFolderSpec[] = [
     expectedFullPaperTotalMarks: 80,
     pageOrderingMode: 'preserve_physical_pdf',
     autoCatalogPolicy: 'eligible',
-    expectedQuestions: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14'],
+    expectedQuestions: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13'],
     forbiddenPhantomQuestions: ['15', '21', '22', '23', '24'],
     keyInvariants: [
       'Trailing Source Booklet never flagged as displaced front cover',

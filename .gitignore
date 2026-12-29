@@ -22,6 +22,7 @@ backups/
 !package*.json
 !package-lock.json
 !backend/tests/evals/**/*.json
+!backend/tests/fixtures/golden/**/cassette.json
 backend/tests/evals/**/*.checkpoint.json
 *firebase-adminsdk*.json
 
