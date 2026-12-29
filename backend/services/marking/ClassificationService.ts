@@ -2352,10 +2352,15 @@ ${pageHints}
       }
 
       // 2. Build Object with flattened subQuestions
+      const rawMaxMarks = Number(q.marks ?? q.maxMarks ?? q.m);
+      const parsedMarks = Number.isInteger(rawMaxMarks) && rawMaxMarks >= 1 && rawMaxMarks <= 200
+        ? rawMaxMarks
+        : undefined;
       return {
         questionNumber: q.questionNumber !== undefined ? (q.questionNumber || null) : undefined,
         part: q.part,
         text: q.text !== undefined ? (q.text || null) : undefined,
+        ...(parsedMarks !== undefined ? { marks: parsedMarks } : {}),
         studentWorkLines: workLines,
         hasStudentDrawing: q.hasStudentDrawing === true,
         studentDrawingPosition,

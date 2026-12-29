@@ -741,16 +741,22 @@ export class ChatContextBuilder {
             ? Array.from(new Set(contextQuestionId.map(id => String(id).trim()).filter(Boolean)))
             : (contextQuestionId ? [String(contextQuestionId).trim()] : []);
 
-        // Filter to specific question(s) if context is active
+        // Filter to specific question(s) if context is active (soft focus — remaining questions are appended below!)
+        let focusedQuestionIdsSet = new Set<string>();
+        let hasActiveFocus = false;
         if (targetQuestionIds.length > 0) {
             questionsToInclude = markingContext.questionResults.filter(q =>
                 targetQuestionIds.includes(String(q.number))
             );
             if (questionsToInclude.length === 1) {
+                hasActiveFocus = true;
+                focusedQuestionIdsSet = new Set(questionsToInclude.map(q => String(q.number)));
                 const singleId = questionsToInclude[0].number;
                 prompt += `## Deep Focus: Question ${singleId}\n`;
                 prompt += `The user is currently viewing Question ${singleId}. Here are the deep details for this specific question:\n\n`;
             } else if (questionsToInclude.length > 1) {
+                hasActiveFocus = true;
+                focusedQuestionIdsSet = new Set(questionsToInclude.map(q => String(q.number)));
                 const labelList = questionsToInclude.map(q => `Question ${q.number}`).join(', ');
                 prompt += `## Deep Focus: ${labelList}\n`;
                 prompt += `The user asked about ${labelList}. Here are the deep details for each of these questions:\n\n`;
@@ -768,7 +774,7 @@ export class ChatContextBuilder {
         // Strip marking-time [GENERIC_GCSE_LOGIC] boilerplate in follow-up chat (it is for grading, not tutoring)
         let sharedGenericRubricBlock: string | null = null;
         if (markingContext.sessionType !== 'Question') {
-            const firstGeneric = questionsToInclude.find(q => q.scheme && q.scheme.includes('[GENERIC_GCSE_LOGIC]'));
+            const firstGeneric = markingContext.questionResults.find(q => q.scheme && q.scheme.includes('[GENERIC_GCSE_LOGIC]'));
             if (firstGeneric?.scheme) {
                 const startIdx = firstGeneric.scheme.indexOf('[GENERIC_GCSE_LOGIC]');
                 const budgetIdx = firstGeneric.scheme.indexOf('[SUB-QUESTION BUDGETS]', startIdx);
@@ -788,25 +794,26 @@ export class ChatContextBuilder {
         const MIN_DEDUP_TRANSCRIPT_CHARS = 200;
         const MIN_DEDUP_TRANSCRIPT_LINES = 6;
 
-        for (const q of questionsToInclude) {
-            prompt += `### Question ${q.number}: ${q.text} \n`;
+        const renderQuestionBlock = (q: any): string => {
+            let out = '';
+            out += `### Question ${q.number}: ${q.text} \n`;
             if (q.extractedQuestionText && q.extractedQuestionText.trim() !== q.text.trim()) {
-                prompt += `** Uploaded Question Text (Extracted from Student Image) **:\n${q.extractedQuestionText}\n`;
+                out += `** Uploaded Question Text (Extracted from Student Image) **:\n${q.extractedQuestionText}\n`;
             }
 
             if (markingContext.sessionType === 'Question') {
                 // QUESTION MODE: Show Scheme/Solution only
                 if (q.totalMarks > 0) {
-                    prompt += `** Maximum Marks **: ${q.totalMarks}\n`;
+                    out += `** Maximum Marks **: ${q.totalMarks}\n`;
                 }
                 if (q.scheme) {
-                    prompt += `** Reference Solution / Marking Scheme **: \n${q.scheme} \n`;
+                    out += `** Reference Solution / Marking Scheme **: \n${q.scheme} \n`;
                 } else {
-                    prompt += `(No specific marking scheme available)\n`;
+                    out += `(No specific marking scheme available)\n`;
                 }
             } else {
                 // MARKING MODE: Show Student Work + Marks + Scheme
-                prompt += `** Your Answer **:\n`;
+                out += `** Your Answer **:\n`;
                 const rawFullTranscript = (q as any).studentWork
                     ? String((q as any).studentWork)
                         .split('\n')
@@ -863,9 +870,9 @@ export class ChatContextBuilder {
                 if (rawFullTranscript && !useCompactAnchoredWork && isRawPageOcrDump) {
                     const localSlice = sliceRawOcrForQuestion(rawFullTranscript, String(q.number));
                     if (localSlice) {
-                        prompt += `${localSlice}\n`;
+                        out += `${localSlice}\n`;
                     } else {
-                        prompt += `(No separate written answer lines transcribed for Question ${q.number})\n`;
+                        out += `(No separate written answer lines transcribed for Question ${q.number})\n`;
                     }
                 } else if (rawFullTranscript && !useCompactAnchoredWork) {
                     const transcriptLineCount = rawFullTranscript.split('\n').length;
@@ -877,60 +884,60 @@ export class ChatContextBuilder {
                         : undefined;
 
                     if (firstSeenQNum) {
-                        prompt += `(Same full-page transcript as Question ${firstSeenQNum} above)\n`;
+                        out += `(Same full-page transcript as Question ${firstSeenQNum} above)\n`;
                     } else {
                         if (isLongSharedCandidate) {
                             seenLongTranscripts.set(rawFullTranscript, String(q.number));
                         }
-                        prompt += `${rawFullTranscript}\n`;
+                        out += `${rawFullTranscript}\n`;
                         const totalWords = countWords(rawFullTranscript);
                         if (totalWords >= 25) {
                             const candidateHeaderMatch = rawFullTranscript.match(/^(?:candidate\s+answer[^\n]*)\n([\s\S]+)$/im);
                             if (candidateHeaderMatch && candidateHeaderMatch[1]) {
                                 const bodyWords = countWords(candidateHeaderMatch[1]);
-                                prompt += `*(Exact word count: ${bodyWords} words, excluding plan/headers; ${totalWords} words total)*\n`;
+                                out += `*(Exact word count: ${bodyWords} words, excluding plan/headers; ${totalWords} words total)*\n`;
                             } else {
-                                prompt += `*(Exact word count: ${totalWords} words)*\n`;
+                                out += `*(Exact word count: ${totalWords} words)*\n`;
                             }
                         }
                     }
                 } else {
-                    q.parts.forEach(part => {
+                    q.parts.forEach((part: any) => {
                         // Display each mark's work
-                        part.marks.forEach(mark => {
+                        part.marks.forEach((mark: any) => {
                             if (mark.work) {
                                 if (part.part) {
-                                    prompt += `[${formatPartLabel(q.number, part.part)}] ${mark.work}\n`;
+                                    out += `[${formatPartLabel(q.number, part.part)}] ${mark.work}\n`;
                                 } else {
-                                    prompt += `${mark.work}\n`;
+                                    out += `${mark.work}\n`;
                                 }
                             }
                         });
                     });
                 }
 
-                prompt += `** Your Marks ** (Total: ${q.earnedMarks}/${q.totalMarks}):\n`;
+                out += `** Your Marks ** (Total: ${q.earnedMarks}/${q.totalMarks}):\n`;
 
                 // Show marks grouped by part
-                q.parts.forEach(part => {
+                q.parts.forEach((part: any) => {
                     if (part.part) {
                         // Sub-question marks
-                        prompt += `[${formatPartLabel(q.number, part.part)}]\n`;
+                        out += `[${formatPartLabel(q.number, part.part)}]\n`;
                     }
-                    part.marks.forEach(m => {
+                    part.marks.forEach((m: any) => {
                         const cleanReasoning = m.reasoning ? m.reasoning.replace(/\|/g, '. ').replace(/\.\s*\./g, '.').trim() : '';
                         const anchoredWork = m.work ? String(m.work).replace(/\s+/g, ' ').trim() : '';
                         const workLabel = anchoredWork ? ` on "${anchoredWork}"` : '';
-                        prompt += `  - [${m.icon}] ${m.code}${workLabel} ${cleanReasoning ? `(${cleanReasoning})` : ''}\n`;
+                        out += `  - [${m.icon}] ${m.code}${workLabel} ${cleanReasoning ? `(${cleanReasoning})` : ''}\n`;
                     });
                 });
 
                 // Explicitly report excluded/unattempted sub-questions omitted from the denominator so chat never claims they scored 0/1
                 if (Array.isArray(q.excludedSubQuestions) && q.excludedSubQuestions.length > 0) {
                     const summary = q.excludedSubQuestions
-                        .map(e => `${e.subQuestion}${e.reason ? ` — ${e.reason}` : ''}`)
+                        .map((e: any) => `${e.subQuestion}${e.reason ? ` — ${e.reason}` : ''}`)
                         .join('; ');
-                    prompt += `*(Excluded from score denominator — not penalized: ${summary})*\n`;
+                    out += `*(Excluded from score denominator — not penalized: ${summary})*\n`;
                 }
 
                 // Flag skipped lettered sub-questions (e.g. 10a,10b,10c,10e,10f -> missing 10d) when below full marks
@@ -955,7 +962,7 @@ export class ChatContextBuilder {
                             }
                         }
                         if (missingParts.length > 0) {
-                            prompt += `*(Note: sub-question ${missingParts.join(', ')} has no attempted work detected in the script.)*\n`;
+                            out += `*(Note: sub-question ${missingParts.join(', ')} has no attempted work detected in the script.)*\n`;
                         }
                     }
                 }
@@ -963,8 +970,8 @@ export class ChatContextBuilder {
                 // Show Level-of-Response Rubric Evaluation & 3-Part Coaching Block if present
                 if (q.rubricEvaluation) {
                     const r = q.rubricEvaluation;
-                    prompt += `\n** Level-of-Response Marking Scheme Evaluation **:\n`;
-                    if (r.rubricStamp) prompt += `- Level Stamp: ${r.rubricStamp}\n`;
+                    out += `\n** Level-of-Response Marking Scheme Evaluation **:\n`;
+                    if (r.rubricStamp) out += `- Level Stamp: ${r.rubricStamp}\n`;
                     if (Array.isArray(r.aoBreakdown) && r.aoBreakdown.length > 0) {
                         for (const ao of r.aoBreakdown) {
                             const skillPart = ao.skill ? ` (${ao.skill})` : '';
@@ -972,14 +979,14 @@ export class ChatContextBuilder {
                             const levelPart = rawLabel && /^level\s+\d/i.test(rawLabel)
                                 ? rawLabel
                                 : (rawLabel ? `Level ${ao.level} (${rawLabel})` : `Level ${ao.level}`);
-                            prompt += `- ${ao.ao}${skillPart}: ${levelPart} — ${ao.awardedMarks}/${ao.maxMarks} marks\n`;
+                            out += `- ${ao.ao}${skillPart}: ${levelPart} — ${ao.awardedMarks}/${ao.maxMarks} marks\n`;
                         }
                     }
                     if (r.coaching) {
-                        if (r.coaching.rationale) prompt += `- Why This Level Was Awarded: ${r.coaching.rationale}\n`;
-                        if (r.coaching.nextLevelGap) prompt += `- How to Reach the Next Level: ${r.coaching.nextLevelGap}\n`;
+                        if (r.coaching.rationale) out += `- Why This Level Was Awarded: ${r.coaching.rationale}\n`;
+                        if (r.coaching.nextLevelGap) out += `- How to Reach the Next Level: ${r.coaching.nextLevelGap}\n`;
                         if (r.coaching.upgradeRewrite?.originalQuote && r.coaching.upgradeRewrite?.upgradedVersion) {
-                            prompt += `- Concrete Upgrade Rewrite:\n  * Student Original: "${r.coaching.upgradeRewrite.originalQuote}"\n  * Upgraded Version: "${r.coaching.upgradeRewrite.upgradedVersion}"\n`;
+                            out += `- Concrete Upgrade Rewrite:\n  * Student Original: "${r.coaching.upgradeRewrite.originalQuote}"\n  * Upgraded Version: "${r.coaching.upgradeRewrite.upgradedVersion}"\n`;
                         }
                     }
                 }
@@ -995,13 +1002,45 @@ export class ChatContextBuilder {
                     }
                     const substantiveCriteria = effectiveScheme.replace(/\[\s*\d+[a-z]?\s*\]/gi, '').trim();
                     if (substantiveCriteria.length >= 8) {
-                        prompt += `** Marking criteria **: \n${effectiveScheme} \n`;
-                        prompt += `> [!IMPORTANT]\n> STRICTLY follow the provided marking criteria above. Do not deviate. \n`;
+                        out += `** Marking criteria **: \n${effectiveScheme} \n`;
+                        out += `> [!IMPORTANT]\n> STRICTLY follow the provided marking criteria above. Do not deviate. \n`;
                     }
                 }
             }
 
-            prompt += `\n`;
+            out += `\n`;
+            return out;
+        };
+
+        for (const q of questionsToInclude) {
+            prompt += renderQuestionBlock(q);
+        }
+
+        // Soft focus: when viewing a specific question in Marking Mode, also expose the rest of the paper
+        // so stale ContextQ or natural references ("the 40 marker", "my essay") never blindfold follow-up chat.
+        if (hasActiveFocus && markingContext.sessionType !== 'Question') {
+            const otherQuestions = markingContext.questionResults.filter(
+                q => !focusedQuestionIdsSet.has(String(q.number))
+            );
+            if (otherQuestions.length > 0) {
+                const otherBlocks = otherQuestions.map(q => renderQuestionBlock(q));
+                const totalOtherChars = otherBlocks.reduce((sum, b) => sum + b.length, 0);
+                if (totalOtherChars <= 16000) {
+                    prompt += `## Other Questions on This Paper (Full Context — Answer About Any Question Asked)\n\n`;
+                    prompt += otherBlocks.join('');
+                } else {
+                    prompt += `## Other Questions on This Paper (Summary Index)\n`;
+                    for (const q of otherQuestions) {
+                        const rawWork = String((q as any).studentWork || '').trim();
+                        const wordCount = rawWork && !/^\[p\d+_ocr_\d+\]:/m.test(rawWork)
+                            ? rawWork.split(/\s+/).filter(Boolean).length
+                            : 0;
+                        const snippet = String(q.text || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+                        prompt += `- Question ${q.number} (${q.earnedMarks}/${q.totalMarks} marks${wordCount >= 25 ? `, ${wordCount} words` : ''}): ${snippet}\n`;
+                    }
+                    prompt += `\n`;
+                }
+            }
         }
 
         // 3. Follow-Up History

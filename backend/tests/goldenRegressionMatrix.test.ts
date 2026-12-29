@@ -51,6 +51,18 @@ import { GradeBoundaryService } from '../services/marking/GradeBoundaryService.j
 import { ChatContextBuilder } from '../services/marking/ChatContextBuilder.js';
 import { buildContextualSystemPrompt } from '../config/prompts/contextual_system_prompt.js';
 import { isGlobalPaperQuery } from '../routes/messages.js';
+import {
+  extractDeterministicInstructionProfile,
+  resolveUploadInstructionIntent,
+} from '../services/marking/MarkingScopeUtils.js';
+import { refineMarkingPolicyWithIntent } from '../services/marking/stages/PolicyCompiler.js';
+import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
+import { ClassificationService } from '../services/marking/ClassificationService.js';
+import {
+  resolveQuestionScoringMode,
+  synthesizeHolisticRubricEvaluation,
+  validateAndAuditPaperScoringInvariants,
+} from '../domain/marking/ScoringContract.js';
 
 const GOLDEN_ROOT = path.resolve(process.cwd(), 'tests/fixtures/golden');
 const REPO_ROOT = path.resolve(process.cwd(), '..');
@@ -1539,6 +1551,238 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(formatted).not.toContain('AO2 ()');
       expect(formatted).not.toContain('Level 3 (Level 3');
       expect(formatted).toContain('- AO2: Level 3 (Clear, relevant) — 5/6 marks');
+    });
+  });
+
+  // =========================================================================
+  // 11. Architectural Upgrade (4 Phases — Red -> Green)
+  // =========================================================================
+  describe('11. Architectural Upgrade: Unified Scoring Contract, LLM Input Separation, Helium Max-Marks & Full-Paper Chat', () => {
+    it('Test 11A: unifies HOLISTIC vs ADDITIVE scoring contract (Business Studies 13/20 != 20/20) and enforces cross-layer invariants', () => {
+      // Exact reproduction of sub-1798571446747-vhg29y (Business Studies Practice 20 marker)
+      const bsRaw = MarkingResultParser.normalizeWireResponse({
+        qn: '1',
+        s: [13, 20],
+        an: [
+          { a: 'tick', t: 'L2 Knowledge', l: 'p0_q1_line_1', o: 'p0_ocr_4', q: '1', r: 'Accurate definitions' },
+          { a: 'tick', t: 'L3 Analysis', l: 'p0_q1_line_9', o: 'p0_ocr_27', q: '1', r: 'Clear R&D cost chain' },
+          { a: 'tick', t: 'L3 Counter-argument', l: 'p0_q1_line_17', o: 'p0_ocr_42', q: '1', r: 'Long-term limitation' },
+          { a: 'tick', t: 'L3 Evidence', l: 'p1_q1_line_29', o: 'p1_ocr_7', q: '1', r: 'Uses 21% share' },
+          { a: 'circle', t: '[Flaw]', l: 'p1_q1_line_31', o: 'p1_ocr_10', q: '1', r: 'Bikes vs electric trucks' },
+          { a: 'circle', t: '[Flaw]', l: 'p1_q1_line_38', o: 'p1_ocr_22', q: '1', r: 'Use differentiation' },
+          { a: 'tick', t: 'L3 Analysis', l: 'p1_q1_line_49', o: 'p1_ocr_49', q: '1', r: 'Links costs to liquidity' },
+          { a: 'tick', t: 'L3 Evaluation', l: 'p2_q1_line_55', o: 'p2_ocr_5', q: '1', r: 'Good depends on' },
+          { a: 'tick', t: 'L3 Conclusion', l: 'p2_q1_line_70', o: 'p2_ocr_52', q: '1', r: 'Clear final judgement' },
+          { a: 'partial', t: '13/20 · L3', l: 'p2_q1_line_74', o: 'p2_ocr_62', q: '1', r: 'Lacks Extract H data' },
+        ],
+        fb: 'Strong Level 3 essay.',
+      });
+      const bsScheme: any = {
+        isGeneric: true,
+        totalMarks: 0,
+        marks: [],
+        questionNumber: '1',
+        generalMarkingGuidance: '[GENERIC_GCSE_LOGIC] [PARADIGM: LEVEL_OF_RESPONSE]',
+      };
+      expect(
+        resolveQuestionScoringMode({
+          wireMode: bsRaw.scoringMode,
+          rubricEvaluation: bsRaw.rubricEvaluation,
+          annotations: bsRaw.annotations,
+          scheme: bsScheme,
+          studentScore: bsRaw.studentScore,
+        }).mode
+      ).toBe('HOLISTIC');
+
+      const bsAfterParser = MarkingResultParser.postProcessMarkingResponse(bsRaw, bsScheme, {}, '1');
+      expect(bsAfterParser.studentScore.awardedMarks).toBe(13);
+      expect(bsAfterParser.studentScore.totalMarks).toBe(20);
+      expect(bsAfterParser.rubricEvaluation).toBeDefined();
+      expect(bsAfterParser.rubricEvaluation.awardedMarks).toBe(13);
+      expect(bsAfterParser.rubricEvaluation.maxMarks).toBe(20);
+      expect(bsAfterParser.rubricEvaluation.scoringType).toBe('SINGLE_AO_LOR');
+
+      const bsAudited = ScoreAuditor.reconcileLevelOfResponseScore(
+        bsAfterParser.rubricEvaluation,
+        bsAfterParser.studentScore,
+        bsScheme,
+        bsAfterParser.annotations,
+        '1'
+      );
+      expect(bsAudited.awardedMarks).toBe(13);
+      expect(bsAudited.totalMarks).toBe(20);
+
+      // Explicit wire mode="HOLISTIC" preserves score without summing ticks
+      const explicitHolistic = MarkingResultParser.normalizeWireResponse({
+        qn: '1',
+        mode: 'HOLISTIC',
+        s: [14, 20],
+        an: [{ a: 'tick', t: 'Good point' }],
+      });
+      expect(explicitHolistic.scoringMode).toBe('HOLISTIC');
+      const holisticOut = MarkingResultParser.postProcessMarkingResponse(
+        explicitHolistic,
+        { isGeneric: true, totalMarks: 20, marks: [], questionNumber: '1' } as any,
+        {},
+        '1'
+      );
+      expect(holisticOut.studentScore.awardedMarks).toBe(14);
+      expect(holisticOut.studentScore.totalMarks).toBe(20);
+
+      // Explicit wire mode="ADDITIVE" sums additive mark codes
+      const explicitAdditive = MarkingResultParser.normalizeWireResponse({
+        qn: '2',
+        mode: 'ADDITIVE',
+        s: [3, 4],
+        an: [
+          { a: 'tick', t: 'M1' },
+          { a: 'tick', t: 'A1' },
+        ],
+      });
+      expect(explicitAdditive.scoringMode).toBe('ADDITIVE');
+      const additiveOut = MarkingResultParser.postProcessMarkingResponse(
+        explicitAdditive,
+        { isGeneric: false, totalMarks: 4, marks: [], questionNumber: '2' } as any,
+        {},
+        '2'
+      );
+      expect(additiveOut.studentScore.awardedMarks).toBe(2);
+      expect(additiveOut.studentScore.totalMarks).toBe(4);
+
+      // Synthesize helper sanity
+      const synth = synthesizeHolisticRubricEvaluation({
+        studentScore: { awardedMarks: 13, totalMarks: 20 },
+        annotations: [{ action: 'partial', text: '13/20 · L3' }],
+        overallFeedback: 'Clear balanced essay',
+      });
+      expect(synth.awardedLevel).toBe(3);
+      expect(synth.rubricStamp).toContain('13/20');
+
+      // Invariant gate detects & auto-syncs drifted rubricEvaluation
+      const driftedQ: any = {
+        questionNumber: '1',
+        score: { awardedMarks: 1, totalMarks: 2 },
+        rubricEvaluation: {
+          awardedMarks: 2,
+          maxMarks: 2,
+          rubricStamp: '[2/2 marks]',
+          aoBreakdown: [{ ao: 'AO1', awardedMarks: 2, maxMarks: 2 }],
+        },
+      };
+      const driftedInv = validateAndAuditPaperScoringInvariants({
+        allQuestionResults: [driftedQ],
+        overallScore: 1,
+        totalPossibleScore: 2,
+        pageScoresMap: new Map([[0, [{ awarded: 1, total: 2, scoreText: '1/2' }]]]),
+      });
+      expect(driftedInv.ok).toBe(false);
+      expect(driftedInv.violations.length).toBeGreaterThan(0);
+      expect(driftedQ.rubricEvaluation.awardedMarks).toBe(1);
+      expect(driftedQ.rubricEvaluation.rubricStamp).toContain('1/2');
+      expect(driftedQ.rubricEvaluation.aoBreakdown[0].awardedMarks).toBe(1);
+
+      // Clean paper passes with 0 violations
+      const cleanInv = validateAndAuditPaperScoringInvariants({
+        allQuestionResults: [driftedQ],
+        overallScore: 1,
+        totalPossibleScore: 2,
+        pageScoresMap: new Map([[0, [{ awarded: 1, total: 2, scoreText: '1/2' }]]]),
+      });
+      expect(cleanInv.ok).toBe(true);
+      expect(cleanInv.violations).toEqual([]);
+    });
+
+    it('Test 11B: separates Stage 1B gradingInstructions vs pastedReferenceMaterial, eliminates false Units accuracy, and preserves full extract', async () => {
+      const padding = 'The electric truck market continues expanding rapidly with strong policy backing. '.repeat(22);
+      const teslaPrompt =
+        `mark my resoonse off ial edexcel pearson mark scheme Extract H The electric truck market ${padding} ` +
+        `Extract E Tesla sold 1 million units globally. The company started production of the Cybertruck in 2023.`;
+
+      // Deterministic regex safeguard must NOT trigger Units accuracy from "1 million units" inside Extract E
+      expect(extractDeterministicInstructionProfile(teslaPrompt).focusAreas || []).not.toContain('Units accuracy');
+      // Genuine unit instruction must still trigger
+      expect(extractDeterministicInstructionProfile('Check units strictly').focusAreas).toContain('Units accuracy');
+
+      jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValueOnce({
+        content: JSON.stringify({
+          action: 'MARK_NOW',
+          scopeMode: 'FULL_PAPER',
+          gradingInstructions: 'Mark response using official Edexcel Pearson mark scheme',
+          hasPastedReferenceMaterial: true,
+          requestedExamBoard: 'Pearson Edexcel',
+          focusAreas: [],
+        }),
+      } as any);
+
+      const intent = await resolveUploadInstructionIntent({
+        customText: teslaPrompt,
+        geometrySummary: {
+          totalPages: 3,
+          handwrittenPageCount: 3,
+          handwrittenOneBasedPages: [1, 2, 3],
+          acceptableQualityPageCount: 3,
+          detectedSubjectName: 'Business Studies',
+          fileNames: ['page1.png', 'page2.png', 'page3.png'],
+          hasUploadedMarkingScheme: false,
+          requiresExternalMarkingScheme: false,
+        },
+      });
+
+      const basePolicy = compileMarkingPolicy({ customText: teslaPrompt });
+      const refined = refineMarkingPolicyWithIntent(basePolicy, intent);
+
+      expect(refined.profile.focusAreas || []).not.toContain('Units accuracy');
+      expect((refined.profile as any).pastedReferenceMaterial || '').toContain('Cybertruck in 2023');
+
+      const promptBlock = MarkingPromptService.formatStudentInstruction(teslaPrompt, {
+        profile: refined.profile,
+      });
+      expect(promptBlock).toContain('Extract H');
+      expect(promptBlock).toContain('Cybertruck in 2023');
+      expect(promptBlock).not.toContain('Units accuracy');
+    });
+
+    it('Test 11C: parses Helium Classification "m" worldwide max marks and supports "20 marker" fallback', () => {
+      const parsed: any[] = (ClassificationService as any).parseQuestionsFromResponse(
+        {
+          questions: [
+            { qn: '1', t: '实践题（20分）', m: 20, w: [['答案', 10, 20, 80, 5]] },
+          ],
+        },
+        0.9
+      );
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0].marks).toBe(20);
+
+      expect(
+        (MarkingSchemeOrchestrationService as any).smartEstimateMaxMarks(
+          'Practice 20 marker: Evaluate market penetration versus product development.'
+        )
+      ).toBe(20);
+    });
+
+    it('Test 11D: uses full-paper soft-focus context in follow-up chat so stale ContextQ never hides Q5', () => {
+      const storyWords = Array.from({ length: 45 }, (_, i) => `storyword${i + 1}`).join(' ');
+      const prompt = ChatContextBuilder.formatContextAsPrompt(
+        {
+          sessionType: 'Marking',
+          detectedSubject: 'ENGLISH_LANGUAGE',
+          totalQuestionsMarked: 3,
+          overallScore: { awarded: 35, total: 48, percentage: 73, scoreText: '35/48' },
+          questionResults: [
+            { number: '2', text: '(Received: 2 out of 2)', totalMarks: 2, earnedMarks: 2, hasScheme: false, parts: [] },
+            { number: '3', text: 'Language analysis', totalMarks: 6, earnedMarks: 5, hasScheme: false, parts: [], studentWork: 'Clear quote analysis.' },
+            { number: '5', text: 'Section B: Imaginative Writing', totalMarks: 40, earnedMarks: 28, hasScheme: false, parts: [], studentWork: storyWords },
+          ],
+          followUpHistory: [],
+        } as any,
+        '2'
+      );
+
+      expect(prompt).toContain('## Deep Focus: Question 2');
+      expect(prompt).toContain('## Other Questions on This Paper');
+      expect(prompt).toContain('### Question 5:');
+      expect(prompt).toContain('Exact word count: 45 words');
     });
   });
 });

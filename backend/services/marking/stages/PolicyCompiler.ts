@@ -113,16 +113,31 @@ export function refineMarkingPolicyWithIntent(
 ): MarkingPolicy {
   const nextScope = intent.scope || policy.scope || null;
   const incomingProfile = intent.profile || {};
-  const focusAreas = mergeFocusAreas(policy.profile.focusAreas, incomingProfile.focusAreas);
+  const fromLlmIntent = Boolean((incomingProfile as any)._fromLlmIntent);
+  const focusAreas = fromLlmIntent
+    ? (Array.isArray(incomingProfile.focusAreas) && incomingProfile.focusAreas.length > 0
+        ? Array.from(new Set(incomingProfile.focusAreas.map((s) => String(s || '').trim()).filter(Boolean)))
+        : undefined)
+    : mergeFocusAreas(policy.profile.focusAreas, incomingProfile.focusAreas);
 
+  const { focusAreas: _ignoredPrevFocus, ...policyProfileRest } = policy.profile;
   const mergedProfile: UserInstructionProfile = {
     ...incomingProfile,
-    ...policy.profile,
+    ...policyProfileRest,
     strictness: policy.profile.strictness || incomingProfile.strictness,
     responseLanguage: policy.profile.responseLanguage || incomingProfile.responseLanguage,
     detailLevel: policy.profile.detailLevel || incomingProfile.detailLevel,
     ignoreTeacherMarkings: policy.profile.ignoreTeacherMarkings || incomingProfile.ignoreTeacherMarkings,
     customRubricText: policy.profile.customRubricText || incomingProfile.customRubricText,
+    ...(incomingProfile.gradingInstructions || policy.profile.gradingInstructions
+      ? { gradingInstructions: incomingProfile.gradingInstructions || policy.profile.gradingInstructions }
+      : {}),
+    ...(incomingProfile.pastedReferenceMaterial || policy.profile.pastedReferenceMaterial
+      ? { pastedReferenceMaterial: incomingProfile.pastedReferenceMaterial || policy.profile.pastedReferenceMaterial }
+      : {}),
+    ...(incomingProfile.requestedExamBoard || policy.profile.requestedExamBoard
+      ? { requestedExamBoard: incomingProfile.requestedExamBoard || policy.profile.requestedExamBoard }
+      : {}),
     ...(focusAreas ? { focusAreas } : {}),
     ...(policy.sanitizedInstruction ? { sanitizedRawInstruction: policy.sanitizedInstruction } : {}),
     scope: nextScope,

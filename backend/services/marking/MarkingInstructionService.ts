@@ -1480,6 +1480,7 @@ export class MarkingInstructionService {
       promptQuestionText: finalPromptText,
       taggedOcrBlocks: sanitizedBlocks, // [FIX] Propagate tagged blocks upstream
       rubricEvaluation: parsedResponse.rubricEvaluation,
+      scoringMode: parsedResponse.scoringMode,
       subQuestionRubrics: parsedResponse.subQuestionRubrics || undefined,
       handwritingRisks: Array.isArray(parsedResponse.handwritingRisks) ? parsedResponse.handwritingRisks : [],
       schemeMismatchOverride: Boolean(parsedResponse.schemeMismatchOverride),

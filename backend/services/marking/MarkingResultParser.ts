@@ -1,6 +1,10 @@
 import type { NormalizedMarkingScheme } from '../../types/marking.js';
 import JSON5 from 'json5';
 import { computeBucketEffectiveMarkValues } from '../../domain/curriculum/index.js';
+import {
+    resolveQuestionScoringMode,
+    synthesizeHolisticRubricEvaluation
+} from '../../domain/marking/ScoringContract.js';
 
 /**
  * Service dedicated to parsing and sanitizing the output from the AI marking model.
@@ -168,6 +172,15 @@ export class MarkingResultParser {
 
         if (parsed.schemeMismatchOverride === undefined && parsed.smo !== undefined) {
             parsed.schemeMismatchOverride = Boolean(parsed.smo);
+        }
+
+        if (parsed.scoringMode === undefined && parsed.mode !== undefined) {
+            const rawMode = String(parsed.mode).trim().toUpperCase();
+            if (rawMode === 'HOLISTIC' || rawMode === 'LEVEL_OF_RESPONSE' || rawMode === 'LOR') {
+                parsed.scoringMode = 'HOLISTIC';
+            } else if (rawMode === 'ADDITIVE' || rawMode === 'POINT_BASED') {
+                parsed.scoringMode = 'ADDITIVE';
+            }
         }
 
         const rawAnnos = Array.isArray(parsed.annotations)
@@ -339,9 +352,22 @@ export class MarkingResultParser {
         // PREVENTS "968/4" BUG by treating Math as atomic "1 mark",
         // while preserving Level-of-Response (LoR) rubric scores for English.
         // =====================================================================
-        const isLoR =
-            parsedResponse.rubricEvaluation &&
-            parsedResponse.rubricEvaluation.scoringType !== 'POINT_BASED';
+        const scoringDecision = resolveQuestionScoringMode({
+            wireMode: parsedResponse.scoringMode,
+            rubricEvaluation: parsedResponse.rubricEvaluation,
+            annotations: parsedResponse.annotations,
+            scheme: normalizedScheme,
+            studentScore: parsedResponse.studentScore
+        });
+        const isLoR = scoringDecision.mode === 'HOLISTIC';
+        if (isLoR && !parsedResponse.rubricEvaluation) {
+            parsedResponse.rubricEvaluation = synthesizeHolisticRubricEvaluation({
+                studentScore: parsedResponse.studentScore,
+                annotations: parsedResponse.annotations,
+                overallFeedback: parsedResponse.overallFeedback || parsedResponse.overallPerformanceSummary,
+                scheme: normalizedScheme
+            });
+        }
 
         if (isLoR) {
             const evalMax = Number(parsedResponse.rubricEvaluation?.maxMarks || 0);

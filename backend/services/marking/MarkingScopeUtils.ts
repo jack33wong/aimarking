@@ -568,6 +568,10 @@ export interface UserInstructionProfile {
   ignoreTeacherMarkings?: boolean;
   customRubricText?: string;
   sanitizedRawInstruction?: string;
+  gradingInstructions?: string;
+  pastedReferenceMaterial?: string;
+  requestedExamBoard?: string;
+  _fromLlmIntent?: boolean;
   scope: MarkingScope | null;
 }
 
@@ -641,18 +645,26 @@ export function extractDeterministicInstructionProfile(customText?: string): Par
     profile.ignoreTeacherMarkings = true;
   }
 
-  // 5. Focus areas
+  // 5. Focus areas (strip pasted extract/source/passage blocks first so prose like "1 million units" never triggers Physics "Units accuracy")
+  const rawForFocusAreas = raw
+    .replace(/\b(?:extract|source|passage)\s+[A-Z0-9]\b[\s\S]*/i, '')
+    .replace(/\bunit\s*\d+[a-z]?\b/gi, '');
   const focusAreas: string[] = [];
-  const rawWithoutExamUnits = raw.replace(/\bunit\s*\d+[a-z]?\b/gi, '');
-  if (/\bunits?\b/i.test(rawWithoutExamUnits)) focusAreas.push('Units accuracy');
-  if (/\b(?:method\s+marks?|working\s+out|show(?:ing)?\s+working)\b/i.test(raw)) focusAreas.push('Method & working marks');
-  if (/\b(?:weakness(?:es)?|mistakes?|errors?|where\s+i\s+lost\s+marks?)\b/i.test(raw)) focusAreas.push('Weaknesses & mark losses');
-  if (/\b(?:spag|spelling|punctuation|grammar)\b/i.test(raw)) focusAreas.push('SPaG / technical accuracy');
-  if (/\b(?:ao[1-6])\b/i.test(raw)) {
-    const aos = Array.from(new Set((raw.match(/\bAO[1-6]\b/gi) || []).map(a => a.toUpperCase())));
+  if (
+    /\b(?:check|penali[sz]e|strict(?:\s+on)?|focus(?:\s+on)?|pay\s+attention\s+to|watch(?:\s+for)?|verify|include|missing|correct|wrong|proper|si|accuracy\s+(?:of|on))\s+(?:the\s+|my\s+)?units?\b|\bunits?\s+(?:accuracy|conversion|conversions|marks?|errors?|mistakes?|strictly)\b/i.test(
+      rawForFocusAreas
+    )
+  ) {
+    focusAreas.push('Units accuracy');
+  }
+  if (/\b(?:method\s+marks?|working\s+out|show(?:ing)?\s+working)\b/i.test(rawForFocusAreas)) focusAreas.push('Method & working marks');
+  if (/\b(?:weakness(?:es)?|mistakes?|errors?|where\s+i\s+lost\s+marks?)\b/i.test(rawForFocusAreas)) focusAreas.push('Weaknesses & mark losses');
+  if (/\b(?:spag|spelling|punctuation|grammar)\b/i.test(rawForFocusAreas)) focusAreas.push('SPaG / technical accuracy');
+  if (/\b(?:ao[1-6])\b/i.test(rawForFocusAreas)) {
+    const aos = Array.from(new Set((rawForFocusAreas.match(/\bAO[1-6]\b/gi) || []).map(a => a.toUpperCase())));
     if (aos.length > 0) focusAreas.push(`Assessment Objectives (${aos.join(', ')})`);
   }
-  if (/\b(?:significant\s+figures?|sig\s*figs?|s\.?f\.?|decimal\s+places?|d\.?p\.?|rounding)\b/i.test(raw)) {
+  if (/\b(?:significant\s+figures?|sig\s*figs?|s\.?f\.?|decimal\s+places?|d\.?p\.?|rounding)\b/i.test(rawForFocusAreas)) {
     focusAreas.push('Rounding & significant figures');
   }
   if (focusAreas.length > 0) {
@@ -855,7 +867,10 @@ export async function resolveUploadInstructionIntent(params: {
       `  "responseLanguage": "string | null",\n` +
       `  "ignoreTeacherMarkings": true | false,\n` +
       `  "focusAreas": ["string"],\n` +
-      `  "hasPastedRubric": true | false\n` +
+      `  "hasPastedRubric": true | false,\n` +
+      `  "gradingInstructions": "string | null",\n` +
+      `  "hasPastedReferenceMaterial": true | false,\n` +
+      `  "requestedExamBoard": "string | null"\n` +
       `}\n\n` +
       `RULES:\n` +
       `1. Set "containsTypedAnswer": true ONLY if the student typed their own answer/explanation/working directly in the Student Instruction text (e.g. "my answer: ...", or a typed response they want graded), rather than only giving instructions about an uploaded script. Set "containsTypedAnswer": false if the text is ONLY a pasted exam question or prompt (e.g. "How does the writer present...", "In your answer, you should write about...", "(Total for Question 1 = 30 marks)") without the student's own written answer.\n` +
@@ -870,7 +885,8 @@ export async function resolveUploadInstructionIntent(params: {
       `   - If they ask to mark specific pages (e.g. "mark pages 1-8"), set "scopeMode": "SPECIFIC_PAGES" and populate "includePages".\n` +
       `   - Otherwise set "scopeMode": "FULL_PAPER".\n` +
       `4. When "action" is "PAUSE_FOR_CHECK", write a warm, concise "checkReply" in Markdown that directly answers their question using the provided Document Pre-Flight Facts (confirming the exact number of pages with readable handwriting, the detected subject/paper code, that marking is paused with 0 credits used, and inviting them to click the button below when ready).\n` +
-      `5. Set "strictness", "detailLevel", and "responseLanguage" to null unless the student EXPLICITLY requests them. Do NOT infer "detailed" from generic marking requests like "please correct this", "mark this", or "give me the final mark". Set "responseLanguage" to null when the student simply writes in English without explicitly requesting a specific output language (only set "responseLanguage" if the student explicitly asks to respond in a named language or writes their instruction in a non-English language).`;
+      `5. Set "strictness", "detailLevel", and "responseLanguage" to null unless the student EXPLICITLY requests them. Do NOT infer "detailed" from generic marking requests like "please correct this", "mark this", or "give me the final mark". Set "responseLanguage" to null when the student simply writes in English without explicitly requesting a specific output language (only set "responseLanguage" if the student explicitly asks to respond in a named language or writes their instruction in a non-English language).\n` +
+      `6. NEVER extract "focusAreas" from words inside pasted case-study extracts, articles, or source passages (e.g., "1 million units" in a business extract is NOT "Units accuracy"). Put ONLY the student's actual marking instructions in "gradingInstructions", set "hasPastedReferenceMaterial": true when extracts/sources/passages are pasted, and set "requestedExamBoard" when the student names an exam board (e.g., "Pearson Edexcel", "AQA", "OCR").`;
 
     const userPrompt =
       `Student Instruction: "${trimmed}"\n\n` +
@@ -967,9 +983,30 @@ export async function resolveUploadInstructionIntent(params: {
     const llmFocusAreas = Array.isArray(parsed?.focusAreas)
       ? parsed.focusAreas.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 6)
       : [];
-    const mergedFocusAreas = Array.from(
-      new Set([...(deterministicProfile.focusAreas || []), ...llmFocusAreas])
-    ).slice(0, 8);
+    const hasLlmFocusAreasField = Array.isArray(parsed?.focusAreas);
+    // Trust the LLM's semantic focusAreas directly instead of union-merging regex guesses on top
+    const finalFocusAreas = hasLlmFocusAreasField
+      ? llmFocusAreas
+      : (deterministicProfile.focusAreas || []);
+    const gradingInstructions =
+      typeof parsed?.gradingInstructions === 'string' && parsed.gradingInstructions.trim()
+        ? parsed.gradingInstructions.trim()
+        : undefined;
+    const requestedExamBoard =
+      typeof parsed?.requestedExamBoard === 'string' && parsed.requestedExamBoard.trim()
+        ? parsed.requestedExamBoard.trim()
+        : undefined;
+    let pastedReferenceMaterial: string | undefined;
+    if (parsed?.hasPastedReferenceMaterial === true) {
+      const extractStartMatch = trimmed.match(/\b(?:extract|source|passage)\s+[A-Z0-9]\b[\s\S]*/i);
+      if (extractStartMatch) {
+        pastedReferenceMaterial = extractStartMatch[0].trim().slice(0, 6000);
+      } else if (gradingInstructions && trimmed.length > gradingInstructions.length + 20) {
+        pastedReferenceMaterial = trimmed.replace(gradingInstructions, '').trim().slice(0, 6000);
+      } else {
+        pastedReferenceMaterial = trimmed.slice(0, 6000);
+      }
+    }
     const llmLangRaw = typeof parsed?.responseLanguage === 'string' && parsed.responseLanguage.trim()
       ? parsed.responseLanguage.trim()
       : undefined;
@@ -990,13 +1027,17 @@ export async function resolveUploadInstructionIntent(params: {
       ...(deterministicProfile.ignoreTeacherMarkings || parsed?.ignoreTeacherMarkings === true
         ? { ignoreTeacherMarkings: true }
         : {}),
-      ...(mergedFocusAreas.length > 0 ? { focusAreas: mergedFocusAreas } : {}),
+      ...(finalFocusAreas.length > 0 ? { focusAreas: finalFocusAreas } : {}),
+      ...(gradingInstructions ? { gradingInstructions } : {}),
+      ...(pastedReferenceMaterial ? { pastedReferenceMaterial } : {}),
+      ...(requestedExamBoard ? { requestedExamBoard } : {}),
       ...(deterministicProfile.customRubricText
         ? { customRubricText: deterministicProfile.customRubricText }
         : parsed?.hasPastedRubric === true
           ? { customRubricText: trimmed.slice(0, 2000) }
           : {}),
       sanitizedRawInstruction: trimmed,
+      _fromLlmIntent: true,
       scope: finalScope
     };
 

@@ -4,6 +4,7 @@ import type { EnrichedAnnotation } from '../../types/index.js';
 import { SVGOverlayService } from './svgOverlayService.js';
 import { ImageStorageService } from '../imageStorageService.js';
 import { calculateOverallScore, calculateQuestionFirstPageScores, buildClassificationPageToSubQuestionMap, getQuestionSortValue } from './MarkingHelpers.js';
+import { validateAndAuditPaperScoringInvariants } from '../../domain/marking/ScoringContract.js';
 import type { OptionalQuestionGroup } from './ClassificationService.js';
 import { createProgressData } from '../../utils/sseUtils.js';
 
@@ -58,6 +59,16 @@ export class MarkingOutputService {
         const isAuthenticated = !!options.userId;
 
         // --- 1. Draw Annotations (Zones & Marks) ---
+        // Compute authoritative paper scores & verify cross-layer invariants once before rendering any page.
+        const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks, options.optionalGroups);
+        const questionFirstPageScores = calculateQuestionFirstPageScores(markingResults, classificationResult);
+        validateAndAuditPaperScoringInvariants({
+            allQuestionResults: markingResults,
+            overallScore,
+            totalPossibleScore,
+            pageScoresMap: questionFirstPageScores
+        });
+
         // We iterate through the standardizedPages in their CURRENT (Correct) order.
         // This order was established by the Pipeline's "Straightener" (Re-indexing) pass.
         const targetStampArrayIdx = resolveTotalScoreStampPageIndex(standardizedPages, allClassificationResults);
@@ -86,10 +97,6 @@ export class MarkingOutputService {
             // Re-implementing the drawing logic using the existing service:
 
             const imageDimensions = { width: page.width, height: page.height };
-
-            // Calculate scores like before
-            const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks, options.optionalGroups);
-            const questionFirstPageScores = calculateQuestionFirstPageScores(markingResults, classificationResult);
 
             const scoresToDraw = questionFirstPageScores.get(pageIndex);
 
@@ -422,8 +429,7 @@ export class MarkingOutputService {
             return String(a.questionNumber ?? '').localeCompare(String(b.questionNumber ?? ''), undefined, { numeric: true });
         });
 
-        // --- 5. Calculate Totals (Recalculate for return) ---
-        const { overallScore, totalPossibleScore, overallScoreText } = calculateOverallScore(markingResults, options.scopeLabel, options.authoritativePaperTotalMarks, options.optionalGroups);
+        // --- 5. Totals already computed & invariant-checked before rendering ---
 
         // ========================= 🔍 [DEBUG: CONTENT VERIFICATION] =========================
         // Map Page Index -> Sub-Content to prove exactly what lives on each page

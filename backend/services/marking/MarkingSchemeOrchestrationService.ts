@@ -92,7 +92,7 @@ export interface MarkingSchemeOrchestrationResult {
   detectionStats: DetectionStatistics;
   updatedClassificationResult: any;
   detectionResults: Array<{
-    question: { text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string };
+    question: { text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string; marks?: number };
     detectionResult: any;
   }>;
 }
@@ -118,6 +118,7 @@ export class MarkingSchemeOrchestrationService {
       { re: /\[\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\]/i, min: 1, max: 100 },
       { re: /Total\s*:?\s*(\d{1,3})\s*(?:marks?|pts?|points?)/i, min: 1, max: 100 },
       { re: /\(\s*(\d{1,3})\s*(?:marks?|pts?|points?)\s*\)/i, min: 1, max: 100 },
+      { re: /\b(\d{1,3})\s*[-]?\s*marker\b/i, min: 1, max: 100 },
       { re: /\b(?:received\s*:?\s*)?\d{1,3}\s+out\s+of\s+(\d{1,3})\b/i, min: 1, max: 100 },
       { re: /\[\s*(\d{1,2})\s*\]\s*$/m, min: 1, max: 40 },
       { re: /(?:^|[\s.,;:!?])\(\s*(\d{1,2})\s*\)\s*$/m, min: 1, max: 30 }
@@ -190,7 +191,7 @@ export class MarkingSchemeOrchestrationService {
   }
 
   static async orchestrateMarkingSchemeLookup(
-    individualQuestions: Array<{ text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string }>,
+    individualQuestions: Array<{ text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string; marks?: number }>,
     classificationResult: any,
     examPaperHint?: string | null,
     inputMarkingScheme?: any,
@@ -325,7 +326,7 @@ export class MarkingSchemeOrchestrationService {
 
     // --- STEP 2: DETECT PER GROUP ---
     const detectionResults: Array<{
-      question: { text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string };
+      question: { text: string; questionNumber?: string | null; sourceImageIndex?: number; parentText?: string; studentWork?: string; marks?: number };
       detectionResult: any;
     }> = [];
 
@@ -1027,7 +1028,10 @@ export class MarkingSchemeOrchestrationService {
     for (const item of detectionResults) {
       if (!item.detectionResult.match) {
         const qNum = item.question.questionNumber || '1';
-        const detectedMarks = this.smartEstimateMaxMarks(item.question.text);
+        const llmClassifiedMarks = Number(item.question.marks || 0);
+        const detectedMarks = (Number.isFinite(llmClassifiedMarks) && llmClassifiedMarks >= 1 && llmClassifiedMarks <= 200)
+          ? Math.round(llmClassifiedMarks)
+          : this.smartEstimateMaxMarks(item.question.text);
         const effectiveProfile = (paperWideResolvedProfile && paperWideResolvedProfile.key !== 'MATHS')
           ? paperWideResolvedProfile
           : resolveSubjectProfile({
@@ -1120,6 +1124,7 @@ export class MarkingSchemeOrchestrationService {
         const qNum = match.questionNumber || item.question.questionNumber || '1';
         const detectedMarks =
           Number(match.marks) ||
+          (Number(item.question.marks) >= 1 && Number(item.question.marks) <= 200 ? Math.round(Number(item.question.marks)) : 0) ||
           this.smartEstimateMaxMarks(match.databaseQuestionText || item.question.text) ||
           0;
         const effectiveProfile = (paperWideResolvedProfile && paperWideResolvedProfile.key !== 'MATHS')

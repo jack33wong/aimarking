@@ -160,9 +160,19 @@ export class MarkingPromptService {
             return '';
         }
 
-        const safeText = sanitizedText.length > 1500 ? `${sanitizedText.slice(0, 1500).trimEnd()}…` : sanitizedText;
+        const hasPastedExtract = Boolean(profile?.pastedReferenceMaterial) || /\b(?:extract|source|passage)\s+[A-Z0-9]\b/i.test(sanitizedText);
+        const textCap = hasPastedExtract ? 6000 : 1500;
         const lines: string[] = [`\n\n## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)`];
-        if (safeText) {
+        if (profile?.pastedReferenceMaterial) {
+            const instrOnly = (profile.gradingInstructions || '').trim();
+            if (instrOnly) {
+                lines.push(`The user explicitly requested the following instructions for this submission:`);
+                lines.push(`"${instrOnly.slice(0, 2000)}"`);
+            }
+            lines.push(`\n## STUDENT-PROVIDED REFERENCE EXTRACTS / SOURCE MATERIAL`);
+            lines.push(profile.pastedReferenceMaterial.slice(0, 6000));
+        } else if (sanitizedText) {
+            const safeText = sanitizedText.length > textCap ? `${sanitizedText.slice(0, textCap).trimEnd()}…` : sanitizedText;
             lines.push(`The user explicitly requested the following instructions for this submission:`);
             lines.push(`"${safeText}"`);
         }

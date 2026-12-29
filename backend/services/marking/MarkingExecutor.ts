@@ -12,6 +12,10 @@ import { buildHandwritingOcrLinks, buildVisionHandwritingRisks } from './Handwri
 import { CoordinateAuditLogger } from '../../utils/LoggerUtils.js';
 import { AnnotationLinker } from './core/AnnotationLinker.js';
 import { ScoreAuditor } from './core/ScoreAuditor.js';
+import {
+  resolveQuestionScoringMode,
+  synthesizeHolisticRubricEvaluation
+} from '../../domain/marking/ScoringContract.js';
 
 // Utils
 import { enrichAnnotationsWithPositions } from './AnnotationEnrichmentService.js';
@@ -1073,8 +1077,23 @@ export async function executeMarkingForQuestion(
     // --- 9. SCORING & OPTIONAL SECOND-PASS VERIFICATION ---
     const rawFirstPassParsedScore = ScoreAuditor.parseScore(markingResult.studentScore);
     const parsedScore = { ...rawFirstPassParsedScore };
-    const rawRubricEval = (markingResult as any).rubricEvaluation;
-    const isLoRQuestion = Boolean(rawRubricEval && rawRubricEval.scoringType !== 'POINT_BASED');
+    let rawRubricEval = (markingResult as any).rubricEvaluation;
+    const scoringDecision = resolveQuestionScoringMode({
+      wireMode: (markingResult as any).scoringMode,
+      rubricEvaluation: rawRubricEval,
+      annotations: enrichedAnnotations,
+      scheme: task.markingScheme,
+      studentScore: markingResult.studentScore
+    });
+    const isLoRQuestion = scoringDecision.mode === 'HOLISTIC';
+    if (isLoRQuestion && !rawRubricEval) {
+      rawRubricEval = synthesizeHolisticRubricEvaluation({
+        studentScore: markingResult.studentScore,
+        annotations: enrichedAnnotations,
+        overallFeedback: (markingResult as any).overallFeedback || (markingResult as any).overallPerformanceSummary,
+        scheme: task.markingScheme
+      });
+    }
     const isLockedUserUploadedScheme = Boolean(
       (task.markingScheme as any)?.isUserUploadedLocked ||
       (task.markingScheme as any)?.paperTitle === 'Custom Uploaded Marking Scheme'

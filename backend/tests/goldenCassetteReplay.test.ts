@@ -4,6 +4,8 @@ import { describe, it, expect, afterEach } from '@jest/globals';
 import { GOLDEN_FOLDER_MANIFEST, type GoldenFolderSpec } from './fixtures/golden/manifest.js';
 import { MarkingPipelineService } from '../services/marking/MarkingPipelineService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
+import { validateAndAuditPaperScoringInvariants } from '../domain/marking/ScoringContract.js';
+import { calculateQuestionFirstPageScores } from '../services/marking/MarkingHelpers.js';
 import {
   installGoldenCassette,
   stubPipelineSideEffects,
@@ -163,6 +165,17 @@ function assertSpecInvariants(
   if (spec.id === 'maths') {
     expect(latestHealthLine).not.toContain('DENOMINATOR_ANOMALY');
   }
+
+  // Universal cross-layer scoring invariants enforced on EVERY cassette replay
+  const pageScores = calculateQuestionFirstPageScores(captured.allQuestionResults, null);
+  const inv = validateAndAuditPaperScoringInvariants({
+    allQuestionResults: captured.allQuestionResults,
+    overallScore: captured.overallScore,
+    totalPossibleScore: captured.totalPossibleScore,
+    pageScoresMap: pageScores,
+  });
+  expect(inv.violations).toEqual([]);
+  expect(inv.ok).toBe(true);
 }
 
 const activeSpecs = IS_RECORD_MODE ? resolveRecordSpecs() : resolveReplaySpecs();

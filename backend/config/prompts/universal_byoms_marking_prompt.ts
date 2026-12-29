@@ -76,8 +76,8 @@ ${notationRule}
 
 ### 3. OUTPUT FORMAT (MINIFIED SINGLE-LINE JSON ONLY)
 No markdown fences, no whitespace indentation, no \`step_by_step_evaluation\`, no \`student_text\`:
-{"qn":"1","s":[4,6],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_3","q":"1a","r":"Correct point matching scheme"}],"fb":"1-2 concise sentences (<=45 words)."}
-Fields: \`qn\` string; \`s\` \`[awarded, total]\`; \`an[]\`: \`a\` (\`tick|cross|partial|circle|not_attempted\`), \`t\` mark/badge, \`l\` clean-step ID or \`null\`, \`o\` OCR ID or \`null\`, \`q\` sub-Q, \`r\` ≤ 55 chars, omit \`p\`/\`vp\` except implied marks (\`"p":0,"vp":"above"\`) or unanchored drawings (\`"p":0,"vp":{"x":50,"y":30,"w":12,"h":8}\`). Include \`rubric\` (Case A), \`subRubrics\` (Case B), or \`"smo":true\` (Wrong-Scheme Override) ONLY when applicable.
+{"qn":"1","mode":"ADDITIVE","s":[4,6],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_3","q":"1a","r":"Correct point matching scheme"}],"fb":"1-2 concise sentences (<=45 words)."}
+Fields: \`qn\` string; \`mode\` \`"HOLISTIC"\` (essays / Level-of-Response — trust \`s\` directly, qualitative tags are non-additive) or \`"ADDITIVE"\` (point-based — sum marks in \`an\`); \`s\` \`[awarded, total]\`; \`an[]\`: \`a\` (\`tick|cross|partial|circle|not_attempted\`), \`t\` mark/badge, \`l\` clean-step ID or \`null\`, \`o\` OCR ID or \`null\`, \`q\` sub-Q, \`r\` ≤ 55 chars, omit \`p\`/\`vp\` except implied marks (\`"p":0,"vp":"above"\`) or unanchored drawings (\`"p":0,"vp":{"x":50,"y":30,"w":12,"h":8}\`). Always include \`rubric\` for Case A (\`"mode":"HOLISTIC"\`). Include \`subRubrics\` (Case B) or \`"smo":true\` (Wrong-Scheme Override) ONLY when applicable.
 ${UK_EXAM_BOARD_CALIBRATION_APPENDIX}`;
 };
 
