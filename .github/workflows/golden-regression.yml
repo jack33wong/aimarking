@@ -1,0 +1,33 @@
+name: Golden Regression ($0.00 Offline)
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  offline-golden-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Run $0.00 golden regression matrix & cassette harness
+        run: npx jest --runInBand tests/goldenRegressionMatrix.test.ts tests/goldenCassetteHarness.test.ts --no-coverage
+
+      - name: Build backend TypeScript
+        run: npm run build
