@@ -11,12 +11,92 @@ import { evaluatePipelineHealth } from '../../../domain/marking/PipelineCircuitB
 import { detectMarkSchemePageFromText } from '../../../domain/marking/MarkSchemePageDetector.js';
 import { resolveCoverPriorityPaperTotal } from './IntakePreFlightStage.js';
 
+function computeSchemeQuestionsSum(inputMarkingScheme?: any): number {
+    const subScores = inputMarkingScheme?.subQuestionMaxScores;
+    if (subScores && typeof subScores === 'object' && !Array.isArray(subScores)) {
+        const subEntries = Object.entries(subScores).filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0);
+        if (subEntries.length > 0) {
+            const bareBases = new Set<string>();
+            for (const [rawKey] of subEntries) {
+                const key = String(rawKey || '').trim().replace(/^Q/i, '');
+                const base = key.match(/^(\d+)/)?.[1] || key;
+                if (key === base) bareBases.add(base);
+            }
+            const hasChildrenForBase = new Set<string>();
+            for (const [rawKey] of subEntries) {
+                const key = String(rawKey || '').trim().replace(/^Q/i, '');
+                const base = key.match(/^(\d+)/)?.[1] || key;
+                if (key !== base) hasChildrenForBase.add(base);
+            }
+            let sum = 0;
+            for (const [rawKey, v] of subEntries) {
+                const key = String(rawKey || '').trim().replace(/^Q/i, '');
+                const base = key.match(/^(\d+)/)?.[1] || key;
+                if (key === base && hasChildrenForBase.has(base)) continue;
+                sum += Number(v);
+            }
+            if (sum > 0) return sum;
+        }
+    }
+
+    const questions = inputMarkingScheme?.questions;
+    if (!questions || typeof questions !== 'object') return 0;
+    const entries = Array.isArray(questions)
+        ? questions.map((q: any, idx: number) => [String(q?.questionNumber ?? idx + 1), q] as const)
+        : Object.entries(questions);
+    const getEntryMarks = (qVal: any): number => {
+        const direct = Number(qVal?.totalMarks ?? qVal?.maxMarks ?? 0);
+        if (Number.isFinite(direct) && direct > 0) return direct;
+        if (Array.isArray(qVal?.marks)) {
+            return qVal.marks.filter((m: any) => m && typeof m === 'object' && m.mark).length;
+        }
+        return 0;
+    };
+    const baseTotals = new Map<string, number>();
+    let subTotal = 0;
+    const hasBareBase = new Set<string>();
+    for (const [rawKey, qVal] of entries) {
+        const key = String(rawKey || '').trim().replace(/^Q/i, '');
+        const base = key.match(/^(\d+)/)?.[1] || key;
+        const marks = getEntryMarks(qVal);
+        if (!Number.isFinite(marks) || marks <= 0) continue;
+        if (key === base) {
+            hasBareBase.add(base);
+            baseTotals.set(base, marks);
+        } else {
+            subTotal += marks;
+        }
+    }
+    let total = 0;
+    for (const [, marks] of baseTotals.entries()) {
+        total += marks;
+    }
+    if (hasBareBase.size === 0) {
+        total += subTotal;
+    } else {
+        for (const [rawKey, qVal] of entries) {
+            const key = String(rawKey || '').trim().replace(/^Q/i, '');
+            const base = key.match(/^(\d+)/)?.[1] || key;
+            if (key === base || hasBareBase.has(base)) continue;
+            const marks = getEntryMarks(qVal);
+            if (Number.isFinite(marks) && marks > 0) total += marks;
+        }
+    }
+    return total;
+}
+
 export function resolveAuthoritativePaperTotalMarks(
     geometryResults: any[] | undefined,
     inputMarkingScheme?: any
 ): number | null {
     const coverPaperTotal = resolveCoverPriorityPaperTotal(geometryResults || []);
-    const schemePaperTotal = Number((inputMarkingScheme as any)?.examDetails?.paperTotalMarks || 0) || null;
+    let schemePaperTotal = Number((inputMarkingScheme as any)?.examDetails?.paperTotalMarks || 0) || null;
+    if (schemePaperTotal && !(inputMarkingScheme as any)?.examDetails?.hasOptionalQuestions) {
+        const schemeQuestionsSum = computeSchemeQuestionsSum(inputMarkingScheme);
+        if (schemeQuestionsSum > 0 && schemePaperTotal < schemeQuestionsSum) {
+            schemePaperTotal = null;
+        }
+    }
     return coverPaperTotal || schemePaperTotal || null;
 }
 

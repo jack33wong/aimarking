@@ -228,12 +228,59 @@ export class PdfProcessingService {
     };
   }
 
+  private static readonly BENIGN_WORD_BULLET_PUA_MAP: Record<string, string> = {
+    '\uF0B7': '•',
+    '\uF0A7': '▪',
+    '\uF0D8': '•',
+    '\uF0FC': '✓',
+    '\uF0A8': '☐',
+  };
+
   /**
    * Normalizes Unicode minus sign (`U+2212`, `−`) to ASCII hyphen-minus (`-`)
-   * so downstream parsers never receive ambiguous minus glyphs.
+   * and maps benign Word Symbol/Wingdings bullets out of the PUA range
+   * so downstream parsers never receive ambiguous minus/bullet glyphs.
    */
   static normalizeExtractedMathText(text: string): string {
-    return String(text || '').replace(/\u2212/g, '-');
+    return String(text || '')
+      .replace(/\u2212/g, '-')
+      .replace(/[\uF0B7\uF0A7\uF0D8\uF0FC\uF0A8]/g, (ch) => this.BENIGN_WORD_BULLET_PUA_MAP[ch] || ch);
+  }
+
+  /**
+   * Cleans extracted PDF page text and checks for genuinely corrupted CID/font glyphs
+   * (`U+FFFD` or non-bullet PUA chars such as MathType/Equation-Editor symbols).
+   */
+  static analyzeExtractedPdfGlyphs(rawPageStrings: string[]): {
+    pages: string[];
+    totalChars: number;
+    corruptedCharCount: number;
+    hasCorruptedGlyphs: boolean;
+  } {
+    const pages: string[] = [];
+    let totalChars = 0;
+    let corruptedCharCount = 0;
+
+    for (const rawPage of rawPageStrings) {
+      for (let i = 0; i < rawPage.length; i++) {
+        const ch = rawPage[i];
+        const code = rawPage.charCodeAt(i);
+        if (code === 0xFFFD || (code >= 0xE000 && code <= 0xF8FF && !PdfProcessingService.BENIGN_WORD_BULLET_PUA_MAP[ch])) {
+          corruptedCharCount++;
+        }
+      }
+      const cleaned = PdfProcessingService.normalizeExtractedMathText(rawPage)
+        .replace(/\0/g, ' ')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{4,}/g, '\n\n\n')
+        .trim();
+      pages.push(cleaned);
+      totalChars += cleaned.replace(/\s+/g, '').length;
+    }
+
+    const hasCorruptedGlyphs = totalChars > 0 && (corruptedCharCount / totalChars) > 0.005;
+    return { pages, totalChars, corruptedCharCount, hasCorruptedGlyphs };
   }
 
   /**
@@ -379,28 +426,7 @@ export class PdfProcessingService {
         }
       }
 
-      const pages: string[] = [];
-      let totalChars = 0;
-      let corruptedCharCount = 0;
-
-      for (const rawPage of rawPageStrings) {
-        for (let i = 0; i < rawPage.length; i++) {
-          const code = rawPage.charCodeAt(i);
-          if (code === 0xFFFD || (code >= 0xE000 && code <= 0xF8FF)) {
-            corruptedCharCount++;
-          }
-        }
-        const cleaned = this.normalizeExtractedMathText(rawPage)
-          .replace(/\0/g, ' ')
-          .replace(/[ \t]+/g, ' ')
-          .replace(/\r\n/g, '\n')
-          .replace(/\n{4,}/g, '\n\n\n')
-          .trim();
-        pages.push(cleaned);
-        totalChars += cleaned.replace(/\s+/g, '').length;
-      }
-
-      const hasCorruptedGlyphs = totalChars > 0 && (corruptedCharCount / totalChars) > 0.005;
+      const { pages, totalChars, hasCorruptedGlyphs } = this.analyzeExtractedPdfGlyphs(rawPageStrings);
       return { pages, totalChars, hasCorruptedGlyphs };
     } catch {
       return null;

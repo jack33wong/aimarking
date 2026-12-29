@@ -820,17 +820,52 @@ export function extractPrintedTotalMarksFromQuestionText(questionText?: string):
     return 0;
 }
 
-export function isMarkingTaskUnattempted(task: MarkingTask): boolean {
+const HANDWRITTEN_NOISE_BOILERPLATE_RE =
+    /^(?:\[\s*QT\b[^\]]*\]|do\s+not\s+write(?:\s+in\s+this\s+area)?|turn\s+over|blank\s+page)$/i;
+const HANDWRITTEN_NOISE_SERIAL_RE =
+    /^[A-Z]\s*\d[\d\sA-Z]{3,}$/;
+
+function isNoiseHandwrittenBlock(
+    text: string,
+    options?: { ignoreBarePageNumbers?: boolean }
+): boolean {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return true;
+    if (HANDWRITTEN_NOISE_BOILERPLATE_RE.test(trimmed)) return true;
+    if (/\[PRINTED_INSTRUCTION\b/i.test(trimmed)) return true;
+    if (HANDWRITTEN_NOISE_SERIAL_RE.test(trimmed)) return true;
+    if (options?.ignoreBarePageNumbers && /^\d{1,2}$/.test(trimmed)) return true;
+    return false;
+}
+
+export function isMarkingTaskUnattempted(
+    task: MarkingTask,
+    options?: { ignoreBarePageNumbers?: boolean; nonHandwrittenPageSet?: Set<number> }
+): boolean {
     const hasClassificationWork = (task.aiSegmentationResults || []).some(r => {
         const content = (r?.content || '').trim();
         return content.length > 0 && content !== '--';
     });
     if (hasClassificationWork) return false;
 
+    const sourcePageSet = Array.isArray(task.sourcePages) && task.sourcePages.length > 0
+        ? new Set(task.sourcePages.map(p => Number(p)))
+        : null;
     const hasHandwrittenOcr = (task.mathBlocks || []).some(b => {
         if (b?.isHandwritten !== true) return false;
+        if (sourcePageSet && typeof b?.pageIndex === 'number' && !sourcePageSet.has(Number(b.pageIndex))) {
+            return false;
+        }
+        if (
+            options?.nonHandwrittenPageSet &&
+            typeof b?.pageIndex === 'number' &&
+            options.nonHandwrittenPageSet.has(Number(b.pageIndex))
+        ) {
+            return false;
+        }
         const txt = ((b as any).text || (b as any).mathpixLatex || '').trim();
-        return txt.length > 0;
+        if (!txt) return false;
+        return !isNoiseHandwrittenBlock(txt, options);
     });
     if (hasHandwrittenOcr) return false;
 
@@ -850,23 +885,60 @@ export function isMarkingTaskUnattempted(task: MarkingTask): boolean {
  * Conservative safety guards:
  * - Never prunes if 0 tasks have student work (blank paper upload).
  * - Only prunes an unattempted task if its own questionText or its source page's OCR/geometry text
- *   contains an explicit optional-choice directive (EITHER / OR / "Answer ONE question" / "Choose ONE").
+ *   contains an explicit optional-choice directive (EITHER / OR / "Answer ONE question" / "Choose ONE"),
+ *   or it belongs to a classification `optionalGroups` choice.
  * - Compulsory unattempted questions (e.g. Section A Q1 or Maths Q5) are always preserved.
  */
 export function pruneUnattemptedOptionalTasks(params: {
     markingTasks: MarkingTask[];
     allPagesOcrData?: Array<{ pageIndex?: number; ocrData?: { text?: string; blocks?: Array<{ text?: string }> }; classificationText?: string }>;
-    geometryResults?: Array<{ evidence_text_snippet?: string; visual_observations?: string }>;
+    geometryResults?: Array<{ evidence_text_snippet?: string; visual_observations?: string; has_handwriting?: boolean }>;
+    allClassificationResults?: Array<{
+        pageIndex?: number;
+        result?: {
+            category?: string;
+            optionalGroups?: Array<{ questions?: string[]; choose?: number }>;
+        };
+    }>;
 }): {
     keptTasks: MarkingTask[];
     prunedQuestionNumbers: string[];
 } {
-    const { markingTasks, allPagesOcrData = [], geometryResults = [] } = params;
+    const {
+        markingTasks,
+        allPagesOcrData = [],
+        geometryResults = [],
+        allClassificationResults = [],
+    } = params;
     if (!Array.isArray(markingTasks) || markingTasks.length <= 1) {
         return { keptTasks: markingTasks || [], prunedQuestionNumbers: [] };
     }
 
-    const attemptedCount = markingTasks.filter(t => !isMarkingTaskUnattempted(t)).length;
+    const nonHandwrittenPageSet = new Set<number>();
+    const optionalGroupQuestionNums = new Set<string>();
+    for (const entry of allClassificationResults) {
+        if (entry?.result?.category === 'questionOnly' && typeof entry.pageIndex === 'number') {
+            nonHandwrittenPageSet.add(entry.pageIndex);
+        }
+        const groups = entry?.result?.optionalGroups;
+        if (Array.isArray(groups)) {
+            for (const g of groups) {
+                for (const q of g?.questions || []) {
+                    const cleanQ = String(q || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+                    if (cleanQ) optionalGroupQuestionNums.add(cleanQ);
+                }
+            }
+        }
+    }
+    geometryResults.forEach((geo, pIdx) => {
+        if (geo?.has_handwriting === false) {
+            nonHandwrittenPageSet.add(pIdx);
+        }
+    });
+
+    const attemptedCount = markingTasks.filter(
+        t => !isMarkingTaskUnattempted(t, { nonHandwrittenPageSet })
+    ).length;
     if (attemptedCount === 0) {
         return { keptTasks: markingTasks, prunedQuestionNumbers: [] };
     }
@@ -887,11 +959,6 @@ export function pruneUnattemptedOptionalTasks(params: {
     const prunedQuestionNumbers: string[] = [];
 
     for (const task of markingTasks) {
-        if (!isMarkingTaskUnattempted(task)) {
-            keptTasks.push(task);
-            continue;
-        }
-
         const sourcePages = Array.isArray(task.sourcePages) ? task.sourcePages : [];
         const pageTexts = sourcePages.map(pIdx => {
             const ocrTxt = pageTextByIndex.get(pIdx) || '';
@@ -902,11 +969,16 @@ export function pruneUnattemptedOptionalTasks(params: {
             return `${ocrTxt}\n${geoTxt}`;
         }).join('\n');
 
+        const cleanTaskQ = String(task.questionNumber || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
         const isOptionalChoice =
             OPTIONAL_CHOICE_DIRECTIVE_RE.test(task.questionText || '') ||
-            OPTIONAL_CHOICE_DIRECTIVE_RE.test(pageTexts);
+            OPTIONAL_CHOICE_DIRECTIVE_RE.test(pageTexts) ||
+            optionalGroupQuestionNums.has(cleanTaskQ);
 
-        if (isOptionalChoice) {
+        if (
+            isOptionalChoice &&
+            isMarkingTaskUnattempted(task, { ignoreBarePageNumbers: true, nonHandwrittenPageSet })
+        ) {
             prunedQuestionNumbers.push(String(task.questionNumber || '?'));
         } else {
             keptTasks.push(task);

@@ -77,7 +77,8 @@ function resolveReplaySpecs(): GoldenFolderSpec[] {
 function assertSpecInvariants(
   spec: GoldenFolderSpec,
   result: any,
-  captured: CapturedPipelinePersistence
+  captured: CapturedPipelinePersistence,
+  capturedLogs: string[]
 ): void {
   const results = result?.results || captured.allQuestionResults || [];
   expect(results.length).toBeGreaterThan(0);
@@ -145,6 +146,23 @@ function assertSpecInvariants(
       result?.schemeResolution;
     expect(schemeSource?.type).toBe('user_uploaded');
   }
+
+  const healthLines = capturedLogs.filter((line) => line.includes('[PIPELINE-HEALTH]'));
+  const latestHealthLine = healthLines[healthLines.length - 1] || '';
+
+  if (spec.id === 'computer') {
+    expect(captured.resolvedMarkingSource?.type).toBe('general');
+    expect(latestHealthLine).not.toContain('BUDGET_MISMATCH');
+  }
+
+  if (spec.id === 'edexcel-wec11-econ') {
+    expect(presentQuestions.has('14')).toBe(false);
+    expect(latestHealthLine).not.toContain('BUDGET_MISMATCH');
+  }
+
+  if (spec.id === 'maths') {
+    expect(latestHealthLine).not.toContain('DENOMINATOR_ANOMALY');
+  }
 }
 
 const activeSpecs = IS_RECORD_MODE ? resolveRecordSpecs() : resolveReplaySpecs();
@@ -183,6 +201,12 @@ describe(
           maxCalls: Number(process.env.CASSETTE_MAX_CALLS) || 200,
         });
 
+        const capturedLogs: string[] = [];
+        const origConsoleLog = console.log;
+        console.log = (...args: any[]) => {
+          capturedLogs.push(args.map((a) => String(a ?? '')).join(' '));
+          origConsoleLog(...args);
+        };
         try {
           const usageTracker = new UsageTracker();
           const submissionId = `golden-cassette-${spec.id}`;
@@ -199,7 +223,7 @@ describe(
             usageTracker
           );
 
-          assertSpecInvariants(spec, result, sideEffects.captured);
+          assertSpecInvariants(spec, result, sideEffects.captured, capturedLogs);
 
           const stats = cassette.getStats();
           if (IS_RECORD_MODE) {
@@ -216,6 +240,7 @@ describe(
             );
           }
         } finally {
+          console.log = origConsoleLog;
           cassette.restore();
           sideEffects.restore();
         }

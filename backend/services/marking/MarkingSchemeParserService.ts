@@ -246,11 +246,15 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
     };
 
     let paperTotalMarks: number | null = null;
-    for (const chunk of validChunks) {
-        const total = toPositiveInt(chunk?.examDetails?.paperTotalMarks);
-        if (total !== null) {
-            paperTotalMarks = total;
-            break;
+    const coverChunkTotal = toPositiveInt(validChunks[0]?.examDetails?.paperTotalMarks);
+    if (coverChunkTotal !== null) {
+        paperTotalMarks = coverChunkTotal;
+    } else {
+        const chunkTotals = validChunks
+            .map((chunk) => toPositiveInt(chunk?.examDetails?.paperTotalMarks))
+            .filter((t): t is number => t !== null);
+        if (chunkTotals.length > 0) {
+            paperTotalMarks = Math.max(...chunkTotals);
         }
     }
 
@@ -765,6 +769,51 @@ export function mergeParsedSchemeChunks(chunkObjects: any[]): any {
                     mergedSharedLevelGrids.push(g);
                 }
             }
+        }
+    }
+
+    // Reject partial-chunk paperTotalMarks when non-optional merged base questions already sum higher
+    if (examDetails.paperTotalMarks !== null && !hasOptionalQuestions) {
+        let mergedQuestionsTotal = 0;
+        const subEntries = Object.entries(mergedSubQuestionMaxScores).filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0);
+        if (subEntries.length > 0) {
+            const hasChildrenForBase = new Set<string>();
+            for (const [k] of subEntries) {
+                const base = getBaseQuestionNumber(k);
+                if (base && k !== base) hasChildrenForBase.add(base);
+            }
+            for (const [k, v] of subEntries) {
+                const base = getBaseQuestionNumber(k);
+                if (base && k === base && hasChildrenForBase.has(base)) continue;
+                mergedQuestionsTotal += Number(v);
+            }
+        }
+        if (mergedQuestionsTotal <= 0) {
+            const baseTotals = new Map<string, number>();
+            for (const [k, qVal] of Object.entries(mergedQuestions)) {
+                const base = getBaseQuestionNumber(k);
+                if (!base) continue;
+                const marks = toPositiveInt((qVal as any)?.totalMarks ?? (qVal as any)?.maxMarks) ?? 0;
+                if (marks <= 0) continue;
+                if (k === base) {
+                    baseTotals.set(base, marks);
+                } else if (!baseTotals.has(base)) {
+                    baseTotals.set(base, (baseTotals.get(base) || 0) + marks);
+                }
+            }
+            for (const [k, qVal] of Object.entries(mergedQuestions)) {
+                const base = getBaseQuestionNumber(k);
+                if (!base) continue;
+                if (k === base && baseTotals.has(base)) continue;
+                const marks = toPositiveInt((qVal as any)?.totalMarks ?? (qVal as any)?.maxMarks) ?? 0;
+                if (marks > 0) mergedQuestionsTotal += marks;
+            }
+            for (const marks of baseTotals.values()) {
+                mergedQuestionsTotal += marks;
+            }
+        }
+        if (mergedQuestionsTotal > 0 && Number(examDetails.paperTotalMarks) < mergedQuestionsTotal) {
+            examDetails.paperTotalMarks = null;
         }
     }
 

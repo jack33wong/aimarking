@@ -106,6 +106,57 @@ export function reindexClassificationNodeIndices(node: any, originalToNewIndexMa
     }
 }
 
+export function buildResolvedMarkingSource(params: {
+    hasPhysicalUserUploadedScheme: boolean;
+    inputMarkingSchemeCameFromDb: boolean;
+    hasNonGenericFromUploadedMs: boolean;
+    uploadedSchemeFileName?: string;
+    uncoveredSchemeQuestions?: string[];
+    markingSchemesMap?: Map<string, any> | null;
+}): PipelineExecutionContext['resolvedMarkingSource'] {
+    const {
+        hasPhysicalUserUploadedScheme,
+        inputMarkingSchemeCameFromDb,
+        hasNonGenericFromUploadedMs,
+        uploadedSchemeFileName,
+        uncoveredSchemeQuestions = [],
+        markingSchemesMap,
+    } = params;
+
+    if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && hasNonGenericFromUploadedMs) {
+        return {
+            type: 'user_uploaded',
+            label: uploadedSchemeFileName || 'Your Mark Scheme',
+            ...(uploadedSchemeFileName ? { fileName: uploadedSchemeFileName } : {}),
+            ...(uncoveredSchemeQuestions.length > 0 ? { uncoveredQuestions: uncoveredSchemeQuestions } : {}),
+        };
+    }
+
+    if (!markingSchemesMap || markingSchemesMap.size === 0) {
+        return undefined;
+    }
+
+    let hasNonGeneric = false;
+    for (const entry of markingSchemesMap.values()) {
+        if (entry && typeof entry === 'object' && !entry.isGeneric) {
+            hasNonGeneric = true;
+            break;
+        }
+    }
+
+    if (hasNonGeneric && (!hasPhysicalUserUploadedScheme || inputMarkingSchemeCameFromDb)) {
+        return {
+            type: 'official',
+            label: 'Official Marking Scheme',
+        };
+    }
+
+    return {
+        type: 'general',
+        label: 'General Marking Scheme',
+    };
+}
+
 export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, logStep,
@@ -916,14 +967,14 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             }
         }
     }
-    if (hasPhysicalUserUploadedScheme && !inputMarkingSchemeCameFromDb && hasNonGenericFromUploadedMs) {
-        ctx.resolvedMarkingSource = {
-            type: 'user_uploaded',
-            label: uploadedSchemeFileName || 'Your Mark Scheme',
-            ...(uploadedSchemeFileName ? { fileName: uploadedSchemeFileName } : {}),
-            ...(uncoveredSchemeQuestions.length > 0 ? { uncoveredQuestions: uncoveredSchemeQuestions } : {})
-        };
-    }
+    ctx.resolvedMarkingSource = buildResolvedMarkingSource({
+        hasPhysicalUserUploadedScheme,
+        inputMarkingSchemeCameFromDb,
+        hasNonGenericFromUploadedMs,
+        uploadedSchemeFileName,
+        uncoveredSchemeQuestions,
+        markingSchemesMap,
+    });
 
     // 📘 [EXAMINER-REPORT RESOLUTION & AUTO-CATALOG]:
     // Works across ALL subjects (English, Psychology, Economics, History, Geography, Sciences, Maths, etc.).

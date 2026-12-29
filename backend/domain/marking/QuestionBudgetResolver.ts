@@ -456,19 +456,35 @@ export function reconcileAndValidatePaperBudgets(params: {
 
     const initialAnomaly = detectClonedParent(childEntries);
 
-    // 1. Digital Structure Backfill (Generic Mode only)
+    // 1. Digital Structure Backfill & Checksum-Verified Reconciliation (Generic Mode only)
+    const digitalChecksumOk = Boolean(digitalPaperStructure?.checksumMatched);
+    const digitalSubSum = hasDigitalSubs
+      ? Object.values(normalizedDigitalSubs).reduce((a, b) => a + b, 0)
+      : 0;
     if (
       scheme.isGeneric &&
       hasDigitalSubs &&
-      (childEntries.length === 0 || !(Number(scheme.totalMarks) > 0) || initialAnomaly.poisoned)
+      (childEntries.length === 0 ||
+        !(Number(scheme.totalMarks) > 0) ||
+        initialAnomaly.poisoned ||
+        (digitalChecksumOk && Number(scheme.totalMarks) !== digitalSubSum))
     ) {
       scheme.subQuestionMaxScores = { ...normalizedDigitalSubs };
-      const digitalSum = Object.values(normalizedDigitalSubs).reduce((a, b) => a + b, 0);
-      scheme.totalMarks = digitalSum;
-      scheme.parentQuestionMarks = digitalSum;
+      scheme.totalMarks = digitalSubSum;
+      scheme.parentQuestionMarks = digitalSubSum;
       scheme.hasIncompleteSubQuestionBudgets = false;
       repairedQuestions.push(baseQNum);
       continue;
+    }
+    if (scheme.isGeneric && !hasDigitalSubs && digitalChecksumOk) {
+      const digitalBaseTotal = toPositiveMark(digitalPaperStructure?.questionTotalsByBase?.[baseQNum]);
+      if (digitalBaseTotal && Number(scheme.totalMarks) !== digitalBaseTotal) {
+        scheme.totalMarks = digitalBaseTotal;
+        scheme.parentQuestionMarks = digitalBaseTotal;
+        scheme.hasIncompleteSubQuestionBudgets = false;
+        repairedQuestions.push(baseQNum);
+        continue;
+      }
     }
 
     // 2. Anti-Parent-Cloning Repair

@@ -287,7 +287,8 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             const { keptTasks, prunedQuestionNumbers } = pruneUnattemptedOptionalTasks({
                 markingTasks,
                 allPagesOcrData,
-                geometryResults
+                geometryResults,
+                allClassificationResults,
             });
             if (prunedQuestionNumbers.length > 0) {
                 console.log(

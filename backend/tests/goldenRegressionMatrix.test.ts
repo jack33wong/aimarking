@@ -8,8 +8,14 @@ import * as MarkingExecutorModule from '../services/marking/MarkingExecutor.js';
 import * as OutputAndPersistenceRunnerModule from '../services/marking/stages/OutputAndPersistenceRunner.js';
 import * as ExamCatalogRepositoryModule from '../services/marking/catalog/ExamCatalogRepository.js';
 import * as AdminRoutesModule from '../routes/admin.js';
+import * as SchemeAndReindexRunnerModule from '../services/marking/stages/SchemeAndReindexRunner.js';
 import { runSchemeAndReindexStage } from '../services/marking/stages/SchemeAndReindexRunner.js';
-import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
+import {
+  MarkingSchemeParserService,
+  mergeParsedSchemeChunks,
+} from '../services/marking/MarkingSchemeParserService.js';
+import { pruneUnattemptedOptionalTasks } from '../services/marking/stages/PipelineQuotaHelpers.js';
+import { reconcileAndValidatePaperBudgets } from '../domain/marking/QuestionBudgetResolver.js';
 import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
 import { MarkingOutputService } from '../services/marking/MarkingOutputService.js';
 import { SVGOverlayService } from '../services/marking/svgOverlayService.js';
@@ -964,6 +970,230 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
         ]
       );
       expect(hybrid.sufficient).toBe(false);
+    });
+  });
+
+  // =========================================================================
+  // 8. Golden Cassette Anomaly Fixes (Red -> Green)
+  // =========================================================================
+  describe('8. Golden Cassette Anomaly Fixes (Budget, Source Label, Chunk Total, Glyph Check)', () => {
+    it('Fix 1A: prunes unattempted optional Q14 with Edexcel barcode/page-number noise while preserving compulsory numeric Maths tasks', () => {
+      const q13Attempted: any = {
+        questionNumber: '13',
+        questionText: 'OR Evaluate free market economies. (Total for Question 13 = 20 marks)',
+        sourcePages: [23],
+        aiSegmentationResults: [{ content: 'A free market allocates resources via the price mechanism.' }],
+        mathBlocks: [],
+        classificationStudentWork: 'A free market allocates resources via the price mechanism.',
+        markingScheme: { totalMarks: 20, isGeneric: false },
+      };
+      const q14UnattemptedNoise: any = {
+        questionNumber: '14',
+        questionText:
+          'OR The Government of the United Arab Emirates provides free healthcare. (Total for Question 14 = 20 marks)',
+        sourcePages: [24],
+        aiSegmentationResults: [],
+        classificationStudentWork: '',
+        mathBlocks: [
+          { isHandwritten: true, text: '[QT Q14]' },
+          { isHandwritten: true, text: '20' },
+          { isHandwritten: true, text: 'P 72 1 4' },
+          { isHandwritten: true, text: 'A 020 2 8' },
+          { isHandwritten: true, text: '3' },
+        ],
+        markingScheme: { totalMarks: 20, isGeneric: false },
+      };
+      const compulsoryNumeric: any = {
+        questionNumber: '5',
+        questionText: 'Find the value of x. [3 marks]',
+        sourcePages: [4],
+        aiSegmentationResults: [],
+        classificationStudentWork: '',
+        mathBlocks: [{ isHandwritten: true, text: '42' }],
+        markingScheme: { totalMarks: 3, isGeneric: false },
+      };
+
+      const res = pruneUnattemptedOptionalTasks({
+        markingTasks: [q13Attempted, q14UnattemptedNoise, compulsoryNumeric],
+        allPagesOcrData: [
+          { pageIndex: 23, ocrData: { text: 'Question 13 [X] Question 14 [ ]' } },
+          { pageIndex: 24, ocrData: { text: 'OR The Government of the UAE (Total for Question 14 = 20 marks)' } },
+          { pageIndex: 4, ocrData: { text: '5. Find the value of x. [3 marks]' } },
+        ],
+      });
+
+      expect(res.prunedQuestionNumbers).toEqual(['14']);
+      expect(res.keptTasks.map((t: any) => t.questionNumber)).toEqual(['13', '5']);
+
+      // Also verifies VISION_VERBATIM printed stem blocks on a questionOnly/non-handwritten page
+      // do not block pruning of unattempted optional Q14.
+      const q14VisionVerbatimPrinted: any = {
+        questionNumber: '14',
+        questionText: 'OR The Government of the UAE...',
+        sourcePages: [19],
+        aiSegmentationResults: [],
+        classificationStudentWork: '',
+        mathBlocks: [
+          {
+            isHandwritten: true,
+            pageIndex: 19,
+            text: '14 The Government of the United Arab Emirates provides its citizens with free primary education',
+          },
+        ],
+        markingScheme: { totalMarks: 20, isGeneric: false },
+      };
+      const resVision = pruneUnattemptedOptionalTasks({
+        markingTasks: [q13Attempted, q14VisionVerbatimPrinted],
+        allClassificationResults: [
+          {
+            pageIndex: 19,
+            result: {
+              category: 'questionOnly',
+              optionalGroups: [{ questions: ['13', '14'], choose: 1 }],
+            },
+          },
+        ],
+      });
+      expect(resVision.prunedQuestionNumbers).toEqual(['14']);
+      expect(resVision.keptTasks.map((t: any) => t.questionNumber)).toEqual(['13']);
+    });
+
+    it('Fix 1B: reconciles generic tasks (sub-questioned and standalone) to checksum-verified DigitalPaperStructure (75m OK)', () => {
+      const tasks: any[] = [
+        {
+          questionNumber: '1',
+          sourcePages: [1],
+          mathBlocks: [],
+          markingScheme: {
+            isGeneric: true,
+            totalMarks: 12, // provisional wrong budget (+4)
+            subQuestionMaxScores: { '1a': 6, '1b': 6 },
+          },
+        },
+        {
+          questionNumber: '6',
+          sourcePages: [5],
+          mathBlocks: [],
+          markingScheme: {
+            isGeneric: true,
+            totalMarks: 10, // provisional wrong budget (+5)
+            subQuestionMaxScores: {},
+          },
+        },
+      ];
+      const digitalPaperStructure: any = {
+        source: 'llm_lite',
+        checksumMatched: true,
+        extractedTotalMarks: 75,
+        expectedTotalMarks: 75,
+        questions: [],
+        subQuestionMaxScoresByBase: {
+          '1': { '1a': 3, '1b': 5 },
+        },
+        questionTotalsByBase: {
+          '1': 8,
+          '6': 5,
+        },
+      };
+
+      const report = reconcileAndValidatePaperBudgets({
+        markingTasks: tasks,
+        digitalPaperStructure,
+        coverTotalMarks: 13,
+      });
+
+      expect(tasks[0].markingScheme.totalMarks).toBe(8);
+      expect(tasks[1].markingScheme.totalMarks).toBe(5);
+      expect(report.sumOfTasks).toBe(13);
+      expect(report.status).toBe('OK');
+    });
+
+    it('Fix 2: populates resolvedMarkingSource for user_uploaded, official, and general modes without using "Rubric"', () => {
+      const builder = (SchemeAndReindexRunnerModule as any).buildResolvedMarkingSource;
+      expect(typeof builder).toBe('function');
+
+      const uploadedMap = new Map<string, any>([['1', { isGeneric: false }]]);
+      expect(
+        builder({
+          hasPhysicalUserUploadedScheme: true,
+          inputMarkingSchemeCameFromDb: false,
+          hasNonGenericFromUploadedMs: true,
+          uploadedSchemeFileName: 'my_ms.pdf',
+          uncoveredSchemeQuestions: ['2'],
+          markingSchemesMap: uploadedMap,
+        })
+      ).toEqual({
+        type: 'user_uploaded',
+        label: 'my_ms.pdf',
+        fileName: 'my_ms.pdf',
+        uncoveredQuestions: ['2'],
+      });
+
+      const officialMap = new Map<string, any>([['1', { isGeneric: false }]]);
+      const officialSrc = builder({
+        hasPhysicalUserUploadedScheme: false,
+        inputMarkingSchemeCameFromDb: false,
+        hasNonGenericFromUploadedMs: false,
+        markingSchemesMap: officialMap,
+      });
+      expect(officialSrc).toEqual({ type: 'official', label: 'Official Marking Scheme' });
+
+      const genericMap = new Map<string, any>([['1', { isGeneric: true }]]);
+      const genericSrc = builder({
+        hasPhysicalUserUploadedScheme: false,
+        inputMarkingSchemeCameFromDb: false,
+        hasNonGenericFromUploadedMs: false,
+        markingSchemesMap: genericMap,
+      });
+      expect(genericSrc).toEqual({ type: 'general', label: 'General Marking Scheme' });
+      expect(JSON.stringify([officialSrc, genericSrc]).toLowerCase()).not.toContain('rubric');
+    });
+
+    it('Fix 3A: rejects partial-chunk paperTotalMarks (50) when merged non-optional questions sum to 100', () => {
+      const merged = mergeParsedSchemeChunks([
+        {
+          examDetails: { board: 'Pearson Edexcel', paperCode: '9MA0/02', paperTotalMarks: null },
+          questions: {
+            '1': { totalMarks: 50, marks: ['M1'] },
+          },
+        },
+        {
+          examDetails: { board: 'Pearson Edexcel', paperCode: '9MA0/02', paperTotalMarks: 50 },
+          questions: {
+            '2': { totalMarks: 50, marks: ['A1'] },
+          },
+        },
+      ]);
+      expect(merged.examDetails.paperTotalMarks).toBeNull();
+
+      const authTotal = OutputAndPersistenceRunnerModule.resolveAuthoritativePaperTotalMarks([], {
+        examDetails: { paperTotalMarks: 50, hasOptionalQuestions: false },
+        questions: {
+          '1': { totalMarks: 50 },
+          '2': { totalMarks: 50 },
+        },
+      });
+      expect(authTotal).toBeNull();
+    });
+
+    it('Fix 3B: normalizes benign Word bullet PUA glyphs without flagging them corrupted, while still flagging MathType PUA', () => {
+      const normalized = PdfProcessingService.normalizeExtractedMathText(
+        '\uF0B7 bullet \uF0A7 square \uF0D8 arrow \uF0FC check \uF0A8 box \u22121'
+      );
+      expect(normalized).toBe('• bullet ▪ square • arrow ✓ check ☐ box -1');
+
+      const analyzer = (PdfProcessingService as any).analyzeExtractedPdfGlyphs;
+      expect(typeof analyzer).toBe('function');
+
+      // 2% benign Word bullets -> NOT corrupted
+      const benignPage = `${'A'.repeat(49)}\uF0B7`.repeat(10);
+      const benignRes = analyzer([benignPage]);
+      expect(benignRes.hasCorruptedGlyphs).toBe(false);
+
+      // MathType PUA glyphs -> STILL corrupted (preserves Vision fallback on Maths 9MA0/02)
+      const mathTypePage = `${'x + y = 1 '.repeat(10)}\uF0E6\uF0F6\uF075\uF0F2`;
+      const mathRes = analyzer([mathTypePage]);
+      expect(mathRes.hasCorruptedGlyphs).toBe(true);
     });
   });
 });
