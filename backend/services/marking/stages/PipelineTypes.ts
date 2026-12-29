@@ -10,7 +10,7 @@ import type { parseMarkingScope } from '../MarkingScopeUtils.js';
 import type { SubjectProfile, SubjectGate } from '../../../config/subjectProfiles.js';
 import type { DetectedPaperGroup } from '../../../utils/UserFacingError.js';
 import type { CoverExamMetadata, PaperIdentity } from '../../../domain/curriculum/index.js';
-import type { DigitalPaperStructure } from '../../../domain/marking/QuestionBudgetResolver.js';
+import type { BudgetAuditReport, DigitalPaperStructure } from '../../../domain/marking/QuestionBudgetResolver.js';
 import type { MarkingPolicy } from './PolicyCompiler.js';
 import type { ImmutableDocumentSet } from './DocumentIngestor.js';
 import type { SchemeResolution } from './SchemeResolver.js';
@@ -312,5 +312,6 @@ export interface PipelineExecutionContext {
     schemeResolution?: SchemeResolution;
 
     // Stage 4 (Task & Marking) state
+    budgetAuditReport?: BudgetAuditReport;
     allQuestionResults: QuestionResult[];
 }

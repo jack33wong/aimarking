@@ -18,10 +18,25 @@ import { CompletionNotificationService } from '../services/CompletionNotificatio
 import { AdminAlertService } from '../services/AdminAlertService.js';
 import { runWithLogCapture } from '../utils/RequestLogCapture.js';
 import { MarkingPipelineService } from '../services/marking/MarkingPipelineService.js';
+import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { MODEL_TIER_DEFINITIONS } from '../config/aiModels.js';
 import axios from 'axios';
 const router = express.Router();
+
+export function normalizeManualMarkingSchemeUpload(parsedData: any): { docId: string; cleanData: any } {
+  const { recoveryMeta, ...rest } = parsedData && typeof parsedData === 'object' ? parsedData : {};
+  const candidateId = String(rest.id || recoveryMeta?.docId || '').trim();
+  const docId = candidateId || uuidv4();
+  return { docId, cleanData: { ...rest, id: docId } };
+}
+
+export function normalizeManualExamPaperUpload(data: any): { docId: string; cleanData: any } {
+  const { recoveryMeta, ...rest } = data && typeof data === 'object' ? data : {};
+  const candidateId = String(rest.id || recoveryMeta?.docId || '').trim();
+  const docId = candidateId || uuidv4();
+  return { docId, cleanData: { ...rest, id: docId } };
+}
 
 /**
  * Helper to validate exam paper questions for 0 marks
@@ -354,10 +369,11 @@ router.post('/json/collections/markingSchemes', async (req: Request, res: Respon
 
 
 
+    const { docId: schemeDocId, cleanData: cleanSchemeData } = normalizeManualMarkingSchemeUpload(parsedData);
     const nowIso = new Date().toISOString();
     const newEntry = {
-      id: uuidv4(),
-      ...parsedData, // Spread the parsed data directly (examDetails and questions)
+      ...cleanSchemeData, // Spread the parsed data directly (examDetails and questions)
+      id: schemeDocId,
       examDetails: {
         board: examDetails.board || 'Unknown',
         qualification: examDetails.qualification || 'GCSE', // Default to GCSE
@@ -386,6 +402,7 @@ router.post('/json/collections/markingSchemes', async (req: Request, res: Respon
     if (db) {
       try {
         await db.collection('markingSchemes').doc(newEntry.id).set(newEntry);
+        QuestionDetectionService.invalidateSchemesCache();
       } catch (firestoreError) {
         console.error('Firestore save error:', firestoreError);
         // Continue with mock data even if Firestore fails
@@ -958,20 +975,21 @@ router.post('/json/upload', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'JSON data is required' });
     }
 
+    const { docId: paperDocId, cleanData: cleanPaperData } = normalizeManualExamPaperUpload(data);
     const nowIso = new Date().toISOString();
     const newEntry = {
-      id: uuidv4(),
-      ...data,
-      persistenceType: data.persistenceType || 'manual',
-      isAutoPersisted: Boolean(data.isAutoPersisted),
-      persistenceAudit: data.persistenceAudit || {
+      ...cleanPaperData,
+      id: paperDocId,
+      persistenceType: cleanPaperData.persistenceType || 'manual',
+      isAutoPersisted: Boolean(cleanPaperData.isAutoPersisted),
+      persistenceAudit: cleanPaperData.persistenceAudit || {
         persistenceType: 'manual',
         source: 'admin_upload',
         persistedAt: nowIso,
         triggeredByUserId: (req as any).user?.uid || null
       },
       uploadedAt: nowIso,
-      createdAt: data.createdAt || nowIso
+      createdAt: cleanPaperData.createdAt || nowIso
     };
 
     // Save to Firestore if available
@@ -985,6 +1003,7 @@ router.post('/json/upload', async (req: Request, res: Response) => {
 
       try {
         await db.collection('fullExamPapers').doc(newEntry.id).set(newEntry);
+        QuestionDetectionService.invalidatePapersCache();
       } catch (firestoreError) {
         console.error('Firestore save error:', firestoreError);
         // Continue with mock data even if Firestore fails

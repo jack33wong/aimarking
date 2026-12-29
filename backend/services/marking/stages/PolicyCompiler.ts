@@ -67,7 +67,8 @@ export function compileMarkingPolicy(params: CompileMarkingPolicyParams): Markin
   const priorDet = effectivePrior ? extractDeterministicInstructionProfile(effectivePrior) : {};
   const incomingDet = effectiveIncoming ? extractDeterministicInstructionProfile(effectiveIncoming) : {};
 
-  const incomingScope = effectiveIncoming ? parseMarkingScope(effectiveIncoming) : null;
+  const rawIncomingScope = rawIncoming ? parseMarkingScope(rawIncoming) : null;
+  const incomingScope = effectiveIncoming ? parseMarkingScope(effectiveIncoming) : rawIncomingScope;
   const priorScope = effectivePrior ? parseMarkingScope(effectivePrior) : null;
   const scope: MarkingScope | null = incomingScope || priorScope || cached.scope || null;
 

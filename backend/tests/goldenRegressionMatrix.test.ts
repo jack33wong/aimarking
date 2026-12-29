@@ -1,0 +1,969 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, expect, beforeAll, afterEach, jest } from '@jest/globals';
+import { GOLDEN_FOLDER_MANIFEST } from './fixtures/golden/manifest.js';
+import { ModelProvider } from '../utils/ModelProvider.js';
+import * as SchemeResolverModule from '../services/marking/stages/SchemeResolver.js';
+import * as MarkingExecutorModule from '../services/marking/MarkingExecutor.js';
+import * as OutputAndPersistenceRunnerModule from '../services/marking/stages/OutputAndPersistenceRunner.js';
+import * as ExamCatalogRepositoryModule from '../services/marking/catalog/ExamCatalogRepository.js';
+import * as AdminRoutesModule from '../routes/admin.js';
+import { runSchemeAndReindexStage } from '../services/marking/stages/SchemeAndReindexRunner.js';
+import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
+import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
+import { MarkingOutputService } from '../services/marking/MarkingOutputService.js';
+import { SVGOverlayService } from '../services/marking/svgOverlayService.js';
+import {
+  calculateOverallScore,
+  getQuestionSortValue,
+} from '../services/marking/MarkingHelpers.js';
+import {
+  comparePageSortEntries,
+  computeIsScrambledPdf,
+  assignFallbackQuestionNumbers,
+} from '../services/marking/stages/ClassificationMappingStage.js';
+import {
+  parseMarkingScope,
+  applyScopeAndBlankPageHandling,
+} from '../services/marking/MarkingScopeUtils.js';
+import { compileMarkingPolicy } from '../services/marking/stages/PolicyCompiler.js';
+import { evaluatePipelineHealth } from '../domain/marking/PipelineCircuitBreaker.js';
+import { verifySchemeAlignment } from '../services/marking/SchemeAlignmentVerifier.js';
+import { ScoreAuditor } from '../services/marking/core/ScoreAuditor.js';
+import { detectMarkSchemePageFromText } from '../domain/marking/MarkSchemePageDetector.js';
+import { hasSufficientDigitalTextForPrintedPages } from '../services/marking/stages/ClassificationAndOcrRunner.js';
+import { SessionManagementService } from '../services/sessionManagementService.js';
+import { UsageTracker } from '../utils/UsageTracker.js';
+import { AdminAlertService } from '../services/AdminAlertService.js';
+import { executeAutoCatalogJob } from '../services/marking/catalog/AutoCatalogEngine.js';
+import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
+import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
+import { ExamCatalogRepository } from '../services/marking/catalog/ExamCatalogRepository.js';
+
+const GOLDEN_ROOT = path.resolve(process.cwd(), 'tests/fixtures/golden');
+const REPO_ROOT = path.resolve(process.cwd(), '..');
+
+function walkFiles(dir: string, exts: string[]): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'build' || entry.name === 'dist') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full, exts));
+    } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)', () => {
+  beforeAll(() => {
+    jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(async () => {
+      throw new Error('EXTERNAL_API_BLOCKED: Golden matrix tests must never call live LLMs.');
+    });
+    jest.spyOn(ModelProvider, 'callGeminiText').mockImplementation(async () => {
+      throw new Error('EXTERNAL_API_BLOCKED: Golden matrix tests must never call live LLMs.');
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    // Re-arm cost safety guards after restoreAllMocks
+    jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(async () => {
+      throw new Error('EXTERNAL_API_BLOCKED: Golden matrix tests must never call live LLMs.');
+    });
+    jest.spyOn(ModelProvider, 'callGeminiText').mockImplementation(async () => {
+      throw new Error('EXTERNAL_API_BLOCKED: Golden matrix tests must never call live LLMs.');
+    });
+  });
+
+  // =========================================================================
+  // 0. Manifest & Real Golden Fixture Sanity
+  // =========================================================================
+  describe('0. Golden Folder Manifest Coverage (All 14 Folders)', () => {
+    it('declares all 14 golden folders with unique IDs and valid files when present on disk', () => {
+      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(14);
+      const ids = new Set(GOLDEN_FOLDER_MANIFEST.map((g) => g.id));
+      expect(ids.size).toBe(14);
+
+      for (const spec of GOLDEN_FOLDER_MANIFEST) {
+        const folderPath = path.join(GOLDEN_ROOT, spec.dir);
+        if (!fs.existsSync(folderPath)) continue;
+        if (spec.digestFile) {
+          const digestPath = path.join(folderPath, spec.digestFile);
+          expect(fs.existsSync(digestPath)).toBe(true);
+        }
+        for (const f of spec.files) {
+          const filePath = path.join(folderPath, f.diskName);
+          if (fs.existsSync(filePath)) {
+            expect(fs.statSync(filePath).size).toBeGreaterThan(0);
+          }
+        }
+      }
+    });
+
+    it('extracts readable digital text from available official MS PDFs in golden folders', async () => {
+      const sampleMs = path.join(GOLDEN_ROOT, 'aqa-2025-bio/June 2025 MS.pdf');
+      if (!fs.existsSync(sampleMs)) return;
+      const buf = fs.readFileSync(sampleMs);
+      const extracted = await PdfProcessingService.extractPdfPagesText(buf);
+      expect(extracted.pages.length).toBeGreaterThan(0);
+      expect(extracted.totalChars).toBeGreaterThan(100);
+    });
+  });
+
+  // =========================================================================
+  // 1. Requirement 1: Custom Marking Scheme Respect + Tier 1.5 Verified DB Reuse
+  // =========================================================================
+  describe('Req 1: Custom Marking Scheme (Tier 1.5 + Fail-Closed Pause + Locked MS)', () => {
+    const curatedDbScheme = {
+      id: 'official_pearson_edexcel_wec11_01_january_2024',
+      examDetails: {
+        board: 'Pearson Edexcel',
+        paperCode: 'WEC11/01',
+        exam_series: 'January 2024',
+        subject: 'Economics',
+        paperTotalMarks: 8,
+      },
+      subQuestionMaxScores: { '1': 1, '2': 1, '3': 4, '4': 2 },
+      questions: {
+        '1': { totalMarks: 1, marks: [{ mark: '1', answer: 'The only correct answer is C symmetric information equilibrium' }] },
+        '2': { totalMarks: 1, marks: [{ mark: '1', answer: 'The only correct answer is D sea defences public goods' }] },
+        '3': { totalMarks: 4, marks: [{ mark: 'K2', answer: 'producer surplus willingness receive' }, { mark: 'A2', answer: 'supply shifts rightward cost reduction' }] },
+        '4': { totalMarks: 2, marks: [{ mark: 'K2', answer: 'external benefits positive consumption externality' }] },
+      },
+    };
+
+    const matchingDigitalPages = [
+      'Mark Scheme (Results)\nJanuary 2024\nPearson Edexcel International Advanced Level\nIn Economics (WEC11) Paper 01\nTotal 8 marks',
+      'Question 1\nThe only correct answer is C symmetric information equilibrium (1 mark)\nQuestion 2\nThe only correct answer is D sea defences public goods (1 mark)\nQuestion 3\nproducer surplus willingness receive; supply shifts rightward cost reduction (4 marks)\nQuestion 4\nexternal benefits positive consumption externality (2 marks)',
+    ];
+
+    it('Tier 1.5 matches an official digital MS PDF whose cover, questions, marks, and answer tokens all match curated DB', () => {
+      const verifyFn = (SchemeResolverModule as any).verifyUploadedDigitalMsMatchesDbScheme;
+      expect(typeof verifyFn).toBe('function');
+
+      const res = verifyFn({
+        pageTexts: matchingDigitalPages,
+        dbScheme: curatedDbScheme,
+        coverMeta: {
+          board: 'Pearson Edexcel',
+          paperCode: 'WEC11/01',
+          examSeries: 'January 2024',
+          hasHeaderText: true,
+          hasUnofficialIndicator: false,
+        },
+      });
+      expect(res.matched).toBe(true);
+      expect(res.matchedTokens).toBeGreaterThanOrEqual(2);
+    });
+
+    it('Tier 1.5 REJECTS modified, trimmed, unofficial, or wrong-series digital MS PDFs (forcing Tier 2 LLM extraction)', () => {
+      const verifyFn = (SchemeResolverModule as any).verifyUploadedDigitalMsMatchesDbScheme;
+      expect(typeof verifyFn).toBe('function');
+
+      // 1) Teacher edited answer text in Q3
+      const editedRes = verifyFn({
+        pageTexts: [
+          matchingDigitalPages[0],
+          'Question 1\nThe only correct answer is C symmetric information equilibrium (1 mark)\nQuestion 2\nThe only correct answer is D sea defences public goods (1 mark)\nQuestion 3\ncompletely custom rubric for elasticity taxation (4 marks)\nQuestion 4\ncustom rewritten environmental criteria (2 marks)',
+        ],
+        dbScheme: curatedDbScheme,
+        coverMeta: { board: 'Pearson Edexcel', paperCode: 'WEC11/01', examSeries: 'January 2024', hasHeaderText: true },
+      });
+      expect(editedRes.matched).toBe(false);
+
+      // 2) Teacher trimmed PDF to only Q1-Q2 of a 4-question DB scheme
+      const trimmedRes = verifyFn({
+        pageTexts: [
+          matchingDigitalPages[0],
+          'Question 1\nThe only correct answer is C symmetric information equilibrium (1 mark)\nQuestion 2\nThe only correct answer is D sea defences public goods (1 mark)',
+        ],
+        dbScheme: curatedDbScheme,
+        coverMeta: { board: 'Pearson Edexcel', paperCode: 'WEC11/01', examSeries: 'January 2024', hasHeaderText: true },
+      });
+      expect(trimmedRes.matched).toBe(false);
+
+      // 3) Unofficial / custom teacher indicator on cover
+      const unofficialRes = verifyFn({
+        pageTexts: matchingDigitalPages,
+        dbScheme: curatedDbScheme,
+        coverMeta: {
+          board: 'Pearson Edexcel',
+          paperCode: 'WEC11/01',
+          examSeries: 'January 2024',
+          hasHeaderText: true,
+          hasUnofficialIndicator: true,
+        },
+      });
+      expect(unofficialRes.matched).toBe(false);
+
+      // 4) Wrong exam series
+      const wrongSeriesRes = verifyFn({
+        pageTexts: matchingDigitalPages,
+        dbScheme: curatedDbScheme,
+        coverMeta: { board: 'Pearson Edexcel', paperCode: 'WEC11/01', examSeries: 'Summer 2024', hasHeaderText: true },
+      });
+      expect(wrongSeriesRes.matched).toBe(false);
+    });
+
+    it('parseUploadedMarkScheme hits Tier 1.5 at $0.00 and warms Tier-0/1 cache without calling tryParseDigitalPdfScheme', async () => {
+      jest.spyOn(MarkingSchemeParserService, 'getCachedSchemeByPdfBuffers').mockResolvedValue({
+        cacheKey: 'raw_sha_key',
+        parsedScheme: null,
+      });
+      jest.spyOn(MarkingSchemeParserService, 'getCachedSchemeByDigitalText').mockResolvedValue({
+        cacheKey: 'text_v1:canon_key',
+        parsedScheme: null,
+      });
+      jest.spyOn(ExamCatalogRepository, 'getCatalogedSchemeFromDatabase').mockResolvedValue(
+        JSON.parse(JSON.stringify(curatedDbScheme))
+      );
+      const cacheSpy = jest.spyOn(MarkingSchemeParserService, 'cacheSchemeByPdfBuffers').mockResolvedValue(undefined);
+      const llmParseSpy = jest.spyOn(MarkingSchemeParserService, 'tryParseDigitalPdfScheme');
+
+      const pdfFile: any = {
+        originalname: 'WEC11_01_Jan2024_MS.pdf',
+        mimetype: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 curated'),
+        _intakePdfArtifact: {
+          fileIndex: 0,
+          originalName: 'WEC11_01_Jan2024_MS.pdf',
+          sha256: 'curated-sha-1',
+          pageCount: 2,
+          pageTexts: matchingDigitalPages,
+          totalChars: matchingDigitalPages.join('').length,
+          nonEmptyPageCount: 2,
+          isDigitalTextRich: true,
+          hasDigitalTextLayer: true,
+          hasCorruptedGlyphs: false,
+        },
+      };
+
+      const res = await SchemeResolverModule.parseUploadedMarkScheme({
+        pdfFiles: [pdfFile],
+        schemeImages: [],
+        sessionId: 's-tier15',
+        sourceFileName: 'WEC11_01_Jan2024_MS.pdf',
+        ctxForArtifacts: { files: [pdfFile], intakePdfArtifacts: new Map() },
+      });
+
+      expect(res.tierUsed).toBe('tier1_5_verified_db');
+      expect(res.parsedScheme?._markingSchemeSource).toBe('user_uploaded');
+      expect(llmParseSpy).not.toHaveBeenCalled();
+      expect(cacheSpy).toHaveBeenCalledWith(
+        'raw_sha_key',
+        expect.anything(),
+        2,
+        'text_v1:canon_key'
+      );
+    });
+
+    it('parseUploadedMarkScheme re-parses FULL digital PDF when scoped slice misses a requested targetQuestionNumber', async () => {
+      jest.spyOn(MarkingSchemeParserService, 'getCachedSchemeByPdfBuffers').mockResolvedValue({
+        cacheKey: 'raw_slice',
+        parsedScheme: null,
+      });
+      jest.spyOn(MarkingSchemeParserService, 'getCachedSchemeByDigitalText').mockResolvedValue({
+        cacheKey: 'text_slice',
+        parsedScheme: null,
+      });
+      jest.spyOn(ExamCatalogRepository, 'getCatalogedSchemeFromDatabase').mockResolvedValue(null);
+
+      const tryParseSpy = jest
+        .spyOn(MarkingSchemeParserService, 'tryParseDigitalPdfScheme')
+        .mockResolvedValueOnce({
+          _isScopedPartialParse: true,
+          examDetails: { paperCode: '8461/1H' },
+          questions: { '1': { marks: [{ mark: '1', answer: 'a' }] } },
+        })
+        .mockResolvedValueOnce({
+          examDetails: { paperCode: '8461/1H' },
+          questions: {
+            '1': { marks: [{ mark: '1', answer: 'a' }] },
+            '2': { marks: [{ mark: '1', answer: 'b' }] },
+          },
+        });
+
+      const pages = Array.from({ length: 10 }, (_, i) => `Page ${i + 1} content for Question ${i + 1} marking scheme`);
+      const pdfFile: any = {
+        originalname: 'bio_ms.pdf',
+        mimetype: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 sliced'),
+        _intakePdfArtifact: {
+          fileIndex: 0,
+          originalName: 'bio_ms.pdf',
+          sha256: 'slice-sha',
+          pageCount: 10,
+          pageTexts: pages,
+          totalChars: pages.join('').length,
+          nonEmptyPageCount: 10,
+          isDigitalTextRich: true,
+          hasDigitalTextLayer: true,
+          hasCorruptedGlyphs: false,
+        },
+      };
+
+      const res = await SchemeResolverModule.parseUploadedMarkScheme({
+        pdfFiles: [pdfFile],
+        schemeImages: [],
+        sessionId: 's-reslice',
+        sourceFileName: 'bio_ms.pdf',
+        ctxForArtifacts: { files: [pdfFile], intakePdfArtifacts: new Map() },
+        targetQuestionNumbers: ['1', '2'],
+        allowScopedSlicing: true,
+      });
+
+      expect(tryParseSpy).toHaveBeenCalledTimes(2);
+      expect(tryParseSpy.mock.calls[1][0].targetQuestionNumbers).toBeUndefined();
+      expect(Object.keys(res.parsedScheme?.questions || {})).toEqual(['1', '2']);
+      expect(res.parseStatus).toBe('complete');
+    });
+
+    it('runSchemeAndReindexStage pauses with 0 credits (and NO "Rubric" text) when uploaded MS fails to parse', async () => {
+      const orchSpy = jest.spyOn(MarkingSchemeOrchestrationService, 'orchestrateMarkingSchemeLookup');
+      jest.spyOn(SessionManagementService, 'uploadOriginalFiles').mockResolvedValue({
+        originalImageLinks: [],
+        pdfLinks: [],
+      } as any);
+      jest.spyOn(SessionManagementService, 'persistMarkingSession').mockImplementation(
+        async (markingContext: any) => ({
+          sessionId: markingContext.submissionId,
+          sessionTitle: 'Paused MS Parse Failure',
+          unifiedSession: {
+            id: markingContext.submissionId,
+            messages: [markingContext.userMessage, markingContext.aiMessage],
+          },
+        }) as any
+      );
+      const progressEvents: any[] = [];
+      let earlyPayload: any = null;
+
+      const ctx: any = {
+        req: { body: {} },
+        files: [
+          { originalname: 'student.pdf', mimetype: 'application/pdf', buffer: Buffer.from('s') },
+          { originalname: 'custom_ms.pdf', mimetype: 'application/pdf', buffer: Buffer.from('m') },
+        ],
+        pdfContext: {
+          originalFileType: 'pdf',
+          originalPdfLink: 'https://example.com/student.pdf',
+          originalFileName: 'student.pdf',
+          pdfContexts: [
+            { originalFileName: 'student.pdf', url: 'https://example.com/student.pdf' },
+            { originalFileName: 'custom_ms.pdf', url: 'https://example.com/custom_ms.pdf' },
+          ],
+        },
+        submissionId: 'sub-ms-fail',
+        options: { customText: '', userId: 'u1' },
+        progressCallback: (ev: any) => progressEvents.push(ev),
+        usageTracker: new UsageTracker(),
+        startTime: Date.now(),
+        stepTimings: {},
+        totalLLMTokens: 0,
+        actualModel: 'fast',
+        logStep: () => () => {},
+        userId: 'u1',
+        isAuthenticated: true,
+        isPdf: false,
+        isMultiplePdfs: true,
+        standardizedPages: [{ pageIndex: 0, originalFileName: 'student.pdf', imageData: 'data:image/jpeg;base64,AA' }],
+        geometryResults: [{ is_marking_scheme: false, has_printed_questions: true, has_handwriting: true }],
+        interceptedSchemeImages: [],
+        interceptedSchemeMeta: [],
+        allPagesOcrData: [{ pageIndex: 0, ocrData: { text: '1. Find x', mathBlocks: [] } }],
+        pageDimensionsMap: new Map([[0, { width: 1000, height: 1400 }]]),
+        deferredSchemePdfFiles: [{ originalname: 'custom_ms.pdf', mimetype: 'application/pdf', buffer: Buffer.from('m') }],
+        deferredExaminerReportPdfFiles: [],
+        geoSubjectVote: 'MATHS',
+        uploadedFileNames: ['student.pdf', 'custom_ms.pdf'],
+        subjectProfile: { key: 'MATHS', displayName: 'Mathematics', paradigm: 'POINT_BASED', ocrStrategy: 'MATHPIX_LATEX' },
+        subjectGate: { confident: true, key: 'MATHS', reason: 'test' },
+        allClassificationResults: [{ pageIndex: 0, result: { category: 'questionAnswer', questions: [{ questionNumber: '1', text: 'Find x' }] } }],
+        allQuestions: [{ questionNumber: '1', text: 'Find x' }],
+        classificationResult: { questions: [{ questionNumber: '1', text: 'Find x' }] },
+        individualQuestions: [{ questionNumber: '1', text: 'Find x' }],
+        globalQuestionText: '1. Find x',
+        inputMarkingScheme: undefined,
+        inputMarkingSchemeCameFromDb: false,
+        preResolvedOrchestrationResult: null,
+        schemeParserPromise: Promise.resolve(null),
+        examinerReportParserPromise: Promise.resolve(null),
+      };
+
+      const outcome = await runSchemeAndReindexStage(ctx);
+      earlyPayload = outcome.earlyReturn;
+
+      expect(orchSpy).not.toHaveBeenCalled();
+      expect(earlyPayload).toBeDefined();
+      expect(earlyPayload.isPreCheckPause ?? earlyPayload.aiMessage?.isPreCheckPause).toBe(true);
+      expect(earlyPayload.canReplaceMarkScheme ?? earlyPayload.aiMessage?.canReplaceMarkScheme).toBe(true);
+      expect(earlyPayload.requiresMarkingScheme ?? earlyPayload.aiMessage?.requiresMarkingScheme).toBe(true);
+      const aiText = String(earlyPayload.aiMessage?.content || '');
+      expect(aiText.toLowerCase()).not.toContain('rubric');
+      expect(aiText).toMatch(/General Mark(?:ing)? Scheme/i);
+    });
+
+    it('resolveSchemeMismatchOverride respects locked custom MS unless printed marks verify a genuine contradiction', () => {
+      const resolveFn = (MarkingExecutorModule as any).resolveSchemeMismatchOverride;
+      expect(typeof resolveFn).toBe('function');
+
+      // Custom MS with rawSmo=false -> locked
+      expect(resolveFn({
+        isLockedUserUploadedScheme: true,
+        rawSmo: false,
+        printedMarksTotal: 6,
+        parsedTotalMarks: 10,
+        schemeTotalMarks: 10,
+      })).toEqual({ isSchemeMismatchOverride: false, hasVerifiedPrintedMismatch: false });
+
+      // Spurious AI smo=true where printed marks do NOT corroborate -> locked
+      expect(resolveFn({
+        isLockedUserUploadedScheme: true,
+        rawSmo: true,
+        printedMarksTotal: 0,
+        parsedTotalMarks: 6,
+        schemeTotalMarks: 10,
+      })).toEqual({ isSchemeMismatchOverride: false, hasVerifiedPrintedMismatch: false });
+
+      // Verified contradiction (commit 66089cb2 contract preserved)
+      expect(resolveFn({
+        isLockedUserUploadedScheme: true,
+        rawSmo: true,
+        printedMarksTotal: 6,
+        parsedTotalMarks: 6,
+        schemeTotalMarks: 15,
+      })).toEqual({ isSchemeMismatchOverride: true, hasVerifiedPrintedMismatch: true });
+    });
+  });
+
+  // =========================================================================
+  // 2. Requirement 2: Total Mark of the Paper
+  // =========================================================================
+  describe('Req 2: Total Mark of the Paper (Cover Priority + BUDGET_MISMATCH + Scoped Totals)', () => {
+    it('resolveAuthoritativePaperTotalMarks prioritizes front cover (80) over interior section totals (40, 40)', () => {
+      const resolveTotalFn = (OutputAndPersistenceRunnerModule as any).resolveAuthoritativePaperTotalMarks;
+      expect(typeof resolveTotalFn).toBe('function');
+
+      const total = resolveTotalFn(
+        [
+          { is_marking_scheme: false, is_cover_page: true, paper_total_marks_hint: 80 },
+          { is_marking_scheme: false, is_cover_page: false, paper_total_marks_hint: 40 },
+          { is_marking_scheme: false, is_cover_page: false, paper_total_marks_hint: 40 },
+        ],
+        { examDetails: { paperTotalMarks: 40 } }
+      );
+      expect(total).toBe(80);
+    });
+
+    it('evaluatePipelineHealth flags BUDGET_MISMATCH when budgetAuditReport.status === "MISMATCH"', () => {
+      const health = evaluatePipelineHealth({
+        questionResults: [{ questionNumber: '1', score: { totalMarks: 72 }, annotations: [] }],
+        totalPossibleScore: 72,
+        expectedPaperTotalMarks: 80,
+        budgetAuditReport: {
+          paperTotal: 80,
+          sumOfTasks: 72,
+          taskCount: 14,
+          status: 'MISMATCH',
+          repairedQuestions: [],
+        },
+        usageSnapshot: { totalCostUsd: 0.12, phases: { marking: { requestCount: 5, costUsd: 0.08 } } },
+      } as any);
+
+      expect(health.healthy).toBe(false);
+      expect(health.flags).toContain('BUDGET_MISMATCH');
+    });
+
+    it('calculateOverallScore computes exact totals for optional choice (80m), partial upload (20m), and attempted-only (68m)', () => {
+      // Optional choice WEC11: Q1..Q12=60m, Q13=20m attempted, Q14=20m blank -> 80m
+      const wecRes: any[] = [
+        { questionNumber: '1', score: { awardedMarks: 50, totalMarks: 60 }, annotations: [{ action: 'tick' }] },
+        { questionNumber: '13', score: { awardedMarks: 15, totalMarks: 20 }, annotations: [{ action: 'tick' }] },
+        { questionNumber: '14', score: { awardedMarks: 0, totalMarks: 20 }, annotations: [{ action: 'not_attempted' }] },
+      ];
+      const wecScore = calculateOverallScore(wecRes, undefined, 80, [{ questions: ['13', '14'], choose: 1 }]);
+      expect(wecScore.totalPossibleScore).toBe(80);
+      expect(wecScore.overallScore).toBe(65);
+
+      // Partial upload (Q13 screenshots): 20m
+      const partial = calculateOverallScore([{ questionNumber: '13', score: { awardedMarks: 16, totalMarks: 20 } } as any], undefined, 80);
+      expect(partial.totalPossibleScore).toBe(20);
+
+      // Computer Science attempted-only (blank Q13 omitted): 68m
+      const csAttempted = calculateOverallScore(
+        [{ questionNumber: '1', score: { awardedMarks: 36, totalMarks: 68 } } as any],
+        'Attempted Questions Only',
+        75
+      );
+      expect(csAttempted.totalPossibleScore).toBe(68);
+    });
+  });
+
+  // =========================================================================
+  // 3. Requirement 3: Final Result Page & Question Ordering
+  // =========================================================================
+  describe('Req 3: Final Result Page & Question Ordering', () => {
+    it('MarkingOutputService.generateOutput sorts updatedQuestionResults via canonical getQuestionSortValue', async () => {
+      jest.spyOn(SVGOverlayService, 'burnSVGOverlayServerSide').mockResolvedValue('data:image/png;base64,OK');
+      const unsorted: any[] = ['1.10', '1.2', '1.1', 'S2-2', 'S2-1', '12', '1'].map((q) => ({
+        questionNumber: q,
+        pageIndex: 0,
+        score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' },
+        annotations: [],
+      }));
+
+      const out = await MarkingOutputService.generateOutput(
+        [{ pageIndex: 0, originalFileName: 'p0.png', imageData: 'data:image/png;base64,AA', width: 1000, height: 1400 } as any],
+        unsorted,
+        { questions: [] },
+        [],
+        [],
+        [],
+        'sub-sort-test',
+        {},
+        new Map(),
+        () => {},
+        []
+      );
+
+      expect(out.updatedQuestionResults.map((r: any) => r.questionNumber)).toEqual([
+        '1',
+        '1.1',
+        '1.2',
+        '1.10',
+        '12',
+        'S2-1',
+        'S2-2',
+      ]);
+      expect(getQuestionSortValue('1.2')).toBeLessThan(getQuestionSortValue('1.10'));
+    });
+
+    it('straightens shuffled teacher-maths loose upload [5,1,2,3,4] to [1,2,3,4,5]', () => {
+      const entries = [
+        { originalIdx: 0, isFrontCover: false, minQ: 5, bookletPage: 5, hasPrintedStem: true },
+        { originalIdx: 1, isFrontCover: false, minQ: 1, bookletPage: 1, hasPrintedStem: true },
+        { originalIdx: 2, isFrontCover: false, minQ: 2, bookletPage: 2, hasPrintedStem: true },
+        { originalIdx: 3, isFrontCover: false, minQ: 3, bookletPage: 3, hasPrintedStem: true },
+        { originalIdx: 4, isFrontCover: false, minQ: 4, bookletPage: 4, hasPrintedStem: true },
+      ];
+      entries.sort(comparePageSortEntries);
+      expect(entries.map((e) => e.originalIdx)).toEqual([1, 2, 3, 4, 0]);
+    });
+
+    it('preserves physical order for single born-digital PDFs and compiled S2-scoped topic packs', () => {
+      const scopedPack = [
+        { minQ: 1, isFrontCover: false, bookletPage: 2, debugQ: '1' },
+        { minQ: 6, isFrontCover: false, bookletPage: 9, debugQ: '6' },
+        { minQ: 1, isFrontCover: false, bookletPage: 10, debugQ: 'S2-1' },
+        { minQ: 2, isFrontCover: false, bookletPage: 11, debugQ: 'S2-2' },
+      ];
+      expect(
+        computeIsScrambledPdf({
+          pageSortMap: scopedPack,
+          isPdf: true,
+          isMultiplePdfs: false,
+          isSingleStudentPdf: true,
+        }).isScrambledPdf
+      ).toBe(false);
+    });
+  });
+
+  // =========================================================================
+  // 4. Requirement 4: User Instruction "attempted only"
+  // =========================================================================
+  describe('Req 4: Follow User Instruction ("attempted only")', () => {
+    it('parseMarkingScope matches concise phrases deterministically', () => {
+      for (const phrase of [
+        'attempted only',
+        'only attempted',
+        'answered only',
+        'mark attempted only',
+        'Mark Attempted Questions Only',
+      ]) {
+        expect(parseMarkingScope(phrase)?.type).toBe('attempted_only');
+      }
+    });
+
+    it('compileMarkingPolicy preserves scope for "Mark Attempted Questions Only" without polluting sanitizedInstruction', () => {
+      const policy = compileMarkingPolicy({ customText: 'Mark Attempted Questions Only' });
+      expect(policy.scope?.type).toBe('attempted_only');
+      expect(policy.sanitizedInstruction).toBe('');
+    });
+
+    it('applyScopeAndBlankPageHandling excludes blank Q13/Q14 under attempted_only scope', () => {
+      const cls = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionAnswer',
+            questions: [{ questionNumber: '12', studentWork: 'Attempted answer here' }],
+          },
+        },
+        {
+          pageIndex: 1,
+          result: {
+            category: 'questionOnly',
+            questions: [{ questionNumber: '13', studentWork: '' }],
+          },
+        },
+      ];
+      const res = applyScopeAndBlankPageHandling({
+        allClassificationResults: cls,
+        markingScope: { type: 'attempted_only', label: 'Attempted Questions Only' },
+        hasAnyStudentWork: true,
+        ejectedPureReferenceFiles: false,
+      });
+      expect(res.excludedPageIndices).toEqual([1]);
+      expect(cls[1].result.questions).toEqual([]);
+    });
+
+    it('applyScopedSubQuestionDenominatorReduction excludes skipped sub-questions for composite/LoR questions too (WEC11 Q12: 12a+12b = 6m)', () => {
+      const reduceFn = (MarkingExecutorModule as any).applyScopedSubQuestionDenominatorReduction;
+      expect(typeof reduceFn).toBe('function');
+
+      const task: any = {
+        questionNumber: '12',
+        isScopedMarking: true,
+        subQuestionPageMap: { '12a': [0], '12b': [0] },
+        markingScheme: {
+          totalMarks: 34,
+          parentQuestionMarks: 34,
+          subQuestionMaxScores: { '12a': 2, '12b': 4, '12c': 6, '12d': 8, '12e': 14 },
+        },
+      };
+      const parsedScore = { awardedMarks: 5, totalMarks: 34, scoreText: '5/34' };
+      const rubricEval: any = {
+        scoringType: 'HYBRID',
+        awardedMarks: 5,
+        maxMarks: 34,
+      };
+      const subQuestionRubrics: any = {
+        '12e': { awardedMarks: 0, maxMarks: 14, isUnattempted: true },
+      };
+
+      const res = reduceFn({
+        task,
+        questionId: '12',
+        parsedScore,
+        finalAnnotations: [
+          { subQuestion: '12a', action: 'tick', text: '+2' },
+          { subQuestion: '12b', action: 'tick', text: '+3' },
+        ],
+        skippedSubQuestionsInScopedMode: new Set(['12c', '12d', '12e']),
+        excludedSubQuestionsInScopedMode: [],
+        seenExcludedKeys: new Set<string>(),
+        subQuestionRubrics,
+        reconciledRubricEval: rubricEval,
+        isLoRQuestion: true,
+      });
+
+      expect(res.parsedScore.awardedMarks).toBe(5);
+      expect(res.parsedScore.totalMarks).toBe(6);
+      expect(res.parsedScore.scoreText).toBe('5/6');
+      expect(res.reconciledRubricEval.maxMarks).toBe(6);
+      expect(res.subQuestionRubrics['12e']).toBeUndefined();
+    });
+  });
+
+  // =========================================================================
+  // 5. Requirement 5: No False Positive Question Detection
+  // =========================================================================
+  describe('Req 5: No False Positive Question Detection (Consensus + Verifier + No Phantoms)', () => {
+    it('keeps DB consensus gate stripping rogue isolated match when document fails consensus', async () => {
+      const qds = QuestionDetectionService.getInstance();
+      jest.spyOn(qds, 'detectQuestion').mockImplementation(async (_t, qNum) => {
+        if (String(qNum) === '1') {
+          return {
+            found: true,
+            match: {
+              board: 'Pearson Edexcel',
+              qualification: 'IAL',
+              paperCode: 'WEC11/01',
+              examSeries: 'January 2024',
+              paperTitle: 'WEC11 Jan 2024',
+              confidence: 0.78,
+              textSimilarity: 0.76,
+              questionNumber: '1',
+            },
+          } as any;
+        }
+        return { found: false } as any;
+      });
+
+      const res = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
+        [
+          { questionNumber: '1', text: 'Define opportunity cost', sourceImageIndex: 0 },
+          { questionNumber: '2', text: 'Custom unrelated question 2', sourceImageIndex: 0 },
+          { questionNumber: '3', text: 'Custom unrelated question 3', sourceImageIndex: 1 },
+          { questionNumber: '4', text: 'Custom unrelated question 4', sourceImageIndex: 1 },
+        ],
+        { questions: [] }
+      );
+      expect(res.detectionStats.detected).toBe(0);
+      expect(res.detectionResults[0].detectionResult.found).toBe(false);
+    });
+
+    it('verifySchemeAlignment rejects cross-sitting mismatch', async () => {
+      jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValueOnce({
+        content: JSON.stringify({
+          paperAligned: false,
+          checks: [{ q: '1', status: 'mismatch', reason: 'January 2024 scheme vs May 2024 question' }],
+          summary: 'Cross-sitting mismatch',
+        }),
+      } as any);
+
+      const res = await verifySchemeAlignment({
+        individualQuestions: [{ questionNumber: '1', text: 'Which statement describes asymmetric information?' }],
+        markingSchemesMap: new Map([
+          ['1', { questionNumber: '1', totalMarks: 1, marks: [{ mark: '1', answer: 'The only correct answer is B (externalities)' }] }],
+        ]),
+        forceInTest: true,
+      });
+      expect(res.paperAligned).toBe(false);
+      expect(res.mismatchedQuestionNumbers).toEqual(['1']);
+    });
+
+    it('assignFallbackQuestionNumbers merges unnumbered trailing continuation page onto Q14 instead of creating phantom Q15', () => {
+      const questions: any[] = [
+        { questionNumber: '13', text: 'Evaluate minimum prices', sourceImageIndex: 20, studentWork: 'Answer start' },
+        { questionNumber: '14', text: 'Evaluate indirect taxes', sourceImageIndex: 21, studentWork: 'Tax shifts supply left' },
+        { questionNumber: '', text: '', sourceImageIndex: 22, studentWork: 'In conclusion, elasticity determines incidence.' },
+      ];
+      const assigned = assignFallbackQuestionNumbers(questions, {
+        knownValidBaseQuestions: new Set(['1', '2', '12', '13', '14']),
+      });
+
+      expect(assigned.some((a) => a.assignedQuestionNumber === '15')).toBe(false);
+      expect(questions.map((q) => q.questionNumber)).toEqual(['13', '14']);
+      const q14 = questions.find((q) => q.questionNumber === '14');
+      expect(q14.studentWork).toContain('elasticity determines incidence');
+      expect(q14.sourceImageIndices).toContain(22);
+    });
+  });
+
+  // =========================================================================
+  // 6. Requirement 6: Auto-Catalog Reliability + Log & Email Recovery JSON
+  // =========================================================================
+  describe('Req 6: Auto-Catalog Reliability & Canonical Manual Recovery JSON', () => {
+    it('buildCanonicalQuestionPaperRecoveryPayload emits valid fullExamPapers JSON matching admin validateExamPaper rules', () => {
+      const buildFn = (ExamCatalogRepositoryModule as any).buildCanonicalQuestionPaperRecoveryPayload;
+      expect(typeof buildFn).toBe('function');
+
+      const payload = buildFn({
+        docId: 'official_paper_aqa_8461_1h_summer_2025',
+        board: 'AQA',
+        paperCode: '8461/1H',
+        examSeries: 'June 2025',
+        subject: 'Biology',
+        qualification: 'GCSE',
+        tier: 'Higher',
+        extractedQuestions: [
+          { questionNumber: '1.1', text: 'Name structure A.', parentText: 'Cell structure', marks: 1 },
+          { questionNumber: '1.2', text: 'State the function of mitochondria.', parentText: 'Cell structure', marks: 2 },
+          { questionNumber: '2', text: 'Describe osmosis.', marks: 4 },
+        ],
+        totalMarks: 7,
+      });
+
+      expect(payload.id).toBe('official_paper_aqa_8461_1h_summer_2025');
+      expect(payload.metadata.exam_board).toBe('AQA');
+      expect(payload.metadata.exam_code).toBe('8461/1H');
+      expect(payload.metadata.exam_series).toBe('June 2025');
+      expect(payload.metadata.total_marks).toBe(7);
+      expect(payload.questions.length).toBeGreaterThanOrEqual(2);
+      expect(payload.questions[0].question_number).toBe('1');
+      expect(payload.questions[0].marks).toBe(3);
+      expect(payload.questions[0].sub_questions).toHaveLength(2);
+    });
+
+    it('persistOfficialPastPaperIfComplete calls AdminAlertService.recordAutoCatalogRecovery on unexpected runtime exception', async () => {
+      const recoverySpy = jest.spyOn(AdminAlertService, 'recordAutoCatalogRecovery').mockReturnValue({} as any);
+      jest.spyOn(MarkingSchemeParserService, 'isOfficialPastPaperScheme').mockReturnValue(true);
+      jest.spyOn(MarkingSchemeParserService, 'saveOfficialSchemeToDatabase').mockRejectedValue(
+        new Error('FIRESTORE_TRANSIENT_FAILURE')
+      );
+
+      const res = await MarkingSchemeParserService.persistOfficialPastPaperIfComplete({
+        parsedScheme: {
+          examDetails: {
+            board: 'AQA',
+            paperCode: '8461/1H',
+            exam_series: 'June 2025',
+            subject: 'Biology',
+            paperTotalMarks: 10,
+          },
+          questions: {
+            '1': { marks: [{ mark: 'B1', value: 3, answer: 'nucleus' }] },
+            '2': { marks: [{ mark: 'B1', value: 3, answer: 'osmosis' }] },
+            '3': { marks: [{ mark: 'B1', value: 4, answer: 'mitosis' }] },
+          },
+          subQuestionMaxScores: { '1': 3, '2': 3, '3': 4 },
+        },
+        extractedQuestions: [
+          { questionNumber: '1', text: 'Name the nucleus' },
+          { questionNumber: '2', text: 'Define osmosis' },
+          { questionNumber: '3', text: 'Describe mitosis' },
+        ],
+        paperStatedTotal: 10,
+        sourceIsDigitalPdf: true,
+        auditContext: { sessionId: 's-err-1', sourceFileName: 'bio.pdf' },
+      });
+
+      expect(res.persisted).toBe(false);
+      expect(recoverySpy).toHaveBeenCalledTimes(1);
+      expect(recoverySpy.mock.calls[0][0].reasons.join(' ')).toContain('FIRESTORE_TRANSIENT_FAILURE');
+    });
+
+    it('executeAutoCatalogJob records recovery JSON when job throws unexpectedly', async () => {
+      const recoverySpy = jest.spyOn(AdminAlertService, 'recordAutoCatalogRecovery').mockReturnValue({} as any);
+      jest.spyOn(MarkingSchemeParserService, 'persistOfficialPastPaperIfComplete').mockRejectedValue(
+        new Error('WORKER_CRASH')
+      );
+
+      await expect(
+        executeAutoCatalogJob({
+          kind: 'official_ms_and_qp',
+          jobId: 'job-crash-1',
+          parsedScheme: {
+            examDetails: { board: 'AQA', paperCode: '8461/1H', exam_series: 'June 2025', subject: 'Biology' },
+            questions: { '1': { marks: [] } },
+          },
+          extractedQuestions: [{ questionNumber: '1', text: 'Stem' }],
+          auditContext: { sessionId: 's-crash-1' },
+        })
+      ).rejects.toThrow('WORKER_CRASH');
+
+      expect(recoverySpy).toHaveBeenCalledTimes(1);
+      expect(recoverySpy.mock.calls[0][0].reasons.join(' ')).toContain('WORKER_CRASH');
+    });
+
+    it('Admin manual import normalizers strip recoveryMeta and preserve canonical docId', () => {
+      const normMs = (AdminRoutesModule as any).normalizeManualMarkingSchemeUpload;
+      const normQp = (AdminRoutesModule as any).normalizeManualExamPaperUpload;
+      expect(typeof normMs).toBe('function');
+      expect(typeof normQp).toBe('function');
+
+      const msRes = normMs({
+        recoveryMeta: { docId: 'official_aqa_8461_1h_summer_2025', reasons: ['incomplete'] },
+        examDetails: { board: 'AQA', paperCode: '8461/1H', exam_series: 'June 2025' },
+        questions: { '1': { marks: [{ mark: '1', answer: 'a' }] } },
+      });
+      expect(msRes.docId).toBe('official_aqa_8461_1h_summer_2025');
+      expect(msRes.cleanData.recoveryMeta).toBeUndefined();
+
+      const qpRes = normQp({
+        id: 'official_paper_aqa_8461_1h_summer_2025',
+        recoveryMeta: { docId: 'official_paper_aqa_8461_1h_summer_2025', reasons: ['incomplete'] },
+        metadata: { exam_board: 'AQA', exam_code: '8461/1H' },
+        questions: [{ question_number: '1', question_text: 'Name A', marks: 1 }],
+      });
+      expect(qpRes.docId).toBe('official_paper_aqa_8461_1h_summer_2025');
+      expect(qpRes.cleanData.recoveryMeta).toBeUndefined();
+    });
+  });
+
+  // =========================================================================
+  // 7. Requirement 7: No User-Facing "Rubric" Copy + Core Accuracy Invariants
+  // =========================================================================
+  describe('Req 7: Zero User-Facing "Rubric" Guard & Core Accuracy Invariants', () => {
+    it('never exposes standalone word "Rubric" in frontend JSX text or backend user-facing message helpers', () => {
+      const frontendFiles = walkFiles(path.join(REPO_ROOT, 'frontend/src'), ['.ts', '.tsx', '.js', '.jsx']).filter(
+        (f) => !f.includes('.test.') && !f.includes('__tests__')
+      );
+      const userVisibleRubricHits: string[] = [];
+      const jsxTextRe = />\s*[^<{}]*\brubric\b[^<{}]*</i;
+      const quotedUiRe = /["'`](?:[^"'`\\]*\b(?:General(?:\s+AI)?|Generic|AI|Custom|Official)\s+Rubric\b[^"'`\\]*)["'`]/i;
+
+      for (const file of frontendFiles) {
+        const content = fs.readFileSync(file, 'utf8');
+        const lines = content.split(/\r?\n/);
+        lines.forEach((line, idx) => {
+          const t = line.trim();
+          if (t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('{/*')) return;
+          if (jsxTextRe.test(line) || quotedUiRe.test(line)) {
+            userVisibleRubricHits.push(`${path.relative(REPO_ROOT, file)}:${idx + 1}: ${t}`);
+          }
+        });
+      }
+
+      const backendUserCopyFiles = [
+        'backend/services/marking/PreInspectService.ts',
+        'backend/services/marking/stages/PipelineTypes.ts',
+        'backend/services/marking/stages/SchemeAndReindexRunner.ts',
+        'backend/services/marking/stages/SubjectGateAndSplittingRunner.ts',
+      ];
+      for (const rel of backendUserCopyFiles) {
+        const full = path.join(REPO_ROOT, rel);
+        if (!fs.existsSync(full)) continue;
+        const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+        lines.forEach((line, idx) => {
+          const t = line.trim();
+          if (t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('console.')) return;
+          if (quotedUiRe.test(line)) {
+            userVisibleRubricHits.push(`${rel}:${idx + 1}: ${t}`);
+          }
+        });
+      }
+
+      expect(userVisibleRubricHits).toEqual([]);
+    });
+
+    it('enforces core accuracy invariants (tick sync, Dual-AO LoR aliases, teacher-ink veto, hybrid PDF guard)', () => {
+      // 1. Verifier tick reconciliation
+      const synced = MarkingExecutorModule.reconcileAnnotationsWithVerifiedScore(
+        [{ id: 't1', action: 'tick', text: '+1' }],
+        [
+          { id: 't1', action: 'tick', text: '+1' },
+          { id: 't2', action: 'tick', text: '+1' },
+        ],
+        2
+      );
+      expect(synced).toHaveLength(2);
+
+      // 2. Dual-AO LoR alias handling
+      const lor = ScoreAuditor.reconcileLevelOfResponseScore(
+        {
+          type: 'DUAL_AO_LOR',
+          awardedLevel: 3,
+          awardedMarks: 14,
+          maxMarks: 20,
+          aoBreakdown: [
+            { ao: 'KAA', level: 3, marks: 8, maxMarks: 12 },
+            { ao: 'EV', level: 3, awarded: 6, max: 8 },
+          ],
+        },
+        { awardedMarks: 14, totalMarks: 20 },
+        { totalMarks: 20 },
+        [],
+        '13'
+      );
+      expect(lor.awardedMarks).toBe(14);
+      expect(lor.totalMarks).toBe(20);
+
+      // 3. Teacher-ink veto
+      const teacherVeto = detectMarkSchemePageFromText(
+        'Q1: Solve 3x = 12. x = 4 (M1 A1). Well done! Allow follow through.',
+        { hasHandwriting: true }
+      );
+      expect(teacherVeto.isMarkScheme).toBe(false);
+
+      // 4. Hybrid scanned-QP PDF rejection
+      const hybrid = hasSufficientDigitalTextForPrintedPages(
+        [
+          { pageIndex: 0, text: '' },
+          { pageIndex: 1, text: '' },
+          { pageIndex: 2, text: 'Some typed answer' },
+        ],
+        [
+          { has_printed_questions: true },
+          { has_printed_questions: true },
+          { has_printed_questions: true },
+        ]
+      );
+      expect(hybrid.sufficient).toBe(false);
+    });
+  });
+});

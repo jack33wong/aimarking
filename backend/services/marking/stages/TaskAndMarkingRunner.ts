@@ -300,7 +300,7 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
         const coverTotalRaw = Number(
             (geometryResults || []).find((g) => g?.is_cover_page && Number(g?.paper_total_marks_hint) > 0)?.paper_total_marks_hint
         );
-        reconcileAndValidatePaperBudgets({
+        ctx.budgetAuditReport = reconcileAndValidatePaperBudgets({
             markingTasks,
             digitalPaperStructure: ctx.digitalPaperStructure,
             coverTotalMarks: Number.isFinite(coverTotalRaw) && coverTotalRaw > 0 ? coverTotalRaw : null,

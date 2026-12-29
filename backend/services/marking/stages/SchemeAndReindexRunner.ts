@@ -183,6 +183,49 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         interceptedSchemeImages.length > 0 ||
         options.markingScheme
     );
+
+    // 🔒 [USER-MS-FAIL-CLOSED]: If the user physically uploaded a mark scheme file and parsing failed
+    // completely (no extracted questions), pause with 0 credits and let them re-upload or explicitly
+    // confirm General Marking Scheme — NEVER silently fall back to DB search or Generic Marking Scheme.
+    const uploadedSchemeHasQuestions = Boolean(
+        inputMarkingScheme &&
+        typeof inputMarkingScheme === 'object' &&
+        (inputMarkingScheme as any).questions &&
+        Object.keys((inputMarkingScheme as any).questions).length > 0
+    );
+    if (
+        hasPhysicalUserUploadedScheme &&
+        !inputMarkingSchemeCameFromDb &&
+        !uploadedSchemeHasQuestions &&
+        !options.allowGenericSubjectMarking
+    ) {
+        const failedSchemeName = formatUploadedSchemeFileNames([
+            ...deferredSchemePdfFiles.map((f) => f?.originalname),
+            ...(ctx.interceptedSchemeMeta || []).map((m: any) => m?.originalFileName),
+        ]) || 'uploaded mark scheme';
+        console.warn(
+            `⏸️ [USER-MS-PARSE-FAILED] Failed to extract questions from "${failedSchemeName}". Pausing with 0 credits so user can re-upload or confirm General Marking Scheme.`
+        );
+        return await emitEarlyExit({
+            ctx,
+            mode: 'Question',
+            userContent: options.customText || 'Uploaded document with marking scheme',
+            globalQuestionText: options.customText || failedSchemeName,
+            aiContent: `⚠️ **Could Not Read Your Marking Scheme:** We could not extract questions from **${failedSchemeName}**.\n\nNo credits were used. Please re-upload a clearer copy of your marking scheme, or click **Mark with AI (General Marking Scheme)** to continue without it.`,
+            warning: 'CONTENT_REJECTED',
+            aiMessageFields: {
+                isPreCheckPause: true,
+                canReplaceMarkScheme: true,
+                requiresMarkingScheme: true,
+                uploadedSchemeFileName: failedSchemeName,
+            },
+            extraOutputFields: {
+                isPreCheckPause: true,
+                canReplaceMarkScheme: true,
+                requiresMarkingScheme: true,
+            }
+        });
+    }
     const rejectedCandidatePaperIds: string[] = [];
     if (!preResolvedOrchestrationResult && !hasPhysicalUserUploadedScheme && preInspectDbCandidate && individualQuestions.length > 0) {
         const hasPrintedQs = geometryResults.some(
@@ -416,7 +459,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
 
         if (!verifyRes.paperAligned) {
             console.warn(
-                `🛡️ [SCHEME-VERIFY-GUARD] Paper-level scheme mismatch detected (${verifyRes.summary}) — stripping official scheme and falling back to Generic Rubric Mode!`
+                `🛡️ [SCHEME-VERIFY-GUARD] Paper-level scheme mismatch detected (${verifyRes.summary}) — stripping official scheme and falling back to General Marking Scheme Mode!`
             );
             schemeRejectedByAlignmentGuard = true;
             inputMarkingScheme = undefined;
@@ -431,7 +474,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 subjectGate,
                 coverMeta,
                 {
-                    skipDbDetectionReason: 'Scheme alignment verifier detected mismatch — falling back to Generic Rubric Mode'
+                    skipDbDetectionReason: 'Scheme alignment verifier detected mismatch — falling back to General Marking Scheme Mode'
                 }
             );
         } else if (verifyRes.mismatchedQuestionNumbers.length > 0) {
@@ -439,7 +482,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                 verifyRes.mismatchedQuestionNumbers.map(q => getBaseQuestionNumber(q) || String(q || '').trim())
             );
             console.warn(
-                `🛡️ [SCHEME-VERIFY-GUARD] Isolated question mismatch on [${verifyRes.mismatchedQuestionNumbers.join(', ')}] — downgrading those question(s) to Generic Rubric Mode.`
+                `🛡️ [SCHEME-VERIFY-GUARD] Isolated question mismatch on [${verifyRes.mismatchedQuestionNumbers.join(', ')}] — downgrading those question(s) to General Marking Scheme Mode.`
             );
             const mismatchedQuestions = individualQuestions.filter(q =>
                 mismatchedBaseSet.has(getBaseQuestionNumber(String(q.questionNumber || '')) || String(q.questionNumber || '').trim())

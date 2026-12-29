@@ -328,6 +328,9 @@ export function parseMarkingScope(customText?: string): MarkingScope | null {
 
   // 8. Attempted / Answered / Handwritten questions only (when explicitly asking to mark/grade only attempted/answered/handwritten work)
   const attemptedOnlyMatch =
+    /^(?:please\s+)?(?:only\s+|just\s+)?(?:attempted|answered|completed)\s*(?:questions?|parts?|pages?|work)?\s*(?:only)?$/i.test(text) ||
+    /\b(?:attempted|answered|completed)\s+(?:questions?\s+|parts?\s+|pages?\s+|work\s+)?only\b/i.test(text) ||
+    /\b(?:only|just)\s+(?:the\s+)?(?:attempted|answered|completed)\s+(?:questions?|parts?|pages?|work)\b/i.test(text) ||
     /\b(?:(?:only|just)\s+(?:mark|grade)|(?:mark|grade)\s+(?:only|just))\s+(?:the\s+)?(?:attempted|answered|completed|hand\s*written|my\s+answers?|what\s+i\s+(?:did|wrote|answered))\b/i.test(text) ||
     /\b(?:mark|grade)\s+(?:attempted|answered|completed|hand\s*written)\s+(?:questions?\s+|pages?\s+|work\s+)?only\b/i.test(text) ||
     /\b(?:skip|ignore|exclude|don'?t\s+(?:mark|grade))\s+(?:any\s+|all\s+|the\s+)?(?:blank|unattempted|unanswered|skipped|empty)\s+(?:questions?|pages?)\b/i.test(text);

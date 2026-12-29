@@ -168,7 +168,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     if (!hasUploadedMarkingScheme && !allowGenericSubject && unsupportedPageResults.length > 0) {
         allowGenericSubject = true;
         console.log(
-            `🤖 [AUTO-GENERIC RUBRIC] No official mark scheme attached or found in DB for ${distinctUnsupportedSubjects.join(' & ') || 'this subject'}. Auto-enabling General AI Rubric for ${unsupportedPageResults.length} page(s).`
+            `🤖 [AUTO-GENERIC SCHEME] No official mark scheme attached or found in DB for ${distinctUnsupportedSubjects.join(' & ') || 'this subject'}. Auto-enabling General Marking Scheme for ${unsupportedPageResults.length} page(s).`
         );
     }
 
@@ -183,7 +183,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
             }
         });
         console.log(
-            `🤖 [GENERIC SUBJECT MODE] User opted into AI marking with general rubric (${distinctUnsupportedSubjects.join(' & ') || options.subject || 'General'}) without an official scheme. Unblocking ${unsupportedPageResults.length} page(s)...`
+            `🤖 [GENERIC SUBJECT MODE] User opted into AI marking with general marking scheme (${distinctUnsupportedSubjects.join(' & ') || options.subject || 'General'}) without an official scheme. Unblocking ${unsupportedPageResults.length} page(s)...`
         );
     }
 
@@ -554,7 +554,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         lastRejectionReason = consensusRejectionReason;
     } else if ((hasUploadedMarkingScheme || allowGenericSubject) && unsupportedPageResults.length > 0) {
         console.log(
-            `🛡️ [${hasUploadedMarkingScheme ? 'BYOMS' : 'GENERIC SUBJECT'} MODE] ${hasUploadedMarkingScheme ? 'Uploaded Marking Scheme' : 'General AI Rubric'} enabled alongside ${unsupportedPageResults.length} non-Maths/English page(s). Enabling Universal Subject Marking!`
+            `🛡️ [${hasUploadedMarkingScheme ? 'BYOMS' : 'GENERIC SUBJECT'} MODE] ${hasUploadedMarkingScheme ? 'Uploaded Marking Scheme' : 'General Marking Scheme'} enabled alongside ${unsupportedPageResults.length} non-Maths/English page(s). Enabling Universal Subject Marking!`
         );
     }
 

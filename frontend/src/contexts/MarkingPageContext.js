@@ -2532,7 +2532,7 @@ export const MarkingPageProvider = ({
   const gradeWithGeneralRubric = useCallback(async () => {
     const studentFiles = await reconstructStudentFiles();
     if (studentFiles.length === 0) {
-      console.warn('No student files available to grade with general rubric.');
+      console.warn('No student files available to grade with general marking scheme.');
       return false;
     }
 

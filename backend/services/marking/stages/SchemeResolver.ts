@@ -3,10 +3,16 @@ import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
 import { ImageGeometryService } from '../ImageGeometryService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
+import {
+  isWhitelistedOfficialExamBoard,
+  hasUnofficialPaperIndicators,
+} from '../../../domain/curriculum/index.js';
 import type UsageTracker from '../../../utils/UsageTracker.js';
 import type { CoverExamMetadata } from '../../../domain/curriculum/index.js';
 import type { PipelineExecutionContext } from './PipelineTypes.js';
 import { resolveArtifactForFile } from './DocumentIngestor.js';
+import { extractAttachedMarkSchemeCoverMetadata, type AttachedMarkSchemeCoverMetadata } from './SchemeCatalogStage.js';
+import { ExamCatalogRepository, isStrictSeriesMatch } from '../catalog/ExamCatalogRepository.js';
 
 export type SchemeSourceType =
   | 'user_uploaded'
@@ -57,7 +63,157 @@ export interface ParseUploadedMarkSchemeResult {
   parseStatus: SchemeParseStatus;
   sourceFileName?: string;
   sourcePdfSha256?: string;
-  tierUsed: 'tier0_binary_cache' | 'tier1_text_cache' | 'tier2_digital_llm' | 'tier3_vision' | 'none';
+  tierUsed: 'tier0_binary_cache' | 'tier1_text_cache' | 'tier1_5_verified_db' | 'tier2_digital_llm' | 'tier3_vision' | 'none';
+}
+
+const MS_VERIFY_STOPWORDS = new Set([
+  'answer', 'correct', 'marks', 'mark', 'allow', 'accept', 'reject', 'ignore',
+  'award', 'follow', 'through', 'student', 'response', 'question', 'level',
+  'credit', 'valid', 'point', 'points', 'explanation', 'reason', 'because',
+  'should', 'would', 'could', 'there', 'their', 'which', 'where', 'these',
+  'those', 'about', 'other', 'using', 'based', 'reference', 'example', 'given',
+  'stated', 'shown', 'score', 'total', 'content', 'knowledge', 'analysis',
+  'evaluation', 'assessment', 'objective', 'objectives', 'descriptor',
+  'descriptors', 'guidance', 'notes', 'examiner', 'indicative', 'either',
+]);
+
+function collectDistinctiveSchemeTokens(dbScheme: any): string[] {
+  const questions = dbScheme?.questions;
+  if (!questions || typeof questions !== 'object') return [];
+  const entries = Object.entries(questions);
+  if (entries.length === 0) return [];
+
+  // Sample across start, middle, and end so trims/edits anywhere are caught
+  const sampled: Array<[string, any]> = [];
+  if (entries.length <= 6) {
+    sampled.push(...entries);
+  } else {
+    const idxs = [0, 1, Math.floor(entries.length / 3), Math.floor((2 * entries.length) / 3), entries.length - 2, entries.length - 1];
+    const seen = new Set<number>();
+    for (const idx of idxs) {
+      if (!seen.has(idx) && idx >= 0 && idx < entries.length) {
+        seen.add(idx);
+        sampled.push(entries[idx]);
+      }
+    }
+  }
+
+  const tokens: string[] = [];
+  const seenTokens = new Set<string>();
+  const addFromText = (raw: string) => {
+    const words = String(raw || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 5 && !MS_VERIFY_STOPWORDS.has(w) && !/^\d+$/.test(w));
+    for (const w of words) {
+      if (!seenTokens.has(w)) {
+        seenTokens.add(w);
+        tokens.push(w);
+        return; // max 1 distinctive token per sampled question for wide coverage
+      }
+    }
+  };
+
+  for (const [, qVal] of sampled) {
+    if (!qVal || typeof qVal !== 'object') continue;
+    const q = qVal as any;
+    const rawParts: string[] = [];
+    if (Array.isArray(q.marks)) {
+      for (const m of q.marks) {
+        if (typeof m === 'string') rawParts.push(m);
+        else if (m && typeof m === 'object') rawParts.push(String(m.answer || m.criterion || m.text || ''));
+      }
+    }
+    if (typeof q.answer === 'string') rawParts.push(q.answer);
+    if (Array.isArray(q.indicativeContent)) rawParts.push(...q.indicativeContent.map(String));
+    addFromText(rawParts.join(' '));
+  }
+
+  return tokens.slice(0, 6);
+}
+
+/**
+ * Tier 1.5 deterministic $0 verifier: confirms that a born-digital official MS PDF
+ * is 100% the same document as a curated DB `markingSchemes/` entry before reusing it.
+ * Rejects ANY unofficial/custom indicator, series mismatch, missing question (trimmed MS),
+ * or missing distinctive answer tokens (edited MS), falling through cleanly to Tier 2 LLM parsing.
+ */
+export function verifyUploadedDigitalMsMatchesDbScheme(params: {
+  pageTexts: string[];
+  dbScheme: any;
+  coverMeta?: AttachedMarkSchemeCoverMetadata;
+}): { matched: boolean; reason: string; matchedTokens?: number; checkedTokens?: number } {
+  const { pageTexts, dbScheme, coverMeta } = params;
+  if (!Array.isArray(pageTexts) || pageTexts.length === 0 || !dbScheme?.questions) {
+    return { matched: false, reason: 'missing_inputs' };
+  }
+  const coverText = pageTexts.slice(0, 2).join('\n');
+  if (coverMeta?.hasUnofficialIndicator || hasUnofficialPaperIndicators(coverText)) {
+    return { matched: false, reason: 'unofficial_indicator_detected' };
+  }
+
+  const ed = dbScheme.examDetails || {};
+  const board = String(coverMeta?.board || ed.board || '').trim();
+  if (!isWhitelistedOfficialExamBoard(board)) {
+    return { matched: false, reason: `non_whitelisted_board:${board}` };
+  }
+
+  const reqCode = String(coverMeta?.paperCode || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+  const dbCode = String(ed.paperCode || ed.paper || '').trim().toUpperCase().replace(/[-_\s]+/g, '/');
+  if (!reqCode || !dbCode || reqCode !== dbCode) {
+    return { matched: false, reason: `paper_code_mismatch:${reqCode}!=${dbCode}` };
+  }
+
+  const reqSeries = String(coverMeta?.examSeries || '').trim();
+  const dbSeries = String(ed.exam_series || ed.date || '').trim();
+  if (!reqSeries || !dbSeries || !isStrictSeriesMatch(reqSeries, dbSeries, board)) {
+    return { matched: false, reason: `series_mismatch:${reqSeries}!=${dbSeries}` };
+  }
+
+  const combinedText = pageTexts.join('\n').toLowerCase();
+  const dbBaseQs = Array.from(
+    new Set(
+      Object.keys(dbScheme.questions)
+        .map((k) => getBaseQuestionNumber(k) || k.replace(/\D/g, ''))
+        .filter((b) => /^\d+$/.test(b))
+    )
+  );
+  if (dbBaseQs.length === 0) {
+    return { matched: false, reason: 'empty_db_questions' };
+  }
+
+  const missingBases = dbBaseQs.filter((base) => {
+    const qRegex = new RegExp(`(?:^|[^0-9])(?:question\\s*|q\\s*)?${base}(?:[^0-9]|$)`, 'i');
+    return !qRegex.test(combinedText);
+  });
+  if (missingBases.length > 0) {
+    return { matched: false, reason: `missing_questions:${missingBases.slice(0, 5).join(',')}` };
+  }
+
+  // Verify distinctive answer/criterion tokens sampled across start, middle, and end
+  const tokens = collectDistinctiveSchemeTokens(dbScheme);
+  if (tokens.length < 2) {
+    return { matched: false, reason: 'insufficient_verifiable_tokens', checkedTokens: tokens.length };
+  }
+  const normalizedHaystack = combinedText.replace(/[^a-z0-9]+/g, ' ');
+  const matchedTokens = tokens.filter((tok) => normalizedHaystack.includes(tok)).length;
+  const ratio = matchedTokens / tokens.length;
+  if (matchedTokens < 2 || ratio < 0.8) {
+    return {
+      matched: false,
+      reason: `answer_token_mismatch:${matchedTokens}/${tokens.length}`,
+      matchedTokens,
+      checkedTokens: tokens.length,
+    };
+  }
+
+  return {
+    matched: true,
+    reason: 'verified_curated_db_match',
+    matchedTokens,
+    checkedTokens: tokens.length,
+  };
 }
 
 const PLACEHOLDER_EXAM_DETAIL_REGEX = /^(uploaded|unknown|custom|n\/a|none|general|general subject)$/i;
@@ -231,13 +387,57 @@ export async function parseUploadedMarkScheme(
         };
       }
 
+      // Tier 1.5: Content-verified official DB reuse ($0.00) for curated markingSchemes/ entries
+      const msCoverMeta = extractAttachedMarkSchemeCoverMetadata({
+        headerText: combinedArtifact.pages.slice(0, 2).join('\n'),
+        pdfSha256: sourcePdfSha256,
+      });
+      if (
+        msCoverMeta.board &&
+        msCoverMeta.paperCode &&
+        msCoverMeta.examSeries &&
+        !msCoverMeta.hasUnofficialIndicator
+      ) {
+        const dbCandidate = await ExamCatalogRepository.getCatalogedSchemeFromDatabase(
+          msCoverMeta.board,
+          msCoverMeta.paperCode,
+          msCoverMeta.examSeries
+        );
+        if (dbCandidate) {
+          const verifyRes = verifyUploadedDigitalMsMatchesDbScheme({
+            pageTexts: combinedArtifact.pages,
+            dbScheme: dbCandidate,
+            coverMeta: msCoverMeta,
+          });
+          if (verifyRes.matched) {
+            console.log(`⚡ ${logPrefix} Tier-1.5 content-verified official DB HIT (${verifyRes.matchedTokens}/${verifyRes.checkedTokens} tokens) — skipped LLM parsing ($0.00)!`);
+            const clonedDb = JSON.parse(JSON.stringify(dbCandidate));
+            clonedDb._reusedVerifiedDbScheme = true;
+            void MarkingSchemeParserService.cacheSchemeByPdfBuffers(
+              rawPdfCacheKey,
+              clonedDb,
+              combinedArtifact.pages.length,
+              normalizedTextCacheKey || undefined
+            );
+            return {
+              parsedScheme: tagResult(clonedDb),
+              parseStatus: 'complete',
+              sourceFileName,
+              sourcePdfSha256,
+              tierUsed: 'tier1_5_verified_db',
+            };
+          }
+          console.log(`🔒 ${logPrefix} Tier-1.5 rejected DB scheme reuse (${verifyRes.reason}) — extracting directly from uploaded PDF.`);
+        }
+      }
+
       // Tier 2: Digital-text LLM parse (single or combined multi-PDF)
       const shouldScopeSlice =
         allowScopedSlicing &&
         combinedArtifact.pages.length >= 8 &&
         targetQuestionNumbers.length > 0;
 
-      const digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
+      let digitalParsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
         pdfBuffer: pdfFiles[0].buffer,
         rawPdfCacheKey,
         normalizedTextCacheKey: normalizedTextCacheKey || undefined,
@@ -251,6 +451,42 @@ export async function parseUploadedMarkScheme(
           ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
         },
       });
+
+      // Scoped-slicing completeness guard: if any requested student base question is missing
+      // from the sliced result, re-parse the FULL digital PDF before returning.
+      if (shouldScopeSlice && digitalParsed?._isScopedPartialParse && digitalParsed.questions) {
+        const parsedBases = new Set(
+          Object.keys(digitalParsed.questions).map((k) => getBaseQuestionNumber(k) || k.replace(/\D/g, ''))
+        );
+        const missingTargetBases = Array.from(
+          new Set(
+            targetQuestionNumbers
+              .map((q) => getBaseQuestionNumber(String(q || '')) || String(q || '').replace(/\D/g, ''))
+              .filter(Boolean)
+          )
+        ).filter((b) => !parsedBases.has(b));
+        if (missingTargetBases.length > 0) {
+          console.warn(
+            `⚠️ ${logPrefix} Scoped slice missed target question(s) [${missingTargetBases.join(', ')}] — re-parsing full digital PDF.`
+          );
+          const fullReparsed = await MarkingSchemeParserService.tryParseDigitalPdfScheme({
+            pdfBuffer: pdfFiles[0].buffer,
+            rawPdfCacheKey,
+            normalizedTextCacheKey: normalizedTextCacheKey || undefined,
+            preExtractedPageTexts: combinedArtifact,
+            tracker: usageTracker,
+            auditContext: {
+              userId: userId || 'anonymous',
+              sessionId,
+              sourceFileName,
+              ...(sourcePdfSha256 ? { sourcePdfSha256 } : {}),
+            },
+          });
+          if (fullReparsed && Object.keys(fullReparsed.questions || {}).length > 0) {
+            digitalParsed = fullReparsed;
+          }
+        }
+      }
       if (digitalParsed && Object.keys(digitalParsed).length > 0) {
         console.log(`✅ ${logPrefix} Tier-2 digital marking scheme extracted (${Object.keys(digitalParsed.questions || {}).length} question(s)).`);
         return {

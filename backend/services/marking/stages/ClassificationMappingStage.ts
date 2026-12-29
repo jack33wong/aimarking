@@ -800,11 +800,20 @@ export function assignFallbackQuestionNumbers(
 
   if (unnumberedItems.length === 0) return [];
 
+  let maxKnownBaseInt = 0;
+  if (opts?.knownValidBaseQuestions && opts.knownValidBaseQuestions.size > 0) {
+    opts.knownValidBaseQuestions.forEach((k) => {
+      const n = parseInt(String(k).replace(/^[ps]\d+[·\-]/i, ''), 10);
+      if (Number.isInteger(n) && n > maxKnownBaseInt) maxKnownBaseInt = n;
+    });
+  }
+
   const assignments: Array<{
     pageIndex: number;
     assignedQuestionNumber: string;
     reason: 'single_or_all_unnumbered' | 'footer_or_text_label' | 'neighbor_gap' | 'append_after_max';
   }> = [];
+  const mergedOutItems = new Set<any>();
 
   for (const { q, pageIndex } of unnumberedItems) {
     let assignedInt: number;
@@ -862,6 +871,46 @@ export function assignFallbackQuestionNumbers(
       if (gapNum !== null) {
         assignedInt = gapNum;
         reason = 'neighbor_gap';
+      } else if (maxKnownBaseInt > 0 && maxInt + 1 > maxKnownBaseInt) {
+        // Bound against official paper question range: merge trailing unnumbered continuation
+        // onto the nearest preceding numbered question instead of inventing a phantom Q(max+1).
+        let targetQ: any = null;
+        let bestPage = -Infinity;
+        questions.forEach((cand, cIdx) => {
+          if (!cand || cand === q || mergedOutItems.has(cand) || isUnnumberedQuestionLabel(cand.questionNumber)) return;
+          const candPage = getQuestionPageIndex(cand, cIdx);
+          if (candPage <= pageIndex && candPage >= bestPage) {
+            bestPage = candPage;
+            targetQ = cand;
+          }
+        });
+        if (targetQ) {
+          const srcPages = Array.isArray(q.sourceImageIndices) && q.sourceImageIndices.length > 0
+            ? q.sourceImageIndices
+            : [pageIndex];
+          const existingPages = Array.isArray(targetQ.sourceImageIndices) && targetQ.sourceImageIndices.length > 0
+            ? targetQ.sourceImageIndices
+            : (typeof targetQ.sourceImageIndex === 'number' ? [targetQ.sourceImageIndex] : []);
+          targetQ.sourceImageIndices = Array.from(new Set([...existingPages, ...srcPages])).sort((a: number, b: number) => a - b);
+          const srcWork = String(q.studentWork || '').trim();
+          if (srcWork) {
+            targetQ.studentWork = targetQ.studentWork && String(targetQ.studentWork).trim()
+              ? `${String(targetQ.studentWork).trim()}\n${srcWork}`
+              : srcWork;
+          }
+          if (Array.isArray(q.studentWorkLines) && q.studentWorkLines.length > 0) {
+            targetQ.studentWorkLines = [
+              ...(Array.isArray(targetQ.studentWorkLines) ? targetQ.studentWorkLines : []),
+              ...q.studentWorkLines,
+            ];
+          }
+          if (q.hasStudentDrawing) targetQ.hasStudentDrawing = true;
+          mergedOutItems.add(q);
+          continue;
+        }
+        assignedInt = maxInt + 1;
+        while (usedInts.has(assignedInt)) assignedInt++;
+        reason = 'append_after_max';
       } else {
         assignedInt = maxInt + 1;
         while (usedInts.has(assignedInt)) assignedInt++;
@@ -889,6 +938,12 @@ export function assignFallbackQuestionNumbers(
     pageNumberedEntries.set(pageIndex, list);
 
     assignments.push({ pageIndex, assignedQuestionNumber: assignedStr, reason });
+  }
+
+  if (mergedOutItems.size > 0) {
+    const kept = questions.filter((q) => !mergedOutItems.has(q));
+    questions.length = 0;
+    questions.push(...kept);
   }
 
   return assignments;

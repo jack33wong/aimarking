@@ -82,6 +82,137 @@ function hasAmbiguousSitting(items: any[], getSeries: (item: any) => string): bo
 
 export const AUTO_PERSIST_SCHEMA_VERSION = 6;
 
+/**
+ * Builds a canonical `fullExamPapers`-compatible recovery JSON payload so operators
+ * can inspect, patch, and upload directly via `POST /api/admin/json/upload` without
+ * hitting `validateExamPaper` schema mismatches.
+ */
+export function buildCanonicalQuestionPaperRecoveryPayload(params: {
+  docId: string;
+  board?: string;
+  paperCode?: string;
+  examSeries?: string;
+  subject?: string;
+  qualification?: string;
+  tier?: string;
+  extractedQuestions: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
+  questionMarksMap?: Map<string, number>;
+  parsedScheme?: any;
+  totalMarks?: number | null;
+}): {
+  id: string;
+  metadata: Record<string, any>;
+  questions: Array<Record<string, any>>;
+  totalQuestions: number;
+  totalSubQuestions: number;
+  totalMarks: number;
+} {
+  const rawBoard = String(params.board || params.parsedScheme?.examDetails?.board || '').trim();
+  const board = normalizeExamBoardName(rawBoard) || rawBoard || 'Unknown';
+  const rawPaperCode = String(params.paperCode || params.parsedScheme?.examDetails?.paperCode || '').trim();
+  const paperCode = normalizeFullPaperCode(rawPaperCode) || rawPaperCode.toUpperCase() || 'Unknown';
+  const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
+    params.subject || params.parsedScheme?.examDetails?.subject,
+    params.qualification || params.parsedScheme?.examDetails?.qualification,
+    { board, paperCode }
+  );
+  const rawSeries = String(params.examSeries || params.parsedScheme?.examDetails?.exam_series || params.parsedScheme?.examDetails?.date || 'Unknown').trim();
+  const canonicalSitting = canonicalizeExamSeries(rawSeries);
+  const examSeries = canonicalSitting.displaySeries || rawSeries;
+  const tier = String(params.tier || params.parsedScheme?.examDetails?.tier || 'N/A').trim();
+  const schemeScores = params.parsedScheme ? CatalogCompletenessValidator.collectSchemeScores(params.parsedScheme) : new Map<string, number>();
+
+  const grouped = new Map<string, {
+    question_number: string;
+    question_text: string;
+    marks: number;
+    sub_questions: Array<{ question_part: string; question_text: string; marks: number }>;
+  }>();
+
+  for (const item of params.extractedQuestions || []) {
+    const rawKey = String(item?.questionNumber || '').trim();
+    const nk = normQuestionKey(rawKey);
+    if (!nk) continue;
+    const base = getBaseQuestionNumber(nk) || nk.replace(/\D/g, '') || nk;
+    if (!grouped.has(base)) {
+      grouped.set(base, {
+        question_number: base,
+        question_text: String(item?.parentText || '').trim(),
+        marks: 0,
+        sub_questions: [],
+      });
+    }
+    const bucket = grouped.get(base)!;
+    const itemText = String(item?.text || '').trim();
+    const itemMarks =
+      Number(item?.marks || 0) ||
+      Number(params.questionMarksMap?.get(nk) || 0) ||
+      Number(schemeScores.get(nk) || 0) ||
+      0;
+
+    if (nk === base) {
+      if (itemText && !bucket.question_text) bucket.question_text = itemText;
+      if (itemMarks > 0) bucket.marks = Math.max(bucket.marks, itemMarks);
+    } else {
+      const part = nk.slice(base.length).replace(/^\.+/, '') || nk;
+      if (!bucket.sub_questions.some((s) => s.question_part === part)) {
+        bucket.sub_questions.push({
+          question_part: part,
+          question_text: itemText,
+          marks: itemMarks,
+        });
+      }
+      if (!bucket.question_text && item?.parentText) {
+        bucket.question_text = String(item.parentText).trim();
+      }
+    }
+  }
+
+  const questions = Array.from(grouped.values())
+    .sort((a, b) => compareCanonicalQuestionKeys(a.question_number, b.question_number))
+    .map((q) => {
+      q.sub_questions.sort((a, b) =>
+        compareCanonicalQuestionKeys(`${q.question_number}${a.question_part}`, `${q.question_number}${b.question_part}`)
+      );
+      const subSum = q.sub_questions.reduce((s, sq) => s + (Number(sq.marks) || 0), 0);
+      if (subSum > 0) {
+        q.marks = subSum;
+      } else if (!(q.marks > 0)) {
+        q.marks = Number(params.questionMarksMap?.get(q.question_number) || schemeScores.get(q.question_number) || 0);
+      }
+      return q;
+    });
+
+  const totalSubQuestions = questions.reduce((s, q) => s + q.sub_questions.length, 0);
+  const sumMarks = questions.reduce((s, q) => s + (Number(q.marks) || 0), 0);
+  const totalMarks = Number(params.totalMarks || 0) > 0 ? Number(params.totalMarks) : sumMarks;
+  const paperPartMatch = paperCode.match(/\/(\d+)/);
+  const paperNumStr = paperPartMatch ? `Paper ${paperPartMatch[1]}` : paperCode;
+  const paperTitle = `${board} ${cleanQual || 'GCSE'} ${cleanSubj || 'General'} ${paperNumStr}${tier && tier !== 'N/A' ? ` (${tier})` : ''}`
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    id: params.docId,
+    metadata: {
+      exam_board: board,
+      subject: cleanSubj || 'General',
+      paper_title: paperTitle,
+      tier,
+      exam_code: paperCode,
+      qualification: cleanQual || 'GCSE',
+      exam_series: examSeries,
+      ...(canonicalSitting.canonicalSittingKey ? { canonicalSittingKey: canonicalSitting.canonicalSittingKey } : {}),
+      total_questions: questions.length,
+      total_marks: totalMarks,
+    },
+    questions,
+    totalQuestions: questions.length,
+    totalSubQuestions,
+    totalMarks,
+  };
+}
+
 function isAutoPersistedDoc(data: any): boolean {
   if (!data) return false;
   return data.persistenceType === 'auto' || data.isAutoPersisted === true || data.autoCataloged === true;

@@ -115,6 +115,7 @@ export interface EvaluatePipelineHealthParams {
   totalPossibleScore?: number;
   expectedPaperTotalMarks?: number;
   leakedMarkSchemePageCount?: number;
+  budgetAuditReport?: { status?: 'OK' | 'MISMATCH'; paperTotal?: number | null; sumOfTasks?: number };
   usageSnapshot: {
     totalCostUsd: number;
     phases?: { marking?: { requestCount?: number; costUsd?: number } };
@@ -140,6 +141,7 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
     totalPossibleScore,
     expectedPaperTotalMarks,
     leakedMarkSchemePageCount = 0,
+    budgetAuditReport,
     usageSnapshot,
   } = params;
   const totalCostUsd = Number(usageSnapshot?.totalCostUsd || 0);
@@ -180,6 +182,9 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
   }
   if (leakedMarkSchemePageCount > 0) {
     flags.push('LEAKED_MARK_SCHEME_IN_STUDENT_WORK');
+  }
+  if (budgetAuditReport?.status === 'MISMATCH') {
+    flags.push('BUDGET_MISMATCH');
   }
 
   const healthy = flags.length === 0;

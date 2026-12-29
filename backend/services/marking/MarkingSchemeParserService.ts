@@ -35,6 +35,7 @@ import {
 import {
     ExamCatalogRepository,
     AUTO_PERSIST_SCHEMA_VERSION,
+    buildCanonicalQuestionPaperRecoveryPayload,
     type AutoPersistenceAuditContext
 } from './catalog/ExamCatalogRepository.js';
 
@@ -3153,18 +3154,25 @@ Strict Rules:
                     const reasonSummary = paperReport.reasons.length > 0 ? paperReport.reasons.join('; ') : 'question paper incomplete';
                     console.log(`📚 [AUTO-CATALOG RESULT] ${label}: MS=${schemePersisted ? 'saved' : 'kept'}, QP=skipped (${paperBlockedByCurated ? 'curated Maths/English preserved' : reasonSummary}).`);
                     if (!paperBlockedByCurated && allowQpCatalog && effectiveExtractedQuestions.length > 0) {
+                        const canonicalQpPayload = buildCanonicalQuestionPaperRecoveryPayload({
+                            docId: qpDocId,
+                            board,
+                            paperCode,
+                            examSeries,
+                            subject: parsedScheme.examDetails?.subject,
+                            qualification: parsedScheme.examDetails?.qualification,
+                            tier: parsedScheme.examDetails?.tier,
+                            extractedQuestions: effectiveExtractedQuestions,
+                            parsedScheme,
+                            totalMarks: report.expectedTotalMarks || report.schemeTotalMarks,
+                        });
                         AdminAlertService.recordAutoCatalogRecovery({
                             sessionId: auditContext?.sessionId,
                             artifactType: 'question_paper',
                             label,
                             docId: qpDocId,
                             reasons: paperReport.reasons.length > 0 ? paperReport.reasons : ['question paper incomplete'],
-                            payload: {
-                                id: qpDocId,
-                                examDetails: parsedScheme.examDetails,
-                                extractedQuestions: effectiveExtractedQuestions,
-                                completenessDiagnostics: paperReport,
-                            },
+                            payload: canonicalQpPayload,
                             sourceFileName: auditContext?.sourceFileName,
                         });
                     }
@@ -3194,7 +3202,23 @@ Strict Rules:
                 report
             };
         } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
             console.warn('⚠️ [AUTO-CATALOG] Completeness-gated persistence failed:', err);
+            const ed = parsedScheme?.examDetails || {};
+            const fallbackLabel = `${ed.board || 'Unknown'} ${ed.paperCode || auditContext?.sourceFileName || 'unknown'} ${ed.exam_series || ''}`.trim();
+            const fallbackDocId =
+                ed.board && ed.paperCode && (ed.exam_series || ed.date)
+                    ? buildCatalogDocId(ed.board, ed.paperCode, ed.exam_series || ed.date, 'official')
+                    : 'official_unknown';
+            AdminAlertService.recordAutoCatalogRecovery({
+                sessionId: auditContext?.sessionId,
+                artifactType: 'marking_scheme',
+                label: fallbackLabel,
+                docId: fallbackDocId,
+                reasons: [`Runtime exception: ${errMsg}`],
+                payload: parsedScheme || { extractedQuestions },
+                sourceFileName: auditContext?.sourceFileName,
+            });
             return { persisted: false, schemePersisted: false, paperPersisted: false };
         }
     }
@@ -3383,33 +3407,25 @@ Strict Rules:
             if (!report.isComplete) {
                 console.log(`🚫 [AUTO-CATALOG QP-ONLY] Skipped persisting ${label} — incomplete: ${report.reasons.join('; ')}`);
                 if (effectiveQuestions.length > 0) {
+                    const canonicalQpPayload = buildCanonicalQuestionPaperRecoveryPayload({
+                        docId: qpDocId,
+                        board: canonicalBoard,
+                        paperCode: canonicalPaperCode,
+                        examSeries,
+                        subject: resolvedSubject,
+                        qualification: resolvedQualification,
+                        tier: resolvedTier,
+                        extractedQuestions: effectiveQuestions,
+                        questionMarksMap: report.questionMarksMap,
+                        totalMarks: report.expectedTotalMarks || report.extractedTotalMarks,
+                    });
                     AdminAlertService.recordAutoCatalogRecovery({
                         sessionId: auditContext?.sessionId,
                         artifactType: 'question_paper',
                         label,
                         docId: qpDocId,
                         reasons: report.reasons,
-                        payload: {
-                            id: qpDocId,
-                            metadata: {
-                                exam_board: board,
-                                exam_code: paperCode,
-                                exam_series: examSeries,
-                                subject: resolvedSubject,
-                                qualification: resolvedQualification,
-                                tier: resolvedTier,
-                                total_marks: report.expectedTotalMarks || report.extractedTotalMarks,
-                            },
-                            extractedQuestions: effectiveQuestions,
-                            completenessDiagnostics: {
-                                reasons: report.reasons,
-                                warnings: report.warnings,
-                                extractedTotalMarks: report.extractedTotalMarks,
-                                expectedTotalMarks: report.expectedTotalMarks,
-                                baseQuestionCount: report.baseQuestionCount,
-                                subQuestionCount: report.subQuestionCount,
-                            },
-                        },
+                        payload: canonicalQpPayload,
                         sourceFileName: auditContext?.sourceFileName,
                     });
                 }
@@ -3449,7 +3465,32 @@ Strict Rules:
             );
             return { persisted: saved, warnings: report.warnings };
         } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
             console.warn('⚠️ [AUTO-CATALOG QP-ONLY] Unexpected error during standalone QP persistence:', err);
+            const fallbackLabel = `${board || 'Unknown'} ${paperCode || auditContext?.sourceFileName || 'unknown'} ${examSeries || ''}`.trim();
+            const fallbackDocId =
+                board && paperCode && examSeries
+                    ? buildCatalogDocId(board, paperCode, examSeries, 'official_paper')
+                    : 'official_paper_unknown';
+            AdminAlertService.recordAutoCatalogRecovery({
+                sessionId: auditContext?.sessionId,
+                artifactType: 'question_paper',
+                label: fallbackLabel,
+                docId: fallbackDocId,
+                reasons: [`Runtime exception: ${errMsg}`],
+                payload: buildCanonicalQuestionPaperRecoveryPayload({
+                    docId: fallbackDocId,
+                    board,
+                    paperCode,
+                    examSeries,
+                    subject,
+                    qualification,
+                    tier,
+                    extractedQuestions: extractedQuestions || [],
+                    totalMarks: paperStatedTotal,
+                }),
+                sourceFileName: auditContext?.sourceFileName,
+            });
             return { persisted: false };
         }
     }

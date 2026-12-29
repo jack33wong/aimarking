@@ -120,6 +120,214 @@ export function filterSubQuestionMaxScoresForQuestion(
 }
 
 /**
+ * Decides whether AI `schemeMismatchOverride` (`smo=true`) should relax a question's scheme clamp.
+ * Under a locked user-uploaded scheme, ALWAYS respects the custom scheme unless `rawSmo` is
+ * corroborated by printed marks that match the AI total and contradict the scheme total
+ * (preserving commit 66089cb2 protection against accidental wrong-file uploads).
+ */
+export function resolveSchemeMismatchOverride(params: {
+  isLockedUserUploadedScheme: boolean;
+  rawSmo: boolean;
+  printedMarksTotal: number;
+  parsedTotalMarks: number;
+  schemeTotalMarks: number;
+}): { isSchemeMismatchOverride: boolean; hasVerifiedPrintedMismatch: boolean } {
+  const { isLockedUserUploadedScheme, rawSmo, printedMarksTotal, parsedTotalMarks, schemeTotalMarks } = params;
+  const hasVerifiedPrintedMismatch = Boolean(
+    rawSmo &&
+    isLockedUserUploadedScheme &&
+    printedMarksTotal > 0 &&
+    parsedTotalMarks > 0 &&
+    printedMarksTotal === parsedTotalMarks &&
+    schemeTotalMarks > 0 &&
+    printedMarksTotal !== schemeTotalMarks
+  );
+  const isSchemeMismatchOverride =
+    (!isLockedUserUploadedScheme && rawSmo) || hasVerifiedPrintedMismatch;
+  return { isSchemeMismatchOverride, hasVerifiedPrintedMismatch };
+}
+
+/**
+ * Excludes skipped/unattempted sub-questions from a question's denominator (and scoreText)
+ * under scoped marking (`attempted_only`, page range, or question range) for BOTH
+ * point-based and composite/LoR questions.
+ */
+export function applyScopedSubQuestionDenominatorReduction(params: {
+  task: any;
+  questionId: string | number;
+  parsedScore: { awardedMarks: number; totalMarks: number; scoreText?: string };
+  finalAnnotations: any[];
+  skippedSubQuestionsInScopedMode: Set<string>;
+  excludedSubQuestionsInScopedMode: Array<{ subQuestion: string; reason: string; maxMarks?: number }>;
+  seenExcludedKeys: Set<string>;
+  subQuestionRubrics?: Record<string, any>;
+  reconciledRubricEval?: any;
+  isLoRQuestion?: boolean;
+}): {
+  parsedScore: { awardedMarks: number; totalMarks: number; scoreText?: string };
+  subQuestionRubrics?: Record<string, any>;
+  reconciledRubricEval?: any;
+} {
+  const {
+    task,
+    questionId,
+    parsedScore,
+    finalAnnotations,
+    skippedSubQuestionsInScopedMode,
+    excludedSubQuestionsInScopedMode,
+    seenExcludedKeys,
+    reconciledRubricEval,
+  } = params;
+  const nextSubRubrics = params.subQuestionRubrics ? { ...params.subQuestionRubrics } : params.subQuestionRubrics;
+
+  if (!(task as any)?.isScopedMarking || !task?.markingScheme) {
+    return { parsedScore, subQuestionRubrics: nextSubRubrics, reconciledRubricEval };
+  }
+
+  const rawSubMaxScores: Record<string, number> =
+    (task.markingScheme as any).subQuestionMaxScores ||
+    (task.markingScheme as any).questionMarks?.subQuestionMaxScores ||
+    {};
+  const normKey = (k: string | number) =>
+    String(k || '').replace(/^q/i, '').replace(/[().\s]/g, '').toLowerCase();
+  const qPrefix = normKey(questionId);
+  const withPrefix = (nk: string) =>
+    qPrefix && nk && !nk.startsWith(qPrefix) ? `${qPrefix}${nk}` : nk;
+
+  const allSubEntries = filterSubQuestionMaxScoresForQuestion(rawSubMaxScores, questionId);
+
+  // Ignore container keys (e.g. "5a" when "5ai"/"5aii" are also present) to avoid double-counting
+  const schemeSubEntries = allSubEntries.filter(
+    e => !allSubEntries.some(other => other.key !== e.key && other.key.startsWith(e.key))
+  );
+
+  const effectiveSkippedSubQuestions = new Set<string>();
+  skippedSubQuestionsInScopedMode.forEach(k => {
+    const nk = withPrefix(normKey(k));
+    if (nk && nk !== qPrefix) effectiveSkippedSubQuestions.add(nk);
+  });
+
+  if (schemeSubEntries.length > 0) {
+    const markedSubQuestions = new Set<string>();
+    let hasParentLevelAnnotation = false;
+    (finalAnnotations || []).forEach((anno: any) => {
+      const nk = withPrefix(normKey(anno.subQuestion || ''));
+      if (!nk || nk === qPrefix) {
+        hasParentLevelAnnotation = true;
+      } else {
+        markedSubQuestions.add(nk);
+      }
+    });
+
+    const pageMapSubQuestions = new Set<string>();
+    Object.keys(task.subQuestionPageMap || {}).forEach(k => {
+      const nk = withPrefix(normKey(k));
+      if (nk && nk !== qPrefix) pageMapSubQuestions.add(nk);
+    });
+
+    for (const entry of schemeSubEntries) {
+      if (effectiveSkippedSubQuestions.has(entry.key)) continue;
+      const isMarked =
+        markedSubQuestions.has(entry.key) ||
+        Array.from(markedSubQuestions).some(mk => mk.startsWith(entry.key));
+      if (isMarked) continue;
+      const excludedUpstream = pageMapSubQuestions.size > 0 && !pageMapSubQuestions.has(entry.key);
+      const unannotatedSibling = !hasParentLevelAnnotation && markedSubQuestions.size > 0;
+      if (excludedUpstream || unannotatedSibling) {
+        effectiveSkippedSubQuestions.add(entry.key);
+        if (!seenExcludedKeys.has(entry.key)) {
+          seenExcludedKeys.add(entry.key);
+          excludedSubQuestionsInScopedMode.push({
+            subQuestion: entry.rawKey,
+            reason: excludedUpstream ? 'Skipped / not detected in scope' : 'Not attempted',
+            maxMarks: entry.maxVal
+          });
+        }
+      }
+    }
+  }
+
+  // Prune unattempted entries from subQuestionRubrics in scoped mode
+  if (nextSubRubrics && typeof nextSubRubrics === 'object') {
+    for (const [rk, rv] of Object.entries(nextSubRubrics)) {
+      const nk = withPrefix(normKey(rk));
+      const isSkippedKey = nk && effectiveSkippedSubQuestions.has(nk);
+      const isMarkedUnattempted = Boolean(
+        rv && typeof rv === 'object' &&
+        (rv as any).isUnattempted === true &&
+        Number((rv as any).awardedMarks || 0) === 0
+      );
+      if (isSkippedKey || isMarkedUnattempted) {
+        if (nk && nk !== qPrefix) effectiveSkippedSubQuestions.add(nk);
+        delete nextSubRubrics[rk];
+      }
+    }
+  }
+
+  if (effectiveSkippedSubQuestions.size > 0 && schemeSubEntries.length > 0) {
+    let deductedSkippedMarks = 0;
+    let schemeFullSubSum = 0;
+    const countedKeys = new Set<string>();
+    const countedLabels: string[] = [];
+    const entryByNormKey = new Map<string, { rawKey: string; key: string; maxVal: number }>();
+
+    for (const entry of schemeSubEntries) {
+      schemeFullSubSum += entry.maxVal;
+      entryByNormKey.set(entry.key, entry);
+      if (effectiveSkippedSubQuestions.has(entry.key) && !countedKeys.has(entry.key)) {
+        countedKeys.add(entry.key);
+        countedLabels.push(entry.rawKey);
+        deductedSkippedMarks += entry.maxVal;
+      }
+    }
+
+    // Account for separate SPaG max marks on included LoR sub-questions when scheme maxVal is content-only
+    let extraIncludedSpagMax = 0;
+    if (nextSubRubrics && typeof nextSubRubrics === 'object') {
+      for (const [rk, rv] of Object.entries(nextSubRubrics)) {
+        const nk = withPrefix(normKey(rk));
+        if (!nk || countedKeys.has(nk)) continue;
+        const spagMax = Number((rv as any)?.spag?.maxMarks || 0);
+        const contentMax = Number((rv as any)?.maxMarks || 0);
+        const schemeEntry = entryByNormKey.get(nk);
+        if (spagMax > 0 && contentMax > 0 && schemeEntry && schemeEntry.maxVal === contentMax) {
+          extraIncludedSpagMax += spagMax;
+        }
+      }
+    }
+
+    // Enrich excludedSubQuestionsInScopedMode with maxMarks where matched
+    for (const ex of excludedSubQuestionsInScopedMode) {
+      const nk = withPrefix(normKey(ex.subQuestion));
+      const matchEntry = entryByNormKey.get(nk);
+      if (matchEntry && !ex.maxMarks) {
+        ex.maxMarks = matchEntry.maxVal;
+      }
+    }
+
+    const expectedIncludedTotal = schemeFullSubSum - deductedSkippedMarks + extraIncludedSpagMax;
+    if (deductedSkippedMarks > 0 && expectedIncludedTotal > 0 && parsedScore.totalMarks > expectedIncludedTotal) {
+      const adjustedTotal = Math.max(parsedScore.awardedMarks, expectedIncludedTotal);
+      const actualDelta = parsedScore.totalMarks - adjustedTotal;
+      console.log(
+        `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${countedLabels.join(', ')}] (-${actualDelta} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
+      );
+      parsedScore.totalMarks = adjustedTotal;
+      parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;
+      if (task.markingScheme) {
+        (task.markingScheme as any).totalMarks = adjustedTotal;
+        (task.markingScheme as any).parentQuestionMarks = adjustedTotal;
+      }
+      if (reconciledRubricEval && typeof reconciledRubricEval === 'object') {
+        reconciledRubricEval.maxMarks = adjustedTotal;
+      }
+    }
+  }
+
+  return { parsedScore, subQuestionRubrics: nextSubRubrics, reconciledRubricEval };
+}
+
+/**
  * Reconciles point-based annotations after `SecondPassVerifier` adjusts `awardedMarks`
  * so the rendered ticks on the page stay consistent with the verified score.
  */
@@ -881,22 +1089,18 @@ export async function executeMarkingForQuestion(
       rawSmo && isLockedUserUploadedScheme
         ? extractPrintedMarksTotal(sanitizedQuestionText)
         : 0;
-    const hasVerifiedPrintedMismatch = Boolean(
-      rawSmo &&
-      isLockedUserUploadedScheme &&
-      printedMarksTotal > 0 &&
-      parsedScore.totalMarks > 0 &&
-      printedMarksTotal === parsedScore.totalMarks &&
-      schemeTotalForSmo > 0 &&
-      printedMarksTotal !== schemeTotalForSmo
-    );
+    const { isSchemeMismatchOverride, hasVerifiedPrintedMismatch } = resolveSchemeMismatchOverride({
+      isLockedUserUploadedScheme,
+      rawSmo,
+      printedMarksTotal,
+      parsedTotalMarks: parsedScore.totalMarks,
+      schemeTotalMarks: schemeTotalForSmo,
+    });
     if (hasVerifiedPrintedMismatch) {
       console.warn(
         `⚠️ [SCHEME-MISMATCH-VERIFIED] Q${questionId}: Honoring smo=true under locked user-uploaded scheme (printed=${printedMarksTotal}m matches AI total=${parsedScore.totalMarks}m, contradicts scheme=${schemeTotalForSmo}m).`
       );
     }
-    const isSchemeMismatchOverride =
-      (!isLockedUserUploadedScheme && rawSmo) || hasVerifiedPrintedMismatch;
 
     let effectiveSchemeForAudit = task.markingScheme;
     if (isSchemeMismatchOverride) {
@@ -945,134 +1149,26 @@ export async function executeMarkingForQuestion(
         (parsedScore as any)._authoritativeGenericScore = true;
       }
       finalAnnotationsForSorting = reconciled.annotations;
+    }
 
-      // Scoped Marking Sub-Question Denominator Adjustment:
-      // If a question has partially attempted sub-questions (e.g. student answered 5ai and skipped 5aii, 5bi, 5bii, 5c;
-      // or a multi-page question like Q9 had unattempted parts 9a/9b on an excluded page while 9c/9d were marked)
-      // and markingScope is active, subtract the skipped/out-of-scope sub-questions' max marks from this question's
-      // denominator so the total reflects ONLY the attempted/marked sub-questions (e.g. 1/2 instead of 1/7).
-      if ((task as any).isScopedMarking && task.markingScheme) {
-        const rawSubMaxScores: Record<string, number> =
-          (task.markingScheme as any).subQuestionMaxScores ||
-          (task.markingScheme as any).questionMarks?.subQuestionMaxScores ||
-          {};
-        const normKey = (k: string | number) =>
-          String(k || '').replace(/^q/i, '').replace(/[().\s]/g, '').toLowerCase();
-        const qPrefix = normKey(questionId);
-        const withPrefix = (nk: string) =>
-          qPrefix && nk && !nk.startsWith(qPrefix) ? `${qPrefix}${nk}` : nk;
-
-        const allSubEntries = filterSubQuestionMaxScoresForQuestion(rawSubMaxScores, questionId);
-
-        // Ignore container keys (e.g. "5a" when "5ai"/"5aii" are also present) to avoid double-counting
-        const schemeSubEntries = allSubEntries.filter(
-          e => !allSubEntries.some(other => other.key !== e.key && other.key.startsWith(e.key))
-        );
-
-        const effectiveSkippedSubQuestions = new Set<string>();
-        skippedSubQuestionsInScopedMode.forEach(k => {
-          const nk = withPrefix(normKey(k));
-          if (nk && nk !== qPrefix) effectiveSkippedSubQuestions.add(nk);
-        });
-
-        if (schemeSubEntries.length > 0) {
-          const markedSubQuestions = new Set<string>();
-          let hasParentLevelAnnotation = false;
-          finalAnnotationsForSorting.forEach((anno: any) => {
-            const nk = withPrefix(normKey(anno.subQuestion || ''));
-            if (!nk || nk === qPrefix) {
-              hasParentLevelAnnotation = true;
-            } else {
-              markedSubQuestions.add(nk);
-            }
-          });
-
-          const pageMapSubQuestions = new Set<string>();
-          Object.keys(task.subQuestionPageMap || {}).forEach(k => {
-            const nk = withPrefix(normKey(k));
-            if (nk && nk !== qPrefix) pageMapSubQuestions.add(nk);
-          });
-
-          for (const entry of schemeSubEntries) {
-            if (effectiveSkippedSubQuestions.has(entry.key)) continue;
-            const isMarked =
-              markedSubQuestions.has(entry.key) ||
-              Array.from(markedSubQuestions).some(mk => mk.startsWith(entry.key));
-            if (isMarked) continue;
-            const excludedUpstream = pageMapSubQuestions.size > 0 && !pageMapSubQuestions.has(entry.key);
-            const unannotatedSibling = !hasParentLevelAnnotation && markedSubQuestions.size > 0;
-            if (excludedUpstream || unannotatedSibling) {
-              effectiveSkippedSubQuestions.add(entry.key);
-              if (!seenExcludedKeys.has(entry.key)) {
-                seenExcludedKeys.add(entry.key);
-                excludedSubQuestionsInScopedMode.push({
-                  subQuestion: entry.rawKey,
-                  reason: excludedUpstream ? 'Skipped / not detected in scope' : 'Not attempted',
-                  maxMarks: entry.maxVal
-                });
-              }
-            }
-          }
-        }
-
-        if (effectiveSkippedSubQuestions.size > 0 && schemeSubEntries.length > 0) {
-          let deductedSkippedMarks = 0;
-          let schemeFullSubSum = 0;
-          const countedKeys = new Set<string>();
-          const countedLabels: string[] = [];
-          const entryByNormKey = new Map<string, { rawKey: string; key: string; maxVal: number }>();
-
-          for (const entry of schemeSubEntries) {
-            schemeFullSubSum += entry.maxVal;
-            entryByNormKey.set(entry.key, entry);
-            if (effectiveSkippedSubQuestions.has(entry.key) && !countedKeys.has(entry.key)) {
-              countedKeys.add(entry.key);
-              countedLabels.push(entry.rawKey);
-              deductedSkippedMarks += entry.maxVal;
-            }
-          }
-
-          // Account for separate SPaG max marks on included LoR sub-questions when scheme maxVal is content-only
-          let extraIncludedSpagMax = 0;
-          const subRubricsObj = (markingResult as any).subQuestionRubrics;
-          if (subRubricsObj && typeof subRubricsObj === 'object') {
-            for (const [rk, rv] of Object.entries(subRubricsObj)) {
-              const nk = withPrefix(normKey(rk));
-              if (!nk || countedKeys.has(nk)) continue;
-              const spagMax = Number((rv as any)?.spag?.maxMarks || 0);
-              const contentMax = Number((rv as any)?.maxMarks || 0);
-              const schemeEntry = entryByNormKey.get(nk);
-              if (spagMax > 0 && contentMax > 0 && schemeEntry && schemeEntry.maxVal === contentMax) {
-                extraIncludedSpagMax += spagMax;
-              }
-            }
-          }
-
-          // Enrich excludedSubQuestionsInScopedMode with maxMarks where matched
-          for (const ex of excludedSubQuestionsInScopedMode) {
-            const nk = withPrefix(normKey(ex.subQuestion));
-            const matchEntry = entryByNormKey.get(nk);
-            if (matchEntry && !ex.maxMarks) {
-              ex.maxMarks = matchEntry.maxVal;
-            }
-          }
-
-          const expectedIncludedTotal = schemeFullSubSum - deductedSkippedMarks + extraIncludedSpagMax;
-          if (deductedSkippedMarks > 0 && expectedIncludedTotal > 0 && parsedScore.totalMarks > expectedIncludedTotal) {
-            const adjustedTotal = Math.max(parsedScore.awardedMarks, expectedIncludedTotal);
-            const actualDelta = parsedScore.totalMarks - adjustedTotal;
-            console.log(
-              `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${countedLabels.join(', ')}] (-${actualDelta} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
-            );
-            parsedScore.totalMarks = adjustedTotal;
-            parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;
-            if (task.markingScheme) {
-              (task.markingScheme as any).totalMarks = adjustedTotal;
-              (task.markingScheme as any).parentQuestionMarks = adjustedTotal;
-            }
-          }
-        }
+    // Scoped Marking Sub-Question Denominator Adjustment (both point-based AND composite/LoR questions)
+    if ((task as any).isScopedMarking && task.markingScheme) {
+      const scopedRes = applyScopedSubQuestionDenominatorReduction({
+        task,
+        questionId,
+        parsedScore,
+        finalAnnotations: finalAnnotationsForSorting,
+        skippedSubQuestionsInScopedMode,
+        excludedSubQuestionsInScopedMode,
+        seenExcludedKeys,
+        subQuestionRubrics: (markingResult as any).subQuestionRubrics,
+        reconciledRubricEval,
+        isLoRQuestion,
+      });
+      if (scopedRes.subQuestionRubrics) {
+        (markingResult as any).subQuestionRubrics = scopedRes.subQuestionRubrics;
       }
+      reconciledRubricEval = scopedRes.reconciledRubricEval;
     }
 
     // Second-Pass Chief-Examiner Verification (High-Tariff LoR >= 12m & Disputed Multi-Mark FRQs >= 6m)

@@ -9,6 +9,16 @@ import { SessionManagementService } from '../../sessionManagementService.js';
 import { MULTI_IMAGE_STEPS, getRealModelName, getRealApiName, type PipelineExecutionContext } from './PipelineTypes.js';
 import { evaluatePipelineHealth } from '../../../domain/marking/PipelineCircuitBreaker.js';
 import { detectMarkSchemePageFromText } from '../../../domain/marking/MarkSchemePageDetector.js';
+import { resolveCoverPriorityPaperTotal } from './IntakePreFlightStage.js';
+
+export function resolveAuthoritativePaperTotalMarks(
+    geometryResults: any[] | undefined,
+    inputMarkingScheme?: any
+): number | null {
+    const coverPaperTotal = resolveCoverPriorityPaperTotal(geometryResults || []);
+    const schemePaperTotal = Number((inputMarkingScheme as any)?.examDetails?.paperTotalMarks || 0) || null;
+    return coverPaperTotal || schemePaperTotal || null;
+}
 
 export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext): Promise<any> {
     let {
@@ -111,15 +121,9 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     progressCallback(createProgressData(7, 'Aggregating results and generating annotated images...', MULTI_IMAGE_STEPS));
     const logOutputGenerationComplete = logStep('Output Generation', 'output-generation');
 
-    // Derive authoritative printed paper total (from question paper cover or mark scheme)
+    // Derive authoritative printed paper total (front cover priority over interior section totals)
     // so full-paper scoring on multi-option papers (e.g., choose Q8 OR Q9) does not double-count optional sections.
-    const paperTotalVotesForScore = new Map<number, number>();
-    (geometryResults || [])
-        .filter(g => g && !g.is_marking_scheme && g.paper_total_marks_hint)
-        .forEach(g => paperTotalVotesForScore.set(g!.paper_total_marks_hint!, (paperTotalVotesForScore.get(g!.paper_total_marks_hint!) || 0) + 1));
-    const coverPaperTotalForScore = Array.from(paperTotalVotesForScore.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    const schemePaperTotalForScore = Number((inputMarkingScheme as any)?.examDetails?.paperTotalMarks || 0) || null;
-    const authoritativePaperTotalMarks = coverPaperTotalForScore || schemePaperTotalForScore;
+    const authoritativePaperTotalMarks = resolveAuthoritativePaperTotalMarks(geometryResults, inputMarkingScheme);
     const classificationOptionalGroups = extractOptionalGroupsFromClassification(allClassificationResults);
     if (classificationOptionalGroups.length > 0) {
         console.log(
@@ -483,7 +487,9 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     const pipelineHealth = evaluatePipelineHealth({
         questionResults: allQuestionResults,
         totalPossibleScore,
+        expectedPaperTotalMarks: authoritativePaperTotalMarks ?? undefined,
         leakedMarkSchemePageCount,
+        budgetAuditReport: ctx.budgetAuditReport,
         usageSnapshot: usageTracker.toJSON(actualModel)
     });
     console.log(pipelineHealth.summaryLine);

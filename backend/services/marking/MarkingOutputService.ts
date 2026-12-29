@@ -285,11 +285,11 @@ export class MarkingOutputService {
         }));
 
         // --- 4. Re-Align Question Results (Just in case) ---
-        // Ensure question results are sorted by Question Number for the JSON data
+        // Ensure question results are sorted in canonical question order (handles 1.10, S2-1, P2-2 cleanly)
         const updatedQuestionResults = [...markingResults].sort((a, b) => {
-            const numA = parseFloat(String(a.questionNumber).replace(/[^\d.]/g, '')) || 0;
-            const numB = parseFloat(String(b.questionNumber).replace(/[^\d.]/g, '')) || 0;
-            return numA - numB;
+            const diff = getQuestionSortValue(String(a.questionNumber ?? '')) - getQuestionSortValue(String(b.questionNumber ?? ''));
+            if (diff !== 0) return diff;
+            return String(a.questionNumber ?? '').localeCompare(String(b.questionNumber ?? ''), undefined, { numeric: true });
         });
 
         // --- 5. Calculate Totals (Recalculate for return) ---
