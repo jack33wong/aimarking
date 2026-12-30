@@ -8,7 +8,7 @@ import axios from 'axios';
 import { getFirestore } from '../../config/firebase.js';
 import { GradeBoundaryService } from './GradeBoundaryService.js';
 import { ChatContextBuilder } from './ChatContextBuilder.js';
-import { extractQuestionsFromClassification, getQuestionSortValue, getSuggestedFollowUps, calculateOverallScore } from './MarkingHelpers.js';
+import { extractQuestionsFromClassification, extractOptionalGroupsFromClassification, getQuestionSortValue, getSuggestedFollowUps, calculateOverallScore } from './MarkingHelpers.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
 import { getDefaultModel } from '../../config/aiModels.js';
@@ -30,6 +30,110 @@ import { normalizeFullPaperCode } from '../../domain/curriculum/index.js';
 import { dispatchAutoCatalogJob } from './catalog/AutoCatalogEngine.js';
 
 export type RemarkTargetAction = 'FULL_PAPER_REMARK' | 'PATCH_QUESTION' | 'RELABEL_SINGLE_QUESTION';
+
+/**
+ * Recovers prior sibling question results for a surgical `PATCH_QUESTION` remark even when
+ * the initial marking assistant message in Firestore did not store `questionResponses`.
+ */
+export function extractPriorResultsForRemarkPatch(params: {
+    cacheData?: any;
+    sessionMessages?: any[];
+}): any[] {
+    const { cacheData, sessionMessages = [] } = params;
+    if (Array.isArray(cacheData?.allQuestionResults) && cacheData.allQuestionResults.length > 0) {
+        return JSON.parse(JSON.stringify(cacheData.allQuestionResults));
+    }
+    const msgs = Array.isArray(sessionMessages) ? sessionMessages : [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m?.role === 'assistant' && Array.isArray(m?.questionResponses) && m.questionResponses.length > 0) {
+            return JSON.parse(JSON.stringify(m.questionResponses));
+        }
+    }
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        const ctxResults = m?.markingContext?.questionResults;
+        if (m?.role === 'assistant' && Array.isArray(ctxResults) && ctxResults.length > 0) {
+            return ctxResults.map((qr: any) => ({
+                questionNumber: String(qr?.questionNumber || ''),
+                questionText: qr?.questionText || '',
+                score: qr?.score,
+                studentWork: qr?.studentWork || '',
+                annotations: Array.isArray(qr?.annotations) ? qr.annotations : [],
+                pageIndex: qr?.pageIndex ?? 0,
+                feedback: qr?.feedback,
+                overallPerformanceSummary: qr?.overallPerformanceSummary || qr?.feedback,
+            }));
+        }
+    }
+    return [];
+}
+
+/**
+ * Guards surgical `PATCH_QUESTION` remarks against grading a BLANK PAGE / filler page
+ * (e.g. when the original mapping landed off-by-one onto "BLANK PAGE / SECTION B STARTS").
+ */
+export function resolveRemarkTaskPagesForTargetQuestion(params: {
+    task: any;
+    targetQNum: string;
+    allPagesOcrData: Array<{ pageIndex?: number; ocrData?: { text?: string; mathBlocks?: any[] } }>;
+    standardizedPages: Array<{ pageIndex?: number; imageData?: string }>;
+}): boolean {
+    const { task, targetQNum, allPagesOcrData = [], standardizedPages = [] } = params;
+    const cleanTarget = String(targetQNum || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+    if (!task || !cleanTarget || !Array.isArray(allPagesOcrData) || allPagesOcrData.length === 0) {
+        return false;
+    }
+    const escaped = cleanTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const explicitQRegex = new RegExp(
+        `total\\s+for\\s+question\\s+0*${escaped}(?:\\b|=)|\\bquestion\\s+0*${escaped}\\b`,
+        'i'
+    );
+    const blankFillerRegex = /\bblank\s+page\b|\bsection\s+[a-z]\s+starts\s+on\s+the\s+next\s+page\b|\bthere\s+are\s+no\s+questions\s+printed\b/i;
+
+    const getPageText = (pIdx: number): string => {
+        const entry = allPagesOcrData.find((p, i) => Number(p?.pageIndex ?? i) === pIdx);
+        return String(entry?.ocrData?.text || '').trim();
+    };
+
+    const currentPages: number[] = Array.isArray(task.sourcePages)
+        ? task.sourcePages.map((p: any) => Number(p)).filter((n: number) => Number.isFinite(n))
+        : [];
+    const currentLooksBlankOrWrong =
+        currentPages.length === 0 ||
+        currentPages.every((pIdx) => {
+            const text = getPageText(pIdx);
+            if (!text) return true;
+            if (explicitQRegex.test(text)) return false;
+            return blankFillerRegex.test(text) || text.length < 40;
+        });
+
+    if (!currentLooksBlankOrWrong) return false;
+
+    const matchedOcr = allPagesOcrData.find((p, i) => {
+        const pIdx = Number(p?.pageIndex ?? i);
+        const text = String(p?.ocrData?.text || '').trim();
+        if (!text || blankFillerRegex.test(text)) return false;
+        if (/\bplease\s+check\s+the\s+examination\s+details\b/i.test(text)) return false;
+        return explicitQRegex.test(text) && pIdx >= 0 && pIdx < standardizedPages.length;
+    });
+    if (!matchedOcr) return false;
+
+    const matchedPageIdx = Number(matchedOcr.pageIndex ?? allPagesOcrData.indexOf(matchedOcr));
+    const matchedStd = standardizedPages.find((p, i) => Number(p?.pageIndex ?? i) === matchedPageIdx) || standardizedPages[matchedPageIdx];
+    if (!matchedStd) return false;
+
+    task.sourcePages = [matchedPageIdx];
+    task.pageIndex = matchedPageIdx;
+    task.images = matchedStd.imageData ? [matchedStd.imageData] : [];
+    task.imageData = matchedStd.imageData || '';
+    task.mathBlocks = Array.isArray(matchedOcr.ocrData?.mathBlocks) ? matchedOcr.ocrData!.mathBlocks : [];
+    task.subQuestionPageMap = { [cleanTarget]: [matchedPageIdx] };
+    console.log(
+        `🩹 [REMARK-PAGE-REPAIR] Re-targeted Q${cleanTarget} from [${currentPages.join(', ')}] (blank/filler) to page index ${matchedPageIdx}.`
+    );
+    return true;
+}
 
 /**
  * Determines whether a remark targeting `targetQNum` should:
@@ -623,6 +727,12 @@ export class RemarkPipelineService {
             if (patchedTasks.length > 0) {
                 patchedTasks.forEach(t => {
                     (t as any).isTargetedUserRemark = true;
+                    resolveRemarkTaskPagesForTargetQuestion({
+                        task: t,
+                        targetQNum,
+                        allPagesOcrData,
+                        standardizedPages,
+                    });
                 });
                 markingTasks = patchedTasks;
                 console.log(
@@ -678,26 +788,24 @@ export class RemarkPipelineService {
 
         let allQuestionResults: any[] = newlyMarkedQuestionResults;
         if (remarkTargetAction === 'PATCH_QUESTION') {
-            let existingSessionResults: any[] = [];
+            let preMsgs: any[] = [];
             try {
                 const preSessionSnap = await db.collection('unifiedSessions').doc(resolvedSessionId).get();
                 if (preSessionSnap.exists) {
                     const preData = preSessionSnap.data() as any;
-                    const preMsgs: any[] = Array.isArray(preData.messages)
+                    preMsgs = Array.isArray(preData.messages)
                         ? preData.messages
                         : Array.isArray(preData.unifiedMessages)
                             ? preData.unifiedMessages
                             : [];
-                    for (let i = preMsgs.length - 1; i >= 0; i--) {
-                        if (preMsgs[i]?.role === 'assistant' && Array.isArray(preMsgs[i]?.questionResponses) && preMsgs[i].questionResponses.length > 0) {
-                            existingSessionResults = preMsgs[i].questionResponses;
-                            break;
-                        }
-                    }
                 }
             } catch (fetchErr) {
-                console.warn('⚠️ [REMARK-PATCH] Could not load prior questionResponses for merge:', fetchErr);
+                console.warn('⚠️ [REMARK-PATCH] Could not load prior session messages for merge:', fetchErr);
             }
+            const existingSessionResults = extractPriorResultsForRemarkPatch({
+                cacheData,
+                sessionMessages: preMsgs,
+            });
             if (existingSessionResults.length > 0) {
                 allQuestionResults = mergePatchedQuestionResults(existingSessionResults, newlyMarkedQuestionResults);
                 console.log(
@@ -721,7 +829,17 @@ export class RemarkPipelineService {
             detectedQuestionForGrade = firstSchemeEntry?.questionDetection || undefined;
         }
 
-        const { overallScore: preRemarkOverall, totalPossibleScore: preRemarkTotal } = calculateOverallScore(allQuestionResults);
+        const remarkOptionalGroups = extractOptionalGroupsFromClassification(allClassificationResults);
+        const remarkAuthTotal =
+            Number(cacheData?.authoritativePaperTotalMarks) > 0
+                ? Number(cacheData.authoritativePaperTotalMarks)
+                : null;
+        const { overallScore: preRemarkOverall, totalPossibleScore: preRemarkTotal } = calculateOverallScore(
+            allQuestionResults,
+            undefined,
+            remarkAuthTotal,
+            remarkOptionalGroups
+        );
         const isRemarkModifiedPaper = detectionResults?.some((r: any) => r.detectionResult?.isModifiedQuestion === true) || false;
         const remarkValidDetection = detectionResults?.find((r: any) => {
             const m = r?.detectionResult?.match;
@@ -766,7 +884,12 @@ export class RemarkPipelineService {
             allPagesOcrData,
             dummyFiles,
             resolvedSessionId,
-            { userId: options.userId, gradeText: remarkMetaPageGradeText },
+            {
+                userId: options.userId,
+                gradeText: remarkMetaPageGradeText,
+                authoritativePaperTotalMarks: remarkAuthTotal,
+                optionalGroups: remarkOptionalGroups,
+            },
             markingSchemesMap,
             progressCallback,
             REMARK_STEPS
@@ -809,7 +932,8 @@ export class RemarkPipelineService {
             customText: resolvedCustomText,
             userInstructionProfile: remarkInstructionProfile,
             markingSource: remarkMarkingSource,
-            parsedCustomScheme: effectiveCustomScheme
+            parsedCustomScheme: effectiveCustomScheme,
+            allQuestionResults: updatedQuestionResults
         });
 
         // 4. Update Session In-Place using SessionManagementService.createAIMessageForDatabase

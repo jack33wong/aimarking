@@ -375,6 +375,25 @@ export class MarkingPersistenceService {
                             resolvedPageImageUrls = standardizedPages.map((_: any, idx: number) => originalLinks[idx] || null);
                         }
 
+                        const sanitizedAllQuestionResults = Array.isArray(allQuestionResults)
+                            ? allQuestionResults.map((qr: any) => ({
+                                questionNumber: String(qr?.questionNumber || ''),
+                                questionText: qr?.questionText || '',
+                                markingScheme: qr?.markingScheme || '',
+                                score: qr?.score,
+                                annotations: Array.isArray(qr?.annotations) ? qr.annotations : [],
+                                studentWork: qr?.studentWork || '',
+                                pageIndex: qr?.pageIndex ?? 0,
+                                feedback: qr?.feedback,
+                                overallPerformanceSummary: qr?.overallPerformanceSummary || qr?.feedback,
+                                ...(qr?.subQuestionRubrics ? { subQuestionRubrics: qr.subQuestionRubrics } : {}),
+                                ...(qr?.rubricEvaluation ? { rubricEvaluation: qr.rubricEvaluation } : {}),
+                                ...(Array.isArray(qr?.excludedSubQuestions) && qr.excludedSubQuestions.length > 0
+                                    ? { excludedSubQuestions: qr.excludedSubQuestions }
+                                    : {})
+                            }))
+                            : [];
+
                         const pipelineCachePayload = {
                             subjectProfileKey: (Array.from(markingSchemesMap?.values() || [])[0] as any)?.subjectProfile?.key || 'MATHS',
                             ...(options.customText ? { customText: options.customText } : {}),
@@ -384,6 +403,10 @@ export class MarkingPersistenceService {
                             } } : {}),
                             ...(resolvedMarkingSource ? { markingSource: resolvedMarkingSource } : {}),
                             ...(parsedCustomScheme ? { parsedCustomScheme } : {}),
+                            ...(sanitizedAllQuestionResults.length > 0 ? { allQuestionResults: sanitizedAllQuestionResults } : {}),
+                            ...(Number(totalPossibleScore) > 0 && !userInstructionProfile?.scope
+                                ? { authoritativePaperTotalMarks: Number(totalPossibleScore) }
+                                : {}),
                             classificationResult,
                             allClassificationResults,
                             allPagesOcrData: allPagesOcrData.map((p: any) => ({
@@ -513,6 +536,7 @@ export async function updatePipelineCacheAfterRemark(params: {
     userInstructionProfile?: import('./MarkingScopeUtils.js').UserInstructionProfile | null;
     markingSource?: any;
     parsedCustomScheme?: any;
+    allQuestionResults?: any[];
 }): Promise<void> {
     const {
         db,
@@ -521,11 +545,13 @@ export async function updatePipelineCacheAfterRemark(params: {
         customText,
         userInstructionProfile,
         markingSource,
-        parsedCustomScheme
+        parsedCustomScheme,
+        allQuestionResults
     } = params;
 
     if (!db || !sessionId) return;
-    const hasUpdate = Boolean(customText || userInstructionProfile || markingSource || parsedCustomScheme);
+    const hasResultsUpdate = Array.isArray(allQuestionResults) && allQuestionResults.length > 0;
+    const hasUpdate = Boolean(customText || userInstructionProfile || markingSource || parsedCustomScheme || hasResultsUpdate);
     if (!hasUpdate) return;
 
     try {
@@ -546,6 +572,26 @@ export async function updatePipelineCacheAfterRemark(params: {
             } : {}),
             ...(markingSource ? { markingSource } : {}),
             ...(parsedCustomScheme ? { parsedCustomScheme } : {}),
+            ...(hasResultsUpdate
+                ? {
+                    allQuestionResults: allQuestionResults!.map((qr: any) => ({
+                        questionNumber: String(qr?.questionNumber || ''),
+                        questionText: qr?.questionText || '',
+                        markingScheme: qr?.markingScheme || '',
+                        score: qr?.score,
+                        annotations: Array.isArray(qr?.annotations) ? qr.annotations : [],
+                        studentWork: qr?.studentWork || '',
+                        pageIndex: qr?.pageIndex ?? 0,
+                        feedback: qr?.feedback,
+                        overallPerformanceSummary: qr?.overallPerformanceSummary || qr?.feedback,
+                        ...(qr?.subQuestionRubrics ? { subQuestionRubrics: qr.subQuestionRubrics } : {}),
+                        ...(qr?.rubricEvaluation ? { rubricEvaluation: qr.rubricEvaluation } : {}),
+                        ...(Array.isArray(qr?.excludedSubQuestions) && qr.excludedSubQuestions.length > 0
+                            ? { excludedSubQuestions: qr.excludedSubQuestions }
+                            : {})
+                    }))
+                }
+                : {}),
             updatedAt
         };
 

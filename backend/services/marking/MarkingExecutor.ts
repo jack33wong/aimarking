@@ -500,6 +500,15 @@ export function shouldBypassUnattemptedShortCircuitForVisualTask(task: any): boo
   );
   if (declaredMarks > 2) return false;
 
+  const schemeAnswer = String(
+    task.markingScheme?.questionMarks?.answer || task.markingScheme?.answer || ''
+  ).trim();
+  const markEntries: any[] = [
+    ...(Array.isArray(task.markingScheme?.marks) ? task.markingScheme.marks : []),
+    ...(Array.isArray(task.markingScheme?.questionMarks?.marks) ? task.markingScheme.questionMarks.marks : []),
+    ...Object.values(task.markingScheme?.questionMarks?.subQuestionMarks || {}).flat(),
+  ];
+
   const hasMcqOrCheckboxCue =
     /\b(?:which\s+(?:one\s+)?of\s+the\s+following|choose\s+(?:one|two|the\s+correct)|tick\s+(?:one|two|the)\s+box|mark\s+a\s+cross\s+in\s+the\s+box|cross\s+in\s+(?:a|the)\s+box|shade\s+(?:one|the)\s+(?:circle|lozenge|oval|box)|circle\s+the\s+(?:correct|letter))\b/i.test(
       combinedText
@@ -507,12 +516,12 @@ export function shouldBypassUnattemptedShortCircuitForVisualTask(task: any): boo
     /(?:^|[\s(])A\s*[:.)][\s\S]{1,220}\bB\s*[:.)][\s\S]{1,220}\bC\s*[:.)][\s\S]{1,220}\bD\s*[:.)]/i.test(
       combinedText
     ) ||
-    (Array.isArray(task.markingScheme?.marks) &&
-      task.markingScheme.marks.some((m: any) =>
-        /\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option|choice)\s+is)\s+\*?[A-H]\b/i.test(
-          `${m?.answer || ''} ${m?.comments || ''}`
-        )
-      ));
+    /^[A-H]$/i.test(schemeAnswer) ||
+    markEntries.some((m: any) =>
+      /\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option|choice)\s+is)\s+[*_]*[A-H][*_]*\b/i.test(
+        `${m?.answer || ''} ${m?.comments || ''}`
+      )
+    );
 
   return hasMcqOrCheckboxCue;
 }
@@ -1491,9 +1500,6 @@ export function buildUnattemptedQuestionResult(
   const questionId = String(task.questionNumber);
   const defaultPage = task.sourcePages?.[0] ?? 0;
   const subMaxMap = task.markingScheme?.subQuestionMaxScores || {};
-  const subKeys = Object.keys(subMaxMap).filter(
-    k => k !== questionId && k.startsWith(questionId) && Number(subMaxMap[k]) > 0
-  );
 
   const annotations: any[] = [];
 
@@ -1515,6 +1521,11 @@ export function buildUnattemptedQuestionResult(
     if (baseOfKey && normBaseQId && baseOfKey === normBaseQId) return true;
     return qOwnerRegex.test(trimmed);
   };
+
+  // Prefix-safe sub-question filter so paper-wide "10" (20m) is NEVER mistaken as a sub-part of "1" (1m)
+  const subKeys = Object.keys(subMaxMap).filter(
+    k => k !== questionId && keyBelongsToQuestion(k) && Number(subMaxMap[k]) > 0
+  );
 
   // When Generic-Mode blank tasks on scanned PDFs have no recovered sub-question scores (totalMarks = 0),
   // still discover sub-question labels from subQuestionPageMap so each blank sub-question gets a neutral pill.

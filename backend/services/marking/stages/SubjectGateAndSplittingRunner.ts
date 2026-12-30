@@ -21,6 +21,43 @@ import { emitEarlyExit } from './PipelineExitService.js';
 import { MarkingPromptService } from '../MarkingPromptService.js';
 import { assertNoEarlyMultiCoverPdf, buildDetectedPaperGroupsHelper, buildFreePageLimitExceededMessage, buildOverdraftLimitExceededMessage } from './PipelineQuotaHelpers.js';
 
+export function syncSinglePaperBucketState<TStd, TLight, TGeo>(params: {
+    standardizedPages: TStd[];
+    lightweightPages: TLight[];
+    geometryResults: TGeo[];
+    interceptedSchemeImages: string[];
+    paperBuckets: Array<{
+        standardizedPages: TStd[];
+        lightweightPages: TLight[];
+        geometryResults: TGeo[];
+        interceptedSchemeImages?: string[];
+    }>;
+}): {
+    standardizedPages: TStd[];
+    lightweightPages: TLight[];
+    geometryResults: TGeo[];
+    interceptedSchemeImages: string[];
+} {
+    const { paperBuckets } = params;
+    if (!Array.isArray(paperBuckets) || paperBuckets.length !== 1) {
+        return {
+            standardizedPages: params.standardizedPages,
+            lightweightPages: params.lightweightPages,
+            geometryResults: params.geometryResults,
+            interceptedSchemeImages: params.interceptedSchemeImages,
+        };
+    }
+    const bucket = paperBuckets[0];
+    return {
+        standardizedPages: bucket.standardizedPages,
+        lightweightPages: bucket.lightweightPages,
+        geometryResults: bucket.geometryResults,
+        interceptedSchemeImages: Array.isArray(bucket.interceptedSchemeImages)
+            ? bucket.interceptedSchemeImages
+            : params.interceptedSchemeImages,
+    };
+}
+
 export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, logStep,
@@ -1034,12 +1071,21 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
         files
     });
 
-    // If PaperSplitterService pruned a redundant blank Reference QP PDF from a single-paper upload,
-    // sync the active page arrays so downstream cover checks, page gating, and grading only process the student script.
-    if (paperBuckets.length === 1 && paperBuckets[0].standardizedPages.length < standardizedPages.length) {
-        standardizedPages = paperBuckets[0].standardizedPages;
-        lightweightPages = paperBuckets[0].lightweightPages;
-        geometryResults = paperBuckets[0].geometryResults;
+    // Always sync single-bucket state back onto active pipeline arrays so primary+continuation
+    // reordering (e.g. putting coded QP cover at index 0) and dropped partial MS screenshots apply
+    // even when total page count is unchanged.
+    if (paperBuckets.length === 1) {
+        const syncedBucket = syncSinglePaperBucketState({
+            standardizedPages,
+            lightweightPages,
+            geometryResults,
+            interceptedSchemeImages,
+            paperBuckets,
+        });
+        standardizedPages = syncedBucket.standardizedPages;
+        lightweightPages = syncedBucket.lightweightPages;
+        geometryResults = syncedBucket.geometryResults;
+        interceptedSchemeImages = syncedBucket.interceptedSchemeImages;
     }
 
     // Early multi-cover-page rejection for single combined student PDFs (even when paired with a separate MS PDF)

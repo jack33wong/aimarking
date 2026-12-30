@@ -9,6 +9,7 @@ import * as OutputAndPersistenceRunnerModule from '../services/marking/stages/Ou
 import * as ExamCatalogRepositoryModule from '../services/marking/catalog/ExamCatalogRepository.js';
 import * as AdminRoutesModule from '../routes/admin.js';
 import * as SchemeAndReindexRunnerModule from '../services/marking/stages/SchemeAndReindexRunner.js';
+import * as SubjectGateAndSplittingRunnerModule from '../services/marking/stages/SubjectGateAndSplittingRunner.js';
 import { runSchemeAndReindexStage } from '../services/marking/stages/SchemeAndReindexRunner.js';
 import {
   MarkingSchemeParserService,
@@ -2759,6 +2760,116 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(nestedPatch.data.totalMarks).toBe(100);
       expect(nestedPatch.data.totalQuestions).toBe(14);
       expect(nestedPatch.data.metadata.total_marks).toBe(100);
+    });
+
+    it('Test 13H: fixes sub-1798628106840-w410v8 root causes (single-bucket reorder sync, nested MCQ bypass, prefix-safe unattempted labels, blank-page remark guard, and pipelineCache sibling recovery)', () => {
+      // 1. Visual MCQ bypass must inspect nested questionMarks.answer / questionMarks.marks even with empty questionText
+      expect(
+        MarkingExecutorModule.shouldBypassUnattemptedShortCircuitForVisualTask({
+          questionNumber: '6',
+          questionText: '',
+          markingScheme: {
+            totalMarks: 1,
+            isGeneric: false,
+            questionMarks: {
+              answer: 'D',
+              marks: [{ mark: '1 mark', answer: 'The only correct answer is **D**' }],
+            },
+          },
+          isTargetedUserRemark: false,
+        })
+      ).toBe(true);
+
+      // 2. buildUnattemptedQuestionResult must never treat Q10 (20m) as a sub-question of Q1 (1m)
+      const q1Unattempted = MarkingExecutorModule.buildUnattemptedQuestionResult(
+        {
+          questionNumber: '1',
+          questionText: '',
+          sourcePages: [1],
+          mathBlocks: [],
+          markingScheme: {
+            isGeneric: false,
+            totalMarks: 1,
+            subQuestionMaxScores: { '1': 1, '10': 20 },
+          },
+          subQuestionPageMap: { '1': [1] },
+          classificationStudentWork: '',
+        } as any,
+        {},
+        1
+      );
+      expect(q1Unattempted.annotations.map((a: any) => a.subQuestion)).toEqual(['1']);
+
+      // 3. Single-bucket sync must ALWAYS adopt reordered standardizedPages and filtered interceptedSchemeImages even when page count matches
+      const syncFn = (SubjectGateAndSplittingRunnerModule as any).syncSinglePaperBucketState;
+      expect(typeof syncFn).toBe('function');
+      const synced = syncFn({
+        standardizedPages: [{ pageIndex: 0, originalFileName: 'cont.pdf' }, { pageIndex: 1, originalFileName: 'qp.pdf' }],
+        lightweightPages: [{ pageIndex: 0 }, { pageIndex: 1 }],
+        geometryResults: [{ is_cover_page: false }, { is_cover_page: true }],
+        interceptedSchemeImages: ['ms-1', 'ms-2', 'ms-3'],
+        paperBuckets: [
+          {
+            standardizedPages: [{ pageIndex: 0, originalFileName: 'qp.pdf' }, { pageIndex: 1, originalFileName: 'cont.pdf' }],
+            lightweightPages: [{ pageIndex: 0, tag: 'qp' }, { pageIndex: 1, tag: 'cont' }],
+            geometryResults: [{ is_cover_page: true }, { is_cover_page: false }],
+            interceptedSchemeImages: [],
+          },
+        ],
+      });
+      expect(synced.standardizedPages[0].originalFileName).toBe('qp.pdf');
+      expect(synced.interceptedSchemeImages).toEqual([]);
+
+      // 4. Remark blank-page guard must re-target Q6 away from "BLANK PAGE" to page index 3 containing Q6
+      const repairFn = (RemarkPipelineServiceModule as any).resolveRemarkTaskPagesForTargetQuestion;
+      expect(typeof repairFn).toBe('function');
+      const remarkTask: any = {
+        questionNumber: '6',
+        sourcePages: [4],
+        pageIndex: 4,
+        images: ['blank-img'],
+        imageData: 'blank-img',
+        mathBlocks: [{ text: 'BLANK PAGE' }],
+        subQuestionPageMap: { '6': [4] },
+      };
+      const repaired = repairFn({
+        task: remarkTask,
+        targetQNum: '6',
+        allPagesOcrData: [
+          { pageIndex: 0, ocrData: { text: 'Cover WEC13/01', mathBlocks: [] } },
+          { pageIndex: 1, ocrData: { text: 'Question 1 ... Total for Question 1 = 1 mark', mathBlocks: [] } },
+          { pageIndex: 2, ocrData: { text: 'Question 4 ... Total for Question 4 = 1 mark', mathBlocks: [] } },
+          { pageIndex: 3, ocrData: { text: '6 In October 2023 Apple... (Total for Question 6 = 1 mark)', mathBlocks: [{ text: 'Q6 block' }] } },
+          { pageIndex: 4, ocrData: { text: 'BLANK PAGE\nSECTION B STARTS ON THE NEXT PAGE', mathBlocks: [] } },
+        ],
+        standardizedPages: [
+          { pageIndex: 0, imageData: 'p0' },
+          { pageIndex: 1, imageData: 'p1' },
+          { pageIndex: 2, imageData: 'p2' },
+          { pageIndex: 3, imageData: 'p3-q6' },
+          { pageIndex: 4, imageData: 'p4-blank' },
+        ],
+      });
+      expect(repaired).toBe(true);
+      expect(remarkTask.sourcePages).toEqual([3]);
+      expect(remarkTask.pageIndex).toBe(3);
+      expect(remarkTask.images).toEqual(['p3-q6']);
+
+      // 5. Remark patch must recover prior sibling results from cacheData.allQuestionResults when assistant message lacks questionResponses
+      const extractPriorFn = (RemarkPipelineServiceModule as any).extractPriorResultsForRemarkPatch;
+      expect(typeof extractPriorFn).toBe('function');
+      const recovered = extractPriorFn({
+        cacheData: {
+          allQuestionResults: [
+            { questionNumber: '1', score: { awardedMarks: 0, totalMarks: 1, scoreText: '0/1' } },
+            { questionNumber: '6', score: { awardedMarks: 0, totalMarks: 1, scoreText: '0/1' } },
+            { questionNumber: '7', score: { awardedMarks: 26, totalMarks: 34, scoreText: '26/34' } },
+          ],
+        },
+        sessionMessages: [{ role: 'assistant', content: 'Marking completed' }],
+      });
+      expect(recovered).toHaveLength(3);
+      expect(recovered.map((q: any) => q.questionNumber)).toEqual(['1', '6', '7']);
     });
   });
 });
