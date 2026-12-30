@@ -11,6 +11,7 @@ import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { type MarkingScope, isPageInScope, isQuestionInScope } from './MarkingScopeUtils.js';
 import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
+import { recordPassiveFirestoreCacheHit } from '../../utils/ProductionCassetteRecorder.js';
 import {
   resolveSingleDbPaperCandidate,
   verifyCanaryChunkAndLateAnchor,
@@ -293,6 +294,7 @@ export class ClassificationService {
                 this.isCachedClassificationHealthy(parsedResults)
               ) {
                 console.log(`⚡ [CLASSIFICATION] Firestore SHA-256 cache HIT (${cacheKey.slice(0, 12)}, col=${firestoreCollection}) for ${images.length} page(s) — skipped LLM classification!`);
+                recordPassiveFirestoreCacheHit(firestoreCollection, cacheKey, cached);
                 if (this.classificationMemoryCache.size >= this.MEMORY_CACHE_MAX_ENTRIES) {
                   const oldestKey = this.classificationMemoryCache.keys().next().value;
                   if (oldestKey) this.classificationMemoryCache.delete(oldestKey);

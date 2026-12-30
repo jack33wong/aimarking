@@ -328,7 +328,6 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
   } else {
     process.env.EVAL_COLD_CACHE = 'true';
     process.env.EVAL_READONLY_CATALOG = 'true';
-    spies.push(wrapMethod(firebaseConfig, 'getFirestore', (() => null) as any));
     spies.push(
       wrapMethod(QuestionDetectionService.prototype, 'getExamPapersList', async () => [])
     );
@@ -343,6 +342,56 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       throw new Error(`CASSETTE_NOT_FOUND: ${cassettePath}`);
     }
     cassetteData = JSON.parse(fs.readFileSync(cassettePath, 'utf8')) as GoldenCassetteFile;
+
+    const cacheHits = cassetteData.firestoreCacheHits;
+    const hasCacheHits = Boolean(cacheHits && typeof cacheHits === 'object' && Object.keys(cacheHits).length > 0);
+    if (hasCacheHits) {
+      const getByFieldPath = (obj: any, fieldPath: string): any => {
+        return fieldPath.split('.').reduce((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), obj);
+      };
+      const fakeDb = {
+        collection: (colName: string) => ({
+          doc: (docId: string) => ({
+            get: async () => {
+              const key = `${colName}/${docId}`;
+              if (cacheHits && Object.prototype.hasOwnProperty.call(cacheHits, key)) {
+                const payload = cacheHits[key];
+                return { exists: true, id: docId, data: () => JSON.parse(JSON.stringify(payload)) };
+              }
+              return { exists: false, id: docId, data: () => undefined };
+            },
+            set: async () => undefined,
+          }),
+          where: (fieldPath: string, op: string, value: any) => {
+            const buildQuery = (maxResults?: number) => ({
+              limit: (n: number) => buildQuery(n),
+              get: async () => {
+                const prefix = `${colName}/`;
+                const matchedDocs: Array<{ id: string; data: () => any }> = [];
+                if (op === '==' && cacheHits) {
+                  for (const [key, payload] of Object.entries(cacheHits)) {
+                    if (!key.startsWith(prefix)) continue;
+                    if (getByFieldPath(payload, fieldPath) === value) {
+                      const docId = key.slice(prefix.length);
+                      matchedDocs.push({
+                        id: docId,
+                        data: () => JSON.parse(JSON.stringify(payload)),
+                      });
+                      if (maxResults !== undefined && matchedDocs.length >= maxResults) break;
+                    }
+                  }
+                }
+                return { empty: matchedDocs.length === 0, docs: matchedDocs };
+              },
+            });
+            return buildQuery();
+          },
+        }),
+      };
+      spies.push(wrapMethod(firebaseConfig, 'getFirestore', (() => fakeDb) as any));
+    } else {
+      spies.push(wrapMethod(firebaseConfig, 'getFirestore', (() => null) as any));
+    }
     cassetteData.entries.forEach((entry, idx) => {
       const exactArr = exactIndex.get(entry.exactKey) || [];
       exactArr.push(idx);

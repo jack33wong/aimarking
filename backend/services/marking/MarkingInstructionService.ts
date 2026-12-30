@@ -441,16 +441,27 @@ export class MarkingInstructionService {
       return a._y - b._y;
     });
 
-    const qLandmarkRegex = /^Q\s*(\d+)(?!\d|\s*[-·•.]?\s*(?:19|20)\d{2})/i;
+    const quantityRangeRegex = /^Q\s*\d+\s*(?:to|->|→|–|-|and|,|vs\.?|or|=|<|>|\/)\s*(?:Q\s*\d+|\d)/i;
+    const questionWordLandmarkRegex = /^Question\s+0*(\d+)\b/i;
+    const strictQLandmarkRegex = /^Q\s*0*(\d+)(?:\s*[.):\]]|\s*$)/i;
+    const looseQLandmarkRegex = /^Q\s*0*(\d+)(?!\d|\s*[-·•.]?\s*(?:19|20)\d{2})/i;
     const printedInstrLandmarkRegex = /\[PRINTED_INSTRUCTION\s*\[Q(\d+)[a-z0-9.()]*\]\]/i;
     const extractBlockLandmarkBaseQ = (b: any): string | null => {
-      const m1 = b._cleanText.match(qLandmarkRegex);
-      if (m1) return m1[1].replace(/^0+(?=\d)/, '');
-      const m2 = b._cleanText.match(printedInstrLandmarkRegex);
-      if (m2) return m2[1].replace(/^0+(?=\d)/, '');
+      const mPrinted = b._cleanText.match(printedInstrLandmarkRegex);
+      if (mPrinted) return mPrinted[1].replace(/^0+(?=\d)/, '');
       if (b._isInstruction && b._associatedQuestion) {
-        const m3 = String(b._associatedQuestion).trim().match(/^0*(\d+)/);
-        if (m3) return m3[1];
+        const mAssoc = String(b._associatedQuestion).trim().match(/^0*(\d+)/);
+        if (mAssoc) return mAssoc[1];
+      }
+      if (!quantityRangeRegex.test(b._cleanText)) {
+        const mWord = b._cleanText.match(questionWordLandmarkRegex);
+        if (mWord) return mWord[1].replace(/^0+(?=\d)/, '');
+        const mStrict = b._cleanText.match(strictQLandmarkRegex);
+        if (mStrict) return mStrict[1].replace(/^0+(?=\d)/, '');
+        if ((b as any)._isInstruction) {
+          const mLoose = b._cleanText.match(looseQLandmarkRegex);
+          if (mLoose) return mLoose[1].replace(/^0+(?=\d)/, '');
+        }
       }
       return null;
     };

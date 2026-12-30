@@ -78,6 +78,7 @@ import {
 import { refineMarkingPolicyWithIntent } from '../services/marking/stages/PolicyCompiler.js';
 import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
 import { ClassificationService } from '../services/marking/ClassificationService.js';
+import { scopeDuplicateMapperPages } from '../services/marking/DuplicateQuestionScopeService.js';
 import {
   resolveQuestionScoringMode,
   synthesizeHolisticRubricEvaluation,
@@ -3277,6 +3278,218 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
           isVerifiedSingleExamPaper: false,
         } as any)
       ).toThrow(/COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED|duplicate-question/i);
+    });
+
+    it('Test 13K: protects duplicate-question UX (prefix scoping S2-*, override, tie-breaker metadata, genuine reject) and fixes Economics Q1-to-Q2 Iron Dome fence truncation', async () => {
+      // Part A1: Legitimate multi-section exam gets S2-* prefixes and passes assertSinglePaperClassification
+      const rawMultiSectionMaps: any[] = [
+        {
+          pageIndex: 0,
+          category: 'questionAnswer',
+          questions: [
+            { questionNumber: '1', subQuestions: ['a'] },
+            { questionNumber: '2', subQuestions: ['a'] },
+          ],
+          flatQuestions: ['1a', '2a'],
+        },
+        {
+          pageIndex: 1,
+          category: 'questionAnswer',
+          questions: [
+            { questionNumber: '3', subQuestions: [] },
+          ],
+          flatQuestions: ['3'],
+        },
+        {
+          pageIndex: 2,
+          category: 'questionAnswer',
+          questions: [
+            { questionNumber: '1', subQuestions: ['a'] },
+            { questionNumber: '2', subQuestions: ['a'] },
+          ],
+          flatQuestions: ['1a', '2a'],
+        },
+        {
+          pageIndex: 3,
+          category: 'questionAnswer',
+          questions: [
+            { questionNumber: '3', subQuestions: [] },
+          ],
+          flatQuestions: ['3'],
+        },
+      ];
+      const scoped = scopeDuplicateMapperPages(rawMultiSectionMaps);
+      expect(scoped.didScope).toBe(true);
+      const sectionBLabels = scoped.pageMaps
+        .filter((pm: any) => pm.pageIndex >= 2)
+        .flatMap((pm: any) => pm.questions.map((q: any) => q.questionNumber));
+      expect(sectionBLabels).toEqual(['S2-1', 'S2-2', 'S2-3']);
+
+      const sectionResults: any[] = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: '1', text: 'Define gross domestic product and explain its limitations.', studentWorkLines: [{ text: 'GDP measures output...' }] },
+              { questionNumber: '2', text: 'Calculate the price elasticity of demand from the table.', studentWorkLines: [{ text: 'PED = -0.5' }] },
+            ],
+          },
+        },
+        {
+          pageIndex: 1,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: '3', text: 'Explain how fiscal policy reduces inflation in the short run.', studentWorkLines: [{ text: 'Lower spending shifts AD left' }] },
+            ],
+          },
+        },
+        {
+          pageIndex: 2,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: 'S2-1', text: 'Evaluate the role of central banks in maintaining financial stability.', studentWorkLines: [{ text: 'Interest rate rises curb credit' }] },
+              { questionNumber: 'S2-2', text: 'Analyse two causes of structural unemployment in developing economies.', studentWorkLines: [{ text: 'Skills mismatch reduces mobility' }] },
+            ],
+          },
+        },
+        {
+          pageIndex: 3,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: 'S2-3', text: 'Discuss whether tariffs improve domestic producer welfare.', studentWorkLines: [{ text: 'Tariffs protect infant industries' }] },
+            ],
+          },
+        },
+      ];
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(sectionResults, {
+          isPdf: true,
+          pageCount: 4,
+          fileName: 'two-section-exam.pdf',
+        })
+      ).not.toThrow();
+
+      // Part A2: User override ("Mark Paper Anyway") always succeeds even on genuine conflicting stems
+      const genuineCombined: any[] = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: '1', text: 'Solve the simultaneous equations for x and y showing steps.', studentWorkLines: [{ text: 'x = 2' }] },
+              { questionNumber: '2', text: 'Calculate the gradient of the curve at the stationary point showing all derivatives.', studentWorkLines: [{ text: '3x^2 + 4' }] },
+            ],
+          },
+        },
+        {
+          pageIndex: 4,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: '1', text: 'Describe the structure and function of mitochondria in cells.', studentWorkLines: [{ text: 'ATP synthesis' }] },
+              { questionNumber: '2', text: 'Explain how osmosis affects turgor pressure in plant tissues.', studentWorkLines: [{ text: 'Water enters vacuole' }] },
+            ],
+          },
+        },
+      ];
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(genuineCombined, {
+          isPdf: true,
+          pageCount: 8,
+          fileName: 'combined.pdf',
+          bypassDuplicateQuestionGuard: true,
+        })
+      ).not.toThrow();
+
+      // Part A3: verifySinglePaperClassification tie-breaker sends file/work/checksum metadata and clears borderline conflict
+      const textSpy = jest.spyOn(ModelProvider, 'callGeminiText').mockResolvedValueOnce({
+        content: JSON.stringify({ isDuplicatePackOrMultiPaper: false, reason: 'Single exam with merged continuation' }),
+      } as any);
+      const borderlineMerged: any[] = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: '8', text: 'Evaluate the benefits of organic growth to a supermarket like Lidl.', studentWorkLines: [{ text: 'Short draft note' }] },
+              { questionNumber: '9', text: 'Evaluate government intervention in Mexican labour markets.', studentWorkLines: [{ text: 'Draft plan' }] },
+            ],
+          },
+        },
+        {
+          pageIndex: 5,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              { questionNumber: '8', text: 'In 2020 three pharmaceutical firms illegally shared pricing data.', studentWorkLines: [{ text: 'Collusion raises prices' }] },
+              { questionNumber: '9', text: 'Labour market minimum wage increases disposable income globally.', studentWorkLines: [{ text: 'Workers gain income' }] },
+            ],
+          },
+        },
+      ];
+      await expect(
+        PaperSplitterService.verifySinglePaperClassification(borderlineMerged, {
+          isPdf: true,
+          pageCount: 6,
+          fileName: 'QP.pdf',
+          hasUploadedMarkingScheme: true,
+          sourceFileByPageIndex: new Map([
+            [0, 'QP.pdf'],
+            [5, 'Continuation.pdf'],
+          ]),
+          isVerifiedSingleExamPaper: true,
+        })
+      ).resolves.toBeUndefined();
+      expect(textSpy).toHaveBeenCalledTimes(1);
+      const tieBreakerUserPrompt = String(textSpy.mock.calls[0][1] || '');
+      expect(tieBreakerUserPrompt).toContain('[file=QP.pdf]');
+      expect(tieBreakerUserPrompt).toContain('[file=Continuation.pdf]');
+      expect(tieBreakerUserPrompt).toContain('[has-work]');
+      expect(tieBreakerUserPrompt).toContain('Primary PDF passed single-paper checksum verification.');
+      textSpy.mockRestore();
+
+      // Part A4: Genuine unverified combined PDF still rejects cleanly without override
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(genuineCombined, {
+          isPdf: true,
+          pageCount: 8,
+          fileName: 'combined.pdf',
+          hasUploadedMarkingScheme: false,
+          sourceFileByPageIndex: new Map([
+            [0, 'combined.pdf'],
+            [4, 'combined.pdf'],
+          ]),
+          isVerifiedSingleExamPaper: false,
+        })
+      ).toThrow(/COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED|duplicate-question/i);
+
+      // Part B: Economics "Q1 -> Q2" / "Q1 to Q2" quantity labels must NEVER slam the Iron Dome fence shut on Q9
+      const q9Blocks: any[] = [
+        { id: 'p2_ocr_0', pageIndex: 2, y: 100, coordinates: { x: 100, y: 100 }, text: 'Question 9' },
+        { id: 'p2_ocr_1', pageIndex: 2, y: 200, coordinates: { x: 100, y: 200 }, text: 'This graph shows minimum wage rising from W1 to W2' },
+        { id: 'p2_ocr_2', pageIndex: 2, y: 300, coordinates: { x: 100, y: 300 }, text: 'Q1 -> Q2 to a bigger increase from Q3 -> Q4' },
+        { id: 'p2_ocr_3', pageIndex: 2, y: 400, coordinates: { x: 100, y: 400 }, text: 'One economic benefit of government intervention is the NMW.' },
+        { id: 'p2_ocr_4', pageIndex: 2, y: 600, coordinates: { x: 100, y: 600 }, text: 'Q10. Evaluate collusion' },
+        { id: 'p2_ocr_5', pageIndex: 2, y: 700, coordinates: { x: 100, y: 700 }, text: 'Student work for Q10' },
+        { id: 'p3_ocr_0', pageIndex: 3, y: 100, coordinates: { x: 100, y: 100 }, text: 'Q1 to Q2 to an increase of Q3 to Q4 as there is more labour available' },
+        { id: 'p3_ocr_1', pageIndex: 3, y: 200, coordinates: { x: 100, y: 200 }, text: 'Another economic benefit is the 48-hour maximum working week.' },
+        { id: 'p3_ocr_2', pageIndex: 3, y: 300, coordinates: { x: 100, y: 300 }, text: 'In conclusion, government intervention improves worker welfare.' },
+      ];
+      const sanitizedQ9 = MarkingInstructionServiceModule.MarkingInstructionService.sanitizeOcrBlocks(
+        q9Blocks,
+        'Evaluate government intervention',
+        '9'
+      );
+      const keptIds = sanitizedQ9.map((b: any) => b.id);
+      expect(keptIds).toEqual(
+        expect.arrayContaining(['p2_ocr_1', 'p2_ocr_2', 'p2_ocr_3', 'p3_ocr_0', 'p3_ocr_1', 'p3_ocr_2'])
+      );
+      expect(keptIds).not.toContain('p2_ocr_4');
+      expect(keptIds).not.toContain('p2_ocr_5');
     });
   });
 });

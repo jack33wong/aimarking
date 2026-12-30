@@ -30,6 +30,7 @@ interface PassiveCassetteStore {
   maxEntries: number;
   maxBytes: number;
   truncated: boolean;
+  firestoreCacheHits: Record<string, any>;
 }
 
 const cassetteStorage = new AsyncLocalStorage<PassiveCassetteStore>();
@@ -74,6 +75,38 @@ function appendEntry(
     store.entries.push(fullEntry);
     store.estimatedBytes += byteLen;
     store.serviceCounts[entry.service] = (store.serviceCounts[entry.service] || 0) + 1;
+  } catch {
+    // Passive recording must never interrupt or fail user requests
+  }
+}
+
+/**
+ * Records a Firestore cache-hit document (e.g. `classificationCache`, Tier-0 `markingSchemes`)
+ * inside the active passive cassette so downloaded production cassettes can replay 100% offline.
+ * Safe no-op outside `runWithCassetteRecording`, and never stores `data:image/` payloads.
+ */
+export function recordPassiveFirestoreCacheHit(
+  collection: string,
+  docId: string,
+  data: any
+): void {
+  try {
+    const store = cassetteStorage.getStore();
+    if (!store || store.truncated) return;
+    if (!collection || !docId || !data || typeof data !== 'object') return;
+    const safeData = toJsonSafe(data);
+    const serialized = JSON.stringify(safeData);
+    if (!serialized || serialized.includes('data:image/')) return;
+    const byteLen = Buffer.byteLength(serialized, 'utf8');
+    if (store.estimatedBytes + byteLen > store.maxBytes) {
+      store.truncated = true;
+      return;
+    }
+    const key = `${collection}/${docId}`;
+    if (!(key in store.firestoreCacheHits)) {
+      store.firestoreCacheHits[key] = safeData;
+      store.estimatedBytes += byteLen;
+    }
   } catch {
     // Passive recording must never interrupt or fail user requests
   }
@@ -627,6 +660,7 @@ export async function runWithCassetteRecording<T>(
     maxEntries: opts?.maxEntries ?? DEFAULT_MAX_ENTRIES,
     maxBytes: opts?.maxBytes ?? DEFAULT_MAX_SERIALIZED_BYTES,
     truncated: false,
+    firestoreCacheHits: {},
   };
 
   return cassetteStorage.run(store, async () => {
@@ -646,8 +680,9 @@ export async function runWithCassetteRecording<T>(
               costUsd = 0;
             }
           }
+          const hasCacheHits = Object.keys(store.firestoreCacheHits).length > 0;
           const cassette: GoldenCassetteFile | null =
-            store.entries.length > 0
+            store.entries.length > 0 || hasCacheHits
               ? {
                   version: 1,
                   goldenId: store.goldenId,
@@ -657,6 +692,7 @@ export async function runWithCassetteRecording<T>(
                   callCount: store.entries.length,
                   serviceCounts: { ...store.serviceCounts },
                   entries: store.entries,
+                  ...(hasCacheHits ? { firestoreCacheHits: store.firestoreCacheHits } : {}),
                 }
               : null;
           await onFinish(cassette, {

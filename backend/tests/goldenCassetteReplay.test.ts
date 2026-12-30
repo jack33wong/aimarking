@@ -224,7 +224,7 @@ describe(
           const usageTracker = new UsageTracker();
           const submissionId = `golden-cassette-${spec.id}`;
           const result = await MarkingPipelineService.executePipeline(
-            { body: {}, user: { uid: 'golden-cassette-user' }, headers: {} } as any,
+            { body: {}, user: { uid: 'golden-cassette-user' }, userPlan: 'pro', headers: {} } as any,
             files,
             submissionId,
             {

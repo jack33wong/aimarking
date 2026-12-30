@@ -11,7 +11,9 @@ import { AdminAlertService } from '../services/AdminAlertService.js';
 import {
   runWithCassetteRecording,
   resetPassiveCassetteHooksForTesting,
+  recordPassiveFirestoreCacheHit,
 } from '../utils/ProductionCassetteRecorder.js';
+import * as firebaseConfig from '../config/firebase.js';
 import { installGoldenCassette } from './helpers/goldenCassette.js';
 
 describe('Golden Cassette Harness (Offline Self-Tests — $0.00)', () => {
@@ -477,5 +479,66 @@ describe('Passive Production Cassette Recorder & Alert Email Link ($0.00)', () =
     expect(mailArgs.html).toContain('https://storage.googleapis.com/bucket/session-cassettes/test.json.gz?sig=abc');
     expect(mailArgs.text).not.toMatch(/\brubric\b/i);
     expect(mailArgs.html).not.toMatch(/\brubric\b/i);
+  });
+
+  it('records non-base64 Firestore cache hits passively and replays them via mocked getFirestore', async () => {
+    let capturedCassette: any = null;
+    await runWithCassetteRecording(
+      'cache-hit-test',
+      async () => {
+        recordPassiveFirestoreCacheHit('classificationCache', 'abc123', {
+          expiresAtMs: Date.now() + 60_000,
+          resultsJson: JSON.stringify([{ pageIndex: 0, result: { category: 'questionAnswer', questions: [] } }]),
+        });
+        recordPassiveFirestoreCacheHit('markingSchemes', 'ms_doc_1', {
+          persistenceAudit: { sourcePdfSha256: 'deadbeef' },
+          questions: { '1': { totalMarks: 1, answer: 'B' } },
+        });
+        // Base64 image payloads must NEVER be stored
+        recordPassiveFirestoreCacheHit('classificationCache', 'bad_img', {
+          preview: 'data:image/jpeg;base64,/9j/4AAQ',
+        });
+      },
+      (cassette) => {
+        capturedCassette = cassette;
+      },
+      { forceEnable: true }
+    );
+
+    expect(capturedCassette).not.toBeNull();
+    expect(capturedCassette.firestoreCacheHits).toBeDefined();
+    expect(Object.keys(capturedCassette.firestoreCacheHits)).toEqual([
+      'classificationCache/abc123',
+      'markingSchemes/ms_doc_1',
+    ]);
+    expect(capturedCassette.firestoreCacheHits['classificationCache/bad_img']).toBeUndefined();
+
+    fs.writeFileSync(cassettePath, JSON.stringify(capturedCassette), 'utf8');
+    const handle = installGoldenCassette({
+      goldenId: 'cache-hit-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const db = firebaseConfig.getFirestore();
+      expect(db).not.toBeNull();
+      const clsSnap = await db!.collection('classificationCache').doc('abc123').get();
+      expect(clsSnap.exists).toBe(true);
+      expect(JSON.parse(clsSnap.data()!.resultsJson)).toHaveLength(1);
+
+      const msSnap = await db!
+        .collection('markingSchemes')
+        .where('persistenceAudit.sourcePdfSha256', '==', 'deadbeef')
+        .limit(1)
+        .get();
+      expect(msSnap.empty).toBe(false);
+      expect(msSnap.docs[0].data().questions['1'].answer).toBe('B');
+
+      const missingSnap = await db!.collection('classificationCache').doc('nope').get();
+      expect(missingSnap.exists).toBe(false);
+    } finally {
+      handle.restore();
+    }
   });
 });

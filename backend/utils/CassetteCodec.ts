@@ -39,6 +39,7 @@ export interface GoldenCassetteFile {
   callCount: number;
   serviceCounts: Record<string, number>;
   entries: CassetteEntry[];
+  firestoreCacheHits?: Record<string, any>;
 }
 
 export function sha256Hex(input: string | Buffer, len = 24): string {

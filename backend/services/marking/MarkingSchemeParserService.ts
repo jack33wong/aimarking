@@ -3,6 +3,7 @@ import { ModelProvider } from '../../utils/ModelProvider.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { isEvalColdCache, namespaceMemoryKey, resolveCacheCollection } from '../../utils/EvalEnvironment.js';
+import { recordPassiveFirestoreCacheHit } from '../../utils/ProductionCassetteRecorder.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
 import { QuestionDetectionService } from './questionDetectionService.js';
 import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix, combineQuestionAndPart } from '../../utils/TextNormalizationUtils.js';
@@ -1792,6 +1793,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                         const msDoc = msSnap.docs[0].data();
                         if (msDoc?.questions && Object.keys(msDoc.questions).length > 0 && !this.isStaleScopedLorCacheEntry(msDoc)) {
                             console.log(`⚡ [MarkingSchemeParser] Tier-0 Firestore markingSchemes exact SHA-256 HIT (${rawPdfSha256.slice(0, 12)}).`);
+                            recordPassiveFirestoreCacheHit('markingSchemes', msSnap.docs[0].id, msDoc);
                             const canonicalMs = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(msDoc)));
                             assertNoDuplicateQuestionsInMarkScheme(canonicalMs, sourceFileName);
                             if (this.memoryCache.size > 100) {
