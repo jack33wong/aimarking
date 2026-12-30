@@ -2664,5 +2664,101 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       // Non-Economics subject must not receive Economics addendum
       expect(resolvePack('Biology', 'GCSE', 'AQA')).toBeNull();
     });
+
+    it('Test 13G: computes fullExamPapers totalMarks consistently from questions array (including nested sub-questions)', () => {
+      const computeFn = (AdminRoutesModule as any).computeFullExamPaperTotalMarks;
+      expect(typeof computeFn).toBe('function');
+
+      const wec11MissingQ1 = [
+        { question_number: '2', marks: 1, sub_questions: [] },
+        { question_number: '3', marks: 1, sub_questions: [] },
+        { question_number: '4', marks: 1, sub_questions: [] },
+        { question_number: '5', marks: 1, sub_questions: [] },
+        { question_number: '6', marks: 1, sub_questions: [] },
+        { question_number: '7', marks: 4, sub_questions: [] },
+        { question_number: '8', marks: 4, sub_questions: [] },
+        { question_number: '9', marks: 4, sub_questions: [] },
+        { question_number: '10', marks: 4, sub_questions: [] },
+        { question_number: '11', marks: 4, sub_questions: [] },
+        {
+          question_number: '12',
+          marks: 34,
+          sub_questions: [
+            { question_part: 'a', marks: 2 },
+            { question_part: 'b', marks: 4 },
+            { question_part: 'c', marks: 6 },
+            { question_part: 'd', marks: 8 },
+            { question_part: 'e', marks: 14 },
+          ],
+        },
+        { question_number: '13', marks: 20, sub_questions: [] },
+        { question_number: '14', marks: 20, sub_questions: [] },
+      ];
+      expect(computeFn(wec11MissingQ1)).toBe(99);
+
+      const wec11Complete = [{ question_number: '1', marks: 1, sub_questions: [] }, ...wec11MissingQ1];
+      expect(computeFn(wec11Complete)).toBe(100);
+
+      // Uses Math.max(parentMark, subSum) when parent mark is stale/smaller
+      expect(
+        computeFn([
+          {
+            question_number: '1',
+            marks: 5,
+            sub_questions: [
+              { question_part: 'a', marks: 3 },
+              { question_part: 'b', marks: 4 },
+            ],
+          },
+        ])
+      ).toBe(7);
+      expect(computeFn([])).toBe(0);
+
+      // buildAdminCollectionPatchPayload: strips client-only keys, syncs flat totals, and preserves nested data wrappers
+      const buildPatch = (AdminRoutesModule as any).buildAdminCollectionPatchPayload;
+      expect(typeof buildPatch).toBe('function');
+
+      const flatPatch = buildPatch(
+        'fullExamPapers',
+        {
+          id: 'wrong_id',
+          _isNormalized: true,
+          isFullyLoaded: true,
+          isLoadingDetails: false,
+          metadata: { exam_code: 'WEC11/01', total_marks: 99, total_questions: 13 },
+          questions: wec11Complete,
+        },
+        {}
+      );
+      expect(flatPatch.id).toBeUndefined();
+      expect(flatPatch._isNormalized).toBeUndefined();
+      expect(flatPatch.isFullyLoaded).toBeUndefined();
+      expect(flatPatch.isLoadingDetails).toBeUndefined();
+      expect(flatPatch.totalMarks).toBe(100);
+      expect(flatPatch.totalQuestions).toBe(14);
+      expect(flatPatch.metadata.total_marks).toBe(100);
+      expect(flatPatch.metadata.total_questions).toBe(14);
+
+      const nestedPatch = buildPatch(
+        'fullExamPapers',
+        {
+          _isNormalized: true,
+          metadata: { exam_code: 'WEC11/01', total_marks: 99, total_questions: 13 },
+          questions: wec11Complete,
+        },
+        {
+          data: {
+            metadata: { exam_code: 'WEC11/01', total_marks: 99, total_questions: 13 },
+            questions: wec11MissingQ1,
+          },
+        }
+      );
+      expect(nestedPatch.totalMarks).toBe(100);
+      expect(nestedPatch.totalQuestions).toBe(14);
+      expect(nestedPatch.data.questions).toHaveLength(14);
+      expect(nestedPatch.data.totalMarks).toBe(100);
+      expect(nestedPatch.data.totalQuestions).toBe(14);
+      expect(nestedPatch.data.metadata.total_marks).toBe(100);
+    });
   });
 });

@@ -623,6 +623,7 @@ function AdminPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [isRawEditMode, setIsRawEditMode] = useState(false);
   const [rawJsonBuffer, setRawJsonBuffer] = useState('');
+  const [rawEditError, setRawEditError] = useState(null);
 
   // Edit Mode State for Marking Schemes
   const [isMarkingSchemeEditing, setIsMarkingSchemeEditing] = useState(false);
@@ -1326,6 +1327,9 @@ function AdminPage() {
     setEditedExamData(normalizeExamContent(JSON.parse(JSON.stringify(examData))));
     setEditingId(entry.id);
     setIsEditing(true);
+    setIsRawEditMode(false);
+    setRawJsonBuffer('');
+    setRawEditError(null);
     setExpandedJsonId(entry.id); // Ensure it's expanded
   }, []);
 
@@ -1335,6 +1339,7 @@ function AdminPage() {
     setEditingId(null);
     setIsRawEditMode(false);
     setRawJsonBuffer('');
+    setRawEditError(null);
   }, []);
 
   // Marking Scheme Edit Helpers
@@ -1408,6 +1413,7 @@ function AdminPage() {
   }, [isExaminerReportRawEditMode, editedExaminerReportData, examinerReportRawJsonBuffer]);
 
   const toggleRawEditMode = useCallback(() => {
+    setRawEditError(null);
     if (!isRawEditMode) {
       // Switching TO Raw
       setRawJsonBuffer(JSON.stringify(editedExamData, null, 2));
@@ -1419,7 +1425,9 @@ function AdminPage() {
         setEditedExamData(parsed);
         setIsRawEditMode(false);
       } catch (e) {
-        setError(`Invalid JSON: ${e.message}`);
+        const msg = `Invalid JSON: ${e.message}`;
+        setRawEditError(msg);
+        setError(msg);
         setTimeout(() => setError(null), 3000);
       }
     }
@@ -1628,6 +1636,7 @@ function AdminPage() {
   const saveExamPaperChanges = useCallback(async () => {
     if (!editingId) return;
 
+    setRawEditError(null);
     let finalData = editedExamData;
 
     // If in raw mode, parse the buffer first
@@ -1635,26 +1644,37 @@ function AdminPage() {
       try {
         finalData = JSON.parse(rawJsonBuffer);
       } catch (e) {
-        setError(`Cannot save: Invalid JSON structure. ${e.message}`);
+        const msg = `Cannot save: Invalid JSON structure. ${e.message}`;
+        setRawEditError(msg);
+        setError(msg);
         setTimeout(() => setError(null), 5000);
         return;
       }
     }
 
-    if (!finalData) return;
+    if (!finalData || typeof finalData !== 'object') return;
+
+    // Strip client-only UI metadata before sending PATCH
+    const { _isNormalized, isFullyLoaded, isLoadingDetails, id: _ignoredId, ...payloadToSend } = finalData;
 
     setIsSaving(true);
     try {
-      const authToken = await getAuthToken();
-      await ApiClient.patch(`/api/admin/json/collections/fullExamPapers/${editingId}`, finalData);
+      await getAuthToken();
+      const response = await ApiClient.patch(`/api/admin/json/collections/fullExamPapers/${editingId}`, payloadToSend);
+      const savedEntry = response?.data?.entry
+        ? normalizeExamContent(response.data.entry)
+        : normalizeExamContent(payloadToSend);
 
-      // Update local state
+      // Update BOTH top-level fields and nested entry.data so every view reflects the saved result
       setJsonEntries(prev => prev.map(entry => {
         if (entry.id === editingId) {
-          if (entry.data) {
-            return { ...entry, data: { ...entry.data, ...finalData } };
-          }
-          return { ...entry, ...finalData };
+          return {
+            ...entry,
+            ...savedEntry,
+            id: entry.id,
+            data: savedEntry.data || savedEntry,
+            isFullyLoaded: true,
+          };
         }
         return entry;
       }));
@@ -1665,10 +1685,13 @@ function AdminPage() {
       setEditingId(null);
       setIsRawEditMode(false);
       setRawJsonBuffer('');
+      setRawEditError(null);
       setTimeout(() => setError(null), 3000);
     } catch (error) {
       console.error('Error saving changes:', error);
-      setError(`Failed to save changes: ${error.message}`);
+      const msg = error?.response?.data?.error || error.message;
+      setRawEditError(`Failed to save changes: ${msg}`);
+      setError(`Failed to save changes: ${msg}`);
     } finally {
       setIsSaving(false);
     }
@@ -3185,8 +3208,8 @@ function AdminPage() {
                           const subQuestionCount = examMeta.questionsWithSubQuestions || examMeta.questions_with_subquestions ||
                             questionsList.reduce((total, q) => total + ((q.subQuestions || q.sub_questions) ? (q.subQuestions || q.sub_questions).length : 0), 0);
 
-                          // Calculate total marks: prefer exact backend calc (needed for listOnly mode), fallback to local calc
-                          const totalMarks = examData.totalMarks !== undefined ? examData.totalMarks : calculateExamTotalMarks(questionsList);
+                          // Calculate total marks: prefer live questions array sum when loaded so stale stored totalMarks never causes jump on expand
+                          const totalMarks = questionsList.length > 0 ? calculateExamTotalMarks(questionsList) : (examData.totalMarks ?? 0);
 
 
                           // Check if marking scheme and grade boundary exist
@@ -3477,6 +3500,12 @@ function AdminPage() {
                                               </div>
                                             </div>
 
+                                            {isEditing && editingId === entry.id && rawEditError && (
+                                              <div className="alert alert-error" style={{ marginTop: '12px' }}>
+                                                {rawEditError}
+                                              </div>
+                                            )}
+
                                             {/* Use edited data if in edit mode for this entry */}
                                             {(() => {
                                               const displayData = (isEditing && editingId === entry.id) ? editedExamData : examData;
@@ -3488,7 +3517,10 @@ function AdminPage() {
                                                     <textarea
                                                       className="admin-form-control raw-json-textarea"
                                                       value={rawJsonBuffer}
-                                                      onChange={(e) => setRawJsonBuffer(e.target.value)}
+                                                      onChange={(e) => {
+                                                        setRawJsonBuffer(e.target.value);
+                                                        if (rawEditError) setRawEditError(null);
+                                                      }}
                                                       rows={30}
                                                       style={{ height: '70vh', marginTop: '16px' }}
                                                     />

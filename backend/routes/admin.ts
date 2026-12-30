@@ -38,6 +38,113 @@ export function normalizeManualExamPaperUpload(data: any): { docId: string; clea
   return { docId, cleanData: { ...rest, id: docId } };
 }
 
+export function computeFullExamPaperTotalMarks(questions: any[]): number {
+  if (!Array.isArray(questions) || questions.length === 0) return 0;
+  const getQuestionMarksRecursive = (q: any): number => {
+    const pMark = parseFloat(q?.marks) || parseFloat(q?.max_marks) || parseFloat(q?.total_marks) || 0;
+    const subQs = q?.subQuestions || q?.sub_questions || [];
+    if (!Array.isArray(subQs) || subQs.length === 0) return pMark;
+    const subSum = subQs.reduce((total: number, sq: any) => total + getQuestionMarksRecursive(sq), 0);
+    return Math.max(pMark, subSum);
+  };
+  return questions.reduce((sum: number, q: any) => sum + getQuestionMarksRecursive(q), 0);
+}
+
+export function buildAdminCollectionPatchPayload(
+  collectionName: string,
+  updateData: any,
+  existingDocData?: any
+): Record<string, any> {
+  if (!updateData || typeof updateData !== 'object' || Array.isArray(updateData)) {
+    return {};
+  }
+  const { _isNormalized, isFullyLoaded, isLoadingDetails, id, ...cleaned } = updateData;
+
+  if (collectionName !== 'fullExamPapers') {
+    return cleaned;
+  }
+
+  const existingHasNestedDataQuestions = Boolean(
+    existingDocData?.data &&
+      typeof existingDocData.data === 'object' &&
+      Array.isArray(existingDocData.data.questions)
+  );
+
+  // Nested existing doc received an unwrapped flat payload (e.g. from AdminPage enableEditMode)
+  if (existingHasNestedDataQuestions && !cleaned.data && Array.isArray(cleaned.questions)) {
+    const syncedTotalMarks = computeFullExamPaperTotalMarks(cleaned.questions);
+    const syncedCount = cleaned.questions.length;
+    const syncedMetadata =
+      cleaned.metadata && typeof cleaned.metadata === 'object'
+        ? {
+            ...cleaned.metadata,
+            total_marks: syncedTotalMarks,
+            total_questions: syncedCount,
+          }
+        : undefined;
+    return {
+      ...cleaned,
+      totalMarks: syncedTotalMarks,
+      totalQuestions: syncedCount,
+      ...(syncedMetadata ? { metadata: syncedMetadata } : {}),
+      data: {
+        ...existingDocData.data,
+        ...cleaned,
+        totalMarks: syncedTotalMarks,
+        totalQuestions: syncedCount,
+        ...(syncedMetadata ? { metadata: syncedMetadata } : {}),
+      },
+    };
+  }
+
+  // Explicitly nested payload
+  if (cleaned.data && typeof cleaned.data === 'object' && Array.isArray(cleaned.data.questions)) {
+    const syncedTotalMarks = computeFullExamPaperTotalMarks(cleaned.data.questions);
+    const syncedCount = cleaned.data.questions.length;
+    const syncedDataMetadata =
+      cleaned.data.metadata && typeof cleaned.data.metadata === 'object'
+        ? {
+            ...cleaned.data.metadata,
+            total_marks: syncedTotalMarks,
+            total_questions: syncedCount,
+          }
+        : undefined;
+    return {
+      ...cleaned,
+      totalMarks: syncedTotalMarks,
+      totalQuestions: syncedCount,
+      data: {
+        ...cleaned.data,
+        totalMarks: syncedTotalMarks,
+        totalQuestions: syncedCount,
+        ...(syncedDataMetadata ? { metadata: syncedDataMetadata } : {}),
+      },
+    };
+  }
+
+  // Standard flat fullExamPapers payload
+  if (Array.isArray(cleaned.questions)) {
+    const syncedTotalMarks = computeFullExamPaperTotalMarks(cleaned.questions);
+    const syncedCount = cleaned.questions.length;
+    return {
+      ...cleaned,
+      totalMarks: syncedTotalMarks,
+      totalQuestions: syncedCount,
+      ...(cleaned.metadata && typeof cleaned.metadata === 'object'
+        ? {
+            metadata: {
+              ...cleaned.metadata,
+              total_marks: syncedTotalMarks,
+              total_questions: syncedCount,
+            },
+          }
+        : {}),
+    };
+  }
+
+  return cleaned;
+}
+
 /**
  * Helper to validate exam paper questions for 0 marks
  * Returns error message if invalid, null if valid
@@ -159,14 +266,7 @@ router.get('/json/collections/:collectionName', async (req: Request, res: Respon
             if (collectionName === 'fullExamPapers') {
               // Pre-calculate total marks before deleting questions
               if (data.questions && Array.isArray(data.questions)) {
-                const getQuestionMarksRecursive = (q: any): number => {
-                  const pMark = parseFloat(q.marks) || parseFloat(q.max_marks) || parseFloat(q.total_marks) || 0;
-                  const subQs = q.subQuestions || q.sub_questions || [];
-                  if (!Array.isArray(subQs) || subQs.length === 0) return pMark;
-                  const subSum = subQs.reduce((total: number, sq: any) => total + getQuestionMarksRecursive(sq), 0);
-                  return Math.max(pMark, subSum);
-                };
-                data.totalMarks = data.questions.reduce((sum: number, q: any) => sum + getQuestionMarksRecursive(q), 0);
+                data.totalMarks = computeFullExamPaperTotalMarks(data.questions);
               }
               delete data.questions;
             } else if (collectionName === 'markingSchemes') {
@@ -205,8 +305,8 @@ router.get('/json/collections/:collectionName', async (req: Request, res: Respon
           const persistenceType = data.persistenceType || (isAuto ? 'auto' : 'manual');
 
           const entry = {
-            id: doc.id,
             ...data,
+            id: doc.id,
             persistenceType,
             isAutoPersisted: isAuto,
             normalizedSeries,
@@ -279,11 +379,16 @@ router.get('/json/collections/:collectionName/:id', async (req: Request, res: Re
 
         const isAuto = Boolean(data?.isAutoPersisted || data?.autoCataloged || data?.persistenceType === 'auto');
         const persistenceType = data?.persistenceType || (isAuto ? 'auto' : 'manual');
+        const computedTotalMarks =
+          collectionName === 'fullExamPapers' && Array.isArray(data?.questions)
+            ? computeFullExamPaperTotalMarks(data.questions)
+            : data?.totalMarks;
 
         res.json({
           entry: {
-            id: doc.id,
             ...data,
+            id: doc.id,
+            ...(computedTotalMarks !== undefined ? { totalMarks: computedTotalMarks } : {}),
             persistenceType,
             isAutoPersisted: isAuto,
             normalizedSeries,
@@ -832,9 +937,11 @@ router.patch('/json/collections/:collectionName/:entryId', async (req: Request, 
     const { collectionName, entryId } = req.params;
     const updateData = req.body;
 
-    if (!updateData) {
+    if (!updateData || typeof updateData !== 'object' || Array.isArray(updateData)) {
       return res.status(400).json({ error: 'Update data is required' });
     }
+
+    const nowIso = new Date().toISOString();
 
     // Update in Firestore if available
     const db = getFirestore();
@@ -847,34 +954,67 @@ router.patch('/json/collections/:collectionName/:entryId', async (req: Request, 
           return res.status(404).json({ error: 'Entry not found' });
         }
 
-        // Merge update data
+        const existingData = doc.data() || {};
+        const payloadToSave = buildAdminCollectionPatchPayload(collectionName, updateData, existingData);
+
         await docRef.set({
-          ...updateData,
-          updatedAt: new Date().toISOString()
+          ...payloadToSave,
+          updatedAt: nowIso
         }, { merge: true });
 
+        const mergedEntry: Record<string, any> = {
+          ...existingData,
+          ...payloadToSave,
+          id: doc.id,
+          updatedAt: nowIso
+        };
+        if (collectionName === 'fullExamPapers') {
+          const qs = Array.isArray(mergedEntry.questions)
+            ? mergedEntry.questions
+            : (Array.isArray(mergedEntry.data?.questions) ? mergedEntry.data.questions : null);
+          if (qs) {
+            mergedEntry.totalMarks = computeFullExamPaperTotalMarks(qs);
+          }
+        }
+
+        return res.json({
+          message: 'Entry updated successfully',
+          collectionName,
+          entryId,
+          entry: mergedEntry
+        });
       } catch (firestoreError) {
         console.error('Firestore update error:', firestoreError);
-        // Continue with mock data
+        const errMsg = firestoreError instanceof Error ? firestoreError.message : String(firestoreError);
+        return res.status(500).json({ error: `Failed to persist update to Firestore: ${errMsg}` });
       }
     }
 
-    // Update in mock data
+    // Update in mock data (when Firebase is unavailable)
+    let updatedMockEntry: Record<string, any> | undefined;
     if (mockData[collectionName]) {
       const index = mockData[collectionName].findIndex(entry => entry.id === entryId);
       if (index !== -1) {
-        mockData[collectionName][index] = {
+        const payloadToSave = buildAdminCollectionPatchPayload(
+          collectionName,
+          updateData,
+          mockData[collectionName][index]
+        );
+        updatedMockEntry = {
           ...mockData[collectionName][index],
-          ...updateData,
-          updatedAt: new Date().toISOString()
+          ...payloadToSave,
+          id: entryId,
+          updatedAt: nowIso
         };
+        mockData[collectionName][index] = updatedMockEntry;
       }
     }
 
     res.json({
       message: 'Entry updated successfully',
       collectionName,
-      entryId
+      entryId,
+      ...(updatedMockEntry ? { entry: updatedMockEntry } : {})
     });
   } catch (error) {
     console.error('Update entry error:', error);

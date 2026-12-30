@@ -823,6 +823,8 @@ export class ExamCatalogRepository {
         .replace(/\s+/g, ' ')
         .trim();
 
+      const persistedTotalMarks = reconciledTotal > 0 ? reconciledTotal : totalPaperMarks;
+
       const metadataBlock = {
         exam_board: board,
         subject,
@@ -833,7 +835,7 @@ export class ExamCatalogRepository {
         exam_series: examSeries,
         canonicalSittingKey: canonicalSitting.canonicalSittingKey || undefined,
         total_questions: questionsArray.length,
-        total_marks: totalPaperMarks,
+        total_marks: persistedTotalMarks,
       };
 
       await db.collection('fullExamPapers').doc(docId).set({
@@ -841,7 +843,7 @@ export class ExamCatalogRepository {
         questions: questionsArray,
         totalQuestions: questionsArray.length,
         totalSubQuestions,
-        totalMarks: totalPaperMarks,
+        totalMarks: persistedTotalMarks,
         hasMarkingScheme: true,
         autoPersistVersion: AUTO_PERSIST_SCHEMA_VERSION,
         persistenceType: 'auto',
