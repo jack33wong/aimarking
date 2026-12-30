@@ -30,6 +30,19 @@ export interface CassetteEntry {
   response: any;
 }
 
+export interface CassettePreInspectCache {
+  pdfRolesBySha256?: Record<string, any>;
+  fileGeosBySha256?: Record<string, any[]>;
+  consumedGeometry?: {
+    reusedByFileAndPage: Record<string, any>;
+    reusedByFileSha256AndPage?: Record<string, any>;
+    reusedPageCount: number;
+    matchedPaper?: any;
+    catalogedScheme?: any;
+    extractedMeta?: any;
+  };
+}
+
 export interface GoldenCassetteFile {
   version: 1;
   goldenId: string;
@@ -40,6 +53,7 @@ export interface GoldenCassetteFile {
   serviceCounts: Record<string, number>;
   entries: CassetteEntry[];
   firestoreCacheHits?: Record<string, any>;
+  preInspectCache?: CassettePreInspectCache;
 }
 
 export function sha256Hex(input: string | Buffer, len = 24): string {

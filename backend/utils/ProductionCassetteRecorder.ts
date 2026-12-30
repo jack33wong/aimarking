@@ -7,6 +7,7 @@ import { QuestionDetectionService } from '../services/marking/questionDetectionS
 import { DigitalPaperStructureService } from '../services/marking/DigitalPaperStructureService.js';
 import {
   type CassetteEntry,
+  type CassettePreInspectCache,
   type CassetteServiceName,
   type GoldenCassetteFile,
   buildBinaryKeys,
@@ -18,8 +19,8 @@ import {
   toJsonSafe,
 } from './CassetteCodec.js';
 
-const DEFAULT_MAX_ENTRIES = 250;
-const DEFAULT_MAX_SERIALIZED_BYTES = 12 * 1024 * 1024; // 12 MB raw JSON (~1 MB gzipped)
+const DEFAULT_MAX_ENTRIES = 400;
+const DEFAULT_MAX_SERIALIZED_BYTES = 32 * 1024 * 1024; // 32 MB raw JSON (~2-3 MB gzipped)
 
 interface PassiveCassetteStore {
   goldenId: string;
@@ -31,6 +32,7 @@ interface PassiveCassetteStore {
   maxBytes: number;
   truncated: boolean;
   firestoreCacheHits: Record<string, any>;
+  preInspectCache: CassettePreInspectCache;
 }
 
 const cassetteStorage = new AsyncLocalStorage<PassiveCassetteStore>();
@@ -107,6 +109,108 @@ export function recordPassiveFirestoreCacheHit(
       store.firestoreCacheHits[key] = safeData;
       store.estimatedBytes += byteLen;
     }
+  } catch {
+    // Passive recording must never interrupt or fail user requests
+  }
+}
+
+function safeStorePayload(
+  store: PassiveCassetteStore | undefined,
+  payload: any
+): { safeData: any; byteLen: number } | null {
+  if (!store || store.truncated) return null;
+  const safeData = toJsonSafe(payload);
+  const serialized = JSON.stringify(safeData);
+  if (!serialized || serialized.includes('data:image/')) return null;
+  const byteLen = Buffer.byteLength(serialized, 'utf8');
+  if (store.estimatedBytes + byteLen > store.maxBytes) {
+    store.truncated = true;
+    return null;
+  }
+  return { safeData, byteLen };
+}
+
+export function recordPassivePdfRoleCacheHit(sha256: string, result: any): void {
+  try {
+    if (!sha256 || !result || typeof result !== 'object') return;
+    const store = cassetteStorage.getStore();
+    const prepared = safeStorePayload(store, result);
+    if (!store || !prepared) return;
+    if (!store.preInspectCache.pdfRolesBySha256) {
+      store.preInspectCache.pdfRolesBySha256 = {};
+    }
+    if (!(sha256 in store.preInspectCache.pdfRolesBySha256)) {
+      store.preInspectCache.pdfRolesBySha256[sha256] = prepared.safeData;
+      store.estimatedBytes += prepared.byteLen;
+    }
+  } catch {
+    // Passive recording must never interrupt or fail user requests
+  }
+}
+
+export function recordPassivePreInspectFileGeos(sha256: string, geos: any[]): void {
+  try {
+    if (!sha256 || !Array.isArray(geos) || geos.length === 0) return;
+    const store = cassetteStorage.getStore();
+    const prepared = safeStorePayload(store, geos);
+    if (!store || !prepared) return;
+    if (!store.preInspectCache.fileGeosBySha256) {
+      store.preInspectCache.fileGeosBySha256 = {};
+    }
+    if (!(sha256 in store.preInspectCache.fileGeosBySha256)) {
+      store.preInspectCache.fileGeosBySha256[sha256] = prepared.safeData;
+      store.estimatedBytes += prepared.byteLen;
+    }
+  } catch {
+    // Passive recording must never interrupt or fail user requests
+  }
+}
+
+export function recordPassivePreInspectConsumedGeometry(
+  reuse: {
+    reusedByFileAndPage?: Map<string, any>;
+    reusedPageCount: number;
+    matchedPaper?: any;
+    catalogedScheme?: any;
+    extractedMeta?: any;
+  },
+  files?: Array<{ buffer?: Buffer }>
+): void {
+  try {
+    if (!reuse || typeof reuse !== 'object') return;
+    const store = cassetteStorage.getStore();
+    if (!store || store.truncated) return;
+    const plainReused: Record<string, any> = {};
+    const shaReused: Record<string, any> = {};
+    if (reuse.reusedByFileAndPage instanceof Map) {
+      for (const [k, v] of reuse.reusedByFileAndPage.entries()) {
+        plainReused[k] = v;
+        if (Array.isArray(files)) {
+          const sepIdx = k.indexOf(':');
+          if (sepIdx > 0) {
+            const fileIdx = Number(k.slice(0, sepIdx));
+            const pagePart = k.slice(sepIdx + 1);
+            const buf = Number.isInteger(fileIdx) && fileIdx >= 0 ? files[fileIdx]?.buffer : undefined;
+            if (buf && buf.length > 0) {
+              const sha = sha256Hex(buf, 64);
+              shaReused[`${sha}:${pagePart}`] = v;
+            }
+          }
+        }
+      }
+    }
+    const payload = {
+      reusedByFileAndPage: plainReused,
+      ...(Object.keys(shaReused).length > 0 ? { reusedByFileSha256AndPage: shaReused } : {}),
+      reusedPageCount: Number(reuse.reusedPageCount || Object.keys(plainReused).length),
+      ...(reuse.matchedPaper !== undefined ? { matchedPaper: reuse.matchedPaper } : {}),
+      ...(reuse.catalogedScheme !== undefined ? { catalogedScheme: reuse.catalogedScheme } : {}),
+      ...(reuse.extractedMeta !== undefined ? { extractedMeta: reuse.extractedMeta } : {}),
+    };
+    const prepared = safeStorePayload(store, payload);
+    if (!prepared) return;
+    store.preInspectCache.consumedGeometry = prepared.safeData;
+    store.estimatedBytes += prepared.byteLen;
   } catch {
     // Passive recording must never interrupt or fail user requests
   }
@@ -661,6 +765,7 @@ export async function runWithCassetteRecording<T>(
     maxBytes: opts?.maxBytes ?? DEFAULT_MAX_SERIALIZED_BYTES,
     truncated: false,
     firestoreCacheHits: {},
+    preInspectCache: {},
   };
 
   return cassetteStorage.run(store, async () => {
@@ -681,8 +786,13 @@ export async function runWithCassetteRecording<T>(
             }
           }
           const hasCacheHits = Object.keys(store.firestoreCacheHits).length > 0;
+          const hasPreInspectCache = Boolean(
+            store.preInspectCache.pdfRolesBySha256 ||
+            store.preInspectCache.fileGeosBySha256 ||
+            store.preInspectCache.consumedGeometry
+          );
           const cassette: GoldenCassetteFile | null =
-            store.entries.length > 0 || hasCacheHits
+            store.entries.length > 0 || hasCacheHits || hasPreInspectCache
               ? {
                   version: 1,
                   goldenId: store.goldenId,
@@ -693,6 +803,7 @@ export async function runWithCassetteRecording<T>(
                   serviceCounts: { ...store.serviceCounts },
                   entries: store.entries,
                   ...(hasCacheHits ? { firestoreCacheHits: store.firestoreCacheHits } : {}),
+                  ...(hasPreInspectCache ? { preInspectCache: store.preInspectCache } : {}),
                 }
               : null;
           await onFinish(cassette, {

@@ -4,6 +4,10 @@ import { ImageGeometryService, type GeometryAnalysisResult, type PdfDocumentRole
 import { PdfProcessingService } from '../pdf/PdfProcessingService.js';
 import { ImageUtils } from '../../utils/ImageUtils.js';
 import { UsageTracker } from '../../utils/UsageTracker.js';
+import {
+  recordPassivePreInspectFileGeos,
+  recordPassivePreInspectConsumedGeometry,
+} from '../../utils/ProductionCassetteRecorder.js';
 import { AdminAlertService } from '../AdminAlertService.js';
 import { UserFacingError } from '../../utils/UserFacingError.js';
 import { hasVerifiedUnofficialGeometryFlag } from './MarkingHelpers.js';
@@ -928,7 +932,11 @@ export class PreInspectService {
     const directKey = userId ? `${userId}:${sha256}` : undefined;
     const directEntry = directKey ? this.fileCache.get(directKey) : undefined;
     if (directEntry && directEntry.expiresAt > now && directEntry.geometryByPageIndex.size > 0) {
-      return Array.from(directEntry.geometryByPageIndex.values()).filter((g) => g && !g._analysisFailed);
+      const geos = Array.from(directEntry.geometryByPageIndex.values()).filter((g) => g && !g._analysisFailed);
+      if (geos.length > 0) {
+        recordPassivePreInspectFileGeos(sha256, geos);
+      }
+      return geos;
     }
     return undefined;
   }
@@ -1118,7 +1126,7 @@ export class PreInspectService {
       }
     }
 
-    return {
+    const result = {
       reusedByFileAndPage,
       reusedPageCount: reusedByFileAndPage.size,
       mergedUsage: entry.usageSnapshot,
@@ -1126,6 +1134,10 @@ export class PreInspectService {
       ...(entry.catalogedScheme ? { catalogedScheme: entry.catalogedScheme } : {}),
       ...(entry.extractedMeta ? { extractedMeta: entry.extractedMeta } : {}),
     };
+    if (result.reusedPageCount > 0 || result.matchedPaper || result.catalogedScheme || result.extractedMeta) {
+      recordPassivePreInspectConsumedGeometry(result, files);
+    }
+    return result;
   }
 
   private static summarizeSingleFile(

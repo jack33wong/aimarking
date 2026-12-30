@@ -1,5 +1,6 @@
 import { getFirestore } from '../../../config/firebase.js';
 import { isEvalColdCache, isEvalReadOnlyCatalog } from '../../../utils/EvalEnvironment.js';
+import { recordPassiveFirestoreCacheHit } from '../../../utils/ProductionCassetteRecorder.js';
 import { QuestionDetectionService, hasSeriesConflict, isCovid2020RescheduledSeriesMatch } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import {
@@ -267,6 +268,7 @@ export class ExamCatalogRepository {
               continue;
             }
             if (data?.questions && Object.keys(data.questions).length > 0) {
+              recordPassiveFirestoreCacheHit('markingSchemes', msDocId, data);
               return data;
             }
           }

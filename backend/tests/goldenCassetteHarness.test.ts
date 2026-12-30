@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,12 +7,20 @@ import { ModelProvider } from '../utils/ModelProvider.js';
 import { GoogleVisionService } from '../services/ocr/GoogleVisionService.js';
 import { MathpixService } from '../services/ocr/MathpixService.js';
 import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
+import { ImageGeometryService } from '../services/marking/ImageGeometryService.js';
+import { PreInspectService } from '../services/marking/PreInspectService.js';
+import { ClassificationService } from '../services/marking/ClassificationService.js';
+import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
+import { ExamCatalogRepository } from '../services/marking/catalog/ExamCatalogRepository.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
 import {
   runWithCassetteRecording,
   resetPassiveCassetteHooksForTesting,
   recordPassiveFirestoreCacheHit,
+  recordPassivePdfRoleCacheHit,
+  recordPassivePreInspectFileGeos,
+  recordPassivePreInspectConsumedGeometry,
 } from '../utils/ProductionCassetteRecorder.js';
 import * as firebaseConfig from '../config/firebase.js';
 import { installGoldenCassette } from './helpers/goldenCassette.js';
@@ -537,6 +546,247 @@ describe('Passive Production Cassette Recorder & Alert Email Link ($0.00)', () =
 
       const missingSnap = await db!.collection('classificationCache').doc('nope').get();
       expect(missingSnap.exists).toBe(false);
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('records and replays Turn-1 preInspectCache (PDF roles, file geos, consumed geometry) cleanly without live LLM calls', async () => {
+    const sampleBuf = Buffer.from('%PDF-1.4 sample-mark-scheme-pdf-bytes');
+    const sampleSha256 = crypto.createHash('sha256').update(sampleBuf).digest('hex');
+    const sampleRole = {
+      document_role: 'mark_scheme' as const,
+      hasTextLayer: true,
+      headerText: 'Mark Scheme Pearson Edexcel WEC13/01',
+      isDigitalMarkScheme: true,
+      isStudentPaper: false,
+      isExaminerReport: false,
+      board: 'Pearson Edexcel',
+      paperCode: 'WEC13/01',
+      examSeries: 'October 2024',
+      source: 'preinspect_cache' as const,
+    };
+    const sampleGeo = {
+      is_acceptable_quality: true,
+      needs_rotation: 0,
+      is_two_page_spread: false,
+      is_marking_scheme: false,
+      has_handwriting: true,
+      paper_code_hint: 'WEC13/01',
+    };
+    const sampleMatchedPaper = { paperId: 'official_wec13_oct_2024', title: 'WEC13/01 Oct 2024' };
+
+    let capturedCassette: any = null;
+    await runWithCassetteRecording(
+      'preinspect-cache-test',
+      async () => {
+        recordPassivePdfRoleCacheHit(sampleSha256, sampleRole);
+        recordPassivePreInspectFileGeos(sampleSha256, [sampleGeo]);
+        recordPassivePreInspectConsumedGeometry({
+          reusedByFileAndPage: new Map([['0:0', sampleGeo]]),
+          reusedPageCount: 1,
+          matchedPaper: sampleMatchedPaper,
+        });
+      },
+      (cassette) => {
+        capturedCassette = cassette;
+      },
+      { forceEnable: true }
+    );
+
+    expect(capturedCassette).not.toBeNull();
+    const raw = JSON.stringify(capturedCassette);
+    expect(raw).not.toContain('data:image/');
+    expect(capturedCassette.preInspectCache?.pdfRolesBySha256?.[sampleSha256]?.document_role).toBe('mark_scheme');
+    expect(capturedCassette.preInspectCache?.fileGeosBySha256?.[sampleSha256]).toHaveLength(1);
+    expect(capturedCassette.preInspectCache?.consumedGeometry?.reusedByFileAndPage?.['0:0']).toMatchObject({
+      has_handwriting: true,
+    });
+
+    resetPassiveCassetteHooksForTesting();
+    fs.writeFileSync(cassettePath, raw, 'utf8');
+    const textSpy = jest.spyOn(ModelProvider, 'callGeminiText').mockRejectedValue(new Error('SHOULD_NOT_CALL_LIVE_LLM'));
+    const handle = installGoldenCassette({
+      goldenId: 'preinspect-cache-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const roleRes = await ImageGeometryService.classifyPdfDocumentRole({
+        pdfBuffer: sampleBuf,
+        originalName: 'MS.pdf',
+      });
+      expect(roleRes.document_role).toBe('mark_scheme');
+      expect(roleRes.paperCode).toBe('WEC13/01');
+      expect(textSpy).not.toHaveBeenCalled();
+
+      const geos = PreInspectService.getCachedFileGeometriesByHash(sampleSha256);
+      expect(geos).toHaveLength(1);
+      expect(geos?.[0].has_handwriting).toBe(true);
+
+      const consumed = PreInspectService.consumeCachedGeometry({ files: [] });
+      expect(consumed.reusedPageCount).toBe(1);
+      expect(consumed.reusedByFileAndPage.get('0:0')?.paper_code_hint).toBe('WEC13/01');
+      expect(consumed.matchedPaper).toEqual(sampleMatchedPaper);
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('replays expired classificationCache and parsedMarkingSchemesCache hits from firestoreCacheHits under NODE_ENV=test', async () => {
+    const { validateModel } = await import('../config/aiModels.js');
+    const dummyImg = { imageData: 'data:image/jpeg;base64,dummy_cls_cache_replay_img', pageIndex: 0 };
+    const clsCacheKey = (ClassificationService as any).computeImagesCacheKey(
+      [dummyImg],
+      String(validateModel('fast')),
+      false,
+      undefined,
+      '',
+      false,
+      ''
+    );
+    const dummyPdfBuf = Buffer.from('%PDF-1.4 dummy-ms-for-test');
+    const pdfCacheKey = (MarkingSchemeParserService as any).computePdfBufferCacheKey([dummyPdfBuf]);
+
+    const cassetteData = {
+      version: 1,
+      goldenId: 'expired-cache-replay-test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recordedCostUsd: 0,
+      callCount: 0,
+      serviceCounts: {},
+      entries: [],
+      firestoreCacheHits: {
+        [`classificationCache/${clsCacheKey}`]: {
+          expiresAtMs: Date.now() - 86_400_000, // expired >24h ago — replay must still honor it
+          resultsJson: JSON.stringify([
+            {
+              pageIndex: 0,
+              mapperCategory: 'questionAnswer',
+              result: {
+                category: 'questionAnswer',
+                reasoning: 'Replayed from cassette cache hit',
+                apiUsed: 'gemini-helium',
+                questions: [
+                  {
+                    questionNumber: '1',
+                    text: 'What is opportunity cost? (1)',
+                    studentWorkLines: [{ text: 'Next best alternative forgone', position: { x: 10, y: 20, width: 30, height: 5 } }],
+                    confidence: 0.95,
+                  },
+                ],
+              },
+            },
+          ]),
+        },
+        [`parsedMarkingSchemesCache/${pdfCacheKey}`]: {
+          parsedScheme: {
+            examDetails: { board: 'Pearson Edexcel', paperCode: 'WEC13/01', exam_series: 'October 2024' },
+            questions: {
+              '1': { totalMarks: 1, marks: [{ mark: '1', description: 'Next best alternative forgone' }] },
+            },
+          },
+        },
+      },
+    };
+
+    const prevReplayFlag = process.env.GOLDEN_CASSETTE_REPLAY_CACHE;
+    fs.writeFileSync(cassettePath, JSON.stringify(cassetteData), 'utf8');
+    const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockRejectedValue(new Error('SHOULD_NOT_CALL_LIVE_LLM'));
+    const handle = installGoldenCassette({
+      goldenId: 'expired-cache-replay-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      expect(process.env.EVAL_COLD_CACHE).toBe('false');
+      expect(process.env.GOLDEN_CASSETTE_REPLAY_CACHE).toBe('true');
+
+      const clsRes = await ClassificationService.classifyMultipleImages([dummyImg], 'fast' as any);
+      expect(chatSpy).not.toHaveBeenCalled();
+      expect(clsRes).toHaveLength(1);
+      expect(clsRes[0].result.questions?.[0]?.questionNumber).toBe('1');
+
+      const schemeRes = await MarkingSchemeParserService.getCachedSchemeByPdfBuffers([dummyPdfBuf]);
+      expect(schemeRes.parsedScheme?.questions?.['1']?.totalMarks).toBe(1);
+    } finally {
+      handle.restore();
+    }
+    expect(process.env.GOLDEN_CASSETTE_REPLAY_CACHE).toBe(prevReplayFlag);
+  });
+
+  it('replays consumedGeometry by file SHA-256 regardless of upload order and replays Tier-1.5 ExamCatalogRepository DB hits', async () => {
+    const qpBuf = Buffer.from('%PDF-1.4 qp-file-bytes-for-order-test');
+    const msBuf = Buffer.from('%PDF-1.4 ms-file-bytes-for-order-test');
+    const qpSha256 = crypto.createHash('sha256').update(qpBuf).digest('hex');
+
+    let capturedCassette: any = null;
+    await runWithCassetteRecording(
+      'sha-order-and-tier15-test',
+      async () => {
+        // Record with MS at index 0, QP at index 1
+        recordPassivePreInspectConsumedGeometry(
+          {
+            reusedByFileAndPage: new Map([
+              ['1:0', { has_handwriting: true, paper_code_hint: 'WEC13/01' }],
+              ['1:15', { has_handwriting: true, is_marking_scheme: false }],
+            ]),
+            reusedPageCount: 2,
+          },
+          [
+            { buffer: msBuf, originalname: 'MS.pdf' },
+            { buffer: qpBuf, originalname: 'QP.pdf' },
+          ] as any
+        );
+        recordPassiveFirestoreCacheHit('markingSchemes', 'official_pearson_edexcel_wec13_01_october_2024', {
+          examDetails: { board: 'Pearson Edexcel', paperCode: 'WEC13/01', exam_series: 'October 2024' },
+          questions: { '1': { totalMarks: 1, answer: 'B' } },
+        });
+      },
+      (cassette) => {
+        capturedCassette = cassette;
+      },
+      { forceEnable: true }
+    );
+
+    expect(capturedCassette?.preInspectCache?.consumedGeometry?.reusedByFileSha256AndPage).toBeDefined();
+    expect(
+      capturedCassette.preInspectCache.consumedGeometry.reusedByFileSha256AndPage[`${qpSha256}:0`]
+    ).toMatchObject({ paper_code_hint: 'WEC13/01' });
+    expect(
+      capturedCassette.preInspectCache.consumedGeometry.reusedByFileSha256AndPage[`${qpSha256}:15`]
+    ).toMatchObject({ has_handwriting: true });
+
+    resetPassiveCassetteHooksForTesting();
+    fs.writeFileSync(cassettePath, JSON.stringify(capturedCassette), 'utf8');
+    const handle = installGoldenCassette({
+      goldenId: 'sha-order-and-tier15-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      // Replay with REVERSED upload order: QP at index 0, MS at index 1
+      const consumed = PreInspectService.consumeCachedGeometry({
+        files: [
+          { buffer: qpBuf, originalname: 'QP.pdf' },
+          { buffer: msBuf, originalname: 'MS.pdf' },
+        ] as any,
+      });
+      expect(consumed.reusedPageCount).toBe(2);
+      expect(consumed.reusedByFileAndPage.get('0:0')?.paper_code_hint).toBe('WEC13/01');
+      expect(consumed.reusedByFileAndPage.get('0:15')?.has_handwriting).toBe(true);
+      expect(consumed.reusedByFileAndPage.get('1:0')).toBeUndefined();
+
+      const scheme = await ExamCatalogRepository.getCatalogedSchemeFromDatabase(
+        'Pearson Edexcel',
+        'WEC13/01',
+        'October 2024'
+      );
+      expect(scheme?.questions?.['1']?.answer).toBe('B');
     } finally {
       handle.restore();
     }

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { ModelProvider, type ModelPhase } from '../../utils/ModelProvider.js';
+import { recordPassivePdfRoleCacheHit } from '../../utils/ProductionCassetteRecorder.js';
 import { ModelType } from '../../types/index.js';
 import { cleanSubjectAndQualification, sanitizeUnofficialPaperFlag } from './MarkingHelpers.js';
 
@@ -825,7 +826,9 @@ Keep all non-default booleans, numbers, layout, b, pc, es, hw, pq, bp, fq accura
         if (sha256) {
             const cached = this.pdfRoleCache.get(sha256);
             if (cached && cached.expiresAt > Date.now()) {
-                return { ...cached.result, source: 'sha256_cache' };
+                const hit = { ...cached.result, source: 'sha256_cache' as const };
+                recordPassivePdfRoleCacheHit(sha256, hit);
+                return hit;
             }
         }
 
@@ -862,7 +865,10 @@ Keep all non-default booleans, numbers, layout, b, pc, es, hw, pq, bp, fq accura
                 isUnofficial: validCachedGeos.some(g => g.is_unofficial_or_practice_paper === true),
                 source: 'preinspect_cache'
             };
-            if (sha256) this.setPdfRoleCache(sha256, res);
+            if (sha256) {
+                this.setPdfRoleCache(sha256, res);
+                recordPassivePdfRoleCacheHit(sha256, res);
+            }
             return res;
         }
 

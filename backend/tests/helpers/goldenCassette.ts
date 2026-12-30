@@ -24,6 +24,8 @@ import { MathpixService } from '../../services/ocr/MathpixService.js';
 import { GradeBoundaryService } from '../../services/marking/GradeBoundaryService.js';
 import { QuestionDetectionService } from '../../services/marking/questionDetectionService.js';
 import { DigitalPaperStructureService } from '../../services/marking/DigitalPaperStructureService.js';
+import { ImageGeometryService } from '../../services/marking/ImageGeometryService.js';
+import { PreInspectService } from '../../services/marking/PreInspectService.js';
 import { SessionManagementService } from '../../services/sessionManagementService.js';
 import { MarkingPersistenceService } from '../../services/marking/MarkingPersistenceService.js';
 import { AdminAlertService } from '../../services/AdminAlertService.js';
@@ -252,6 +254,7 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
 
   const savedEnv = {
     EVAL_COLD_CACHE: process.env.EVAL_COLD_CACHE,
+    GOLDEN_CASSETTE_REPLAY_CACHE: process.env.GOLDEN_CASSETTE_REPLAY_CACHE,
     EVAL_READONLY_CATALOG: process.env.EVAL_READONLY_CATALOG,
     CACHE_NAMESPACE: process.env.CACHE_NAMESPACE,
     EVAL_BUDGET_USD: process.env.EVAL_BUDGET_USD,
@@ -326,7 +329,6 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       entries: [],
     };
   } else {
-    process.env.EVAL_COLD_CACHE = 'true';
     process.env.EVAL_READONLY_CATALOG = 'true';
     spies.push(
       wrapMethod(QuestionDetectionService.prototype, 'getExamPapersList', async () => [])
@@ -345,6 +347,88 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
 
     const cacheHits = cassetteData.firestoreCacheHits;
     const hasCacheHits = Boolean(cacheHits && typeof cacheHits === 'object' && Object.keys(cacheHits).length > 0);
+    process.env.EVAL_COLD_CACHE = hasCacheHits ? 'false' : 'true';
+    process.env.GOLDEN_CASSETTE_REPLAY_CACHE = hasCacheHits ? 'true' : 'false';
+    if (hasCacheHits) {
+      delete process.env.CACHE_NAMESPACE;
+    }
+
+    const preInspectCache = cassetteData.preInspectCache;
+    if (preInspectCache && typeof preInspectCache === 'object') {
+      if (preInspectCache.pdfRolesBySha256 && Object.keys(preInspectCache.pdfRolesBySha256).length > 0) {
+        const origClassifyRole = ImageGeometryService.classifyPdfDocumentRole.bind(ImageGeometryService);
+        const rolesMap = preInspectCache.pdfRolesBySha256;
+        spies.push(
+          wrapMethod(ImageGeometryService, 'classifyPdfDocumentRole', async (params: any) => {
+            if (params?.pdfBuffer && params.pdfBuffer.length > 0) {
+              const hash = sha256Hex(params.pdfBuffer, 64);
+              if (Object.prototype.hasOwnProperty.call(rolesMap, hash)) {
+                return JSON.parse(JSON.stringify(rolesMap[hash]));
+              }
+            }
+            return origClassifyRole(params);
+          })
+        );
+      }
+      if (preInspectCache.fileGeosBySha256 && Object.keys(preInspectCache.fileGeosBySha256).length > 0) {
+        const origGetGeos = PreInspectService.getCachedFileGeometriesByHash.bind(PreInspectService);
+        const geosMap = preInspectCache.fileGeosBySha256;
+        spies.push(
+          wrapMethod(PreInspectService, 'getCachedFileGeometriesByHash', (sha256: string, userId?: string) => {
+            if (sha256 && Object.prototype.hasOwnProperty.call(geosMap, sha256)) {
+              return JSON.parse(JSON.stringify(geosMap[sha256]));
+            }
+            return origGetGeos(sha256, userId);
+          })
+        );
+      }
+      if (preInspectCache.consumedGeometry) {
+        const cg = preInspectCache.consumedGeometry;
+        spies.push(
+          wrapMethod(PreInspectService, 'consumeCachedGeometry', (params: any) => {
+            const files: Array<{ buffer?: Buffer }> = Array.isArray(params?.files) ? params.files : [];
+            const shaMap = cg.reusedByFileSha256AndPage;
+            const reusedByFileAndPage = new Map<string, any>();
+            if (files.length > 0 && shaMap && Object.keys(shaMap).length > 0) {
+              const shaToIndices = new Map<string, number[]>();
+              files.forEach((f, idx) => {
+                if (f?.buffer && f.buffer.length > 0) {
+                  const h = sha256Hex(f.buffer, 64);
+                  const arr = shaToIndices.get(h) || [];
+                  arr.push(idx);
+                  shaToIndices.set(h, arr);
+                }
+              });
+              for (const [shaKey, geoVal] of Object.entries(shaMap)) {
+                const sepIdx = shaKey.indexOf(':');
+                if (sepIdx <= 0) continue;
+                const sha = shaKey.slice(0, sepIdx);
+                const pagePart = shaKey.slice(sepIdx + 1);
+                const matchingIndices = shaToIndices.get(sha);
+                if (!matchingIndices) continue;
+                for (const idx of matchingIndices) {
+                  reusedByFileAndPage.set(`${idx}:${pagePart}`, JSON.parse(JSON.stringify(geoVal)));
+                }
+              }
+            }
+            if (reusedByFileAndPage.size === 0 && cg.reusedByFileAndPage) {
+              const plainReused = JSON.parse(JSON.stringify(cg.reusedByFileAndPage));
+              for (const [k, v] of Object.entries(plainReused)) {
+                reusedByFileAndPage.set(k, v);
+              }
+            }
+            return {
+              reusedByFileAndPage,
+              reusedPageCount: reusedByFileAndPage.size,
+              ...(cg.matchedPaper !== undefined ? { matchedPaper: JSON.parse(JSON.stringify(cg.matchedPaper)) } : {}),
+              ...(cg.catalogedScheme !== undefined ? { catalogedScheme: JSON.parse(JSON.stringify(cg.catalogedScheme)) } : {}),
+              ...(cg.extractedMeta !== undefined ? { extractedMeta: JSON.parse(JSON.stringify(cg.extractedMeta)) } : {}),
+            };
+          })
+        );
+      }
+    }
+
     if (hasCacheHits) {
       const getByFieldPath = (obj: any, fieldPath: string): any => {
         return fieldPath.split('.').reduce((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), obj);

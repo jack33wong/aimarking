@@ -1637,15 +1637,19 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         const memKey = namespaceMemoryKey(cacheKey);
         const schemeCacheCol = resolveCacheCollection('parsedMarkingSchemesCache');
 
-        const memCached = this.memoryCache.get(memKey);
-        if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
-            if (this.isStaleScopedLorCacheEntry(memCached)) {
-                this.memoryCache.delete(memKey);
-            } else {
-                console.log(`⚡ [MarkingSchemeParser] Tier-1 in-memory digital-text cache HIT (${cacheKey.slice(0, 18)}) for ${pageTexts.length}-page PDF.`);
-                const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
-                assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
-                return { cacheKey, parsedScheme: canonicalMem };
+        const isCassetteReplayCache = process.env.GOLDEN_CASSETTE_REPLAY_CACHE === 'true';
+        if (!isCassetteReplayCache) {
+            const memCached = this.memoryCache.get(memKey);
+            if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
+                if (this.isStaleScopedLorCacheEntry(memCached)) {
+                    this.memoryCache.delete(memKey);
+                } else {
+                    console.log(`⚡ [MarkingSchemeParser] Tier-1 in-memory digital-text cache HIT (${cacheKey.slice(0, 18)}) for ${pageTexts.length}-page PDF.`);
+                    const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                    assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
+                    recordPassiveFirestoreCacheHit(schemeCacheCol, cacheKey, { parsedScheme: canonicalMem });
+                    return { cacheKey, parsedScheme: canonicalMem };
+                }
             }
         }
 
@@ -1660,6 +1664,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                             console.log(`⚡ [MarkingSchemeParser] Tier-1 Firestore digital-text cache HIT (${cacheKey.slice(0, 18)}) for ${pageTexts.length}-page PDF.`);
                             const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
                             assertNoDuplicateQuestionsInMarkScheme(canonicalCached, sourceFileName);
+                            recordPassiveFirestoreCacheHit(schemeCacheCol, cacheKey, { parsedScheme: canonicalCached });
                             if (this.memoryCache.size > 100) {
                                 const firstKey = this.memoryCache.keys().next().value;
                                 if (firstKey) this.memoryCache.delete(firstKey);
@@ -1745,16 +1750,20 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         const schemeCacheCol = resolveCacheCollection('parsedMarkingSchemesCache');
 
         // 1. Check fast in-memory cache
-        const memCached = this.memoryCache.get(memKey);
-        if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
-            if (this.isStaleScopedLorCacheEntry(memCached)) {
-                console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory PDF cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
-                this.memoryCache.delete(memKey);
-            } else {
-                console.log(`⚡ [MarkingSchemeParser] Pre-rasterization in-memory PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
-                const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
-                assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
-                return { cacheKey, parsedScheme: canonicalMem };
+        const isCassetteReplayCache = process.env.GOLDEN_CASSETTE_REPLAY_CACHE === 'true';
+        if (!isCassetteReplayCache) {
+            const memCached = this.memoryCache.get(memKey);
+            if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
+                if (this.isStaleScopedLorCacheEntry(memCached)) {
+                    console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory PDF cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
+                    this.memoryCache.delete(memKey);
+                } else {
+                    console.log(`⚡ [MarkingSchemeParser] Pre-rasterization in-memory PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
+                    const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                    assertNoDuplicateQuestionsInMarkScheme(canonicalMem, sourceFileName);
+                    recordPassiveFirestoreCacheHit(schemeCacheCol, cacheKey, { parsedScheme: canonicalMem });
+                    return { cacheKey, parsedScheme: canonicalMem };
+                }
             }
         }
 
@@ -1772,6 +1781,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                             console.log(`⚡ [MarkingSchemeParser] Pre-rasterization Firestore PDF cache HIT (${cacheKey.slice(0, 12)}) for ${pdfBuffers.length} PDF(s).`);
                             const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
                             assertNoDuplicateQuestionsInMarkScheme(canonicalCached, sourceFileName);
+                            recordPassiveFirestoreCacheHit(schemeCacheCol, cacheKey, { parsedScheme: canonicalCached });
                             if (this.memoryCache.size > 100) {
                                 const firstKey = this.memoryCache.keys().next().value;
                                 if (firstKey) this.memoryCache.delete(firstKey);
@@ -2219,17 +2229,21 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
         const schemeCacheCol = resolveCacheCollection('parsedMarkingSchemesCache');
 
         if (!isEvalColdCache()) {
+            const isCassetteReplayCache = process.env.GOLDEN_CASSETTE_REPLAY_CACHE === 'true';
             // 1. Check fast in-memory cache
-            const memCached = this.memoryCache.get(memKey);
-            if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
-                if (this.isStaleScopedLorCacheEntry(memCached)) {
-                    console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
-                    this.memoryCache.delete(memKey);
-                } else {
-                    console.log(`⚡ [MarkingSchemeParser] In-memory cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
-                    const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
-                    assertNoDuplicateQuestionsInMarkScheme(canonicalMem, auditContext?.sourceFileName);
-                    return canonicalMem;
+            if (!isCassetteReplayCache) {
+                const memCached = this.memoryCache.get(memKey);
+                if (memCached && memCached.questions && Object.keys(memCached.questions).length > 0) {
+                    if (this.isStaleScopedLorCacheEntry(memCached)) {
+                        console.log(`♻️ [MarkingSchemeParser] Bypassing stale in-memory cache (${cacheKey.slice(0, 12)}) with S-scoped LOR split on official paper "${memCached.examDetails?.paperCode}" — re-parsing cleanly.`);
+                        this.memoryCache.delete(memKey);
+                    } else {
+                        console.log(`⚡ [MarkingSchemeParser] In-memory cache HIT (${cacheKey.slice(0, 12)}) for ${base64Images.length} scheme page(s).`);
+                        const canonicalMem = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(memCached)));
+                        assertNoDuplicateQuestionsInMarkScheme(canonicalMem, auditContext?.sourceFileName);
+                        recordPassiveFirestoreCacheHit(schemeCacheCol, cacheKey, { parsedScheme: canonicalMem });
+                        return canonicalMem;
+                    }
                 }
             }
 
@@ -2247,6 +2261,7 @@ Do not include markdown blocks, just the raw JSON object. Ensure all max scores 
                                 console.log(`⚡ [MarkingSchemeParser] Firestore cache HIT (${cacheKey.slice(0, 12)}, col=${schemeCacheCol}) for ${base64Images.length} scheme page(s).`);
                                 const canonicalCached = this.canonicalizeParsedScheme(JSON.parse(JSON.stringify(data.parsedScheme)));
                                 assertNoDuplicateQuestionsInMarkScheme(canonicalCached, auditContext?.sourceFileName);
+                                recordPassiveFirestoreCacheHit(schemeCacheCol, cacheKey, { parsedScheme: canonicalCached });
                                 this.memoryCache.set(memKey, canonicalCached);
                                 return JSON.parse(JSON.stringify(canonicalCached));
                             }

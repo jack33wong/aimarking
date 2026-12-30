@@ -273,20 +273,27 @@ export class ClassificationService {
     const firestoreCollection = resolveCacheCollection(this.FIRESTORE_CACHE_COLLECTION);
 
     if (!isEvalColdCache()) {
-      const memEntry = this.classificationMemoryCache.get(memCacheKey);
-      if (memEntry) {
-        if (
-          Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS &&
-          memEntry.data.length === images.length &&
-          this.isCachedClassificationHealthy(memEntry.data)
-        ) {
-          console.log(`⚡ [CLASSIFICATION] In-memory retry cache HIT (${cacheKey.slice(0, 12)}) for ${images.length} page(s).`);
-          return JSON.parse(JSON.stringify(memEntry.data));
+      const isCassetteReplayCache = process.env.GOLDEN_CASSETTE_REPLAY_CACHE === 'true';
+      if (!isCassetteReplayCache) {
+        const memEntry = this.classificationMemoryCache.get(memCacheKey);
+        if (memEntry) {
+          if (
+            Date.now() - memEntry.timestamp <= this.MEMORY_CACHE_TTL_MS &&
+            memEntry.data.length === images.length &&
+            this.isCachedClassificationHealthy(memEntry.data)
+          ) {
+            console.log(`⚡ [CLASSIFICATION] In-memory retry cache HIT (${cacheKey.slice(0, 12)}) for ${images.length} page(s).`);
+            recordPassiveFirestoreCacheHit(firestoreCollection, cacheKey, {
+              resultsJson: JSON.stringify(memEntry.data),
+              expiresAtMs: Date.now() + this.FIRESTORE_CACHE_TTL_MS,
+            });
+            return JSON.parse(JSON.stringify(memEntry.data));
+          }
+          this.classificationMemoryCache.delete(memCacheKey);
         }
-        this.classificationMemoryCache.delete(memCacheKey);
       }
 
-      if (process.env.NODE_ENV !== 'test') {
+      if (process.env.NODE_ENV !== 'test' || isCassetteReplayCache) {
         try {
           const db = getFirestore();
         if (db) {
@@ -294,7 +301,7 @@ export class ClassificationService {
           if (docSnap.exists) {
             const cached = docSnap.data();
             const expiresAtMs = cached?.expiresAtMs ? Number(cached.expiresAtMs) : 0;
-            const isFresh = expiresAtMs > Date.now();
+            const isFresh = isCassetteReplayCache || expiresAtMs > Date.now();
             if (isFresh && typeof cached?.resultsJson === 'string') {
               const parsedResults = JSON.parse(cached.resultsJson);
               if (
