@@ -224,8 +224,8 @@ export const GOLDEN_FOLDER_MANIFEST: GoldenFolderSpec[] = [
     id: 'edexcel-wec13-econ-multi-pdf',
     dir: 'edexcel-wec13-econ-multi-pdf',
     files: [
-      { diskName: 'October 2024 (IAL) QP.pdf', mimetype: 'application/pdf', roleHint: 'student_paper' },
       { diskName: 'Untitled document-6.pdf', mimetype: 'application/pdf', roleHint: 'student_paper' },
+      { diskName: 'October 2024 (IAL) QP.pdf', mimetype: 'application/pdf', roleHint: 'student_paper' },
       { diskName: 'October 2024 (IAL) MS.pdf', mimetype: 'application/pdf', roleHint: 'mark_scheme' },
     ],
     digestFile: 'session-digest-sub-1798599724720-v3hjea-turn1.txt',
@@ -238,12 +238,11 @@ export const GOLDEN_FOLDER_MANIFEST: GoldenFolderSpec[] = [
     pageOrderingMode: 'preserve_physical_pdf',
     autoCatalogPolicy: 'eligible',
     expectedQuestions: ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
-    forbiddenPhantomQuestions: ['10'],
     keyInvariants: [
       '3-file upload (coded QP + uncoded continuation PDF + official MS) merges into 1 exam bucket without AMBIGUOUS_MARK_SCHEME_PAIRING',
       'Redundant partial MS screenshot inside continuation PDF is dropped in favour of full official MS PDF',
       'All MCQs Q1-Q6 grade out of 1 mark (Q6 visual diagram MCQ never text-short-circuited; Q3 not dropped)',
-      'Section C choose-2-of-3 optional essays (Q8, Q9, Q10) prune unattempted Q10 and keep full paper total at 80m',
+      'Section C choose-2-of-3 optional essays (Q8, Q9, Q10) keep full paper total at 80m (real printed Q10 retained when student only attempted Q9 on Oct 2024; Lexon/King Pharma essay on p35 is Q8 from a different past paper)',
       'Composite LoR Q7 (34m) preserves 7e LoR marks and Economics Calibration Pack applies without "Rubric" copy',
     ],
   },

@@ -255,6 +255,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
   const savedEnv = {
     EVAL_COLD_CACHE: process.env.EVAL_COLD_CACHE,
     GOLDEN_CASSETTE_REPLAY_CACHE: process.env.GOLDEN_CASSETTE_REPLAY_CACHE,
+    FORCE_CLASSIFICATION_PACKING: process.env.FORCE_CLASSIFICATION_PACKING,
+    FORCE_POINT_BASED_BATCH_MARKING: process.env.FORCE_POINT_BASED_BATCH_MARKING,
     EVAL_READONLY_CATALOG: process.env.EVAL_READONLY_CATALOG,
     CACHE_NAMESPACE: process.env.CACHE_NAMESPACE,
     EVAL_BUDGET_USD: process.env.EVAL_BUDGET_USD,
@@ -287,6 +289,31 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
   const usedIndices = new Set<number>();
   const exactIndex = new Map<string, number[]>();
   const structuralIndex = new Map<string, number[]>();
+  const osAgnosticLlmIndex = new Map<string, number[]>();
+
+  const buildOsAgnosticLlmKey = (
+    service: CassetteServiceName,
+    structuralKey: string,
+    imageCount?: number
+  ): string | null => {
+    if (
+      service !== 'ModelProvider.callGeminiChat' &&
+      service !== 'ModelProvider.callOpenAIChat' &&
+      service !== 'ModelProvider.callOpenAIChatWithMultipleImages'
+    ) {
+      return null;
+    }
+    const parts = String(structuralKey || '').split('|');
+    if (parts.length < 6) return null;
+    return [
+      parts[0],
+      parts[1],
+      parts[2],
+      parts[3],
+      `imgs=${Number(imageCount || 0)}`,
+      parts.slice(5).join('|'),
+    ].join('|');
+  };
 
   const digitalMapperFallbackIndex = new Map<string, number[]>();
   const getDigitalMapperFallbackKey = (entry: {
@@ -351,6 +378,27 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
     process.env.GOLDEN_CASSETTE_REPLAY_CACHE = hasCacheHits ? 'true' : 'false';
     if (hasCacheHits) {
       delete process.env.CACHE_NAMESPACE;
+    }
+
+    const hasPackedClassification =
+      Boolean(cassetteData.preInspectCache) ||
+      cassetteData.entries.some(
+        (e) =>
+          e.service === 'ModelProvider.callGeminiChat' &&
+          e.phase === 'classification' &&
+          Number(e.imageCount || 0) > 2
+      );
+    if (hasPackedClassification) {
+      process.env.FORCE_CLASSIFICATION_PACKING = 'true';
+    }
+    const hasPointBasedBatchMarking = cassetteData.entries.some(
+      (e) =>
+        e.service === 'ModelProvider.callGeminiChat' &&
+        e.phase === 'marking' &&
+        /^Grade all \d+ questions below/i.test(String(e.promptPreview || ''))
+    );
+    if (hasPointBasedBatchMarking) {
+      process.env.FORCE_POINT_BASED_BATCH_MARKING = 'true';
     }
 
     const preInspectCache = cassetteData.preInspectCache;
@@ -491,6 +539,13 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
         fbArr.push(idx);
         digitalMapperFallbackIndex.set(mapperFallbackKey, fbArr);
       }
+
+      const osKey = buildOsAgnosticLlmKey(entry.service, entry.structuralKey, entry.imageCount);
+      if (osKey) {
+        const osArr = osAgnosticLlmIndex.get(osKey) || [];
+        osArr.push(idx);
+        osAgnosticLlmIndex.set(osKey, osArr);
+      }
     });
   }
 
@@ -526,7 +581,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
     service: CassetteServiceName,
     exactKey: string,
     structuralKey: string,
-    meta: string
+    meta: string,
+    fallbackHints?: { imageCount?: number; bufferLength?: number }
   ): CassetteEntry {
     const takeUnused = (indices?: number[]): CassetteEntry | null => {
       if (!indices) return null;
@@ -548,10 +604,48 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       ? `${structParts[0]}|${structParts[1]}|${structParts[2]}|${structParts[3]}|${structParts[structParts.length - 1] || ''}`
       : null;
 
-    const matched =
+    let matched =
       takeUnused(exactIndex.get(exactKey)) ||
       takeUnused(structuralIndex.get(structuralKey)) ||
       (digitalMapperKey ? takeUnused(digitalMapperFallbackIndex.get(digitalMapperKey)) : null);
+
+    // Cross-OS LLM fallback: ignore only exact imageHashes while matching service/phase/model/forceJson/imageCount/anchors
+    if (!matched && fallbackHints?.imageCount !== undefined) {
+      const osKey = buildOsAgnosticLlmKey(service, structuralKey, fallbackHints.imageCount);
+      if (osKey) {
+        matched = takeUnused(osAgnosticLlmIndex.get(osKey));
+      }
+    }
+
+    // Cross-OS binary OCR fallback: match same service + optionsTag within +/-3% buffer length
+    if (
+      !matched &&
+      (service === 'GoogleVisionService.detectText' ||
+        service === 'GoogleVisionService.performRobustRecognition' ||
+        service === 'MathpixService.processImage') &&
+      typeof fallbackHints?.bufferLength === 'number' &&
+      fallbackHints.bufferLength > 0
+    ) {
+      const optionsTag = structParts[1] || '';
+      let bestIdx = -1;
+      let bestDiff = Infinity;
+      cassetteData.entries.forEach((entry, idx) => {
+        if (usedIndices.has(idx)) return;
+        if (entry.service !== service) return;
+        if ((String(entry.structuralKey || '').split('|')[1] || '') !== optionsTag) return;
+        if (typeof entry.bufferLength !== 'number' || entry.bufferLength <= 0) return;
+        const diff = Math.abs(entry.bufferLength - fallbackHints.bufferLength!) / entry.bufferLength;
+        if (diff <= 0.03 && diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx >= 0) {
+        usedIndices.add(bestIdx);
+        matched = cassetteData.entries[bestIdx];
+      }
+    }
+
     if (!matched) {
       throw new Error(
         `CASSETTE_MISS_EXTERNAL_API_BLOCKED: No recorded entry for ${service} (${meta}) exactKey=${exactKey} structuralKey=${structuralKey}`
@@ -593,7 +687,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
             'ModelProvider.callGeminiChat',
             exactKey,
             structuralKey,
-            `phase=${phase}, model=${model}, imgs=${images.length}`
+            `phase=${phase}, model=${model}, imgs=${images.length}`,
+            { imageCount: imageHashes.length }
           );
           recordReplayTokensOnTracker(tracker, phase, entry.response);
           return toJsonSafe(entry.response);
@@ -711,7 +806,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
             'ModelProvider.callOpenAIChat',
             exactKey,
             structuralKey,
-            `phase=${phase}, imgs=${images.length}`
+            `phase=${phase}, imgs=${images.length}`,
+            { imageCount: imageHashes.length }
           );
           recordReplayTokensOnTracker(tracker, phase, entry.response);
           return toJsonSafe(entry.response);
@@ -818,7 +914,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
             'ModelProvider.callOpenAIChatWithMultipleImages',
             exactKey,
             structuralKey,
-            `imgs=${imageHashes.length}`
+            `imgs=${imageHashes.length}`,
+            { imageCount: imageHashes.length }
           );
           return toJsonSafe(entry.response);
         }
@@ -854,7 +951,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
             'GoogleVisionService.detectText',
             exactKey,
             structuralKey,
-            `feature=${featureType}, bytes=${imageBuffer.length}`
+            `feature=${featureType}, bytes=${imageBuffer.length}`,
+            { bufferLength: imageBuffer.length }
           );
           return toJsonSafe(entry.response);
         }
@@ -885,7 +983,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
             'GoogleVisionService.performRobustRecognition',
             exactKey,
             structuralKey,
-            `bytes=${imageBuffer.length}, ${optionsTag}`
+            `bytes=${imageBuffer.length}, ${optionsTag}`,
+            { bufferLength: imageBuffer.length }
           );
           return toJsonSafe(entry.response);
         }
@@ -916,7 +1015,8 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
             'MathpixService.processImage',
             exactKey,
             structuralKey,
-            `bytes=${imageBuffer.length}`
+            `bytes=${imageBuffer.length}`,
+            { bufferLength: imageBuffer.length }
           );
           if (tracker && typeof tracker.recordMathpixPage === 'function') {
             tracker.recordMathpixPage(1);

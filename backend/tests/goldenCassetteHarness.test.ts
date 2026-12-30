@@ -791,4 +791,71 @@ describe('Passive Production Cassette Recorder & Alert Email Link ($0.00)', () =
       handle.restore();
     }
   });
+
+  it('replays cross-OS Vision OCR (+/-3% buffer size) and OS-agnostic LLM calls while failing closed on misses', async () => {
+    const origBuf = Buffer.alloc(1000, 0x41);
+    const slightlyDiffBuf = Buffer.alloc(1005, 0x42); // 0.5% diff, completely different SHA-256
+    const veryDiffBuf = Buffer.alloc(1250, 0x43); // 25% diff -> MUST throw CASSETTE_MISS
+
+    const origImg = 'data:image/jpeg;base64,bGludXgtcmVuZGVyZWQtYnl0ZXM=';
+    const macImg = 'data:image/jpeg;base64,bWFjb3MtcmVuZGVyZWQtYnl0ZXM=';
+
+    jest.spyOn(GoogleVisionService, 'detectText').mockResolvedValue({
+      fullTextAnnotation: { text: 'Cross-OS OCR OK' },
+    });
+    jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
+      content: '{"ok":true}',
+      usageTokens: 20,
+      inputTokens: 12,
+      outputTokens: 8,
+      finishReason: 'STOP',
+    });
+
+    let recorded: any = null;
+    await runWithCassetteRecording(
+      'cross-os-fallback-test',
+      async () => {
+        await GoogleVisionService.detectText(origBuf);
+        await ModelProvider.callGeminiChat('sys', 'Evaluate Q7 on page 3', [origImg], 'fast', true, undefined, 'marking');
+      },
+      (c) => {
+        recorded = c;
+      },
+      { forceEnable: true }
+    );
+    resetPassiveCassetteHooksForTesting();
+    fs.writeFileSync(cassettePath, JSON.stringify(recorded), 'utf8');
+
+    const handle = installGoldenCassette({
+      goldenId: 'cross-os-fallback-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const visRes = await GoogleVisionService.detectText(slightlyDiffBuf);
+      expect(visRes.fullTextAnnotation.text).toBe('Cross-OS OCR OK');
+
+      await expect(GoogleVisionService.detectText(veryDiffBuf)).rejects.toThrow(
+        'CASSETTE_MISS_EXTERNAL_API_BLOCKED'
+      );
+
+      const chatRes = await ModelProvider.callGeminiChat(
+        'sys',
+        'Evaluate Q7 on page 3',
+        [macImg],
+        'fast',
+        true,
+        undefined,
+        'marking'
+      );
+      expect(chatRes.content).toBe('{"ok":true}');
+
+      await expect(
+        ModelProvider.callGeminiChat('sys', 'Evaluate Q99 on page 9', [macImg], 'fast', true, undefined, 'marking')
+      ).rejects.toThrow('CASSETTE_MISS_EXTERNAL_API_BLOCKED');
+    } finally {
+      handle.restore();
+    }
+  });
 });
