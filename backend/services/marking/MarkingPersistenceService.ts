@@ -6,7 +6,7 @@ import { GradeBoundaryService } from './GradeBoundaryService.js';
 import { parseMarkingScope } from './MarkingScopeUtils.js';
 import { MarkingServiceLocator } from './MarkingServiceLocator.js';
 import { handleAIMessageIdForEndpoint } from '../../utils/messageUtils.js';
-import { getSuggestedFollowUps } from './MarkingHelpers.js';
+import { getSuggestedFollowUps, sanitizeForFirestore } from './MarkingHelpers.js';
 import type { MarkingSessionContext } from '../../types/sessionManagement.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { ChatContextBuilder } from './ChatContextBuilder.js';
@@ -376,7 +376,7 @@ export class MarkingPersistenceService {
                         }
 
                         const sanitizedAllQuestionResults = Array.isArray(allQuestionResults)
-                            ? allQuestionResults.map((qr: any) => ({
+                            ? allQuestionResults.map((qr: any) => sanitizeForFirestore({
                                 questionNumber: String(qr?.questionNumber || ''),
                                 questionText: qr?.questionText || '',
                                 markingScheme: qr?.markingScheme || '',
@@ -402,7 +402,7 @@ export class MarkingPersistenceService {
                                 scope: userInstructionProfile.scope ? { type: userInstructionProfile.scope.type, label: userInstructionProfile.scope.label } : null
                             } } : {}),
                             ...(resolvedMarkingSource ? { markingSource: resolvedMarkingSource } : {}),
-                            ...(parsedCustomScheme ? { parsedCustomScheme } : {}),
+                            ...(parsedCustomScheme ? { parsedCustomScheme: sanitizeForFirestore(parsedCustomScheme) } : {}),
                             ...(sanitizedAllQuestionResults.length > 0 ? { allQuestionResults: sanitizedAllQuestionResults } : {}),
                             ...(Number(totalPossibleScore) > 0 && !userInstructionProfile?.scope
                                 ? { authoritativePaperTotalMarks: Number(totalPossibleScore) }
@@ -571,10 +571,10 @@ export async function updatePipelineCacheAfterRemark(params: {
                 }
             } : {}),
             ...(markingSource ? { markingSource } : {}),
-            ...(parsedCustomScheme ? { parsedCustomScheme } : {}),
+            ...(parsedCustomScheme ? { parsedCustomScheme: sanitizeForFirestore(parsedCustomScheme) } : {}),
             ...(hasResultsUpdate
                 ? {
-                    allQuestionResults: allQuestionResults!.map((qr: any) => ({
+                    allQuestionResults: allQuestionResults!.map((qr: any) => sanitizeForFirestore({
                         questionNumber: String(qr?.questionNumber || ''),
                         questionText: qr?.questionText || '',
                         markingScheme: qr?.markingScheme || '',

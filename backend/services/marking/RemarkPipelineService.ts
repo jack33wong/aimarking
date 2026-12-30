@@ -8,7 +8,8 @@ import axios from 'axios';
 import { getFirestore } from '../../config/firebase.js';
 import { GradeBoundaryService } from './GradeBoundaryService.js';
 import { ChatContextBuilder } from './ChatContextBuilder.js';
-import { extractQuestionsFromClassification, extractOptionalGroupsFromClassification, getQuestionSortValue, getSuggestedFollowUps, calculateOverallScore } from './MarkingHelpers.js';
+import { extractQuestionsFromClassification, extractOptionalGroupsFromClassification, getQuestionSortValue, getSuggestedFollowUps, calculateOverallScore, sanitizeForFirestore } from './MarkingHelpers.js';
+export { sanitizeForFirestore };
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
 import { getDefaultModel } from '../../config/aiModels.js';
@@ -133,6 +134,173 @@ export function resolveRemarkTaskPagesForTargetQuestion(params: {
         `🩹 [REMARK-PAGE-REPAIR] Re-targeted Q${cleanTarget} from [${currentPages.join(', ')}] (blank/filler) to page index ${matchedPageIdx}.`
     );
     return true;
+}
+
+/**
+ * Synthesizes a single targeted `MarkingTask` when a user explicitly asks to remark a question
+ * (e.g. `PATCH_QUESTION` for Q6) that was omitted from the initial marking pass (e.g. excluded by
+ * `attempted_only` scope). Returns `null` if no non-blank page matches `targetQNum`.
+ */
+export function synthesizeMissingRemarkTaskForTarget(params: {
+    targetQNum: string;
+    allPagesOcrData: Array<{ pageIndex?: number; ocrData?: { text?: string; mathBlocks?: any[] } }>;
+    standardizedPages: Array<{ pageIndex?: number; imageData?: string; width?: number; height?: number }>;
+    markingSchemesMap?: Map<string, any>;
+    effectiveCustomScheme?: any;
+    officialPaperDoc?: any;
+    subjectProfile?: SubjectProfile;
+    pageDimensionsMap?: Map<number, { width: number; height: number }>;
+}): any | null {
+    const {
+        targetQNum,
+        allPagesOcrData = [],
+        standardizedPages = [],
+        markingSchemesMap,
+        effectiveCustomScheme,
+        officialPaperDoc,
+        subjectProfile,
+        pageDimensionsMap,
+    } = params;
+
+    const cleanTarget = String(targetQNum || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+    if (!cleanTarget || !Array.isArray(allPagesOcrData) || allPagesOcrData.length === 0) {
+        return null;
+    }
+    const baseTarget = getBaseQuestionNumber(cleanTarget) || cleanTarget;
+    const escaped = cleanTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const explicitQRegex = new RegExp(
+        `total\\s+for\\s+question\\s+0*${escaped}(?:\\b|=)|\\bquestion\\s+0*${escaped}\\b|(?:^|\\n)\\s*0*${escaped}(?:[.)\\s]|$)`,
+        'i'
+    );
+    const blankFillerRegex = /\bblank\s+page\b|\bsection\s+[a-z]\s+starts\s+on\s+the\s+next\s+page\b|\bthere\s+are\s+no\s+questions\s+printed\b/i;
+
+    const matchedOcr = allPagesOcrData.find((p, i) => {
+        const pIdx = Number(p?.pageIndex ?? i);
+        const text = String(p?.ocrData?.text || '').trim();
+        if (!text || blankFillerRegex.test(text)) return false;
+        if (/\bplease\s+check\s+the\s+examination\s+details\b/i.test(text)) return false;
+        return explicitQRegex.test(text) && pIdx >= 0 && pIdx < standardizedPages.length;
+    });
+    if (!matchedOcr) return null;
+
+    const matchedPageIdx = Number(matchedOcr.pageIndex ?? allPagesOcrData.indexOf(matchedOcr));
+    const matchedStd =
+        standardizedPages.find((p, i) => Number(p?.pageIndex ?? i) === matchedPageIdx) ||
+        standardizedPages[matchedPageIdx];
+    if (!matchedStd) return null;
+
+    const lookupSchemeEntry = (): any => {
+        if (markingSchemesMap && markingSchemesMap.size > 0) {
+            for (const key of [cleanTarget, baseTarget]) {
+                if (markingSchemesMap.has(key)) return markingSchemesMap.get(key);
+            }
+            for (const [key, val] of markingSchemesMap.entries()) {
+                const kClean = String(key || '').trim().replace(/^Q/i, '');
+                if (
+                    kClean === cleanTarget ||
+                    kClean === baseTarget ||
+                    kClean.startsWith(`${cleanTarget}_`) ||
+                    kClean.startsWith(`${baseTarget}_`)
+                ) {
+                    return val;
+                }
+            }
+        }
+
+        const customQs = effectiveCustomScheme?.questions;
+        if (customQs && typeof customQs === 'object') {
+            let matchedQ: any = null;
+            if (Array.isArray(customQs)) {
+                matchedQ = customQs.find((q: any) => {
+                    const qn = String(q?.questionNumber ?? q?.question_number ?? q?.number ?? '').replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+                    return qn === cleanTarget || (getBaseQuestionNumber(qn) || qn) === baseTarget;
+                });
+            } else {
+                matchedQ =
+                    customQs[cleanTarget] ||
+                    customQs[`Q${cleanTarget}`] ||
+                    customQs[`0${cleanTarget}`] ||
+                    customQs[baseTarget] ||
+                    null;
+            }
+            if (matchedQ && typeof matchedQ === 'object') {
+                const subMax = effectiveCustomScheme?.subQuestionMaxScores;
+                const directTotal = Number(
+                    matchedQ.totalMarks ??
+                    matchedQ.maxMarks ??
+                    matchedQ.marksTotal ??
+                    subMax?.[cleanTarget] ??
+                    subMax?.[baseTarget] ??
+                    (Array.isArray(matchedQ.marks) ? matchedQ.marks.filter((m: any) => m && typeof m === 'object').length : 0)
+                );
+                const resolvedTotal = Number.isFinite(directTotal) && directTotal > 0 ? directTotal : 1;
+                return {
+                    questionMarks: matchedQ,
+                    totalMarks: resolvedTotal,
+                    maxMarks: resolvedTotal,
+                    isGeneric: false,
+                    isUserUploadedLocked: true,
+                    ...(subMax && typeof subMax === 'object' ? { subQuestionMaxScores: subMax } : {}),
+                    ...(subjectProfile ? { subjectProfile } : {}),
+                };
+            }
+        }
+
+        const qList = officialPaperDoc?.questions || officialPaperDoc?.marking_scheme?.questions || officialPaperDoc?.markingScheme?.allQuestions;
+        let officialQ: any = null;
+        if (Array.isArray(qList)) {
+            officialQ = qList.find((q: any) => {
+                const qn = String(q?.questionNumber ?? q?.question_number ?? q?.number ?? '').replace(/^0+(?=\d)/, '');
+                return qn === cleanTarget || (getBaseQuestionNumber(qn) || qn) === baseTarget;
+            }) || null;
+        } else if (qList && typeof qList === 'object') {
+            officialQ = qList[cleanTarget] || qList[`0${cleanTarget}`] || qList[baseTarget] || null;
+        }
+        if (officialQ) {
+            const officialTotal = Number(officialQ.marks ?? officialQ.totalMarks ?? officialQ.maxMarks ?? 1);
+            const resolvedTotal = Number.isFinite(officialTotal) && officialTotal > 0 ? officialTotal : 1;
+            return {
+                questionMarks: officialQ,
+                totalMarks: resolvedTotal,
+                maxMarks: resolvedTotal,
+                isGeneric: false,
+                ...(subjectProfile ? { subjectProfile } : {}),
+            };
+        }
+
+        const pageText = String(matchedOcr.ocrData?.text || '');
+        const markMatch = pageText.match(new RegExp(`total\\s+for\\s+question\\s+0*${escaped}\\s*=\\s*(\\d+)\\s*marks?`, 'i'));
+        const fallbackTotal = markMatch ? Number(markMatch[1]) : 1;
+        return {
+            isGeneric: true,
+            totalMarks: Number.isFinite(fallbackTotal) && fallbackTotal > 0 ? fallbackTotal : 1,
+            maxMarks: Number.isFinite(fallbackTotal) && fallbackTotal > 0 ? fallbackTotal : 1,
+            ...(subjectProfile ? { subjectProfile } : {}),
+        };
+    };
+
+    const resolvedScheme = lookupSchemeEntry();
+    const resolvedTotal = Number(resolvedScheme?.totalMarks ?? resolvedScheme?.maxMarks ?? 1) || 1;
+    const rawPageText = String(matchedOcr.ocrData?.text || '').trim();
+    const dims = pageDimensionsMap?.get(matchedPageIdx) ||
+        (matchedStd.width && matchedStd.height ? { width: matchedStd.width, height: matchedStd.height } : undefined);
+
+    return {
+        questionNumber: cleanTarget,
+        questionText: rawPageText.slice(0, 1500),
+        sourcePages: [matchedPageIdx],
+        pageIndex: matchedPageIdx,
+        images: matchedStd.imageData ? [matchedStd.imageData] : [],
+        imageData: matchedStd.imageData || '',
+        mathBlocks: Array.isArray(matchedOcr.ocrData?.mathBlocks) ? matchedOcr.ocrData!.mathBlocks : [],
+        subQuestionPageMap: { [cleanTarget]: [matchedPageIdx] },
+        markingScheme: resolvedScheme,
+        totalMarks: resolvedTotal,
+        maxMarks: resolvedTotal,
+        ...(dims ? { pageDimensions: dims } : {}),
+        isTargetedUserRemark: true,
+        isScopedMarking: true,
+    };
 }
 
 /**
@@ -738,6 +906,26 @@ export class RemarkPipelineService {
                 console.log(
                     `🎯 [REMARK-PATCH] Narrowed execution to ${markingTasks.length} task(s) for Q${targetQNum}.`
                 );
+            } else {
+                const synthesizedTask = synthesizeMissingRemarkTaskForTarget({
+                    targetQNum,
+                    allPagesOcrData,
+                    standardizedPages,
+                    markingSchemesMap,
+                    effectiveCustomScheme,
+                    officialPaperDoc,
+                    subjectProfile,
+                    pageDimensionsMap,
+                });
+                if (synthesizedTask) {
+                    markingTasks = [synthesizedTask];
+                    if (markingSchemesMap && synthesizedTask.markingScheme && !markingSchemesMap.has(synthesizedTask.questionNumber)) {
+                        markingSchemesMap.set(synthesizedTask.questionNumber, synthesizedTask.markingScheme);
+                    }
+                    console.log(
+                        `🎯 [REMARK-PATCH] Q${targetQNum} was absent from initial marking tasks (e.g. excluded by attempted_only); synthesized targeted task on page ${synthesizedTask.pageIndex + 1}.`
+                    );
+                }
             }
         } else if (remarkScope && !targetQNum) {
             const scopedTasks = markingTasks.filter(task => {
@@ -834,9 +1022,13 @@ export class RemarkPipelineService {
             Number(cacheData?.authoritativePaperTotalMarks) > 0
                 ? Number(cacheData.authoritativePaperTotalMarks)
                 : null;
+        const effectiveRemarkScopeLabel =
+            remarkScope?.label ||
+            (remarkTargetAction === 'PATCH_QUESTION' ? cacheData?.userInstructionProfile?.scope?.label : undefined) ||
+            undefined;
         const { overallScore: preRemarkOverall, totalPossibleScore: preRemarkTotal } = calculateOverallScore(
             allQuestionResults,
-            undefined,
+            effectiveRemarkScopeLabel,
             remarkAuthTotal,
             remarkOptionalGroups
         );
@@ -887,6 +1079,7 @@ export class RemarkPipelineService {
             {
                 userId: options.userId,
                 gradeText: remarkMetaPageGradeText,
+                scopeLabel: effectiveRemarkScopeLabel,
                 authoritativePaperTotalMarks: remarkAuthTotal,
                 optionalGroups: remarkOptionalGroups,
             },
@@ -992,7 +1185,7 @@ export class RemarkPipelineService {
         (dbAiMessage as any).requiresMarkingScheme = false;
         (dbAiMessage as any).timestamp = new Date().toISOString();
 
-        (dbAiMessage as any).questionResponses = updatedQuestionResults.map(qr => ({
+        (dbAiMessage as any).questionResponses = updatedQuestionResults.map(qr => sanitizeForFirestore({
             questionNumber: String(qr.questionNumber || ''),
             questionText: qr.questionText || '',
             markingScheme: qr.markingScheme || '',
@@ -1138,7 +1331,7 @@ export class RemarkPipelineService {
             }
         };
 
-        await sessionRef.set(updatedSessionFields, { merge: true });
+        await sessionRef.set(sanitizeForFirestore(updatedSessionFields), { merge: true });
 
         const unifiedSessionPayload = {
             ...sessionDoc,

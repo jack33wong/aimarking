@@ -601,12 +601,38 @@ export class ChatContextBuilder {
             ? questions.filter(q => targetIds.includes(String(q.number)))
             : [];
         const sourceQuestions = focusedQuestions.length > 0 ? focusedQuestions : questions;
+        const normalizeAoBreakdown = (raw: any): Array<{
+            ao: string;
+            skill?: string;
+            level?: number;
+            levelLabel?: string;
+            awardedMarks?: number;
+            maxMarks?: number;
+        }> => {
+            if (Array.isArray(raw)) {
+                return raw.filter((item) => item && typeof item === 'object');
+            }
+            if (raw && typeof raw === 'object') {
+                return Object.entries(raw)
+                    .filter(([, val]) => val && typeof val === 'object')
+                    .map(([key, val]: [string, any]) => ({
+                        ao: String(val?.ao || key),
+                        skill: val?.skill,
+                        level: val?.level,
+                        levelLabel: val?.levelLabel,
+                        awardedMarks: val?.awardedMarks ?? val?.awarded ?? 0,
+                        maxMarks: val?.maxMarks ?? val?.max ?? 0,
+                    }));
+            }
+            return [];
+        };
+
         const rawTextHint = sourceQuestions
             .map(q => {
                 const rubricHint = q.rubricEvaluation
                     ? [
                         q.rubricEvaluation.rubricStamp,
-                        ...(q.rubricEvaluation.aoBreakdown || []).map((a: any) => `${a.ao} ${a.levelLabel || ''}`)
+                        ...normalizeAoBreakdown(q.rubricEvaluation.aoBreakdown).map((a: any) => `${a.ao} ${a.levelLabel || ''}`)
                     ].filter(Boolean).join(' ')
                     : '';
                 return [q.text, q.extractedQuestionText, q.databaseQuestionText, q.scheme, rubricHint].filter(Boolean).join(' ');
@@ -970,15 +996,29 @@ export class ChatContextBuilder {
                 // Show Level-of-Response Rubric Evaluation & 3-Part Coaching Block if present
                 if (q.rubricEvaluation) {
                     const r = q.rubricEvaluation;
+                    const aoItems = Array.isArray(r.aoBreakdown)
+                        ? r.aoBreakdown.filter((item: any) => item && typeof item === 'object')
+                        : (r.aoBreakdown && typeof r.aoBreakdown === 'object'
+                            ? Object.entries(r.aoBreakdown)
+                                .filter(([, val]) => val && typeof val === 'object')
+                                .map(([key, val]: [string, any]) => ({
+                                    ao: String(val?.ao || key),
+                                    skill: val?.skill,
+                                    level: val?.level,
+                                    levelLabel: val?.levelLabel,
+                                    awardedMarks: val?.awardedMarks ?? val?.awarded ?? 0,
+                                    maxMarks: val?.maxMarks ?? val?.max ?? 0,
+                                }))
+                            : []);
                     out += `\n** Level-of-Response Marking Scheme Evaluation **:\n`;
                     if (r.rubricStamp) out += `- Level Stamp: ${r.rubricStamp}\n`;
-                    if (Array.isArray(r.aoBreakdown) && r.aoBreakdown.length > 0) {
-                        for (const ao of r.aoBreakdown) {
+                    if (aoItems.length > 0) {
+                        for (const ao of aoItems) {
                             const skillPart = ao.skill ? ` (${ao.skill})` : '';
                             const rawLabel = String(ao.levelLabel || '').trim();
                             const levelPart = rawLabel && /^level\s+\d/i.test(rawLabel)
                                 ? rawLabel
-                                : (rawLabel ? `Level ${ao.level} (${rawLabel})` : `Level ${ao.level}`);
+                                : (rawLabel ? `Level ${ao.level ?? ''} (${rawLabel})`.replace(/\s+\(/, ' (') : `Level ${ao.level ?? ''}`);
                             out += `- ${ao.ao}${skillPart}: ${levelPart} — ${ao.awardedMarks}/${ao.maxMarks} marks\n`;
                         }
                     }

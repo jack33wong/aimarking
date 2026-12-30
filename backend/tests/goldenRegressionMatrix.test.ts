@@ -2871,5 +2871,244 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(recovered).toHaveLength(3);
       expect(recovered.map((q: any) => q.questionNumber)).toEqual(['1', '6', '7']);
     });
+
+    it('Test 13I: fixes sub-1798634713229-d1dj9l root causes (Firestore RegExp sanitization, object-shaped aoBreakdown, PATCH_QUESTION missing-task synthesis, and attempted_only Not-Attempted denominator exclusion)', () => {
+      // 1. sanitizeForFirestore: strips RegExp, undefined, subjectProfile, and converts Set/Map to plain Firestore-safe values
+      const sanitizeFn = (RemarkPipelineServiceModule as any).sanitizeForFirestore;
+      expect(typeof sanitizeFn).toBe('function');
+
+      const dirtyPayload = {
+        questionNumber: '6',
+        markingScheme: {
+          totalMarks: 1,
+          questionMarks: {
+            answer: 'D',
+            subjectProfile: {
+              key: 'ECONOMICS',
+              overflowBoilerplatePatterns: [/do not write/i, /turn over/i],
+            },
+          },
+          subjectProfile: {
+            key: 'ECONOMICS',
+            overflowBoilerplatePatterns: [/blank page/i],
+          },
+        },
+        extraRegex: /foo\d+/gi,
+        undefField: undefined,
+        tagSet: new Set(['a', 'b']),
+        score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' },
+        annotations: [{ action: 'tick', text: '1' }],
+      };
+
+      const cleaned = sanitizeFn(dirtyPayload);
+      const assertFirestoreSafe = (val: any, keyPath = 'root') => {
+        if (val === null || typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return;
+        expect(val).not.toBeUndefined();
+        expect(val instanceof RegExp).toBe(false);
+        expect(val instanceof Set).toBe(false);
+        expect(val instanceof Map).toBe(false);
+        if (Array.isArray(val)) {
+          val.forEach((item, idx) => assertFirestoreSafe(item, `${keyPath}[${idx}]`));
+          return;
+        }
+        if (typeof val === 'object') {
+          expect(Object.getPrototypeOf(val)).toBe(Object.prototype);
+          for (const [k, v] of Object.entries(val)) {
+            expect(v).not.toBeUndefined();
+            assertFirestoreSafe(v, `${keyPath}.${k}`);
+          }
+        }
+      };
+      assertFirestoreSafe(cleaned);
+      expect(cleaned.markingScheme.totalMarks).toBe(1);
+      expect(cleaned.markingScheme.questionMarks.answer).toBe('D');
+      expect(cleaned.markingScheme.subjectProfile).toBeUndefined();
+      expect(cleaned.markingScheme.questionMarks.subjectProfile).toBeUndefined();
+      expect(cleaned.undefField).toBeUndefined();
+      expect('undefField' in cleaned).toBe(false);
+      expect(cleaned.tagSet).toEqual(['a', 'b']);
+      expect(cleaned.score).toEqual({ awardedMarks: 1, totalMarks: 1, scoreText: '1/1' });
+      expect(cleaned.annotations).toEqual([{ action: 'tick', text: '1' }]);
+
+      // 2. ChatContextBuilder handles object-shaped aoBreakdown alongside array-shaped aoBreakdown
+      const ctxWithObjectAo: any = {
+        examInfo: { board: 'Pearson Edexcel', subject: 'Economics', examCode: 'WEC13/01' },
+        detectedSubject: 'Economics',
+        overallScore: { awardedMarks: 55, totalMarks: 74, percentage: 74, scoreText: '55/74 (Attempted questions only)' },
+        totalQuestionsMarked: 2,
+        questionResults: [
+          {
+            number: '9',
+            questionNumber: '9',
+            text: 'Evaluate pricing strategies',
+            earnedMarks: 16,
+            awardedMarks: 16,
+            totalMarks: 20,
+            parts: [],
+            score: { awardedMarks: 16, totalMarks: 20, scoreText: '16/20' },
+            rubricEvaluation: {
+              rubricStamp: 'Level 3',
+              aoBreakdown: [
+                { ao: 'AO1', level: 3, levelLabel: 'Level 3', awardedMarks: 10, maxMarks: 12 },
+                { ao: 'AO4', level: 3, levelLabel: 'Level 3', awardedMarks: 6, maxMarks: 8 },
+              ],
+            },
+          },
+          {
+            number: '10',
+            questionNumber: '10',
+            text: 'Evaluate collusion',
+            earnedMarks: 0,
+            awardedMarks: 0,
+            totalMarks: 20,
+            parts: [],
+            score: { awardedMarks: 0, totalMarks: 20, scoreText: '0/20' },
+            rubricEvaluation: {
+              rubricStamp: 'Not attempted',
+              aoBreakdown: {
+                KAA: { awarded: 0, max: 12, level: 0, levelLabel: 'Not attempted' },
+                Evaluation: { awarded: 0, max: 8, level: 0, levelLabel: 'Not attempted' },
+              },
+            },
+          },
+        ],
+      };
+      const resolvedProfile = ChatContextBuilder.resolveSubjectProfile(ctxWithObjectAo);
+      expect(resolvedProfile.key).toBe('UNIVERSAL_BYOMS');
+      expect(resolvedProfile.displayName).toMatch(/economics/i);
+      const renderedPrompt = ChatContextBuilder.formatContextAsPrompt(ctxWithObjectAo);
+      expect(renderedPrompt).toContain('KAA');
+      expect(renderedPrompt).toContain('0/12');
+      expect(renderedPrompt).toContain('Evaluation');
+      expect(renderedPrompt).toContain('0/8');
+      expect(renderedPrompt).toContain('AO1');
+      expect(renderedPrompt).toContain('10/12');
+      expect(renderedPrompt).not.toMatch(/\brubric\b/i);
+
+      // 3. synthesizeMissingRemarkTaskForTarget builds a single Q6 task when Q6 was omitted from initial attempted_only tasks
+      const synthFn = (RemarkPipelineServiceModule as any).synthesizeMissingRemarkTaskForTarget;
+      expect(typeof synthFn).toBe('function');
+
+      const ocrPages = [
+        { pageIndex: 0, ocrData: { text: 'Cover WEC13/01', mathBlocks: [] } },
+        { pageIndex: 1, ocrData: { text: 'Question 1 ... Total for Question 1 = 1 mark', mathBlocks: [] } },
+        { pageIndex: 2, ocrData: { text: 'Question 4 ... Total for Question 4 = 1 mark', mathBlocks: [] } },
+        {
+          pageIndex: 3,
+          ocrData: {
+            text: '6 In October 2023 Apple... (Total for Question 6 = 1 mark)',
+            mathBlocks: [{ id: 'b6', text: '6 In October 2023 Apple...' }],
+          },
+        },
+        { pageIndex: 4, ocrData: { text: 'BLANK PAGE\nSECTION B STARTS ON THE NEXT PAGE', mathBlocks: [] } },
+      ];
+      const stdPages = [
+        { pageIndex: 0, imageData: 'p0', width: 800, height: 1100 },
+        { pageIndex: 1, imageData: 'p1', width: 800, height: 1100 },
+        { pageIndex: 2, imageData: 'p2', width: 800, height: 1100 },
+        { pageIndex: 3, imageData: 'p3-q6', width: 800, height: 1100 },
+        { pageIndex: 4, imageData: 'p4-blank', width: 800, height: 1100 },
+      ];
+      const customScheme = {
+        examDetails: { board: 'Pearson Edexcel', subject: 'Economics', paperCode: 'WEC13/01' },
+        subQuestionMaxScores: { '6': 1 },
+        questions: {
+          '6': {
+            totalMarks: 1,
+            answer: 'D',
+            marks: [{ mark: '1 mark', answer: 'The only correct answer is D' }],
+          },
+        },
+      };
+
+      const econProfile = SubjectProfilesModule.resolveSubjectProfile({
+        subject: 'Economics',
+        paperCode: 'WEC13/01',
+      });
+      const synthesizedTask = synthFn({
+        targetQNum: '6',
+        allPagesOcrData: ocrPages,
+        standardizedPages: stdPages,
+        markingSchemesMap: new Map(),
+        effectiveCustomScheme: customScheme,
+        officialPaperDoc: null,
+        subjectProfile: econProfile,
+        pageDimensionsMap: new Map([[3, { width: 800, height: 1100 }]]),
+      });
+      expect(synthesizedTask).not.toBeNull();
+      expect(synthesizedTask.questionNumber).toBe('6');
+      expect(synthesizedTask.sourcePages).toEqual([3]);
+      expect(synthesizedTask.pageIndex).toBe(3);
+      expect(synthesizedTask.images).toEqual(['p3-q6']);
+      expect(synthesizedTask.isTargetedUserRemark).toBe(true);
+      expect(synthesizedTask.markingScheme?.isGeneric).toBe(false);
+      expect(synthesizedTask.markingScheme?.questionMarks?.answer).toBe('D');
+
+      const missingTask = synthFn({
+        targetQNum: '99',
+        allPagesOcrData: ocrPages,
+        standardizedPages: stdPages,
+        markingSchemesMap: new Map(),
+        effectiveCustomScheme: customScheme,
+        officialPaperDoc: null,
+        subjectProfile: econProfile,
+        pageDimensionsMap: new Map(),
+      });
+      expect(missingTask).toBeNull();
+
+      // 4. calculateOverallScore under attempted_only excludes unattempted 0/20 Q10 (55/74, NOT 55/94)
+      const qResultsAttemptedOnly: any[] = [
+        {
+          questionNumber: '7',
+          score: { awardedMarks: 26, totalMarks: 34, scoreText: '26/34' },
+          annotations: [{ action: 'tick', subQuestion: '7a', text: '2/2' }],
+        },
+        {
+          questionNumber: '9',
+          score: { awardedMarks: 16, totalMarks: 20, scoreText: '16/20' },
+          annotations: [{ action: 'tick', subQuestion: '9', text: 'L3' }],
+        },
+        {
+          questionNumber: '10',
+          score: { awardedMarks: 0, totalMarks: 20, scoreText: '0/20' },
+          annotations: [{ action: 'not_attempted', subQuestion: '10', text: '0/20 Not attempted' }],
+          rubricEvaluation: { levelLabel: 'Not attempted' },
+        },
+        {
+          questionNumber: '35',
+          score: { awardedMarks: 13, totalMarks: 20, scoreText: '13/20' },
+          annotations: [{ action: 'tick', subQuestion: '35', text: 'L3' }],
+        },
+      ];
+      const attemptedOnlyScore = calculateOverallScore(qResultsAttemptedOnly, 'Attempted questions only', 80, []);
+      expect(attemptedOnlyScore.overallScore).toBe(55);
+      expect(attemptedOnlyScore.totalPossibleScore).toBe(74);
+      expect(attemptedOnlyScore.overallScoreText).toContain('55/74');
+
+      // Genuinely attempted 0/20 MUST stay in denominator
+      const qResultsWithGenuinelyAttemptedZero: any[] = [
+        ...qResultsAttemptedOnly.filter(q => q.questionNumber !== '10'),
+        {
+          questionNumber: '10',
+          score: { awardedMarks: 0, totalMarks: 20, scoreText: '0/20' },
+          studentWork: 'I think collusion reduces competition...',
+          annotations: [{ action: 'cross', subQuestion: '10', text: '0' }],
+          rubricEvaluation: { levelLabel: 'Level 0' },
+        },
+      ];
+      const genuinelyAttemptedZeroScore = calculateOverallScore(
+        qResultsWithGenuinelyAttemptedZero,
+        'Attempted questions only',
+        80,
+        []
+      );
+      expect(genuinelyAttemptedZeroScore.overallScore).toBe(55);
+      expect(genuinelyAttemptedZeroScore.totalPossibleScore).toBe(94);
+
+      // Without attempted_only scope, unattempted 0/20 stays in denominator (full paper behavior preserved)
+      const unscopedScore = calculateOverallScore(qResultsAttemptedOnly, undefined, null, []);
+      expect(unscopedScore.overallScore).toBe(55);
+      expect(unscopedScore.totalPossibleScore).toBe(94);
+    });
   });
 });

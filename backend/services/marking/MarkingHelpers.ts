@@ -107,6 +107,65 @@ export function getShortExamBoard(board: string | undefined): string {
 }
 
 /**
+ * Recursively converts a value into a plain, Firestore-safe representation:
+ * - Drops `undefined`, functions, symbols, and runtime-only `subjectProfile` properties
+ *   (which contain `RegExp[]` patterns rejected by Firestore).
+ * - Converts `RegExp` -> `.source`, `Date` -> ISO string, `Set` -> Array, `Map` -> plain object.
+ * - Ensures every nested object has `Object.prototype` and guards against cycles.
+ */
+export function sanitizeForFirestore<T>(value: T): T {
+  const seen = new WeakSet<object>();
+
+  const walk = (val: any): any => {
+    if (val === null || val === undefined) return undefined;
+    const t = typeof val;
+    if (t === 'string' || t === 'boolean') return val;
+    if (t === 'number') return Number.isFinite(val) ? val : null;
+    if (t === 'function' || t === 'symbol' || t === 'bigint') return undefined;
+    if (val instanceof RegExp) return val.source;
+    if (val instanceof Date) return val.toISOString();
+    if (typeof val === 'object') {
+      if (seen.has(val)) return undefined;
+      seen.add(val);
+      if (val instanceof Set) {
+        return Array.from(val)
+          .map(item => walk(item))
+          .filter(item => item !== undefined);
+      }
+      if (val instanceof Map) {
+        const out: Record<string, any> = {};
+        for (const [k, v] of val.entries()) {
+          if (String(k) === 'subjectProfile') continue;
+          const sanitized = walk(v);
+          if (sanitized !== undefined) {
+            out[String(k)] = sanitized;
+          }
+        }
+        return out;
+      }
+      if (Array.isArray(val)) {
+        return val
+          .map(item => walk(item))
+          .filter(item => item !== undefined);
+      }
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (k === 'subjectProfile') continue;
+        const sanitized = walk(v);
+        if (sanitized !== undefined) {
+          out[k] = sanitized;
+        }
+      }
+      return out;
+    }
+    return undefined;
+  };
+
+  if (value === null) return null as T;
+  return walk(value) as T;
+}
+
+/**
  * Canonical qualification levels supported across handwritten UK & International exams.
  */
 export type CanonicalQualification =
@@ -1676,6 +1735,32 @@ export function calculateOverallScore(
 } {
   const overallScore = allQuestionResults.reduce((sum, qr) => sum + (qr.score?.awardedMarks || 0), 0);
 
+  const isAttemptedOnlyScope = typeof scopeLabel === 'string' && /attempted/i.test(scopeLabel);
+
+  const isExplicitlyUnattemptedZero = (qr: QuestionResult): boolean => {
+    const awarded = Number(qr.score?.awardedMarks || 0);
+    if (awarded !== 0) return false;
+    const anns = Array.isArray(qr.annotations) ? qr.annotations : [];
+    const hasNonUnattemptedAnnotation = anns.some(
+      (a: any) =>
+        a?.action &&
+        a.action !== 'not_attempted' &&
+        !/^0\/\d+\s*not\s+attempted$/i.test(String(a?.text || '').trim())
+    );
+    if (hasNonUnattemptedAnnotation) return false;
+    const rubricEval = (qr as any)?.rubricEvaluation;
+    const hasExplicitNotAttempted =
+      anns.some(
+        (a: any) =>
+          a?.action === 'not_attempted' ||
+          /\bnot\s+attempted\b/i.test(String(a?.text || ''))
+      ) ||
+      /\bnot\s+attempted\b/i.test(String(rubricEval?.levelLabel || '')) ||
+      /\bnot\s+attempted\b/i.test(String(rubricEval?.rubricStamp || ''));
+    if (hasExplicitNotAttempted) return true;
+    return anns.length === 0 && !String(qr.studentWork || '').trim();
+  };
+
   // For total marks: Use parent marks from database (marking scheme) - single source of truth
   // Group by EXACT question number (e.g. "5a", "5b") and only count once per unique question part.
   const questionToTotalMarks = new Map<string, number>();
@@ -1687,6 +1772,10 @@ export function calculateOverallScore(
     // This allows sub-questions 12a, 12b to sum up correctly (2+2=4 instead of squashing to 2)
     const fullQNum = String(qr.questionNumber || index);
     const baseQNum = getScopedBaseQuestionNumber(fullQNum) || getBaseQuestionNumber(fullQNum) || fullQNum;
+
+    if (isAttemptedOnlyScope && isExplicitlyUnattemptedZero(qr)) {
+      return;
+    }
 
     const hasAttempt =
       (qr.score?.awardedMarks || 0) > 0 ||
