@@ -169,6 +169,58 @@ export function lookupCanonicalSubQuestionMark(
 }
 
 /**
+ * Removes structural ancestor container keys from a sub-question score map when their child leaf
+ * sub-questions are also present (e.g. drops `11a: 5` when `11ai..11av` exist), preventing
+ * parent+leaf double-counting while preserving sibling Roman parts (`i, ii, iii`).
+ */
+export function pruneAncestorSubQuestionKeys(
+  baseQNum: string,
+  scoreMap?: Record<string, number> | null
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!scoreMap || typeof scoreMap !== 'object') return out;
+  const cleanBase = cleanBaseNumber(baseQNum);
+
+  const entries: Array<{ key: string; rel: string; val: number }> = [];
+  for (const [k, v] of Object.entries(scoreMap)) {
+    const val = toPositiveMark(v);
+    if (val === undefined) continue;
+    const rel = extractRelativePart(cleanBase, k).toLowerCase();
+    entries.push({ key: k, rel, val });
+  }
+
+  const isStructuralAncestor = (pRel: string, cRel: string): boolean => {
+    if (!pRel || !cRel || pRel === cRel) return false;
+    // 1. Dot-nested (e.g. "1.1" -> "1.1.1")
+    if (cRel.startsWith(`${pRel}.`)) return true;
+    // 2. Single non-Roman letter -> Roman numeral suffix (e.g. "a" -> "ai..av"; NEVER "i" -> "ii")
+    if (pRel.length === 1 && /^[a-z]$/i.test(pRel) && !/^[ivx]$/i.test(pRel) && cRel.startsWith(pRel)) {
+      const suffix = cRel.slice(pRel.length);
+      if (/^(?:i{1,3}|iv|vi{0,3}|ix|x)$/i.test(suffix)) return true;
+    }
+    // 3. Numeric -> numeric + single letter (e.g. "1.1" -> "1.1a")
+    if (/^\d+(?:\.\d+)*$/.test(pRel) && cRel.startsWith(pRel)) {
+      const suffix = cRel.slice(pRel.length);
+      if (/^[a-z]$/i.test(suffix)) return true;
+    }
+    return false;
+  };
+
+  for (const item of entries) {
+    const descendants = entries.filter((other) => isStructuralAncestor(item.rel, other.rel));
+    if (descendants.length > 0) {
+      const descSum = descendants.reduce((acc, d) => acc + d.val, 0);
+      if (descendants.length >= 2 || descSum >= item.val) {
+        continue;
+      }
+    }
+    out[item.key] = item.val;
+  }
+
+  return out;
+}
+
+/**
  * Normalizes a sub-question map (relative or full keys) into canonical full keys (`1.1`, `1a`, `13ai`).
  */
 function normalizeChildScoreMap(
@@ -188,7 +240,7 @@ function normalizeChildScoreMap(
       out[fullKey] = mark;
     }
   }
-  return out;
+  return pruneAncestorSubQuestionKeys(cleanBase, out);
 }
 
 /**
@@ -226,10 +278,15 @@ export function buildStructureMapsFromQuestions(questions: DigitalPaperQuestion[
   let extractedTotalMarks = 0;
 
   for (const base of allBases) {
-    const subs = subQuestionMaxScoresByBase[base];
+    const subs = subQuestionMaxScoresByBase[base]
+      ? pruneAncestorSubQuestionKeys(base, subQuestionMaxScoresByBase[base])
+      : undefined;
+    if (subs) {
+      subQuestionMaxScoresByBase[base] = subs;
+    }
     const subKeys = subs ? Object.keys(subs) : [];
     const total = subKeys.length > 0
-      ? subKeys.reduce((acc, k) => acc + (subs[k] || 0), 0)
+      ? subKeys.reduce((acc, k) => acc + (subs![k] || 0), 0)
       : (parentTotalsByBase[base] || 0);
     if (total > 0) {
       questionTotalsByBase[base] = total;
@@ -365,12 +422,14 @@ export function resolveGenericGroupBudget(params: {
     }
 
     // Invariant 2 (Exact Child Rollup)
-    if (!missingAnyChild && scoreKeys.length > 0) {
-      const totalMarks = scoreKeys.reduce((acc, k) => acc + subQMaxScores[k], 0);
+    const prunedSubQMaxScores = pruneAncestorSubQuestionKeys(cleanBase, subQMaxScores);
+    const prunedScoreKeys = Object.keys(prunedSubQMaxScores);
+    if (!missingAnyChild && prunedScoreKeys.length > 0) {
+      const totalMarks = prunedScoreKeys.reduce((acc, k) => acc + prunedSubQMaxScores[k], 0);
       return {
         baseQuestionNumber: cleanBase,
         totalMarks,
-        subQuestionMaxScores: subQMaxScores,
+        subQuestionMaxScores: prunedSubQMaxScores,
         subQuestionTexts: subQTexts,
         hasIncompleteSubQuestionBudgets: false,
         source: usedDbQp ? 'db_qp' : usedDigital ? 'digital_structure' : 'item_fallback',
@@ -506,7 +565,15 @@ export function reconcileAndValidatePaperBudgets(params: {
       continue;
     }
 
-    // 3. Exact Child Rollup
+    // 3. Exact Child Rollup (prune nested parent+leaf duplicates first, e.g. 11a + 11ai..11av)
+    if (scheme.subQuestionMaxScores && typeof scheme.subQuestionMaxScores === 'object') {
+      const rawChildCount = Object.keys(scheme.subQuestionMaxScores).length;
+      const prunedMap = pruneAncestorSubQuestionKeys(baseQNum, scheme.subQuestionMaxScores);
+      if (Object.keys(prunedMap).length < rawChildCount) {
+        scheme.subQuestionMaxScores = prunedMap;
+        repairedQuestions.push(baseQNum);
+      }
+    }
     childEntries = getChildEntries(scheme.subQuestionMaxScores || {});
     if (childEntries.length > 0) {
       const childSum = childEntries.reduce((acc, [, v]) => acc + v, 0);

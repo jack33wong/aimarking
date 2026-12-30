@@ -20,6 +20,47 @@ import {
 import { inferTaskPrimitives } from '../../domain/marking/MarkingPrimitives.js';
 
 // ========================= NEW: IMMUTABLE PAGE INDEX ARCHITECTURE =========================
+/**
+ * Determines whether a question has genuine sub-questions in its scheme or metadata,
+ * so standalone holistic essays (e.g. English Q4) strip hallucinated AO-derived labels ("4.4")
+ * while chunked LoR sub-questions (e.g. Q10d) preserve their real sub-question label.
+ */
+export function hasRealSubQuestionsForSanitizer(params: {
+  baseQNum: string;
+  subQuestionMaxScores?: Record<string, any> | null;
+  subQuestionPageMap?: Record<string, any> | null;
+  subQuestionMetadata?: { hasSubQuestions?: boolean; subQuestions?: any[] } | null;
+}): boolean {
+  const cleanBase = String(params.baseQNum || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+  const normKey = (k: string) => String(k || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+
+  const hasScoredChild = Object.entries(params.subQuestionMaxScores || {}).some(([k, v]) => {
+    const nk = normKey(k);
+    return Boolean(nk) && nk !== cleanBase && Number(v) > 0;
+  });
+  if (hasScoredChild) return true;
+
+  const hasMappedChild = Object.keys(params.subQuestionPageMap || {}).some((k) => {
+    const nk = normKey(k);
+    return Boolean(nk) && nk !== cleanBase;
+  });
+  if (hasMappedChild) return true;
+
+  if (
+    params.subQuestionMetadata?.hasSubQuestions === true &&
+    Array.isArray(params.subQuestionMetadata?.subQuestions) &&
+    params.subQuestionMetadata.subQuestions.length > 0
+  ) {
+    return params.subQuestionMetadata.subQuestions.some((sq: any) => {
+      const partKey = typeof sq === 'string' ? sq : sq?.part ?? sq?.questionNumber ?? sq?.label ?? '';
+      const nk = normKey(partKey);
+      return Boolean(nk) && nk !== cleanBase;
+    });
+  }
+
+  return false;
+}
+
 import {
   ImmutableAnnotation,
   GlobalPageIndex,
@@ -1439,15 +1480,13 @@ export class MarkingInstructionService {
     // 🛡️ [STANDALONE-LOR-SUBQUESTION-SANITIZER]:
     // If a question has no sub-questions in the scheme or metadata (e.g. English Q2, Q3, Q4, Q5),
     // clear hallucinated AO-derived subQuestion labels like "4.4" (from Q4 + AO4) so they don't spawn phantom sub-rows.
-    const isHolisticLoR =
-      Boolean(parsedResponse?.rubricEvaluation && parsedResponse.rubricEvaluation.scoringType !== 'POINT_BASED') ||
-      Boolean((normalizedScheme as any)?.levels);
-    const hasRealSubQuestions =
-      !isHolisticLoR && (
-        Object.keys(normalizedScheme?.subQuestionMaxScores || {}).some(k => k !== String(baseQNum) && Number(normalizedScheme!.subQuestionMaxScores![k]) > 0) ||
-        Object.keys(subQuestionPageMap || {}).some(k => k !== String(baseQNum)) ||
-        (subQuestionMetadata?.hasSubQuestions === true && (subQuestionMetadata?.subQuestions?.length || 0) > 0)
-      );
+    // Chunked LoR sub-questions (e.g. Q10d) DO have real sub-questions and MUST keep their label.
+    const hasRealSubQuestions = hasRealSubQuestionsForSanitizer({
+      baseQNum: String(baseQNum || ''),
+      subQuestionMaxScores: normalizedScheme?.subQuestionMaxScores,
+      subQuestionPageMap,
+      subQuestionMetadata,
+    });
     if (!hasRealSubQuestions && Array.isArray(parsedResponse?.annotations)) {
       parsedResponse.annotations.forEach((a: any) => {
         a.subQuestion = '';

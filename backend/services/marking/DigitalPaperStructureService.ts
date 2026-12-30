@@ -23,7 +23,12 @@ import {
   type DigitalPaperQuestion,
   type DigitalPaperStructure,
 } from '../../domain/marking/QuestionBudgetResolver.js';
-import { combineQuestionAndPart, getBaseQuestionNumber, normalizeSubQuestionPart } from '../../utils/TextNormalizationUtils.js';
+import {
+  combineQuestionAndPart,
+  compactDigitalPdfPageText,
+  getBaseQuestionNumber,
+  normalizeSubQuestionPart,
+} from '../../utils/TextNormalizationUtils.js';
 import { flattenBlankPageQuestionsResponse } from './MarkingSchemeParserService.js';
 import { CatalogCompletenessValidator } from './catalog/CatalogCompletenessValidator.js';
 
@@ -217,7 +222,12 @@ export class DigitalPaperStructureService {
         if (compact.length < 25) return false;
         if (BOILERPLATE_BLANK_REGEX.test(text) && compact.length < 180) return false;
         return true;
-      });
+      })
+      .map(({ localIdx, text }) => ({
+        localIdx,
+        text: compactDigitalPdfPageText(text),
+      }))
+      .filter(({ text }) => text.replace(/\s+/g, '').length >= 10);
 
     if (substantivePages.length === 0) return [];
 

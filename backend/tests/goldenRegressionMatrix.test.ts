@@ -13,9 +13,20 @@ import { runSchemeAndReindexStage } from '../services/marking/stages/SchemeAndRe
 import {
   MarkingSchemeParserService,
   mergeParsedSchemeChunks,
+  flattenBlankPageQuestionsResponse,
 } from '../services/marking/MarkingSchemeParserService.js';
 import { pruneUnattemptedOptionalTasks } from '../services/marking/stages/PipelineQuotaHelpers.js';
-import { reconcileAndValidatePaperBudgets } from '../domain/marking/QuestionBudgetResolver.js';
+import * as QuestionBudgetResolverModule from '../domain/marking/QuestionBudgetResolver.js';
+import {
+  reconcileAndValidatePaperBudgets,
+  buildStructureMapsFromQuestions,
+  resolveGenericGroupBudget,
+} from '../domain/marking/QuestionBudgetResolver.js';
+import { ClassificationMapper } from '../services/marking/ClassificationMapper.js';
+import { DigitalPaperStructureService } from '../services/marking/DigitalPaperStructureService.js';
+import { reassembleChunkedQuestionResults } from '../domain/marking/MarkingChunkPlanner.js';
+import * as TextNormalizationUtilsModule from '../utils/TextNormalizationUtils.js';
+import * as MarkingInstructionServiceModule from '../services/marking/MarkingInstructionService.js';
 import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
 import { MarkingOutputService } from '../services/marking/MarkingOutputService.js';
 import { SVGOverlayService } from '../services/marking/svgOverlayService.js';
@@ -1783,6 +1794,336 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(prompt).toContain('## Other Questions on This Paper');
       expect(prompt).toContain('### Question 5:');
       expect(prompt).toContain('Exact word count: 45 words');
+    });
+  });
+
+  // =========================================================================
+  // 12. Pearson Edexcel 31463H (sub-1798582773901-2ut7ta) Regression Suite
+  // =========================================================================
+  describe('12. Born-Digital Multi-Question Truncation, Nested Sub-Question Rollup, Chunk LoR Sub-Question Tag & Generic LoR Batch Guard', () => {
+    it('Test 12A: compacts digital PDF boilerplate and preserves Q2 beyond 900 chars in mapDigitalPdfPages', async () => {
+      const compactFn = (TextNormalizationUtilsModule as any).compactDigitalPdfPageText;
+      expect(typeof compactFn).toBe('function');
+
+      const rawBloatedPage1 = [
+        '1 Give two advantages for an individual of using cash as a method of payment. (2)',
+        ...Array.from({ length: 10 }, () => 'DO NOT WRITE IN THIS AREA'),
+        ...Array.from({ length: 12 }, () => '.'.repeat(90)),
+        '2 Give two features of a student current account. (2)',
+        ...Array.from({ length: 8 }, () => '.'.repeat(80)),
+      ].join('\n');
+      const rawPage2 = '3 Explain one advantage of investing in Premium Bonds. (2)\nDO NOT WRITE IN THIS AREA\n' + '.'.repeat(60);
+
+      const compacted = compactFn(rawBloatedPage1);
+      expect(compacted).not.toMatch(/DO NOT WRITE IN THIS AREA/i);
+      expect(compacted).toContain('2 Give two features of a student current account.');
+      expect(compacted.length).toBeLessThan(400);
+
+      let capturedUserPrompt = '';
+      jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(async (_sys, user) => {
+        capturedUserPrompt = String(user || '');
+        return {
+          content: JSON.stringify({ p: [['1', '2'], ['3']] }),
+          usageTokens: 100,
+          inputTokens: 80,
+          outputTokens: 20,
+        } as any;
+      });
+
+      const maps = await ClassificationMapper.mapDigitalPdfPages({
+        pageTexts: [
+          { pageIndex: 0, text: rawBloatedPage1 },
+          { pageIndex: 1, text: rawPage2 },
+        ],
+        geometryResults: [
+          { is_cover_page: false, is_reference_insert: false, has_handwriting: true, has_printed_questions: true },
+          { is_cover_page: false, is_reference_insert: false, has_handwriting: true, has_printed_questions: true },
+        ],
+      });
+
+      expect(maps).not.toBeNull();
+      expect(capturedUserPrompt).toContain('2 Give two features of a student current account.');
+      expect(capturedUserPrompt).not.toMatch(/DO NOT WRITE IN THIS AREA/i);
+    });
+
+    it('Test 12B: DigitalPaperStructureService compacts bloated Edexcel pages into <= 2 chunks instead of shattering into 4+', async () => {
+      const bloatedPages = Array.from({ length: 14 }, (_, idx) => ({
+        pageIndex: idx,
+        text: [
+          `Question ${idx + 1}: Explain one advantage of source ${idx + 1}. (2)`,
+          ...Array.from({ length: 20 }, () => 'DO NOT WRITE IN THIS AREA'),
+          ...Array.from({ length: 30 }, () => '.'.repeat(100)),
+          `Total for Question ${idx + 1} = 2 marks`,
+        ].join('\n'),
+      }));
+
+      let callCount = 0;
+      jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(async (_sys, _user) => {
+        callCount += 1;
+        return {
+          content: JSON.stringify({
+            questions: [
+              { questionNumber: String(callCount), text: `Explain one advantage ${callCount}.`, marks: 2, pageIndices: [callCount - 1], subQuestions: [] },
+            ],
+          }),
+          usageTokens: 200,
+          inputTokens: 150,
+          outputTokens: 50,
+        } as any;
+      });
+
+      const extracted = await DigitalPaperStructureService.extractStructuredDigitalPaper({
+        pageTexts: bloatedPages,
+        label: 'Pearson Edexcel 31463H January 2026',
+        model: 'lite',
+      });
+
+      expect(extracted.length).toBeGreaterThan(0);
+      expect(callCount).toBeLessThanOrEqual(2);
+    });
+
+    it('Test 12C: prevents nested parent+leaf double-counting (11a=5 + 11ai..11av=1 => 30m, not 35/40m) while preserving Roman siblings', () => {
+      // 1. flattenBlankPageQuestionsResponse drops marks on intermediate container nodes when descendants carry marks
+      const flattened = flattenBlankPageQuestionsResponse([
+        {
+          questionNumber: '11',
+          text: 'Gabriella Garden Services.',
+          marks: null,
+          subQuestions: [
+            {
+              part: 'a',
+              text: 'Complete the statement of financial position:',
+              marks: 5,
+              subQuestions: [
+                { part: 'i', text: 'Vehicles NBV', marks: 1 },
+                { part: 'ii', text: 'Current assets', marks: 1 },
+                { part: 'iii', text: 'Net current assets', marks: 1 },
+                { part: 'iv', text: 'Long-term borrowing', marks: 1 },
+                { part: 'v', text: 'Retained profit', marks: 1 },
+              ],
+            },
+            { part: 'b', text: 'Liquid capital ratio.', marks: 3 },
+            { part: 'c', text: 'Trade payable days.', marks: 2 },
+            { part: 'd', text: 'Analyse statement of financial position.', marks: 8 },
+            { part: 'e', text: 'Evaluate crowdfunding vs venture capital.', marks: 12 },
+          ],
+        },
+      ]);
+
+      const entry11a = flattened.find((q) => q.questionNumber === '11a');
+      expect(entry11a).toBeDefined();
+      expect(entry11a?.marks).toBeUndefined();
+      const flatMarkSum = flattened.reduce((acc, q) => acc + (q.marks || 0), 0);
+      expect(flatMarkSum).toBe(30);
+
+      // 2. pruneAncestorSubQuestionKeys prunes 11a when 11ai..11av exist, but keeps Roman siblings i, ii, iii
+      const pruneFn = (QuestionBudgetResolverModule as any).pruneAncestorSubQuestionKeys;
+      expect(typeof pruneFn).toBe('function');
+
+      const q11Pruned = pruneFn('11', {
+        '11a': 5,
+        '11ai': 1,
+        '11aii': 1,
+        '11aiii': 1,
+        '11aiv': 1,
+        '11av': 1,
+        '11b': 3,
+        '11c': 2,
+        '11d': 8,
+        '11e': 12,
+      });
+      expect(q11Pruned['11a']).toBeUndefined();
+      expect(Object.values(q11Pruned).reduce((a: number, b: any) => a + Number(b), 0)).toBe(30);
+
+      const romanSiblingsPruned = pruneFn('11', {
+        '11i': 1,
+        '11ii': 1,
+        '11iii': 1,
+      });
+      expect(romanSiblingsPruned).toEqual({
+        '11i': 1,
+        '11ii': 1,
+        '11iii': 1,
+      });
+
+      // 3. buildStructureMapsFromQuestions sums Q11 to 30
+      const maps = buildStructureMapsFromQuestions([
+        { questionNumber: '11a', text: 'Container', marks: 5 },
+        { questionNumber: '11ai', text: 'i', marks: 1 },
+        { questionNumber: '11aii', text: 'ii', marks: 1 },
+        { questionNumber: '11aiii', text: 'iii', marks: 1 },
+        { questionNumber: '11aiv', text: 'iv', marks: 1 },
+        { questionNumber: '11av', text: 'v', marks: 1 },
+        { questionNumber: '11b', text: 'b', marks: 3 },
+        { questionNumber: '11c', text: 'c', marks: 2 },
+        { questionNumber: '11d', text: 'd', marks: 8 },
+        { questionNumber: '11e', text: 'e', marks: 12 },
+      ]);
+      expect(maps.questionTotalsByBase['11']).toBe(30);
+      expect(maps.extractedTotalMarks).toBe(30);
+
+      // 4. resolveGenericGroupBudget & reconcileAndValidatePaperBudgets resolve Q11 to 30
+      const groupBudget = resolveGenericGroupBudget({
+        baseQuestionNumber: '11',
+        groupItems: [
+          { rawQNum: '11a', estimatedTextMarks: 5 },
+          { rawQNum: '11ai', estimatedTextMarks: 1 },
+          { rawQNum: '11aii', estimatedTextMarks: 1 },
+          { rawQNum: '11aiii', estimatedTextMarks: 1 },
+          { rawQNum: '11aiv', estimatedTextMarks: 1 },
+          { rawQNum: '11av', estimatedTextMarks: 1 },
+          { rawQNum: '11b', estimatedTextMarks: 3 },
+          { rawQNum: '11c', estimatedTextMarks: 2 },
+          { rawQNum: '11d', estimatedTextMarks: 8 },
+          { rawQNum: '11e', estimatedTextMarks: 12 },
+        ],
+      });
+      expect(groupBudget.totalMarks).toBe(30);
+      expect(groupBudget.subQuestionMaxScores['11a']).toBeUndefined();
+
+      const tasks: any[] = [
+        {
+          questionNumber: '11',
+          sourcePages: [15],
+          mathBlocks: [],
+          markingScheme: {
+            isGeneric: true,
+            totalMarks: 35,
+            subQuestionMaxScores: {
+              '11a': 5,
+              '11ai': 1,
+              '11aii': 1,
+              '11aiii': 1,
+              '11aiv': 1,
+              '11av': 1,
+              '11b': 3,
+              '11c': 2,
+              '11d': 8,
+              '11e': 12,
+            },
+          },
+        },
+      ];
+      reconcileAndValidatePaperBudgets({ markingTasks: tasks, coverTotalMarks: 30 });
+      expect(tasks[0].markingScheme.totalMarks).toBe(30);
+      expect(tasks[0].markingScheme.subQuestionMaxScores['11a']).toBeUndefined();
+    });
+
+    it('Test 12D: preserves subQuestion "10d" on chunked holistic LoR results while still sanitizing standalone English Q4', () => {
+      const sanitizeFn = (MarkingInstructionServiceModule as any).hasRealSubQuestionsForSanitizer;
+      expect(typeof sanitizeFn).toBe('function');
+
+      // Chunked LoR sub-question 10d MUST be considered as having real sub-questions
+      expect(
+        sanitizeFn({
+          baseQNum: '10',
+          subQuestionMaxScores: { '10d': 6 },
+          subQuestionPageMap: { '10d': [13] },
+          subQuestionMetadata: { hasSubQuestions: true, subQuestions: [{ part: '10d' }] },
+        })
+      ).toBe(true);
+
+      // Standalone English Q4 (no real sub-questions) MUST return false so hallucinated "4.4" is cleared
+      expect(
+        sanitizeFn({
+          baseQNum: '4',
+          subQuestionMaxScores: { '4': 20 },
+          subQuestionPageMap: { '4': [5] },
+          subQuestionMetadata: { hasSubQuestions: false, subQuestions: [] },
+        })
+      ).toBe(false);
+
+      // reassembleChunkedQuestionResults backfills empty subQuestion on a 1-sub-question chunk (10d) and preserves existing "10d"
+      const parentTask: any = {
+        questionNumber: '10',
+        sourcePages: [11, 12, 13],
+        questionText: 'Quality Threads Ltd.',
+        markingScheme: { totalMarks: 16, isGeneric: true },
+      };
+      const merged = reassembleChunkedQuestionResults(
+        [
+          {
+            questionNumber: '10',
+            _parentQuestionNumber: '10',
+            _chunkIndex: 0,
+            _chunkCount: 2,
+            _chunkSubQuestions: ['10a', '10b', '10c'],
+            score: { awardedMarks: 4, totalMarks: 10, scoreText: '4/10' },
+            annotations: [
+              { subQuestion: '10a', action: 'tick', text: '+1', pageIndex: 11, line_id: 'p11_l1' },
+            ],
+          } as any,
+          {
+            questionNumber: '10',
+            _parentQuestionNumber: '10',
+            _chunkIndex: 1,
+            _chunkCount: 2,
+            _chunkSubQuestions: ['10d'],
+            score: { awardedMarks: 2, totalMarks: 6, scoreText: '2/6' },
+            rubricEvaluation: { scoringType: 'SINGLE_AO_LOR', awardedMarks: 2, maxMarks: 6, rubricStamp: '2/6 · L1' },
+            annotations: [
+              { subQuestion: '', action: 'circle', text: '[Flaw]', pageIndex: 13, line_id: 'p13_l1' },
+              { subQuestion: '10d', action: 'partial', text: '2/6 · L1', pageIndex: 13, line_id: 'p13_l2' },
+            ],
+          } as any,
+        ],
+        new Map([['10', parentTask]])
+      );
+
+      expect(merged).toHaveLength(1);
+      const q10 = merged[0] as any;
+      const dAnnos = q10.annotations.filter((a: any) => a.pageIndex === 13);
+      expect(dAnnos).toHaveLength(2);
+      expect(dAnnos.every((a: any) => a.subQuestion === '10d')).toBe(true);
+    });
+
+    it('Test 12E: excludes Generic-Mode discursive Business/Humanities essays (>=6m) from POINT-BATCH while keeping short/Maths tasks', () => {
+      const makeTask = (qn: string, subject: string, text: string, totalMarks: number, subScores: Record<string, number> = {}): any => ({
+        questionNumber: qn,
+        questionText: text,
+        sourcePages: [0],
+        imageData: 'base64data',
+        images: ['base64data'],
+        classificationStudentWork: 'Student answer prose.',
+        subject,
+        markingScheme: {
+          isGeneric: true,
+          subject,
+          questionMarks: { marks: [] },
+          totalMarks,
+          subQuestionMaxScores: subScores,
+        },
+      });
+
+      const bizQ6Evaluate = makeTask(
+        '6',
+        'Business Studies',
+        'Evaluate which saving/investment option would be most suitable for Zayan. (12)',
+        12
+      );
+      const bizQ5Discuss = makeTask(
+        '5',
+        'Business Studies',
+        'Discuss the advantages and disadvantages for Sonia of using a store card. (6)',
+        6
+      );
+      const bizQ1Short = makeTask(
+        '1',
+        'Business Studies',
+        'Give two advantages for an individual of using cash. (2)',
+        2
+      );
+      const mathsCalc6m = makeTask(
+        '4',
+        'Mathematics',
+        'Calculate the total surface area of the prism. (6)',
+        6
+      );
+
+      expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(bizQ6Evaluate)).toBe(false);
+      expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(bizQ5Discuss)).toBe(false);
+      expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(bizQ1Short)).toBe(true);
+      expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(mathsCalc6m)).toBe(true);
     });
   });
 });

@@ -842,21 +842,29 @@ export function reassembleChunkedQuestionResults(
         );
         const list = Array.isArray(c.res.annotations) ? c.res.annotations : [];
         const thisChunkKeys: string[] = [];
-        const kept = list.filter((a: any) => {
-          if (chunkAllowedNorms.size > 0 && a?.subQuestion) {
-            const aNorm = normKey(canonicalSubKey(baseQ, String(a.subQuestion)));
-            if (aNorm && aNorm !== parentNorm && !chunkAllowedNorms.has(aNorm)) {
-              return false;
+        const singleChunkSubLabel = c.chunkSubQuestions.length === 1 ? String(c.chunkSubQuestions[0] || '').trim() : '';
+        const kept = list
+          .filter((a: any) => {
+            if (chunkAllowedNorms.size > 0 && a?.subQuestion) {
+              const aNorm = normKey(canonicalSubKey(baseQ, String(a.subQuestion)));
+              if (aNorm && aNorm !== parentNorm && !chunkAllowedNorms.has(aNorm)) {
+                return false;
+              }
             }
-          }
-          const anchorId = a?.line_id || a?.linked_ocr_id;
-          if (anchorId) {
-            const dedupKey = `${normKey(a?.subQuestion)}|${a?.pageIndex ?? ''}|${a?.line_id || ''}|${a?.linked_ocr_id || ''}|${String(a?.text || '').trim()}|${a?.marks ?? ''}|${String(a?.reasoning || '').trim().toLowerCase()}`;
-            if (seenCrossChunkAnnoKeys.has(dedupKey)) return false;
-            thisChunkKeys.push(dedupKey);
-          }
-          return true;
-        });
+            const anchorId = a?.line_id || a?.linked_ocr_id;
+            if (anchorId) {
+              const dedupKey = `${normKey(a?.subQuestion)}|${a?.pageIndex ?? ''}|${a?.line_id || ''}|${a?.linked_ocr_id || ''}|${String(a?.text || '').trim()}|${a?.marks ?? ''}|${String(a?.reasoning || '').trim().toLowerCase()}`;
+              if (seenCrossChunkAnnoKeys.has(dedupKey)) return false;
+              thisChunkKeys.push(dedupKey);
+            }
+            return true;
+          })
+          .map((a: any) => {
+            if (singleChunkSubLabel && !String(a?.subQuestion || '').trim()) {
+              return { ...a, subQuestion: singleChunkSubLabel };
+            }
+            return a;
+          });
         // Commit keys only AFTER finishing this chunk so distinct annotations inside the same
         // chunk (e.g. 4 diagram ticks sharing line_id="p3_visual_drawing_12_32") are never dropped.
         for (const k of thisChunkKeys) {

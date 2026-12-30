@@ -2385,6 +2385,28 @@ export function isEligiblePointBasedBatchTask(task: MarkingTask, alreadyPrecompu
   const effectiveBudget = Math.max(Number(normalized.totalMarks || 0), rawTotalMarks, printedMarks);
   if (effectiveBudget > maxAllowedMarks) return false;
 
+  // Exclude standalone Generic-Mode discursive LoR essays (e.g. Business Studies 6m Discuss / 12m Evaluate)
+  // so they route through solo LEVEL_OF_RESPONSE marking instead of additive +1 POINT-BATCH ticks.
+  const isGenericTask = Boolean(normalized.isGeneric || rawScheme?.isGeneric);
+  if (isGenericTask && effectiveBudget >= 6) {
+    const baseKey = String(task.questionNumber || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+    const distinctChildCount = Object.entries(normalized.subQuestionMaxScores || {}).filter(([k, v]) => {
+      const ck = String(k || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+      return ck && ck !== baseKey && Number(v) > 0;
+    }).length;
+    if (distinctChildCount < 2) {
+      const hasDiscursiveCommand = /\b(?:evaluate|assess|discuss|examine|justify|to\s+what\s+extent|how\s+far\s+do\s+you\s+agree|analyse\s+how|critically\s+analyse)\b/i.test(
+        `${task.questionText || ''}\n${subTextCorpus}`
+      );
+      const isDiscursiveSubject = /\b(?:business|economics|history|geography|sociology|psychology|politics|religious|law|media|philosophy|citizenship)\b/i.test(
+        subjHint
+      );
+      if (hasDiscursiveCommand || (effectiveBudget >= 8 && isDiscursiveSubject)) {
+        return false;
+      }
+    }
+  }
+
   // Exclude completely unattempted questions ($0 fast path handles them)
   const hasSegWork = (task.aiSegmentationResults || []).some(r => {
     const c = String(r?.content || '').trim();

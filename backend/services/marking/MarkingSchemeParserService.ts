@@ -116,6 +116,21 @@ export function flattenBlankPageQuestionsResponse(
         return nums.length > 0 ? nums : undefined;
     };
 
+    const hasNestedDescendantMarks = (nodes: any[]): boolean => {
+        if (!Array.isArray(nodes)) return false;
+        for (const node of nodes) {
+            if (!node || typeof node !== 'object') continue;
+            if (toMarks(node.marks ?? node.maxMarks) !== undefined) return true;
+            const children = Array.isArray(node.subQuestions)
+                ? node.subQuestions
+                : Array.isArray(node.sub_questions)
+                    ? node.sub_questions
+                    : [];
+            if (children.length > 0 && hasNestedDescendantMarks(children)) return true;
+        }
+        return false;
+    };
+
     const visitSubQuestions = (subs: any[], prefixKey: string, inheritedParentText: string, inheritedPages?: number[]) => {
         if (!Array.isArray(subs)) return;
         for (const sq of subs) {
@@ -154,12 +169,13 @@ export function flattenBlankPageQuestionsResponse(
 
             if (nestedSubs.length > 0) {
                 const nextParentText = [inheritedParentText, subText].filter(Boolean).join('\n');
+                const emitMarks = !hasNestedDescendantMarks(nestedSubs) && subMarks ? { marks: subMarks } : {};
                 if (subText && combinedKey !== prefixKey) {
                     flattened.push({
                         questionNumber: combinedKey,
                         text: subText,
                         ...(inheritedParentText ? { parentText: inheritedParentText } : {}),
-                        ...(subMarks ? { marks: subMarks } : {}),
+                        ...emitMarks,
                         ...(subPages ? { pageIndices: subPages } : {})
                     });
                 }

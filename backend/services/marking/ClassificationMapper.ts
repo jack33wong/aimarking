@@ -2,6 +2,7 @@ import { ModelProvider } from '../../utils/ModelProvider.js';
 import { getPrompt } from '../../config/prompts.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { combineQuestionAndPart } from './MarkingHelpers.js';
+import { compactDigitalPdfPageText } from '../../utils/TextNormalizationUtils.js';
 import { resolveModelTier, getModelDisplayName, resolveExecutionPlan } from '../../config/aiModels.js';
 
 export interface PageMap {
@@ -876,13 +877,10 @@ export class ClassificationMapper {
         if (!Array.isArray(geometryResults) || geometryResults.length !== pageTexts.length) return null;
 
         const startTime = Date.now();
-        const MAX_CHARS_PER_PAGE = 900;
+        const MAX_CHARS_PER_PAGE = 2400;
         const pageBlock = pageTexts
             .map((p, idx) => {
-                const compact = String(p.text || '')
-                    .replace(/\r\n/g, '\n')
-                    .replace(/\n{3,}/g, '\n\n')
-                    .trim()
+                const compact = compactDigitalPdfPageText(String(p.text || ''))
                     .slice(0, MAX_CHARS_PER_PAGE);
                 return `[P${idx}] ${compact || '(empty)'}`;
             })

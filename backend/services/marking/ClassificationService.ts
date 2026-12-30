@@ -842,7 +842,8 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
 - NEVER auto-correct student spelling mistakes in \`studentWorkLines\` (e.g. if a student writes "nucleas", "defiency", or messy letters like "ch l ove plast", transcribe the letters as written without guessing a different technical term).
 - **EXCLUDE TEACHER MARKINGS**: Ignore all red/green/pink teacher ink, ticks/crosses, mark codes (e.g. M1, A1, B1, P1, P0, A0, C1), score totals, and teacher-written model corrections/comments — transcribe ONLY the student's own work.
 - Do NOT include printed bullet/list numbers (e.g. printed "1" or "2" at the start of an answer line) inside \`studentWorkLines\`.
-- **PRINTED MARK ALLOCATIONS (MANDATORY)**: Whenever a question or sub-question shows a printed mark allocation (e.g. \`[1 mark]\`, \`[2 marks]\`, \`[4 marks]\`, \`[5 marks]\`, \`[12 marks]\`, \`[SPaG 3 marks]\`, or \`(3)\`), ALWAYS include it verbatim at the end of that question's \`text\` field.`;
+- **PRINTED MARK ALLOCATIONS (MANDATORY)**: Whenever a question or sub-question shows a printed mark allocation (e.g. \`[1 mark]\`, \`[2 marks]\`, \`[4 marks]\`, \`[5 marks]\`, \`[12 marks]\`, \`[SPaG 3 marks]\`, or \`(3)\`), ALWAYS include it verbatim at the end of that question's \`text\` field.
+- **COMPLETE PAGE EXTRACTION (NEVER SKIP VISIBLE QUESTIONS)**: The page mapping hint is guidance for cross-page continuity, NOT a filter to omit visible questions. If an attached page image clearly shows an additional printed question or sub-question (with or without student work) that was omitted from the mapping hint (e.g., Q2 below Q1, Q4 below Q3, Q8 below Q7, or part (c) below part (b)), you MUST extract it as its own question/sub-question object on that page.`;
 
           if (isVerbatimProse) {
             taskSystemPrompt += `\n\n**STRICT VERBATIM PROSE TRANSCRIPTION (GCSE ENGLISH — MANDATORY FOR AO6/SPaG)**:

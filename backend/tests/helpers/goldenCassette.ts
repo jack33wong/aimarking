@@ -404,6 +404,24 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
   const exactIndex = new Map<string, number[]>();
   const structuralIndex = new Map<string, number[]>();
 
+  const digitalMapperFallbackIndex = new Map<string, number[]>();
+  const getDigitalMapperFallbackKey = (entry: {
+    service?: string;
+    phase?: string;
+    model?: string;
+    forceJson?: boolean;
+    imageHashes?: string[];
+    structuralKey?: string;
+  }): string | null => {
+    if (entry.service !== 'ModelProvider.callGeminiChat') return null;
+    if (entry.phase !== 'mapper') return null;
+    if (Array.isArray(entry.imageHashes) && entry.imageHashes.length > 0) return null;
+    const parts = String(entry.structuralKey || '').split('|');
+    const headerHash = parts[parts.length - 1] || '';
+    if (!headerHash) return null;
+    return `${entry.service}|${entry.phase}|${entry.model || ''}|${String(Boolean(entry.forceJson))}|${headerHash}`;
+  };
+
   if (mode === 'record') {
     const backendRoot = process.cwd();
     dotenv.config({ path: path.join(backendRoot, '.env.local') });
@@ -452,6 +470,13 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       const structArr = structuralIndex.get(entry.structuralKey) || [];
       structArr.push(idx);
       structuralIndex.set(entry.structuralKey, structArr);
+
+      const mapperFallbackKey = getDigitalMapperFallbackKey(entry);
+      if (mapperFallbackKey) {
+        const fbArr = digitalMapperFallbackIndex.get(mapperFallbackKey) || [];
+        fbArr.push(idx);
+        digitalMapperFallbackIndex.set(mapperFallbackKey, fbArr);
+      }
     });
   }
 
@@ -500,7 +525,19 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       return null;
     };
 
-    const matched = takeUnused(exactIndex.get(exactKey)) || takeUnused(structuralIndex.get(structuralKey));
+    const structParts = structuralKey.split('|');
+    const isDigitalMapperFallbackEligible =
+      service === 'ModelProvider.callGeminiChat' &&
+      structParts[1] === 'mapper' &&
+      (structParts[4] || '') === '';
+    const digitalMapperKey = isDigitalMapperFallbackEligible
+      ? `${structParts[0]}|${structParts[1]}|${structParts[2]}|${structParts[3]}|${structParts[structParts.length - 1] || ''}`
+      : null;
+
+    const matched =
+      takeUnused(exactIndex.get(exactKey)) ||
+      takeUnused(structuralIndex.get(structuralKey)) ||
+      (digitalMapperKey ? takeUnused(digitalMapperFallbackIndex.get(digitalMapperKey)) : null);
     if (!matched) {
       throw new Error(
         `CASSETTE_MISS_EXTERNAL_API_BLOCKED: No recorded entry for ${service} (${meta}) exactKey=${exactKey} structuralKey=${structuralKey}`

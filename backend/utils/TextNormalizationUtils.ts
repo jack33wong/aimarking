@@ -827,3 +827,25 @@ export function stripExamBoilerplateForSimilarity(text: string): string {
   return nonSpaceLen >= 8 ? stripped : text;
 }
 
+/**
+ * Compacts born-digital PDF embedded text by stripping repeating exam margin stamps
+ * (e.g. "DO NOT WRITE IN THIS AREA") and collapsing long runs of dotted/underscored/dashed
+ * answer lines while preserving blank-page notices and all printed question wording/marks.
+ */
+export function compactDigitalPdfPageText(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+
+  return rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/\bDO\s+NOT\s+WRITE\s+IN\s+THIS\s+AREA\b/gi, ' ')
+    .replace(/(?:\.\s*){5,}/g, ' ')
+    .replace(/_{4,}/g, ' ')
+    .replace(/-{6,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .split('\n')
+    .map((line) => line.trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
