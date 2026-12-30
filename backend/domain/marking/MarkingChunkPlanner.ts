@@ -325,31 +325,56 @@ function filterStudentWorkForChunk(
   work: string | undefined,
   baseQ: string,
   allowedNorms: Set<string>,
-  allowedPages: Set<number>
+  allowedPages: Set<number>,
+  pageAllowedPredicate?: (pIdx: number) => boolean
 ): string {
   const raw = String(work || '').trim();
   if (!raw) return '';
+  const isPageAllowed = (pIdx: number): boolean =>
+    pageAllowedPredicate ? pageAllowedPredicate(pIdx) : allowedPages.has(pIdx);
+
   const lines = raw.split(/\r?\n/);
   const hasSubHeaders = lines.some((l) => /\[SUB-QUESTION\s+([^\]]+)\]/i.test(l));
   if (!hasSubHeaders) {
-    // Filter by page prefix p{N}_ when present
+    const hasAnyLinePageId = lines.some((l) => /\[ID:\s*p(\d+)_/i.test(l));
+    if (!hasAnyLinePageId) return raw;
     const filtered = lines.filter((l) => {
       const m = l.match(/\[ID:\s*p(\d+)_/i);
-      if (!m) return true;
-      return allowedPages.has(parseInt(m[1], 10));
+      return m ? isPageAllowed(parseInt(m[1], 10)) : false;
     });
-    return filtered.length > 0 ? filtered.join('\n') : raw;
+    return filtered.join('\n').trim();
   }
 
   const out: string[] = [];
-  let keepCurrentSection = true;
+  let inSubSection = false;
+  let keepCurrentSection = false;
   for (const line of lines) {
     const hdr = line.match(/\[SUB-QUESTION\s+([^\]]+)\]/i);
     if (hdr) {
+      inSubSection = true;
       const rawLbl = hdr[1].trim();
       const nk = normKey(canonicalSubKey(baseQ, rawLbl));
       keepCurrentSection = allowedNorms.has(nk) || nk === normKey(baseQ);
+      if (keepCurrentSection) {
+        out.push(line);
+      }
+      continue;
     }
+
+    if (!inSubSection) {
+      const trimmed = line.trim();
+      if (!trimmed || /^Student's Work:\s*$/i.test(trimmed)) continue;
+      const idMatch = line.match(/\[ID:\s*p(\d+)_/i);
+      if (idMatch) {
+        if (isPageAllowed(parseInt(idMatch[1], 10))) {
+          out.push(line);
+        }
+      } else if (allowedPages.size === 0) {
+        out.push(line);
+      }
+      continue;
+    }
+
     if (keepCurrentSection) {
       out.push(line);
     }
@@ -466,11 +491,39 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     belongsToBaseQuestion(baseQ, k, explicitRelativeNumericParts)
   );
 
+  const groupPagesList: Array<Set<number>> = groups.map((group) => {
+    const pages = new Set<number>();
+    group.forEach((s) => s.pages.forEach((p) => pages.add(p)));
+    return pages;
+  });
+  const allAssignedPages = new Set<number>();
+  for (const s of groupPagesList) {
+    for (const p of s) allAssignedPages.add(p);
+  }
+  const groupMinPages: number[] = groupPagesList.map((s) =>
+    s.size > 0 ? Math.min(...Array.from(s)) : Number.POSITIVE_INFINITY
+  );
+  const ownsOrphanPage = (chunkIdx: number, pIdx: number): boolean => {
+    if (groupPagesList[chunkIdx].has(pIdx)) return true;
+    if (allAssignedPages.has(pIdx)) return false;
+    // Orphan parent page (e.g. Page 16 table between 11a p15 and 11b p17):
+    // assign exclusively to the single chunk with the largest minPage <= pIdx (fallback: chunk 0).
+    let ownerIdx = 0;
+    let bestMin = -1;
+    for (let i = 0; i < groupMinPages.length; i++) {
+      const m = groupMinPages[i];
+      if (Number.isFinite(m) && m <= pIdx && m >= bestMin) {
+        bestMin = m;
+        ownerIdx = i;
+      }
+    }
+    return chunkIdx === ownerIdx;
+  };
+
   const plannedChunks = groups.map((group, idx) => {
     const allowedNorms = new Set(group.map((s) => s.normalizedKey));
     const allowedKeys = group.map((s) => s.key);
-    const chunkPagesSet = new Set<number>();
-    group.forEach((s) => s.pages.forEach((p) => chunkPagesSet.add(p)));
+    const chunkPagesSet = new Set<number>(groupPagesList[idx]);
 
     // Filter student work first, then ensure every physical p{N}_ line ID referenced by this chunk
     // is included in chunkPages so MarkingPromptAdapter never falls back to relative page 0.
@@ -478,7 +531,8 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
       task.classificationStudentWork,
       baseQ,
       allowedNorms,
-      chunkPagesSet
+      chunkPagesSet,
+      (pIdx) => ownsOrphanPage(idx, pIdx)
     );
     const linePageRegex = /\[ID:\s*p(\d+)_/gi;
     let linePageMatch: RegExpExecArray | null;

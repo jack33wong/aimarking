@@ -24,7 +24,10 @@ import {
 } from '../domain/marking/QuestionBudgetResolver.js';
 import { ClassificationMapper } from '../services/marking/ClassificationMapper.js';
 import { DigitalPaperStructureService } from '../services/marking/DigitalPaperStructureService.js';
-import { reassembleChunkedQuestionResults } from '../domain/marking/MarkingChunkPlanner.js';
+import {
+  planMarkingChunksForTask,
+  reassembleChunkedQuestionResults,
+} from '../domain/marking/MarkingChunkPlanner.js';
 import * as TextNormalizationUtilsModule from '../utils/TextNormalizationUtils.js';
 import * as MarkingInstructionServiceModule from '../services/marking/MarkingInstructionService.js';
 import { MarkingSchemeOrchestrationService } from '../services/marking/MarkingSchemeOrchestrationService.js';
@@ -2124,6 +2127,111 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(bizQ5Discuss)).toBe(false);
       expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(bizQ1Short)).toBe(true);
       expect(MarkingExecutorModule.isEligiblePointBasedBatchTask(mathsCalc6m)).toBe(true);
+    });
+
+    it('Test 12F: isolates orphan table/stimulus lines (p16) to owner chunk so blank Q11d gets empty work and only page [19]', () => {
+      const q11Task: any = {
+        questionNumber: '11',
+        questionText: 'Gabriella Garden Services',
+        sourcePages: [15, 16, 17, 18, 19, 22],
+        images: ['img_15', 'img_16', 'img_17', 'img_18', 'img_19', 'img_22'],
+        imageData: 'img_15',
+        mathBlocks: [],
+        aiSegmentationResults: [
+          { pageIndex: 16, content: '(i) 48,600' },
+          { pageIndex: 22, content: 'Venture capital gives funding certainty.' },
+        ],
+        subQuestionMetadata: {
+          hasSubQuestions: true,
+          subQuestions: [
+            { part: '11ai', text: 'Vehicles NBV (1)' },
+            { part: '11aii', text: 'Current assets (1)' },
+            { part: '11aiii', text: 'Net current assets (1)' },
+            { part: '11aiv', text: 'Long-term borrowing (1)' },
+            { part: '11av', text: 'Retained profit (1)' },
+            { part: '11b', text: 'Liquid capital ratio (3)' },
+            { part: '11c', text: 'Trade payable days (2)' },
+            { part: '11d', text: 'Analyse how a statement of financial position may be used (8)' },
+            { part: '11e', text: 'Evaluate crowdfunding vs venture capital (12)' },
+          ],
+        },
+        subQuestionPageMap: {
+          '11ai': [15],
+          '11aii': [15],
+          '11aiii': [15],
+          '11aiv': [15],
+          '11av': [15],
+          '11b': [17],
+          '11c': [18],
+          '11d': [19],
+          '11e': [22],
+        },
+        classificationStudentWork: [
+          '[ID: p16_q11_line_1] (i) 48,600',
+          '[ID: p16_q11_line_2] (ii) 700',
+          '[ID: p16_q11_line_3] (iii) 8,800',
+          '[ID: p16_q11_line_4] (iv) 14,800',
+          '[ID: p16_q11_line_5] (v) 3,500',
+          '',
+          '[SUB-QUESTION 11e]',
+          '[ID: p22_q11_line_6] Venture capital gives funding certainty.',
+        ].join('\n'),
+        markingScheme: {
+          isGeneric: true,
+          totalMarks: 30,
+          subQuestionMaxScores: {
+            '11ai': 1,
+            '11aii': 1,
+            '11aiii': 1,
+            '11aiv': 1,
+            '11av': 1,
+            '11b': 3,
+            '11c': 2,
+            '11d': 8,
+            '11e': 12,
+          },
+          subQuestionTexts: {
+            '11d': 'Analyse how a statement of financial position may be used (8)',
+            '11e': 'Evaluate crowdfunding vs venture capital (12)',
+          },
+        },
+      };
+
+      const chunks = planMarkingChunksForTask(q11Task);
+      expect(chunks).toHaveLength(3);
+
+      const chunk1 = chunks[0]; // 11ai..11c
+      const chunk2 = chunks[1]; // 11d (blank)
+      const chunk3 = chunks[2]; // 11e
+
+      // Chunk 1 keeps orphan p16 lines and includes page 16
+      expect(chunk1.classificationStudentWork).toContain('p16_q11_line_1');
+      expect(chunk1.sourcePages).toContain(16);
+
+      // Chunk 2 (blank 11d) gets empty student work, only page [19], and empty aiSegmentationResults
+      expect(chunk2.classificationStudentWork).toBe('');
+      expect(chunk2.sourcePages).toEqual([19]);
+      expect(chunk2.aiSegmentationResults).toEqual([]);
+
+      // Chunk 3 (11e) gets only [SUB-QUESTION 11e], never leaks 48,600, and only page [22]
+      expect(chunk3.classificationStudentWork).toContain('[SUB-QUESTION 11e]');
+      expect(chunk3.classificationStudentWork).toContain('p22_q11_line_6');
+      expect(chunk3.classificationStudentWork).not.toContain('48,600');
+      expect(chunk3.sourcePages).toEqual([22]);
+
+      // !hasSubHeaders branch: when student work only has p15 line IDs (no [SUB-QUESTION] headers),
+      // blank chunk 2 ([19]) must get '' rather than falling back to raw
+      const noHeaderTask: any = {
+        ...q11Task,
+        classificationStudentWork: '[ID: p15_q11_line_1] answer only on page 15',
+      };
+      const noHeaderChunks = planMarkingChunksForTask(noHeaderTask);
+      expect(noHeaderChunks).toHaveLength(3);
+      expect(noHeaderChunks[0].classificationStudentWork).toContain('p15_q11_line_1');
+      expect(noHeaderChunks[1].classificationStudentWork).toBe('');
+      expect(noHeaderChunks[1].sourcePages).toEqual([19]);
+      expect(noHeaderChunks[2].classificationStudentWork).toBe('');
+      expect(noHeaderChunks[2].sourcePages).toEqual([22]);
     });
   });
 });
