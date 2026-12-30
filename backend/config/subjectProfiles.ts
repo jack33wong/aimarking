@@ -13,6 +13,43 @@ export type GradingParadigm = 'POINT_BASED' | 'LEVEL_OF_RESPONSE';
 
 export type SubjectFamily = 'QUANTITATIVE' | 'SCIENCE_DATA' | 'HUMANITIES_ESSAY' | 'ENGLISH_WRITING' | 'GENERAL';
 
+export interface SubjectCalibrationPack {
+  subjectKey: string;
+  radarAxes: string[];
+  promptAddendum: string;
+}
+
+const SUBJECT_CALIBRATION_PACKS: Record<string, SubjectCalibrationPack> = {
+  ECONOMICS: {
+    subjectKey: 'ECONOMICS',
+    radarAxes: [
+      'Knowledge & Definitions',
+      'Application & Context',
+      'Analysis & Chains of Reasoning',
+      'Evaluation & Judgement',
+      'Diagrams & Quantitative Skills',
+    ],
+    promptAddendum: `### ECONOMICS CALIBRATION PACK (CURRICULUM-ADAPTIVE, WORLDWIDE)
+- **Universal Economic Precision (all boards):** Verify diagram axes, equilibrium labels, shifts vs movements along curves, fixed vs variable cost shifts (fixed costs shift AC/ATC only, NOT MC), shaded profit/welfare areas, and game-theory payoff matrix symmetry/Nash equilibrium. Enforce printed/board level caps when a required diagram or model is absent or flawed. Flag classic precision errors: monopoly vs monopsony (labour markets), revenue vs profit, price vs cost, real vs nominal, short-run vs long-run, and contestability (low sunk costs, not just firm count).
+- **Curriculum-Adaptive Scoring (Generic Mode only):** Match the authentic curriculum in \`[DOCUMENT CONTEXT]\` — use point-based FRQ/calculation steps for AP, HKDSE quantitative, or university mathematical derivations; use AO1–AO4 markbands for IB essays; use KAA + Evaluation levels for UK A-Level/IAL essays (never force UK essay bands onto AP or mathematical papers).`,
+  },
+};
+
+/**
+ * Returns an optional lightweight, composable calibration pack for high-volume subjects
+ * (e.g. Economics) without forking the universal marking pipeline.
+ */
+export function resolveSubjectCalibrationPack(
+  subjectName?: string,
+  _qualification?: string,
+  _examBoard?: string,
+  paperCode?: string
+): SubjectCalibrationPack | null {
+  const canonical = normalizeCanonicalSubjectKey(subjectName, paperCode);
+  if (!canonical) return null;
+  return SUBJECT_CALIBRATION_PACKS[canonical] || null;
+}
+
 export type OcrStrategy = 'MATHPIX_LATEX' | 'VISION_VERBATIM';
 
 export type QuestionScoringType = 'POINT_BASED' | 'SINGLE_AO_LOR' | 'DUAL_AO_LOR';
@@ -300,9 +337,11 @@ export function resolveSubjectProfile(hints: SubjectResolutionHints = {}): Subje
       return SUBJECT_PROFILES.MATHS;
     }
     if (isValidCustomLabel) {
+      const calPack = resolveSubjectCalibrationPack(customLabel, hints.qualification, undefined, hints.paperCode);
       return {
         ...SUBJECT_PROFILES.UNIVERSAL_BYOMS,
         displayName: customLabel,
+        ...(calPack ? { radarAxes: calPack.radarAxes } : {}),
         ocrStrategy: isVisionVerbatimSubject(customLabel, labelAndContext) ? 'VISION_VERBATIM' : 'MATHPIX_LATEX'
       };
     }

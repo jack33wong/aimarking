@@ -897,9 +897,11 @@ Rules:
 - List every printed question/sub-question label starting or continued on that page.
 - Normalize leading zeros: "01.1" -> "1.1", "03.2" -> "3.2", "Question 4 (a)" -> "4a", "Question 4 (a)(i)" -> "4ai".
 - Cover pages, instructions, blank pages, formula sheets, and end pages -> [].
-- Choice-box essay answer pages (e.g. "Indicate which question you are answering... Question 13 / Question 14") -> output the candidate numbers (e.g. ["13","14"]).
+- MCQ option letters A, B, C, D (including 4-panel diagram MCQs) are NEVER sub-questions ("6a"–"6d"); output only ["6"].
+- Blank lined optional-choice answer pages (e.g. "Indicate which question you are answering... Question 8 / Question 9 / Question 10") with NO student answer text -> output [].
 - Blank lined continuation pages -> [].
-- Continuation pages showing only sub-parts like "(b)" or "(c)" inherit the preceding page's base question number.
+- Unheaded continuation pages immediately following an essay/answer (in ANY language or script, even without a repeated question number or starting mid-sentence) inherit the active question number from the preceding page.
+- Continuation pages showing only sub-parts like "(b)" or "(c)" or "(d)" or "(e)" inherit the preceding page's base question number.
 - Never invent labels that are not supported by the page text.${scopeLine}`;
 
         try {

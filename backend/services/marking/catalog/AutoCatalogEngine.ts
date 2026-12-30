@@ -49,6 +49,7 @@ export interface StandaloneQpCatalogJob {
     qpSourceIsDigitalPdf?: boolean;
     digitalQpPageTexts?: string[];
     preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
+    optionalGroups?: Array<{ questions: string[]; choose: number }>;
     auditContext?: AutoPersistenceAuditContext;
   };
 }

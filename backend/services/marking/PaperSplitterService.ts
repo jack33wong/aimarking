@@ -1262,6 +1262,89 @@ export class PaperSplitterService {
             }
         }
 
+        // Identity-Based Multi-Document Continuation Merging:
+        // When exactly 1 student PDF carries an explicit paper code or cover page and the remaining
+        // student PDF(s) are uncoded continuation documents (e.g. typed essays in "Untitled document-6.pdf")
+        // with no conflicting exam year/cover, merge them into a single exam bucket so a paired official
+        // Mark Scheme PDF attaches cleanly instead of throwing AMBIGUOUS_MARK_SCHEME_PAIRING.
+        if (orderedEntries.length >= 2) {
+            const inspectedAll = orderedEntries.map((entry) => {
+                const codeHint = resolveBucketCodeHint(entry.std, entry.geo) || '';
+                const hasCoverPage = entry.geo.some((g) => g?.is_cover_page === true);
+                const subjHint = getMajoritySubjectHint(entry.geo) || '';
+                const yearHint =
+                    entry.geo
+                        .map((g) => String(g?.exam_series || '').match(/\b(20\d{2})\b/)?.[1])
+                        .find(Boolean) || '';
+                const fileName = entry.std[0]?.originalFileName || 'document.pdf';
+                return { entry, codeHint, hasCoverPage, subjHint, yearHint, fileName };
+            });
+
+            const codedOrCover = inspectedAll.filter((info) => Boolean(info.codeHint) || info.hasCoverPage);
+            const uncodedContinuations = inspectedAll.filter((info) => !info.codeHint && !info.hasCoverPage);
+
+            if (codedOrCover.length === 1 && uncodedContinuations.length === inspectedAll.length - 1) {
+                const primary = codedOrCover[0];
+                const hasConflictingYear = uncodedContinuations.some(
+                    (c) => Boolean(primary.yearHint && c.yearHint && primary.yearHint !== c.yearHint)
+                );
+
+                if (!hasConflictingYear) {
+                    const orderedForMerge = [primary, ...uncodedContinuations];
+                    const mergedStd = orderedForMerge
+                        .flatMap((info) => info.entry.std)
+                        .map((p, i) => ({ ...p, pageIndex: i }));
+                    const mergedLight = orderedForMerge
+                        .flatMap((info) => info.entry.light)
+                        .map((p, i) => ({ ...p, pageIndex: i }));
+                    const mergedGeo = orderedForMerge.flatMap((info) => info.entry.geo);
+                    const continuationSourceIndices = new Set(
+                        uncodedContinuations.map((c) => c.entry.sourceIndex)
+                    );
+                    const continuationNames = new Set(
+                        uncodedContinuations.map((c) => c.fileName.toLowerCase())
+                    );
+                    // Prefer the full official MS PDF over partial embedded MS screenshots inside continuation PDFs
+                    const retainedSchemeImages =
+                        deferredSchemePdfFiles.length > 0
+                            ? normalizedSchemes
+                                  .filter((s) => {
+                                      const fromContinuationSrc =
+                                          s.sourceIndex !== undefined &&
+                                          continuationSourceIndices.has(s.sourceIndex);
+                                      const fromContinuationName =
+                                          Boolean(s.originalFileName) &&
+                                          continuationNames.has(String(s.originalFileName).toLowerCase());
+                                      return !fromContinuationSrc && !fromContinuationName;
+                                  })
+                                  .map((s) => s.imageData)
+                            : normalizedSchemes.map((s) => s.imageData);
+
+                    console.log(
+                        `📑 [PAPER-SPLITTER] Merged primary "${primary.fileName}" (${primary.codeHint || 'cover'}, ${primary.entry.std.length}p) + ${uncodedContinuations.length} uncoded continuation PDF(s) [${uncodedContinuations.map((c) => `${c.fileName} (${c.entry.std.length}p)`).join(', ')}] into 1 exam bucket` +
+                            (deferredSchemePdfFiles.length > 0 && retainedSchemeImages.length < normalizedSchemes.length
+                                ? ` (dropped ${normalizedSchemes.length - retainedSchemeImages.length} redundant partial MS screenshot(s) in favour of full MS PDF)`
+                                : '') +
+                            '.'
+                    );
+
+                    return [{
+                        paperIndex: 0,
+                        paperLabel: primary.codeHint || 'Paper 1',
+                        paperCodeHint: primary.codeHint || undefined,
+                        subjectHint: primary.subjHint || undefined,
+                        standardizedPages: mergedStd,
+                        lightweightPages: mergedLight,
+                        geometryResults: mergedGeo,
+                        interceptedSchemeImages: retainedSchemeImages,
+                        deferredSchemePdfFiles,
+                        deferredExaminerReportPdfFiles,
+                        bucketFiles: params.files
+                    }];
+                }
+            }
+        }
+
         const builtBuckets = orderedEntries.map((entry, bIdx) => {
             const codeHint = resolveBucketCodeHint(entry.std, entry.geo) || undefined;
             const firstFileName = entry.std[0]?.originalFileName || '';

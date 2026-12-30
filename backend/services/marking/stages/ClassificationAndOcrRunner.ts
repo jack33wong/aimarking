@@ -65,7 +65,7 @@ export function hasSufficientDigitalTextForPrintedPages(
     }
     const sufficient =
         printedQuestionPages < 2 ||
-        emptyPrintedPages / printedQuestionPages <= 0.25;
+        (emptyPrintedPages < 2 && emptyPrintedPages / printedQuestionPages <= 0.10);
     return { sufficient, printedQuestionPages, emptyPrintedPages };
 }
 

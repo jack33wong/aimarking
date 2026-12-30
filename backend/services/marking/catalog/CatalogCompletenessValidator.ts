@@ -496,6 +496,7 @@ export class CatalogCompletenessValidator {
     subject?: string;
     paperCode?: string;
     coverEvidenceText?: string;
+    optionalGroups?: Array<{ questions: string[]; choose: number }>;
   }): {
     isComplete: boolean;
     reasons: string[];
@@ -513,6 +514,7 @@ export class CatalogCompletenessValidator {
       subject,
       paperCode,
       coverEvidenceText = '',
+      optionalGroups,
     } = params;
 
     const reasons: string[] = [];
@@ -627,21 +629,65 @@ export class CatalogCompletenessValidator {
       reasons.push(`Missing question text for Q${missingTextBases.join(', ')}`);
     }
 
+    // Reject choice-box boilerplate stems (e.g. "Write the answer to your SECOND chosen question here")
+    const CHOICE_BOX_BOILERPLATE_REGEX =
+      /write\s+the\s+answer\s+to\s+your\s+(?:first|second|third|fourth|chosen)\s+chosen\s+question\s+here|indicate\s+which\s+question\s+you\s+are\s+answering\s+by\s+marking\s+a\s+cross/i;
+    const boilerplateBases = baseNums
+      .map(String)
+      .filter((b) => {
+        const entry = byBase.get(b);
+        return Boolean(entry?.parentText && CHOICE_BOX_BOILERPLATE_REGEX.test(entry.parentText));
+      });
+    if (boilerplateBases.length > 0) {
+      reasons.push(`Boilerplate answer-box stem extracted instead of real question for Q${boilerplateBases.join(', ')}`);
+    }
+
     const hasOptionalQuestionDirective = baseNums.some((num) => {
       const txt = byBase.get(String(num))?.parentText || '';
       return /(?:^|[\n\r])\s*(?:EITHER|OR)\b|\b(?:answer\s+one\s+question|choose\s+one\s+question)\b/i.test(txt);
     });
+    const hasExplicitOptionalGroups = Array.isArray(optionalGroups) && optionalGroups.length > 0;
     const isOptionalPaper =
+      hasExplicitOptionalGroups ||
       this.isMultiOptionPaperSubject(subject, paperCode) ||
       hasOptionalQuestionDirective ||
       /\b(?:choose\s+(?:one|two|three)|answer\s+(?:one|two|either)|either\s+question|optional\s+(?:section|question))\b/i.test(
         coverEvidenceText
       );
 
-    // For optional-choice papers (e.g. 4ET1/01: Q1=20, Q2-Q3=30 each EITHER/OR, Q4-Q17=40 each EITHER/OR;
-    // or 4EA1/01: Q1-Q5=45, Q6-Q7=45 each EITHER/OR), count ONLY 1 question per consecutive optional group.
+    // Exact optional-group arithmetic when structured optionalGroups are provided (any language/subject):
+    // mandatoryMarks + sum(group.choose * maxOptionMarks)
     let optionalAdjustedTotalMarks = extractedTotalMarks;
-    if (isOptionalPaper && expectedTotalMarks && extractedTotalMarks > expectedTotalMarks) {
+    let exactOptionalGroupsVerified = false;
+    if (hasExplicitOptionalGroups && expectedTotalMarks) {
+      const coveredByGroup = new Set<string>();
+      let groupMarksSum = 0;
+      let validGroups = true;
+      for (const grp of optionalGroups!) {
+        const choose = Number(grp?.choose);
+        const qs = Array.isArray(grp?.questions)
+          ? Array.from(new Set(grp.questions.map((q) => getBaseQuestionNumber(String(q)) || String(q).trim()).filter((q) => q && questionMarksMap.has(q))))
+          : [];
+        if (!Number.isInteger(choose) || choose < 1 || qs.length <= choose) {
+          validGroups = false;
+          continue;
+        }
+        const sortedMarks = qs.map((q) => questionMarksMap.get(q) || 0).sort((a, b) => b - a);
+        groupMarksSum += sortedMarks.slice(0, choose).reduce((s, m) => s + m, 0);
+        qs.forEach((q) => coveredByGroup.add(q));
+      }
+      if (validGroups && coveredByGroup.size > 0) {
+        let mandatorySum = 0;
+        for (const num of baseNums) {
+          const base = String(num);
+          if (!coveredByGroup.has(base)) {
+            mandatorySum += questionMarksMap.get(base) || 0;
+          }
+        }
+        optionalAdjustedTotalMarks = mandatorySum + groupMarksSum;
+        exactOptionalGroupsVerified = optionalAdjustedTotalMarks === expectedTotalMarks;
+      }
+    } else if (isOptionalPaper && expectedTotalMarks && extractedTotalMarks > expectedTotalMarks) {
       let adjustedSum = 0;
       let prevOptionalMarks: number | null = null;
       let prevWasOptional = false;
@@ -682,6 +728,15 @@ export class CatalogCompletenessValidator {
     } else if (extractedTotalMarks === expectedTotalMarks) {
       // Exact match!
     } else if (
+      exactOptionalGroupsVerified &&
+      missingBases.length === 0 &&
+      missingMarksBases.length === 0
+    ) {
+      warnings.push(
+        `Multi-option question paper verified via exact optionalGroups (${optionalAdjustedTotalMarks}/${expectedTotalMarks} marks; raw sum = ${extractedTotalMarks})`
+      );
+    } else if (
+      !hasExplicitOptionalGroups &&
       isOptionalPaper &&
       missingBases.length === 0 &&
       (optionalAdjustedTotalMarks === expectedTotalMarks ||

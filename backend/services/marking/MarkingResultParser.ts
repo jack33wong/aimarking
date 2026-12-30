@@ -405,6 +405,9 @@ export class MarkingResultParser {
                 aoArr.some((b: any) => /spag|ao4|ao6/i.test(String(b?.ao || b?.label || '')) && Number(b?.maxMarks || 0) > 0);
             const rawStudentAwarded = Number(parsedResponse.studentScore?.awardedMarks ?? NaN);
             const rawStudentTotal = Number(parsedResponse.studentScore?.totalMarks ?? NaN);
+            if (Number.isFinite(rawStudentTotal) && rawStudentTotal > 0) {
+                (parsedResponse as any)._rawAiStatedTotalMarks = Math.round(rawStudentTotal);
+            }
 
             if (spagMax > 0 && !aoIncludesSpag && evalMax > 0) {
                 const evalTotalWithSpag = evalMax + spagMax;
@@ -491,9 +494,30 @@ export class MarkingResultParser {
                 subBuckets.get(bucketKey)!.push(anno);
             });
 
+            // Identify mixed-mode composite LoR sub-questions (e.g. Q7e = 14m Level-of-Response inside additive Q7)
+            // where the LLM emitted qualitative band tags ("L3 Argument", "L2 Eval") without a `subRubrics` entry.
+            const QUALITATIVE_LOR_TAG_REGEX = /^(?:L\s*[1-5]|Level\s*[1-5])\b/i;
+            const syntheticLorBuckets: Array<{ bucketKey: string; subBudget: number; bucketAnns: any[] }> = [];
+
             for (const [bucketKey, bucketAnns] of subBuckets.entries()) {
                 const subBudget = lookupSubBudget(bucketKey);
                 const hasExplicitSubBudget = subBudget > 0 && subBudget < 99;
+                const isQualitativeLorSubBucket =
+                    bucketKey !== '__main__' &&
+                    hasExplicitSubBudget &&
+                    subBudget >= 6 &&
+                    !subRubricMap.has(normSubKey(bucketKey)) &&
+                    bucketAnns.some((a: any) => QUALITATIVE_LOR_TAG_REGEX.test(String(a?.text || '').trim())) &&
+                    bucketAnns.every((a: any) => {
+                        const t = String(a?.text || '').trim();
+                        return !/^[+]?\d+$/.test(t) && !/^[BMAPC]\d+$/i.test(t);
+                    });
+
+                if (isQualitativeLorSubBucket) {
+                    syntheticLorBuckets.push({ bucketKey, subBudget, bucketAnns });
+                    continue;
+                }
+
                 const effectiveMap = computeBucketEffectiveMarkValues(bucketAnns, subBudget, {
                     bypassSubGuillotineForGeneric: !hasExplicitSubBudget
                 });
@@ -517,6 +541,32 @@ export class MarkingResultParser {
                 }
 
                 awarded += hasExplicitSubBudget ? Math.min(bucketAwarded, subBudget) : bucketAwarded;
+            }
+
+            // Reconcile any qualitative-only composite LoR sub-question(s) from the AI's stated holistic score delta
+            if (syntheticLorBuckets.length > 0 && Number.isFinite(rawStatedAwarded) && rawStatedAwarded > awarded) {
+                const remainingDelta = rawStatedAwarded - awarded;
+                const totalSyntheticMax = syntheticLorBuckets.reduce((s, b) => s + b.subBudget, 0);
+                if (!parsedResponse.subQuestionRubrics || typeof parsedResponse.subQuestionRubrics !== 'object') {
+                    parsedResponse.subQuestionRubrics = {};
+                }
+                let allocatedSoFar = 0;
+                syntheticLorBuckets.forEach((b, idx) => {
+                    const share =
+                        idx === syntheticLorBuckets.length - 1
+                            ? remainingDelta - allocatedSoFar
+                            : Math.round((remainingDelta * b.subBudget) / Math.max(1, totalSyntheticMax));
+                    const clamped = Math.max(0, Math.min(b.subBudget, share));
+                    allocatedSoFar += clamped;
+                    awarded += clamped;
+                    parsedResponse.subQuestionRubrics[b.bucketKey] = {
+                        scoringType: 'SINGLE_AO_LOR',
+                        awardedMarks: clamped,
+                        maxMarks: b.subBudget,
+                        rubricStamp: `[${clamped}/${b.subBudget} marks]`,
+                        aoBreakdown: [],
+                    };
+                });
             }
 
             const pointRubric =
@@ -545,6 +595,9 @@ export class MarkingResultParser {
 
             const systemMax = normalizedScheme?.totalMarks || 0;
             const aiScoreTotal = Number(parsedResponse.studentScore?.totalMarks || 0);
+            if (Number.isFinite(aiScoreTotal) && aiScoreTotal > 0) {
+                (parsedResponse as any)._rawAiStatedTotalMarks = Math.round(aiScoreTotal);
+            }
             const authoritativeTotal = this.resolveBudget(parsedResponse.meta, systemMax, inputQuestionNumber, aiScoreTotal);
             const rubricMax = pointRubric ? Number(pointRubric.maxMarks || 0) : 0;
             const finalTotal = authoritativeTotal || systemMax || rubricMax;

@@ -13,7 +13,11 @@
  *      non-scoped full-paper upload and logs one clear `[BUDGET-AUDIT]` line.
  */
 
-import { combineQuestionAndPart, getBaseQuestionNumber } from '../../utils/TextNormalizationUtils.js';
+import {
+  combineQuestionAndPart,
+  extractQuestionScopePrefix,
+  getBaseQuestionNumber,
+} from '../../utils/TextNormalizationUtils.js';
 import { normQuestionKey } from '../curriculum/index.js';
 
 export interface DigitalPaperQuestion {
@@ -33,6 +37,7 @@ export interface DigitalPaperStructure {
   expectedTotalMarks?: number | null;
   checksumMatched: boolean;
   pageQuestionLists?: string[][];
+  optionalGroups?: Array<{ questions: string[]; choose: number }>;
 }
 
 export interface CanonicalQuestionBudget {
@@ -514,6 +519,10 @@ export function reconcileAndValidatePaperBudgets(params: {
     };
 
     const initialAnomaly = detectClonedParent(childEntries);
+    const taskHasScopePrefix = Boolean(extractQuestionScopePrefix(String(task.questionNumber || '')));
+    const printedTotalMatch = String(task.questionText || '').match(/total\s+for\s+question\s+\d+\s*(?:=|is)\s*(\d{1,3})\s*marks?/i);
+    const printedTotalMarks = printedTotalMatch ? Number(printedTotalMatch[1]) : 0;
+    const isLowMarkStandaloneMcq = printedTotalMarks > 0 && printedTotalMarks <= 2;
 
     // 1. Digital Structure Backfill & Checksum-Verified Reconciliation (Generic Mode only)
     const digitalChecksumOk = Boolean(digitalPaperStructure?.checksumMatched);
@@ -522,6 +531,8 @@ export function reconcileAndValidatePaperBudgets(params: {
       : 0;
     if (
       scheme.isGeneric &&
+      !taskHasScopePrefix &&
+      !isLowMarkStandaloneMcq &&
       hasDigitalSubs &&
       (childEntries.length === 0 ||
         !(Number(scheme.totalMarks) > 0) ||
@@ -535,7 +546,7 @@ export function reconcileAndValidatePaperBudgets(params: {
       repairedQuestions.push(baseQNum);
       continue;
     }
-    if (scheme.isGeneric && !hasDigitalSubs && digitalChecksumOk) {
+    if (scheme.isGeneric && !taskHasScopePrefix && !isLowMarkStandaloneMcq && !hasDigitalSubs && digitalChecksumOk) {
       const digitalBaseTotal = toPositiveMark(digitalPaperStructure?.questionTotalsByBase?.[baseQNum]);
       if (digitalBaseTotal && Number(scheme.totalMarks) !== digitalBaseTotal) {
         scheme.totalMarks = digitalBaseTotal;
@@ -594,8 +605,13 @@ export function reconcileAndValidatePaperBudgets(params: {
     // 4. Deterministic In-Scope Missing Sub-Question Recovery (e.g. prevents dropped Q1.8)
     // Only triggers for generic/digital-structure tasks where a sub-question known in DigitalPaperStructure
     // is missing from the task's extracted sub-questions AND confirmed present in OCR on task.sourcePages.
+    // Guards:
+    //  - Never cross-contaminate scope-prefixed questions (e.g. S4-1) with unscoped DigitalPaperStructure entries.
+    //  - Never graft sub-questions onto a low-mark standalone MCQ (printed total <= 2 marks).
     if (
       scheme.isGeneric &&
+      !taskHasScopePrefix &&
+      !isLowMarkStandaloneMcq &&
       digitalPaperStructure?.questions?.length &&
       Array.isArray(task.sourcePages) &&
       task.sourcePages.length > 0 &&

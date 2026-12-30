@@ -29,6 +29,80 @@ import { reconcileAndValidatePaperBudgets } from '../../domain/marking/QuestionB
 import { normalizeFullPaperCode } from '../../domain/curriculum/index.js';
 import { dispatchAutoCatalogJob } from './catalog/AutoCatalogEngine.js';
 
+export type RemarkTargetAction = 'FULL_PAPER_REMARK' | 'PATCH_QUESTION' | 'RELABEL_SINGLE_QUESTION';
+
+/**
+ * Determines whether a remark targeting `targetQNum` should:
+ *  - `FULL_PAPER_REMARK`: no specific target question requested
+ *  - `PATCH_QUESTION`: multi-question session — re-grade ONLY `targetQNum` and merge back without renaming siblings
+ *  - `RELABEL_SINGLE_QUESTION`: single-question upload — re-identify the whole photo as `targetQNum`
+ */
+export function planRemarkTargetAction(params: {
+    targetQNum?: string | null;
+    existingQuestions?: Array<{ questionNumber?: string | number | null }>;
+    paperTitle?: string | null;
+}): RemarkTargetAction {
+    const target = String(params.targetQNum || '').trim();
+    if (!target || target.toUpperCase() === 'ALL') {
+        return 'FULL_PAPER_REMARK';
+    }
+    const distinctBases = new Set<string>();
+    for (const q of params.existingQuestions || []) {
+        const raw = String(q?.questionNumber ?? '').trim().replace(/^Q/i, '');
+        const base = getBaseQuestionNumber(raw) || raw;
+        if (base) distinctBases.add(base);
+    }
+    if (distinctBases.size >= 2) {
+        return 'PATCH_QUESTION';
+    }
+    return 'RELABEL_SINGLE_QUESTION';
+}
+
+/**
+ * Surgically merges newly re-marked question result(s) into an existing multi-question session's
+ * results array, preserving every untouched question verbatim and sorting canonically.
+ */
+export function mergePatchedQuestionResults<T extends { questionNumber?: string | number | null }>(
+    existingResults: T[],
+    patchedResults: T[]
+): T[] {
+    const patchedByBase = new Map<string, T[]>();
+    for (const pr of patchedResults || []) {
+        const raw = String(pr?.questionNumber ?? '').trim().replace(/^Q/i, '');
+        const base = getBaseQuestionNumber(raw) || raw;
+        if (!base) continue;
+        if (!patchedByBase.has(base)) patchedByBase.set(base, []);
+        patchedByBase.get(base)!.push(pr);
+    }
+
+    const insertedBases = new Set<string>();
+    const merged: T[] = [];
+
+    for (const er of existingResults || []) {
+        const raw = String(er?.questionNumber ?? '').trim().replace(/^Q/i, '');
+        const base = getBaseQuestionNumber(raw) || raw;
+        if (base && patchedByBase.has(base)) {
+            if (!insertedBases.has(base)) {
+                merged.push(...patchedByBase.get(base)!);
+                insertedBases.add(base);
+            }
+            continue;
+        }
+        merged.push(er);
+    }
+
+    for (const [base, items] of patchedByBase.entries()) {
+        if (!insertedBases.has(base)) {
+            merged.push(...items);
+            insertedBases.add(base);
+        }
+    }
+
+    return merged.sort(
+        (a, b) => getQuestionSortValue(String(a?.questionNumber ?? '')) - getQuestionSortValue(String(b?.questionNumber ?? ''))
+    );
+}
+
 export class RemarkPipelineService {
     /**
      * Executes the zero-reupload re-marking pipeline.
@@ -301,7 +375,14 @@ export class RemarkPipelineService {
             return null;
         };
 
-        if (targetQNum) {
+        const preRemarkExtractedQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
+        const remarkTargetAction = planRemarkTargetAction({
+            targetQNum,
+            existingQuestions: preRemarkExtractedQuestions,
+            paperTitle: options.paperTitle
+        });
+
+        if (targetQNum && remarkTargetAction === 'RELABEL_SINGLE_QUESTION') {
             const dbQObj = getOfficialQuestionFromDoc(officialPaperDoc, targetQNum);
             const officialStemText = dbQObj?.questionText || dbQObj?.question_text || dbQObj?.text || '';
 
@@ -326,6 +407,10 @@ export class RemarkPipelineService {
                     }
                 });
             }
+        } else if (remarkTargetAction === 'PATCH_QUESTION') {
+            console.log(
+                `🩹 [REMARK-PATCH] Multi-question session detected (${preRemarkExtractedQuestions.length} Qs) — preserving sibling questions and patching Q${targetQNum} only.`
+            );
         }
 
         let subjectProfile: SubjectProfile = resolveSubjectProfile({
@@ -337,7 +422,7 @@ export class RemarkPipelineService {
         });
 
         const individualQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
-        if (targetQNum && individualQuestions.length > 0) {
+        if (targetQNum && remarkTargetAction === 'RELABEL_SINGLE_QUESTION' && individualQuestions.length > 0) {
             const dbQObj = getOfficialQuestionFromDoc(officialPaperDoc, targetQNum);
             const officialStemText = dbQObj?.questionText || dbQObj?.question_text || dbQObj?.text || '';
             individualQuestions.forEach(iq => {
@@ -527,8 +612,24 @@ export class RemarkPipelineService {
             []
         );
 
-        const isScopedRemark = Boolean(targetQNum || remarkScope);
-        if (remarkScope && !targetQNum) {
+        const isScopedRemark = Boolean((targetQNum && remarkTargetAction !== 'PATCH_QUESTION') || remarkScope);
+        if (remarkTargetAction === 'PATCH_QUESTION' && targetQNum) {
+            const targetBase = getBaseQuestionNumber(targetQNum) || targetQNum;
+            const patchedTasks = markingTasks.filter(task => {
+                const tRaw = String(task.questionNumber || '').trim().replace(/^Q/i, '');
+                const tBase = getBaseQuestionNumber(tRaw) || tRaw;
+                return tRaw === targetQNum || tBase === targetBase;
+            });
+            if (patchedTasks.length > 0) {
+                patchedTasks.forEach(t => {
+                    (t as any).isTargetedUserRemark = true;
+                });
+                markingTasks = patchedTasks;
+                console.log(
+                    `🎯 [REMARK-PATCH] Narrowed execution to ${markingTasks.length} task(s) for Q${targetQNum}.`
+                );
+            }
+        } else if (remarkScope && !targetQNum) {
             const scopedTasks = markingTasks.filter(task => {
                 if (remarkScope.type === 'pages') {
                     const pages = Array.isArray(task.sourcePages) ? task.sourcePages : [];
@@ -560,7 +661,7 @@ export class RemarkPipelineService {
         const selectedTier = (options.model && options.model !== 'auto') ? options.model : getDefaultModel();
         const actualModel = selectedTier;
 
-        const allQuestionResults: any[] = await executeMarkingTasksBatch({
+        const newlyMarkedQuestionResults: any[] = await executeMarkingTasksBatch({
             tasks: markingTasks,
             submissionId: resolvedSessionId,
             actualModel: actualModel as ModelType,
@@ -574,6 +675,36 @@ export class RemarkPipelineService {
                 profile: remarkInstructionProfile
             }
         });
+
+        let allQuestionResults: any[] = newlyMarkedQuestionResults;
+        if (remarkTargetAction === 'PATCH_QUESTION') {
+            let existingSessionResults: any[] = [];
+            try {
+                const preSessionSnap = await db.collection('unifiedSessions').doc(resolvedSessionId).get();
+                if (preSessionSnap.exists) {
+                    const preData = preSessionSnap.data() as any;
+                    const preMsgs: any[] = Array.isArray(preData.messages)
+                        ? preData.messages
+                        : Array.isArray(preData.unifiedMessages)
+                            ? preData.unifiedMessages
+                            : [];
+                    for (let i = preMsgs.length - 1; i >= 0; i--) {
+                        if (preMsgs[i]?.role === 'assistant' && Array.isArray(preMsgs[i]?.questionResponses) && preMsgs[i].questionResponses.length > 0) {
+                            existingSessionResults = preMsgs[i].questionResponses;
+                            break;
+                        }
+                    }
+                }
+            } catch (fetchErr) {
+                console.warn('⚠️ [REMARK-PATCH] Could not load prior questionResponses for merge:', fetchErr);
+            }
+            if (existingSessionResults.length > 0) {
+                allQuestionResults = mergePatchedQuestionResults(existingSessionResults, newlyMarkedQuestionResults);
+                console.log(
+                    `🩹 [REMARK-PATCH] Merged ${newlyMarkedQuestionResults.length} patched result(s) into ${existingSessionResults.length} existing question(s) => ${allQuestionResults.length} total question(s).`
+                );
+            }
+        }
 
         progressCallback(createProgressData(3, 'Updating grade boundaries & annotations...', REMARK_STEPS));
 

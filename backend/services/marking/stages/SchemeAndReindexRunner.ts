@@ -464,7 +464,12 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                     .filter(Boolean)
             )
         );
-        const isHolisticUploaded = Boolean((inputMarkingScheme as any)?.isHolisticRubric) || uploadedKeys.length === 1;
+        const soleUploadedKey = uploadedKeys.length === 1 ? String(uploadedKeys[0] || '').trim() : '';
+        const isHolisticUploaded =
+            (Boolean((inputMarkingScheme as any)?.isHolisticRubric) &&
+                uploadedKeys.length === 1 &&
+                !/^\d+/.test(soleUploadedKey)) ||
+            studentBaseQs.length <= 1;
         const matchedAnyKey =
             isHolisticUploaded ||
             studentBaseQs.some(bq =>
@@ -847,6 +852,9 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
                             ctx.digitalPaperStructure.questions.length > 0
                                 ? ctx.digitalPaperStructure.questions
                                 : undefined,
+                        ...(ctx.digitalPaperStructure?.optionalGroups?.length
+                            ? { optionalGroups: ctx.digitalPaperStructure.optionalGroups }
+                            : {}),
                         auditContext: {
                             userId: userId || 'anonymous',
                             sessionId: options.sessionId || submissionId,

@@ -3318,6 +3318,7 @@ Strict Rules:
         qpSourceIsDigitalPdf?: boolean;
         digitalQpPageTexts?: string[];
         preExtractedDigitalQuestions?: Array<{ questionNumber?: string | null; text?: string; parentText?: string; marks?: number | null }>;
+        optionalGroups?: Array<{ questions: string[]; choose: number }>;
         auditContext?: AutoPersistenceAuditContext;
         tracker?: UsageTracker;
     }): Promise<{ persisted: boolean; reasons?: string[]; warnings?: string[] }> {
@@ -3339,6 +3340,7 @@ Strict Rules:
             qpSourceIsDigitalPdf,
             digitalQpPageTexts,
             preExtractedDigitalQuestions,
+            optionalGroups,
             auditContext,
             tracker
         } = params;
@@ -3467,6 +3469,7 @@ Strict Rules:
                 subject: resolvedSubject,
                 paperCode,
                 coverEvidenceText: documentEvidenceText,
+                optionalGroups,
             });
 
             if (!report.isComplete) {

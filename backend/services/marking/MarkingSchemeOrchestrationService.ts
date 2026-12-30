@@ -446,8 +446,13 @@ export class MarkingSchemeOrchestrationService {
         const effectiveSchemeBase = hasExactScopedMatch ? baseNum : unscopedBaseNum;
         const soleKey = allQKeys.length === 1 ? allQKeys[0] : '';
         const soleObj = soleKey ? inputMarkingScheme.questions[soleKey] : null;
+        const soleKeyIsNumbered = Boolean(soleKey && /^\d+/.test(soleKey.trim()));
         const isSoleHolistic = Boolean(
           allQKeys.length === 1 &&
+          (
+            (inputMarkingScheme.isHolisticRubric && !soleKeyIsNumbered) ||
+            questionGroups.size <= 1
+          ) &&
           (
             inputMarkingScheme.isHolisticRubric ||
             (soleObj && typeof soleObj === 'object' && (
@@ -1290,8 +1295,11 @@ export class MarkingSchemeOrchestrationService {
       if (matchingPaperKeys.length === 0) {
         const allKeys = Object.keys(allPaperQuestions);
         if (allKeys.length === 1) {
+          const soleKeyStr = String(allKeys[0] || '').trim();
           const soleObj = allPaperQuestions[allKeys[0]];
+          const soleKeyIsNumbered = /^\d+/.test(soleKeyStr);
           const isSoleHolisticRubric = Boolean(
+            !soleKeyIsNumbered &&
             soleObj && typeof soleObj === 'object' && (
               String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
               (Array.isArray(soleObj.levels) && soleObj.levels.length > 0)

@@ -1718,7 +1718,15 @@ export function calculateOverallScore(
       const presentBaseQs = group.questions
         .map(q => {
           const s = String(q ?? '').trim().replace(/^(?:question|q)\s*/i, '');
-          return getScopedBaseQuestionNumber(s) || getBaseQuestionNumber(s) || s;
+          const scoped = getScopedBaseQuestionNumber(s) || getBaseQuestionNumber(s) || s;
+          if (baseQuestionToTotalMarks.has(scoped)) return scoped;
+          // Fallback: match unscoped optional-group numbers against scope-prefixed keys (e.g. QS2-8 -> 8)
+          const unscoped = getBaseQuestionNumber(s) || s;
+          for (const existingKey of baseQuestionToTotalMarks.keys()) {
+            const existingUnscoped = getBaseQuestionNumber(existingKey) || existingKey;
+            if (existingUnscoped === unscoped) return existingKey;
+          }
+          return scoped;
         })
         .filter((bq, idx, arr) =>
           Boolean(bq) &&

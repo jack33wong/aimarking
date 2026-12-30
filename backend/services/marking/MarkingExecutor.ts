@@ -474,6 +474,49 @@ export function detectPromptAnchoringAnomaly(
   return null;
 }
 
+/**
+ * Returns `true` when an apparently OCR-blank task must NOT be short-circuited at $0.00
+ * as `Not attempted`, because:
+ *  - The user explicitly requested a targeted remark on this question (`isTargetedUserRemark`), OR
+ *  - It is a low-mark visual-selection MCQ / tick-box / cross-box question (`<= 2m`), where
+ *    Google Vision OCR routinely misses a small pen/pencil `X` inside a printed `☒` box.
+ * Normal blank text/essay questions still return `false` so $0.00 short-circuit savings remain intact.
+ */
+export function shouldBypassUnattemptedShortCircuitForVisualTask(task: any): boolean {
+  if (!task || typeof task !== 'object') return false;
+  if (task.isTargetedUserRemark === true) return true;
+
+  const qText = String(task.questionText || '');
+  const subText = Object.values(task.markingScheme?.subQuestionTexts || {})
+    .filter(Boolean)
+    .join(' ');
+  const combinedText = `${qText} ${subText}`;
+
+  const declaredMarks = Number(
+    task.markingScheme?.totalMarks ||
+      task.markingScheme?.parentQuestionMarks ||
+      extractPrintedTotalMarksFromQuestionText(qText) ||
+      0
+  );
+  if (declaredMarks > 2) return false;
+
+  const hasMcqOrCheckboxCue =
+    /\b(?:which\s+(?:one\s+)?of\s+the\s+following|choose\s+(?:one|two|the\s+correct)|tick\s+(?:one|two|the)\s+box|mark\s+a\s+cross\s+in\s+the\s+box|cross\s+in\s+(?:a|the)\s+box|shade\s+(?:one|the)\s+(?:circle|lozenge|oval|box)|circle\s+the\s+(?:correct|letter))\b/i.test(
+      combinedText
+    ) ||
+    /(?:^|[\s(])A\s*[:.)][\s\S]{1,220}\bB\s*[:.)][\s\S]{1,220}\bC\s*[:.)][\s\S]{1,220}\bD\s*[:.)]/i.test(
+      combinedText
+    ) ||
+    (Array.isArray(task.markingScheme?.marks) &&
+      task.markingScheme.marks.some((m: any) =>
+        /\b(?:only\s+correct\s+answer\s+is|correct\s+(?:answer|option|choice)\s+is)\s+\*?[A-H]\b/i.test(
+          `${m?.answer || ''} ${m?.comments || ''}`
+        )
+      ));
+
+  return hasMcqOrCheckboxCue;
+}
+
 export async function executeMarkingForQuestion(
   task: MarkingTask,
   res: any,
@@ -698,7 +741,8 @@ export async function executeMarkingForQuestion(
       subScoresSum ||
       metaSubScoresSum ||
       extractPrintedTotalMarksFromQuestionText(task.questionText);
-    if (isTaskCompletelyUnattempted && (schemeTotalMarks > 0 || task.markingScheme?.isGeneric)) {
+    const bypassShortCircuitForVisualOrRemark = shouldBypassUnattemptedShortCircuitForVisualTask(task);
+    if (isTaskCompletelyUnattempted && !bypassShortCircuitForVisualOrRemark && (schemeTotalMarks > 0 || task.markingScheme?.isGeneric)) {
       const safeTotal = Math.max(0, Number(schemeTotalMarks || 0));
       console.log(
         `⚪ [UNATTEMPTED-SHORTCIRCUIT] Q${questionId}: Zero student work detected (${safeTotal > 0 ? `0/${safeTotal}` : 'generic-unmarked'}). Short-circuiting with $0.00 LLM cost.`
@@ -1108,16 +1152,21 @@ export async function executeMarkingForQuestion(
       rawSmo && isLockedUserUploadedScheme
         ? extractPrintedMarksTotal(sanitizedQuestionText)
         : 0;
+    const rawAiTotalForSmo = Number(
+      (markingResult as any)._rawAiStatedTotalMarks ||
+      parsedScore.totalMarks ||
+      0
+    );
     const { isSchemeMismatchOverride, hasVerifiedPrintedMismatch } = resolveSchemeMismatchOverride({
       isLockedUserUploadedScheme,
       rawSmo,
       printedMarksTotal,
-      parsedTotalMarks: parsedScore.totalMarks,
+      parsedTotalMarks: rawAiTotalForSmo,
       schemeTotalMarks: schemeTotalForSmo,
     });
     if (hasVerifiedPrintedMismatch) {
       console.warn(
-        `⚠️ [SCHEME-MISMATCH-VERIFIED] Q${questionId}: Honoring smo=true under locked user-uploaded scheme (printed=${printedMarksTotal}m matches AI total=${parsedScore.totalMarks}m, contradicts scheme=${schemeTotalForSmo}m).`
+        `⚠️ [SCHEME-MISMATCH-VERIFIED] Q${questionId}: Honoring smo=true under locked user-uploaded scheme (printed=${printedMarksTotal}m matches AI total=${rawAiTotalForSmo}m, contradicts scheme=${schemeTotalForSmo}m).`
       );
     }
 
@@ -1126,6 +1175,15 @@ export async function executeMarkingForQuestion(
       console.warn(
         `⚠️ [SCHEME-MISMATCH-OVERRIDE] Q${questionId}: Marking AI detected that the attached [OFFICIAL SCHEME] contradicts the printed question on the page image — relaxing scheme budget clamp and grading against the printed question.`
       );
+      const overrideTotal = rawAiTotalForSmo > 0 ? rawAiTotalForSmo : parsedScore.totalMarks;
+      if (overrideTotal > 0) {
+        parsedScore.totalMarks = overrideTotal;
+        parsedScore.scoreText = `${parsedScore.awardedMarks}/${overrideTotal}`;
+        if (markingResult.studentScore) {
+          markingResult.studentScore.totalMarks = overrideTotal;
+          markingResult.studentScore.scoreText = `${markingResult.studentScore.awardedMarks}/${overrideTotal}`;
+        }
+      }
       effectiveSchemeForAudit = {
         ...(task.markingScheme || {}),
         isGeneric: true,
@@ -1133,8 +1191,8 @@ export async function executeMarkingForQuestion(
         subQuestionMaxScores: undefined,
         markBreakdown: undefined,
         subQuestions: undefined,
-        totalMarks: parsedScore.totalMarks > 0 ? parsedScore.totalMarks : undefined,
-        parentQuestionMarks: parsedScore.totalMarks > 0 ? parsedScore.totalMarks : undefined
+        totalMarks: overrideTotal > 0 ? overrideTotal : undefined,
+        parentQuestionMarks: overrideTotal > 0 ? overrideTotal : undefined
       } as any;
     }
 

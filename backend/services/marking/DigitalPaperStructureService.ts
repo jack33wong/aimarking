@@ -39,23 +39,64 @@ function stripJsonCodeFences(raw: string): string {
     .trim();
 }
 
-function parseQuestionsJson(raw: string): any[] {
+function parseQuestionsAndOptionalGroupsJson(raw: string): {
+  questions: any[];
+  optionalGroups: Array<{ questions: string[]; choose: number }>;
+} {
   const cleaned = stripJsonCodeFences(raw);
+  const extract = (parsed: any) => {
+    const questions = Array.isArray(parsed?.questions) ? parsed.questions : [];
+    const rawGroups = Array.isArray(parsed?.optionalGroups) ? parsed.optionalGroups : [];
+    const optionalGroups = rawGroups
+      .map((g: any) => ({
+        questions: Array.isArray(g?.questions) ? g.questions.map((x: any) => String(x ?? '').trim()).filter(Boolean) : [],
+        choose: Number(g?.choose),
+      }))
+      .filter((g: any) => g.questions.length >= 2 && Number.isInteger(g.choose) && g.choose >= 1 && g.choose < g.questions.length);
+    return { questions, optionalGroups };
+  };
   try {
-    const parsed = JSON.parse(cleaned);
-    return Array.isArray(parsed?.questions) ? parsed.questions : [];
+    return extract(JSON.parse(cleaned));
   } catch {
     const startObj = cleaned.indexOf('{');
     const endObj = cleaned.lastIndexOf('}');
     if (startObj >= 0 && endObj > startObj) {
       const parsed = JSON.parse(cleaned.slice(startObj, endObj + 1).replace(/,\s*([}\]])/g, '$1'));
-      return Array.isArray(parsed?.questions) ? parsed.questions : [];
+      return extract(parsed);
     }
-    return [];
+    return { questions: [], optionalGroups: [] };
   }
 }
 
+const CHOICE_BOX_BOILERPLATE_REGEX =
+  /write\s+the\s+answer\s+to\s+your\s+(?:first|second|third|fourth|chosen)\s+chosen\s+question\s+here|indicate\s+which\s+question\s+you\s+are\s+answering\s+by\s+marking\s+a\s+cross/i;
+
 export class DigitalPaperStructureService {
+  /**
+   * Guards against reusing poisoned legacy `fullExamPapers` QP-only docs that have
+   * empty question stems or choice-box boilerplate ("Write the answer to your SECOND chosen question here").
+   */
+  static isDbPaperStructureValid(paper: any): boolean {
+    const rawQuestions = Array.isArray(paper?.questions) ? paper.questions : [];
+    if (rawQuestions.length === 0) return false;
+    let validStemCount = 0;
+    for (const q of rawQuestions) {
+      const text = String(q?.question_text ?? q?.text ?? q?.questionText ?? '').trim();
+      const subs = q?.sub_questions || q?.subQuestions || [];
+      if (text && CHOICE_BOX_BOILERPLATE_REGEX.test(text)) {
+        return false;
+      }
+      const hasSubText =
+        Array.isArray(subs) &&
+        subs.some((sq: any) => String(sq?.question_text ?? sq?.text ?? sq?.questionText ?? '').trim().length > 0);
+      if (text.length === 0 && !hasSubText) {
+        return false;
+      }
+      validStemCount++;
+    }
+    return validStemCount > 0;
+  }
+
   /**
    * Builds a `DigitalPaperStructure` from an existing `fullExamPapers` document,
    * mirroring `questionDetectionService.ts`'s recursive sub-question extractor.
@@ -64,6 +105,7 @@ export class DigitalPaperStructureService {
     paper: any,
     coverTotalMarks?: number | null
   ): DigitalPaperStructure | null {
+    if (!this.isDbPaperStructureValid(paper)) return null;
     const rawQuestions = Array.isArray(paper?.questions) ? paper.questions : [];
     if (rawQuestions.length === 0) return null;
 
@@ -213,6 +255,19 @@ export class DigitalPaperStructureService {
     model: 'lite' | 'fast';
     tracker?: UsageTracker;
   }): Promise<DigitalPaperQuestion[]> {
+    const { questions } = await this.extractStructuredDigitalPaperWithGroups(params);
+    return questions;
+  }
+
+  static async extractStructuredDigitalPaperWithGroups(params: {
+    pageTexts: Array<{ pageIndex: number; text: string }>;
+    label: string;
+    model: 'lite' | 'fast';
+    tracker?: UsageTracker;
+  }): Promise<{
+    questions: DigitalPaperQuestion[];
+    optionalGroups: Array<{ questions: string[]; choose: number }>;
+  }> {
     const { pageTexts, label, model, tracker } = params;
     const BOILERPLATE_BLANK_REGEX = /^(?:there are no questions printed on this page|blank page|do not write on this page)/i;
     const substantivePages = pageTexts
@@ -229,7 +284,7 @@ export class DigitalPaperStructureService {
       }))
       .filter(({ text }) => text.replace(/\s+/g, '').length >= 10);
 
-    if (substantivePages.length === 0) return [];
+    if (substantivePages.length === 0) return { questions: [], optionalGroups: [] };
 
     const MAX_PAGES_PER_CHUNK = 12;
     const MAX_CHARS_PER_CHUNK = 20_000;
@@ -264,6 +319,9 @@ Return ONLY valid JSON:
         { "part": "2", "text": "Verbatim text for 01.2 / 1.2", "marks": 2, "pageIndices": [1] }
       ]
     }
+  ],
+  "optionalGroups": [
+    { "questions": ["8", "9", "10"], "choose": 2 }
   ]
 }
 
@@ -271,10 +329,11 @@ Rules:
 - Use the EXACT 0-based integer from the header [P<idx>] for "pageIndices" (e.g. [P1] -> [1], spanning [P2]..[P3] -> [2, 3]).
 - Normalize leading zeros: "01.1" -> questionNumber "1", subQuestions part "1".
 - Nested letter/roman parts: Question 7 (a)(i) -> questionNumber "7", part "ai".
-- Single-part questions: set "subQuestions": [] and put integer "marks" at root.
+- Single-part questions: set "subQuestions": [] and put integer "marks" at root. NEVER split MCQ option letters A/B/C/D into sub-questions.
 - Multi-part questions: set root "marks": null and put exact integer "marks" on EVERY sub-question (read "[1 mark]", "[2 marks]", "(4)", etc.).
+- When a section instructs candidates to answer a subset of questions in ANY language (e.g. "Answer TWO questions from this section: 8, 9, 10"), include "optionalGroups" with the EXACT integer "choose". Omit "optionalGroups" if all questions are compulsory.
 - If a question/sub-question explicitly prints separate SPaG marks (e.g. "[9 marks] [+3 SPaG marks]"), set "marks" to the combined total (e.g. 12) or include "spagMarks": 3 alongside content "marks": 9.
-- Ignore cover pages, candidate instructions, blank pages, copyright notices, barcodes, and "DO NOT WRITE IN THIS AREA".
+- Ignore cover pages, candidate instructions, blank pages, copyright notices, barcodes, choice-box boilerplate ("Write the answer to your SECOND chosen question here"), and "DO NOT WRITE IN THIS AREA".
 - Include EVERY question present in this chunk verbatim.`;
 
     const runChunk = async (chunk: typeof substantivePages) => {
@@ -288,16 +347,26 @@ Rules:
         tracker,
         'blankPageCatalog'
       );
-      const rawQuestions = parseQuestionsJson(response.content);
-      return flattenBlankPageQuestionsResponse(rawQuestions);
+      const { questions: rawQuestions, optionalGroups } = parseQuestionsAndOptionalGroupsJson(response.content);
+      return {
+        questions: flattenBlankPageQuestionsResponse(rawQuestions),
+        optionalGroups,
+      };
     };
 
     const results: DigitalPaperQuestion[] = [];
+    const mergedGroupsMap = new Map<string, { questions: string[]; choose: number }>();
     const MAX_CONCURRENCY = 2;
     for (let i = 0; i < chunks.length; i += MAX_CONCURRENCY) {
       const wave = chunks.slice(i, i + MAX_CONCURRENCY);
       const waveOut = await Promise.all(wave.map((c) => runChunk(c)));
-      for (const items of waveOut) results.push(...items);
+      for (const out of waveOut) {
+        results.push(...out.questions);
+        for (const g of out.optionalGroups) {
+          const key = `${[...g.questions].sort().join(',')}::${g.choose}`;
+          if (!mergedGroupsMap.has(key)) mergedGroupsMap.set(key, g);
+        }
+      }
     }
 
     // Deduplicate by normalized question key (merge pageIndices, keep richest text & positive marks)
@@ -321,7 +390,10 @@ Rules:
         });
       }
     }
-    return Array.from(deduped.values());
+    return {
+      questions: Array.from(deduped.values()),
+      optionalGroups: Array.from(mergedGroupsMap.values()),
+    };
   }
 
   /**
@@ -376,22 +448,24 @@ Rules:
 
     const label = [board, normCode || paperCode, examSeries].filter(Boolean).join(' ').trim() || 'Digital Exam Paper';
     try {
-      const liteQuestions = await this.extractStructuredDigitalPaper({
+      const liteExtracted = await this.extractStructuredDigitalPaperWithGroups({
         pageTexts,
         label,
         model: 'lite',
         tracker,
       });
+      const liteQuestions = liteExtracted.questions;
       if (liteQuestions.length === 0) return null;
 
       let chosenSource: DigitalPaperStructure['source'] = 'llm_lite';
       let chosenQuestions = liteQuestions;
+      let chosenOptionalGroups = liteExtracted.optionalGroups;
       let chosenMaps = buildStructureMapsFromQuestions(liteQuestions);
 
-      // Mathematical Checksum + Multi-Option Verification + Automatic Lite -> Helium Escalation
+      // Mathematical Checksum + Exact Optional-Group Verification + Automatic Lite -> Helium Escalation
       let multiOptionVerified = false;
       if (coverTotalMarks && coverTotalMarks > 0 && chosenMaps.extractedTotalMarks !== coverTotalMarks) {
-        if (chosenMaps.extractedTotalMarks > coverTotalMarks) {
+        if (chosenMaps.extractedTotalMarks > coverTotalMarks && chosenOptionalGroups.length > 0) {
           const coverEvidenceText = pageTexts
             .slice(0, 2)
             .map((p) => String(p.text || ''))
@@ -402,11 +476,12 @@ Rules:
             subject: label,
             paperCode: normCode || paperCode,
             coverEvidenceText,
+            optionalGroups: chosenOptionalGroups,
           });
           if (validation.isComplete) {
             multiOptionVerified = true;
             console.log(
-              `⚡ [DIGITAL-STRUCTURE] Multi-option paper verified (${chosenMaps.extractedTotalMarks} raw extracted > ${coverTotalMarks} candidate total) for ${label} — skipping Helium escalation.`
+              `⚡ [DIGITAL-STRUCTURE] Multi-option paper verified via exact optionalGroups (${chosenMaps.extractedTotalMarks} raw extracted > ${coverTotalMarks} candidate total) for ${label} — skipping Helium escalation.`
             );
           }
         }
@@ -422,19 +497,24 @@ Rules:
           `⚠️ [DIGITAL-STRUCTURE] Lite checksum mismatch (${chosenMaps.extractedTotalMarks}/${coverTotalMarks}) for ${label} — escalating once to gemini-helium (0 Vision tokens)...`
         );
         try {
-          const heliumQuestions = await this.extractStructuredDigitalPaper({
+          const heliumExtracted = await this.extractStructuredDigitalPaperWithGroups({
             pageTexts,
             label,
             model: 'fast',
             tracker,
           });
-          if (heliumQuestions.length > 0) {
-            const heliumMaps = buildStructureMapsFromQuestions(heliumQuestions);
+          if (heliumExtracted.questions.length > 0) {
+            const heliumMaps = buildStructureMapsFromQuestions(heliumExtracted.questions);
             const liteDiff = Math.abs(chosenMaps.extractedTotalMarks - coverTotalMarks);
             const heliumDiff = Math.abs(heliumMaps.extractedTotalMarks - coverTotalMarks);
-            if (heliumMaps.extractedTotalMarks === coverTotalMarks || heliumDiff < liteDiff) {
+            if (
+              heliumMaps.extractedTotalMarks === coverTotalMarks ||
+              heliumDiff < liteDiff ||
+              (heliumExtracted.optionalGroups.length > 0 && chosenOptionalGroups.length === 0)
+            ) {
               chosenSource = 'llm_helium';
-              chosenQuestions = heliumQuestions;
+              chosenQuestions = heliumExtracted.questions;
+              chosenOptionalGroups = heliumExtracted.optionalGroups;
               chosenMaps = heliumMaps;
             }
           }
@@ -443,6 +523,25 @@ Rules:
             `⚠️ [DIGITAL-STRUCTURE] Helium escalation failed for ${label}; keeping Lite extraction:`,
             escErr instanceof Error ? escErr.message : String(escErr)
           );
+        }
+      }
+
+      if (
+        !multiOptionVerified &&
+        coverTotalMarks &&
+        coverTotalMarks > 0 &&
+        chosenMaps.extractedTotalMarks > coverTotalMarks &&
+        chosenOptionalGroups.length > 0
+      ) {
+        const validation = CatalogCompletenessValidator.assessStandaloneQuestionPaperCompleteness({
+          extractedQuestions: chosenQuestions,
+          paperStatedTotal: coverTotalMarks,
+          subject: label,
+          paperCode: normCode || paperCode,
+          optionalGroups: chosenOptionalGroups,
+        });
+        if (validation.isComplete) {
+          multiOptionVerified = true;
         }
       }
 
@@ -464,6 +563,7 @@ Rules:
         expectedTotalMarks: coverTotalMarks,
         checksumMatched,
         pageQuestionLists,
+        ...(chosenOptionalGroups.length > 0 ? { optionalGroups: chosenOptionalGroups } : {}),
       };
     } catch (err) {
       console.warn(
