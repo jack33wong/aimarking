@@ -13,6 +13,135 @@ import {
 } from './overlay/CalloutPlacementEngine.js';
 
 /**
+ * Formats an on-page margin reasoning note cleanly:
+ * - Preserves full merged-badge budget (`14 words / 85 chars`) for merged pills like `Flaw L1 2/6`
+ *   while keeping tight `7 words / 62 chars` caps for single English AO badges like `AO2 L3`.
+ * - Never slices halfway into a trailing `;`-separated clause (drops incomplete trailing clauses cleanly).
+ * - Preserves trailing `; Ans: <value>` suffixes whenever possible.
+ */
+export function formatMarginReasoningText(
+  reasoning: string,
+  opts: { cleanCodeText: string; isEnglishAoBadge: boolean }
+): string {
+  const { cleanCodeText, isEnglishAoBadge } = opts;
+  let cleanReasoning = reasoning
+    .replace(/^\s*(?:\[[^\]]+\]\s*)+:?\s*/i, '') // Strip leading [1c] / [2b] subQuestion tags on canvas
+    .replace(/^(?:Incorrect\s+(?:explanation|method|final\s+answer|answer|working|step|value)|Explanation\s+mark\s+not\s+awarded|Mark\s+not\s+awarded|Incorrect|Error)\s*:\s*/i, '')
+    .replace(/^Final\s+answer\s+of\s+[^\s]+\s+is\s+incorrect[.,;]?\s*/i, '')
+    .replace(/\|/g, '. ')
+    .replace(/\.\s*\./g, '.')
+    .replace(/[.\s]+$/, '')
+    .trim();
+
+  // Keep on-page teacher margin notes concise, allowing slightly more room when two marks merged onto one line.
+  // Single English AO badges (e.g. "AO2 L3") contain a space but are NOT merged badges.
+  const trimmedCode = cleanCodeText.trim();
+  const isSingleAoBadge = /^AO\d+\s+(?:L[1-5]|Level\s*[0-5])$/i.test(trimmedCode);
+  const isMergedBadge = !isSingleAoBadge && /\s/.test(trimmedCode);
+  const maxWords = isMergedBadge ? 14 : (isEnglishAoBadge ? 7 : 10);
+  const maxCharsLimit = isMergedBadge ? 85 : (isEnglishAoBadge ? 62 : 72);
+
+  // Preserve trailing `; ans: <value>` / `Ans: <value>` suffix when truncating so the correct answer is never cut off
+  const trailingAnsMatch = !isEnglishAoBadge
+    ? cleanReasoning.match(/((?:;\s*|\s+)(?:ans|correct)\s*:\s*[^;]+)$/i)
+    : null;
+  let ansSuffix = trailingAnsMatch ? trailingAnsMatch[1].replace(/^\s+/, '; ') : '';
+  const prefixText = trailingAnsMatch
+    ? cleanReasoning.slice(0, trailingAnsMatch.index).replace(/[;.,\s]+$/, '').trim()
+    : cleanReasoning;
+
+  // Strip redundant `; ans: <value>` when all significant answer tokens already appear in prefixText
+  if (ansSuffix && prefixText) {
+    const ansValue = ansSuffix.replace(/^;\s*(?:ans|correct)\s*:\s*/i, '').trim();
+    const hasProseWord = /[a-zA-Z]{2,}/.test(prefixText);
+    const tokenize = (s: string): string[] =>
+      (s.toLowerCase().match(/-?[a-z0-9]+(?:[./][a-z0-9]+)*/g) || []);
+    const STOP_TOKENS = new Set(['the', 'a', 'an', 'is', 'are', 'be', 'to', 'of', 'in', 'on', 'for', 'and', 'or']);
+    const prefixTokens = new Set(tokenize(prefixText));
+    const significantAnsTokens = tokenize(ansValue).filter(t => !STOP_TOKENS.has(t));
+    if (
+      hasProseWord &&
+      significantAnsTokens.length > 0 &&
+      significantAnsTokens.every(t => prefixTokens.has(t))
+    ) {
+      cleanReasoning = prefixText;
+      ansSuffix = '';
+    }
+  }
+
+  if (cleanReasoning.length > maxCharsLimit) {
+    if (ansSuffix) {
+      const budgetForPrefix = maxCharsLimit - ansSuffix.length;
+      if (budgetForPrefix <= 3 || !prefixText) {
+        cleanReasoning = ansSuffix.replace(/^;\s*/, '').trim();
+      } else {
+        const words = prefixText.split(/\s+/);
+        const sliced: string[] = [];
+        for (const w of words) {
+          const candidateStr = sliced.length === 0 ? w : `${sliced.join(' ')} ${w}`;
+          if (candidateStr.length <= budgetForPrefix) {
+            sliced.push(w);
+          } else {
+            break;
+          }
+        }
+        while (sliced.length > 2 && /^(of|the|a|an|in|on|to|for|from|with|and|or|by|at|as|regarding|not|is|are)$/i.test(sliced[sliced.length - 1])) {
+          sliced.pop();
+        }
+        const trimmedPrefix = sliced.join(' ').replace(/[;.,\s]+$/, '').trim();
+        cleanReasoning = trimmedPrefix ? `${trimmedPrefix}${ansSuffix}` : ansSuffix.replace(/^;\s*/, '').trim();
+      }
+    } else {
+      // Clause-aware semicolon truncation: keep only complete `;`-separated clauses that fit
+      let handledBySemicolon = false;
+      if (cleanReasoning.includes(';')) {
+        const clauses = cleanReasoning.split(/\s*;\s*/).map(c => c.trim()).filter(Boolean);
+        const keptClauses: string[] = [];
+        for (const clause of clauses) {
+          const candidate = keptClauses.length === 0 ? clause : `${keptClauses.join('; ')}; ${clause}`;
+          const candidateWords = candidate.split(/\s+/).length;
+          if (candidate.length <= maxCharsLimit && candidateWords <= maxWords) {
+            keptClauses.push(clause);
+          } else {
+            break;
+          }
+        }
+        const joinedClauses = keptClauses.join('; ').trim();
+        if (joinedClauses.length >= 8) {
+          cleanReasoning = joinedClauses;
+          handledBySemicolon = true;
+        }
+      }
+
+      if (!handledBySemicolon) {
+        // Prefer taking the first sentence if it is self-contained (do not split on semicolons or decimal points like 3.14)
+        const firstClause = cleanReasoning.split(/(?<!\d)\.(?!\d)|\(/)[0]?.trim();
+        if (firstClause && firstClause.length >= 12 && firstClause.length <= maxCharsLimit) {
+          cleanReasoning = firstClause;
+        } else {
+          const words = cleanReasoning.split(/\s+/);
+          const sliced = words.slice(0, maxWords);
+          while (sliced.length > 1 && sliced.join(' ').length > maxCharsLimit) {
+            sliced.pop();
+          }
+          while (sliced.length > 4 && /^(of|the|a|an|in|on|to|for|from|with|and|or|by|at|as|regarding|not|is|are)$/i.test(sliced[sliced.length - 1])) {
+            sliced.pop();
+          }
+          cleanReasoning = sliced.join(' ');
+          // Avoid leaving a dangling incomplete fragment after a semicolon
+          const lastSemiIdx = cleanReasoning.lastIndexOf(';');
+          if (lastSemiIdx >= 8) {
+            cleanReasoning = cleanReasoning.slice(0, lastSemiIdx).trim();
+          }
+        }
+      }
+    }
+  }
+
+  return cleanReasoning;
+}
+
+/**
  * SVG Overlay Service Configuration
  */
 export interface SVGOverlayConfig {
@@ -1093,88 +1222,10 @@ export class SVGOverlayService {
     // Supports: ✗ (Math/English/BYOMS errors), ⭕ (English SPaG circles), and ✓ / ↑ with English AO/Level tags (e.g. [AO2 L4], [AO2 L2])
     const isEnglishPositiveAoComment = (symbol === '✓' || symbol === '↑') && isEnglishAoBadge;
     if ((symbol === '✗' || symbol === '⭕' || symbol === '↑' || isEnglishPositiveAoComment) && reasoning && reasoning.trim()) {
-      let cleanReasoning = reasoning
-        .replace(/^\s*(?:\[[^\]]+\]\s*)+:?\s*/i, '') // Strip leading [1c] / [2b] subQuestion tags on canvas
-        .replace(/^(?:Incorrect\s+(?:explanation|method|final\s+answer|answer|working|step|value)|Explanation\s+mark\s+not\s+awarded|Mark\s+not\s+awarded|Incorrect|Error)\s*:\s*/i, '')
-        .replace(/^Final\s+answer\s+of\s+[^\s]+\s+is\s+incorrect[.,;]?\s*/i, '')
-        .replace(/\|/g, '. ')
-        .replace(/\.\s*\./g, '.')
-        .replace(/[.\s]+$/, '')
-        .trim();
-
-      // Keep on-page teacher margin notes concise, allowing slightly more room when two marks merged onto one line
-      const isMergedBadge = /\s/.test(cleanCodeText);
-      const maxWords = isEnglishAoBadge ? 7 : (isMergedBadge ? 14 : 10);
-      const maxCharsLimit = isEnglishAoBadge ? 62 : (isMergedBadge ? 85 : 72);
-
-      // Preserve trailing `; ans: <value>` / `Ans: <value>` suffix when truncating so the correct answer is never cut off
-      const trailingAnsMatch = !isEnglishAoBadge
-        ? cleanReasoning.match(/((?:;\s*|\s+)(?:ans|correct)\s*:\s*[^;]+)$/i)
-        : null;
-      let ansSuffix = trailingAnsMatch ? trailingAnsMatch[1].replace(/^\s+/, '; ') : '';
-      const prefixText = trailingAnsMatch
-        ? cleanReasoning.slice(0, trailingAnsMatch.index).replace(/[;.,\s]+$/, '').trim()
-        : cleanReasoning;
-
-      // Strip redundant `; ans: <value>` when all significant answer tokens already appear in prefixText
-      if (ansSuffix && prefixText) {
-        const ansValue = ansSuffix.replace(/^;\s*(?:ans|correct)\s*:\s*/i, '').trim();
-        const hasProseWord = /[a-zA-Z]{2,}/.test(prefixText);
-        const tokenize = (s: string): string[] =>
-          (s.toLowerCase().match(/-?[a-z0-9]+(?:[./][a-z0-9]+)*/g) || []);
-        const STOP_TOKENS = new Set(['the', 'a', 'an', 'is', 'are', 'be', 'to', 'of', 'in', 'on', 'for', 'and', 'or']);
-        const prefixTokens = new Set(tokenize(prefixText));
-        const significantAnsTokens = tokenize(ansValue).filter(t => !STOP_TOKENS.has(t));
-        if (
-          hasProseWord &&
-          significantAnsTokens.length > 0 &&
-          significantAnsTokens.every(t => prefixTokens.has(t))
-        ) {
-          cleanReasoning = prefixText;
-          ansSuffix = '';
-        }
-      }
-
-      if (cleanReasoning.length > maxCharsLimit) {
-        if (ansSuffix) {
-          const budgetForPrefix = maxCharsLimit - ansSuffix.length;
-          if (budgetForPrefix <= 3 || !prefixText) {
-            cleanReasoning = ansSuffix.replace(/^;\s*/, '').trim();
-          } else {
-            const words = prefixText.split(/\s+/);
-            const sliced: string[] = [];
-            for (const w of words) {
-              const candidateStr = sliced.length === 0 ? w : `${sliced.join(' ')} ${w}`;
-              if (candidateStr.length <= budgetForPrefix) {
-                sliced.push(w);
-              } else {
-                break;
-              }
-            }
-            while (sliced.length > 2 && /^(of|the|a|an|in|on|to|for|from|with|and|or|by|at|as|regarding|not|is|are)$/i.test(sliced[sliced.length - 1])) {
-              sliced.pop();
-            }
-            const trimmedPrefix = sliced.join(' ').replace(/[;.,\s]+$/, '').trim();
-            cleanReasoning = trimmedPrefix ? `${trimmedPrefix}${ansSuffix}` : ansSuffix.replace(/^;\s*/, '').trim();
-          }
-        } else {
-          // Prefer taking the first sentence if it is self-contained (do not split on semicolons or decimal points like 3.14)
-          const firstClause = cleanReasoning.split(/(?<!\d)\.(?!\d)|\(/)[0]?.trim();
-          if (firstClause && firstClause.length >= 12 && firstClause.length <= maxCharsLimit) {
-            cleanReasoning = firstClause;
-          } else {
-            const words = cleanReasoning.split(/\s+/);
-            const sliced = words.slice(0, maxWords);
-            while (sliced.length > 1 && sliced.join(' ').length > maxCharsLimit) {
-              sliced.pop();
-            }
-            while (sliced.length > 4 && /^(of|the|a|an|in|on|to|for|from|with|and|or|by|at|as|regarding|not|is|are)$/i.test(sliced[sliced.length - 1])) {
-              sliced.pop();
-            }
-            cleanReasoning = sliced.join(' ');
-          }
-        }
-      }
+      let cleanReasoning = formatMarginReasoningText(reasoning, {
+        cleanCodeText,
+        isEnglishAoBadge,
+      });
       // Suppress redundant reasoning when every meaningful token is already printed inside the pill itself
       // (e.g. pill "16/20 · L4 KAA (10/12) + L3 Eval (6/8)" + reasoning "Final score: L4 KAA (10/12) + L3 Eval (6/8)").
       let isRedundantWithBadge = false;

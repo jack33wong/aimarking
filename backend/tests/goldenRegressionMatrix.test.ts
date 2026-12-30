@@ -38,7 +38,7 @@ import { CatalogCompletenessValidator } from '../services/marking/catalog/Catalo
 import * as SubjectProfilesModule from '../config/subjectProfiles.js';
 import { UNIVERSAL_BYOMS_MARKING_SYSTEM_PROMPT } from '../config/prompts/universal_byoms_marking_prompt.js';
 import { MarkingOutputService } from '../services/marking/MarkingOutputService.js';
-import { SVGOverlayService } from '../services/marking/svgOverlayService.js';
+import { SVGOverlayService, formatMarginReasoningText } from '../services/marking/svgOverlayService.js';
 import {
   calculateOverallScore,
   getQuestionSortValue,
@@ -3700,6 +3700,40 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect((health.metrics as any).classificationFailedPageCount).toBe(3);
       expect(health.summaryLine).toContain('CLASSIFICATION_FAILED');
       expect(health.summaryLine).toContain('clsFailedPages=3');
+    });
+
+    it('13M. Margin reasoning formatting preserves merged-badge budget and never leaves dangling semicolon fragments', () => {
+      // 1. Merged `Flaw L1 2/6` badge (73-char merged reason from Q8c) fits inside 14-word / 85-char merged budget
+      expect(
+        formatMarginReasoningText(
+          'Selection does not form new alleles; Level 1: simple points, lacks detail',
+          { cleanCodeText: 'Flaw L1 2/6', isEnglishAoBadge: true }
+        )
+      ).toBe('Selection does not form new alleles; Level 1: simple points, lacks detail');
+
+      // 2. Over-budget merged reason (> 85 chars) drops the incomplete trailing ;-clause cleanly
+      expect(
+        formatMarginReasoningText(
+          'Selection does not form new alleles; Level 1: simple points mentioned briefly without biological detail or Saluan isolation',
+          { cleanCodeText: 'Flaw L1 2/6', isEnglishAoBadge: true }
+        )
+      ).toBe('Selection does not form new alleles');
+
+      // 3. Single non-merged English AO badge keeps tight 7-word / 62-char cap
+      const singleAo = formatMarginReasoningText(
+        'Clear language analysis of the ominous atmosphere created throughout the opening paragraph',
+        { cleanCodeText: 'AO2 L3', isEnglishAoBadge: true }
+      );
+      expect(singleAo.split(/\s+/).length).toBeLessThanOrEqual(7);
+      expect(singleAo.length).toBeLessThanOrEqual(62);
+
+      // 4. Trailing `; Ans: C` preservation remains intact
+      const mcq = formatMarginReasoningText(
+        'Wrong multiple choice option selected by the candidate in the response table; Ans: C',
+        { cleanCodeText: '0', isEnglishAoBadge: false }
+      );
+      expect(mcq.endsWith('; Ans: C')).toBe(true);
+      expect(mcq.length).toBeLessThanOrEqual(72);
     });
   });
 });
