@@ -1066,6 +1066,9 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         req.body?.bypassDuplicateQuestionGuard === 'true'
     );
 
+    const sourceFileByPageIndex = new Map<number, string>(
+        standardizedPages.map(p => [p.pageIndex, p.originalFileName || ''])
+    );
     await PaperSplitterService.verifySinglePaperClassification(allClassificationResults, {
         isPdf: standardizedPages.length > 0 && standardizedPages.every(p => /\.pdf$/i.test(p.originalFileName || '')),
         pageCount: standardizedPages.length,
@@ -1073,6 +1076,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         isUserSelectedPageChunk,
         hasUploadedMarkingScheme: hasMarkingSchemeForGuard,
         bypassDuplicateQuestionGuard: bypassDupGuardForClassification,
+        sourceFileByPageIndex,
+        isVerifiedSingleExamPaper: Boolean(ctx.digitalPaperStructure?.checksumMatched),
         usageTracker
     });
 

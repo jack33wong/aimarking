@@ -3110,5 +3110,173 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(unscopedScore.overallScore).toBe(55);
       expect(unscopedScore.totalPossibleScore).toBe(94);
     });
+
+    it('Test 13J: allows merged primary QP PDF + continuation answer PDF and checksum-verified Section C overview/booklet pages in assertSinglePaperClassification while still rejecting genuine combined multi-paper PDFs', () => {
+      // Case A: Cross-file merged primary QP (blank Q8/Q9/Q10) + separate continuation answer PDF (typed Q8/Q9 essays)
+      const mergedResults: any[] = [
+        {
+          pageIndex: 19,
+          result: {
+            category: 'questionOnly',
+            questions: [
+              {
+                questionNumber: '8',
+                text: 'In 2023 Lidl opened forty new stores across Europe using retained profits. Evaluate organic growth as a strategy.',
+                studentWorkLines: [],
+              },
+              {
+                questionNumber: '9',
+                text: 'Evaluate the effectiveness of government intervention to reduce market failure in energy markets.',
+                studentWorkLines: [],
+              },
+              {
+                questionNumber: '10',
+                text: 'Evaluate the impact of tacit collusion among airline carriers on consumer welfare and allocative efficiency.',
+                studentWorkLines: [],
+              },
+            ],
+          },
+        },
+        {
+          pageIndex: 24,
+          result: {
+            category: 'questionOnly',
+            questions: [
+              {
+                questionNumber: '8',
+                text: 'SECTION C Answer TWO questions from this section. Indicate which question you are answering in the box. Lidl expansion extract reference.',
+                studentWorkLines: [],
+              },
+              {
+                questionNumber: '9',
+                text: 'SECTION C Answer TWO questions from this section. Put a cross in the box. Energy market intervention.',
+                studentWorkLines: [],
+              },
+              {
+                questionNumber: '10',
+                text: 'SECTION C Answer TWO questions from this section. If you change your mind put a line through the box. Airline collusion.',
+                studentWorkLines: [],
+              },
+            ],
+          },
+        },
+        {
+          pageIndex: 32,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '9',
+                text: 'Question 9 Government intervention is when governments take actions to influence the allocation of scarce resources.',
+                studentWorkLines: [{ text: 'Subsidies can correct positive externalities by shifting supply right...' }],
+              },
+            ],
+          },
+        },
+        {
+          pageIndex: 34,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '8',
+                text: 'In 2020 three pharmaceutical firms Lexon, MedCore and BioNova agreed to restrict supply of generic medicines.',
+                studentWorkLines: [{ text: 'Collusion allows oligopolists to restrict output and raise prices above marginal cost...' }],
+              },
+            ],
+          },
+        },
+      ];
+      const mergedSourceMap = new Map<number, string>([
+        [19, 'October 2024 (IAL) QP.pdf'],
+        [24, 'October 2024 (IAL) QP.pdf'],
+        [32, 'Untitled document-6.pdf'],
+        [34, 'Untitled document-6.pdf'],
+      ]);
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(mergedResults, {
+          isPdf: true,
+          pageCount: 37,
+          fileName: 'October 2024 (IAL) QP.pdf',
+          hasUploadedMarkingScheme: true,
+          sourceFileByPageIndex: mergedSourceMap,
+          isVerifiedSingleExamPaper: true,
+        } as any)
+      ).not.toThrow();
+
+      // Case B: Same-file checksum-verified single official paper with blank Section C overview + blank lined answer booklet pages
+      const sameFileResults: any[] = [
+        mergedResults[0],
+        mergedResults[1],
+      ];
+      const sameFileSourceMap = new Map<number, string>([
+        [19, 'October 2024 (IAL) QP.pdf'],
+        [24, 'October 2024 (IAL) QP.pdf'],
+      ]);
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(sameFileResults, {
+          isPdf: true,
+          pageCount: 32,
+          fileName: 'October 2024 (IAL) QP.pdf',
+          hasUploadedMarkingScheme: true,
+          sourceFileByPageIndex: sameFileSourceMap,
+          isVerifiedSingleExamPaper: true,
+        } as any)
+      ).not.toThrow();
+
+      // Case C: Genuine combined multi-paper PDF (unverified single file, conflicting real stems with student work) MUST still reject
+      const genuineCombined: any[] = [
+        {
+          pageIndex: 0,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '1',
+                text: 'Solve the simultaneous equations for x and y showing all algebraic steps clearly.',
+                studentWorkLines: [{ text: 'x = 3, y = 4' }],
+              },
+              {
+                questionNumber: '2',
+                text: 'Calculate the gradient of the tangent to the parabola y = x^2 at point P.',
+                studentWorkLines: [{ text: 'dy/dx = 2x' }],
+              },
+            ],
+          },
+        },
+        {
+          pageIndex: 5,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '1',
+                text: 'Describe the process of mitosis in eukaryotic plant cells during anaphase and telophase.',
+                studentWorkLines: [{ text: 'Sister chromatids separate to opposite poles' }],
+              },
+              {
+                questionNumber: '2',
+                text: 'Explain why enzymes denature at extreme temperatures using kinetic molecular theory.',
+                studentWorkLines: [{ text: 'Hydrogen bonds break changing active site shape' }],
+              },
+            ],
+          },
+        },
+      ];
+      const combinedSourceMap = new Map<number, string>([
+        [0, 'combined-2-papers.pdf'],
+        [5, 'combined-2-papers.pdf'],
+      ]);
+      expect(() =>
+        PaperSplitterService.assertSinglePaperClassification(genuineCombined, {
+          isPdf: true,
+          pageCount: 10,
+          fileName: 'combined-2-papers.pdf',
+          hasUploadedMarkingScheme: false,
+          sourceFileByPageIndex: combinedSourceMap,
+          isVerifiedSingleExamPaper: false,
+        } as any)
+      ).toThrow(/COMBINED_MULTI_PAPER_PDF_NOT_SUPPORTED|duplicate-question/i);
+    });
   });
 });

@@ -321,7 +321,10 @@ function isOpeningQuestionStemOnPage(q: any): string {
         .replace(/chosen question number[^\n]*/gi, ' ')
         .replace(/write your answers? (?:here|in the spaces? provided)[^\n.]*\.?/gi, ' ')
         .replace(/put a cross in (?:the|one) box[^\n.]*\.?/gi, ' ')
-        .replace(/answer (?:one|all) questions? from this section[^\n.]*\.?/gi, ' ')
+        .replace(/answer\s+(?:one|two|three|four|any|all|\d+)\s+questions?\s+from\s+this\s+section[^\n.]*\.?/gi, ' ')
+        .replace(/section\s+[a-z]\b[:.\-\s]*/gi, ' ')
+        .replace(/if\s+you\s+change\s+your\s+mind[^\n.]*\.?/gi, ' ')
+        .replace(/put\s+a\s+line\s+through\s+the\s+box[^\n.]*\.?/gi, ' ')
         .trim();
 
     if (rawText.length < 20) return '';
@@ -478,6 +481,8 @@ export class PaperSplitterService {
             isUserSelectedPageChunk?: boolean;
             hasUploadedMarkingScheme?: boolean;
             bypassDuplicateQuestionGuard?: boolean;
+            sourceFileByPageIndex?: Map<number, string> | Record<number, string>;
+            isVerifiedSingleExamPaper?: boolean;
         } = {}
     ): void {
         if (options.bypassDuplicateQuestionGuard) {
@@ -485,7 +490,15 @@ export class PaperSplitterService {
             return;
         }
 
-        const stemsByBaseQ = new Map<string, Array<{ pageIndex: number; normalizedQNum: string; tokens: Set<string> }>>();
+        const getSourceFile = (pIdx: number): string => {
+            if (!options.sourceFileByPageIndex) return '';
+            if (options.sourceFileByPageIndex instanceof Map) {
+                return String(options.sourceFileByPageIndex.get(pIdx) || '').trim().toLowerCase();
+            }
+            return String(options.sourceFileByPageIndex[pIdx] || '').trim().toLowerCase();
+        };
+
+        const stemsByBaseQ = new Map<string, Array<{ pageIndex: number; normalizedQNum: string; tokens: Set<string>; hasWork: boolean; sourceFile: string }>>();
         const subPartsByBaseQAndPage = new Map<
             string,
             Map<number, { subParts: Set<string>; hasOpeningStem: boolean; hasStudentWork: boolean; openingStemTokens: Set<string> }>
@@ -538,7 +551,7 @@ export class PaperSplitterService {
                 if (tokens.size < 4) continue;
 
                 const list = stemsByBaseQ.get(baseQ) || [];
-                list.push({ pageIndex, normalizedQNum, tokens });
+                list.push({ pageIndex, normalizedQNum, tokens, hasWork, sourceFile: getSourceFile(pageIndex) });
                 stemsByBaseQ.set(baseQ, list);
             }
         }
@@ -618,6 +631,23 @@ export class PaperSplitterService {
                         if ((isPageIParentAOnly && isPageJNestedA) || (isPageJParentAOnly && isPageINestedA)) {
                             continue;
                         }
+                        // Cross-file merged primary QP (blank prompt) vs separate student continuation answer PDF
+                        if (
+                            entries[i].sourceFile &&
+                            entries[j].sourceFile &&
+                            entries[i].sourceFile !== entries[j].sourceFile &&
+                            (!entries[i].hasWork || !entries[j].hasWork)
+                        ) {
+                            continue;
+                        }
+                        // Checksum-verified single official exam paper: two blank pages (e.g. Section C overview vs lined answer booklet)
+                        if (
+                            options.isVerifiedSingleExamPaper === true &&
+                            !entries[i].hasWork &&
+                            !entries[j].hasWork
+                        ) {
+                            continue;
+                        }
                     }
 
                     const tokensA = entries[i].tokens;
@@ -690,6 +720,12 @@ export class PaperSplitterService {
                     if (overlap >= 0.30) {
                         return false;
                     }
+                }
+                // Cross-file merged continuation: blank prompt in primary QP -> student work in separate continuation PDF
+                const firstSrc = getSourceFile(firstOpeningPage.pageIndex);
+                const currSrc = getSourceFile(p.pageIndex);
+                if (firstSrc && currSrc && firstSrc !== currSrc && !firstOpeningPage.hasStudentWork && p.hasStudentWork) {
+                    return false;
                 }
                 // Adjacent question-only overview page (listing >= 2 sub-parts with no student work) -> immediate answer page for part (a)
                 if (
@@ -777,6 +813,8 @@ export class PaperSplitterService {
             isUserSelectedPageChunk?: boolean;
             hasUploadedMarkingScheme?: boolean;
             bypassDuplicateQuestionGuard?: boolean;
+            sourceFileByPageIndex?: Map<number, string> | Record<number, string>;
+            isVerifiedSingleExamPaper?: boolean;
             usageTracker?: any;
         } = {}
     ): Promise<void> {
@@ -826,32 +864,55 @@ export class PaperSplitterService {
         }
 
         // Build compact text digest of the page sequence + flagged question stems
+        const getSourceFileLabel = (pIdx: number): string => {
+            if (!options.sourceFileByPageIndex) return '';
+            if (options.sourceFileByPageIndex instanceof Map) {
+                return String(options.sourceFileByPageIndex.get(pIdx) || '').trim();
+            }
+            return String(options.sourceFileByPageIndex[pIdx] || '').trim();
+        };
+        const distinctSourceFiles = new Set<string>();
+        for (const entry of allClassificationResults || []) {
+            const sf = getSourceFileLabel(entry?.pageIndex);
+            if (sf) distinctSourceFiles.add(sf.toLowerCase());
+        }
+        const includeSourceFileLabels = distinctSourceFiles.size > 1;
+
         const pageSummaries = [...(allClassificationResults || [])]
             .sort((a, b) => (a.pageIndex ?? 0) - (b.pageIndex ?? 0))
             .map(entry => {
                 const qs = Array.isArray(entry?.result?.questions) ? entry.result.questions : [];
                 if (qs.length === 0) return '';
+                const sf = includeSourceFileLabels ? getSourceFileLabel(entry.pageIndex) : '';
                 const items = qs.map((q: any) => {
                     const qn = String(q?.questionNumber ?? '').trim();
                     const parts = extractPageSubPartsForBase(q, getScopedBaseQuestionNumber(qn));
+                    const workFlag = collectStudentWorkText(q).trim().length > 0 ? '[has-work]' : '[blank-prompt]';
                     const stemRaw = String(q?.text || q?.subQuestions?.[0]?.text || '')
                         .replace(/\s+/g, ' ')
                         .trim()
                         .slice(0, 140);
-                    return `Q${qn}${parts.length > 0 ? `[${parts.join(',')}]` : ''}${stemRaw ? `: "${stemRaw}"` : ''}`;
+                    return `Q${qn}${parts.length > 0 ? `[${parts.join(',')}]` : ''} ${workFlag}${stemRaw ? `: "${stemRaw}"` : ''}`;
                 });
-                return `P${entry.pageIndex + 1}: ${items.join(' | ')}`;
+                return `P${entry.pageIndex + 1}${sf ? ` [file=${sf}]` : ''}: ${items.join(' | ')}`;
             })
             .filter(Boolean)
             .slice(0, 40)
             .join('\n');
 
+        const verifiedNote = options.isVerifiedSingleExamPaper
+            ? 'Primary PDF passed single-paper checksum verification.\n'
+            : '';
+
         try {
             const resp = await ModelProvider.callGeminiText(
                 'You are an exam-structure verifier. Return JSON ONLY: {"isDuplicatePackOrMultiPaper":boolean,"reason":string}. ' +
                 'Return true ONLY if the upload genuinely contains multiple exam papers, a topic pack, or duplicate unrelated questions sharing the same question number. ' +
-                'Return false if it is ONE single exam paper (including stimulus/table page -> sub-questions, (a) intro -> (a)(i)/(ii), (b) -> (i), reprinted prompt above answer lines, optional OR questions, or minor numbering/OCR quirks).',
-                `Flagged guard message: ${syncError.message}\n\nDocument outline:\n${pageSummaries}`,
+                'Return false if it is ONE single exam paper — including: ' +
+                '(1) a primary Question Paper PDF with blank/unanswered questions merged with a separate student continuation/typed answer PDF answering those questions (even if the student pasted or paraphrased a prompt), ' +
+                '(2) optional-choice section overview pages followed by lined answer booklet pages for the same question numbers, ' +
+                '(3) stimulus/table page -> sub-questions, (a) intro -> (a)(i)/(ii), (b) -> (i), reprinted prompt above answer lines, optional OR questions, or minor numbering/OCR quirks.',
+                `Flagged guard message: ${syncError.message}\n${verifiedNote}\nDocument outline:\n${pageSummaries}`,
                 'lite',
                 true,
                 options.usageTracker,
