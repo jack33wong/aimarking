@@ -18,9 +18,16 @@ import {
   backfillSkippedPrintedTextFromDb,
   SKIP_PRINTED_TEXT_SYSTEM_RULE,
   SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE,
+  SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE,
+  ANTI_RECITATION_RETRY_SYSTEM_RULE,
   type DbSkipContext,
   type LockedDbPaperCandidate
 } from './ClassificationDbSkipGuard.js';
+
+export function isRecitationBlockError(error: any): boolean {
+  const msg = String(error?.message || error || '').toLowerCase();
+  return msg.includes('recitation') || msg.includes('promptfeedback') || msg.includes('blockreason');
+}
 
 export interface OptionalQuestionGroup {
   questions: string[]; // Base question numbers in this mutually-exclusive group (e.g. ["6", "7"])
@@ -85,6 +92,8 @@ export interface ClassificationResult {
   extractedQuestionText?: string; // Enhanced question text extracted by classification
   mapperHints?: string[]; // Questions detected by Mapper (Pass 1) to be used as fallback
   optionalGroups?: OptionalQuestionGroup[]; // Optional-question choice rules detected on this page (e.g. Answer ONE of Q6/Q7)
+  classificationFailed?: boolean;
+  classificationError?: string;
 }
 
 export class ClassificationService {
@@ -788,11 +797,17 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // Helper to process a single question task (which may contain multiple connected questions)
       const processQuestionTask = async (
         task: { questionNumber: string; pageIndices: number[]; baseQNumbers?: string[] },
-        skipOptions?: { skipPrintedText?: boolean; lockedPaper?: LockedDbPaperCandidate; slimNonDbText?: boolean }
+        skipOptions?: {
+          skipPrintedText?: boolean;
+          lockedPaper?: LockedDbPaperCandidate;
+          slimNonDbText?: boolean;
+          slimScannedUploadedMs?: boolean;
+        }
       ): Promise<number[]> => {
         const { questionNumber, pageIndices, baseQNumbers } = task;
         const skipPrintedText = Boolean(skipOptions?.skipPrintedText && skipOptions?.lockedPaper);
-        const slimNonDbText = Boolean(!skipPrintedText && skipOptions?.slimNonDbText);
+        const slimScannedUploadedMs = Boolean(!skipPrintedText && skipOptions?.slimScannedUploadedMs);
+        const slimNonDbText = Boolean(!skipPrintedText && !slimScannedUploadedMs && skipOptions?.slimNonDbText);
         const lockedPaper = skipOptions?.lockedPaper;
         const selfHealPageIndices: number[] = [];
 
@@ -830,7 +845,32 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         }
         const CHUNK_CONCURRENCY = Math.max(1, parseInt(process.env.CLASSIFICATION_CHUNK_CONCURRENCY || '4', 10));
 
-        const runChunk = async (chunkIndex: number, chunkIndices: number[]): Promise<{
+        const buildFailedChunkPages = (indices: number[], errCode: string, reasonText: string) =>
+          indices.map((idx) => {
+            const mappedQs = Array.from(pageToBaseQs.get(idx) || []);
+            const stubQs = mappedQs.length > 0
+              ? mappedQs
+              : (Array.isArray(baseQNumbers) && baseQNumbers.length > 0 ? baseQNumbers : [questionNumber]);
+            return {
+              category: 'questionAnswer',
+              reasoning: reasonText,
+              classificationFailed: true,
+              classificationError: errCode,
+              _globalPageIndex: idx,
+              questions: stubQs
+                .filter(Boolean)
+                .map((qNum) => ({
+                  questionNumber: String(qNum),
+                  text: '',
+                  sourceImageIndex: idx,
+                  sourceImageIndices: [idx],
+                  studentWorkLines: [],
+                  confidence: 0.1,
+                })),
+            };
+          });
+
+        const runChunk = async (chunkIndex: number, chunkIndices: number[], antiRecitationMode: boolean = false): Promise<{
           chunkIndex: number; pages: any[]; apiUsed: string; usageTokens: number; inputTokens: number; outputTokens: number;
         }> => {
           const chunkPages: any[] = [];
@@ -870,8 +910,12 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
   * For each box that has its inner oval shaded/filled in dark ink (and NOT crossed out with an X), map its 1-based index directly to its letter (1→A, 2→B, 3→C, 4→D, 5→E, 6→F, 7→G, 8→H) and output a separate entry in \`studentWorkLines\` with \`t: "[shaded <Letter>] - <Statement Text>"\` and \`p\` pointing directly to that shaded box on the right.`;
           }
 
-          if (skipPrintedText) {
+          if (antiRecitationMode) {
+            taskSystemPrompt += ANTI_RECITATION_RETRY_SYSTEM_RULE;
+          } else if (skipPrintedText) {
             taskSystemPrompt += SKIP_PRINTED_TEXT_SYSTEM_RULE;
+          } else if (slimScannedUploadedMs) {
+            taskSystemPrompt += SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE;
           } else if (slimNonDbText) {
             taskSystemPrompt += SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE;
           }
@@ -998,8 +1042,62 @@ ${pageHints}
               });
               chunkPages.push(...(parsedChunk.pages || []));
               return { chunkIndex, pages: chunkPages, apiUsed: '', usageTokens: 0, inputTokens: 0, outputTokens: 0 }; // Move to the next chunk safely
+            } else if (isRecitationBlockError(error)) {
+              if (!antiRecitationMode) {
+                console.warn(`⚠️ [CLASSIFICATION] RECITATION hit on Q${questionNumber} page(s) [${chunkIndices.map(p => p + 1).join(', ')}] — retrying in anti-recitation student-work-only mode.`);
+                return await runChunk(chunkIndex, chunkIndices, true);
+              }
+              if (chunkIndices.length > 1) {
+                const mid = Math.ceil(chunkIndices.length / 2);
+                const leftIndices = chunkIndices.slice(0, mid);
+                const rightIndices = chunkIndices.slice(mid);
+                console.warn(`🔄 [CLASSIFICATION] RECITATION persisted on Q${questionNumber} (${chunkIndices.length} pages) — splitting into [${leftIndices.length}, ${rightIndices.length}] page retries...`);
+                const [leftRes, rightRes] = await Promise.all([
+                  runChunk(chunkIndex, leftIndices, true),
+                  runChunk(chunkIndex, rightIndices, true)
+                ]);
+                return {
+                  chunkIndex,
+                  pages: [...leftRes.pages, ...rightRes.pages],
+                  apiUsed: leftRes.apiUsed || rightRes.apiUsed,
+                  usageTokens: (leftRes.usageTokens || 0) + (rightRes.usageTokens || 0),
+                  inputTokens: (leftRes.inputTokens || 0) + (rightRes.inputTokens || 0),
+                  outputTokens: (leftRes.outputTokens || 0) + (rightRes.outputTokens || 0)
+                };
+              }
+              if (!isOpenAI) {
+                const { isOpenAIConfigured } = await import('../../config/aiModels.js');
+                if (isOpenAIConfigured()) {
+                  try {
+                    console.warn(`⚠️ [CLASSIFICATION] RECITATION persisted on single page ${chunkIndices[0] + 1} (Q${questionNumber}) — falling back to OpenAI Vision.`);
+                    aiResponse = await ModelProvider.callOpenAIChat(
+                      taskSystemPrompt,
+                      taskUserPrompt,
+                      imagePayload,
+                      'gpt-4o',
+                      true,
+                      tracker,
+                      'classification'
+                    );
+                    apiUsed = `OpenAI ${aiResponse.modelName} (recitation-fallback)`;
+                  } catch (openAiErr) {
+                    console.error(`❌ [CLASSIFICATION] OpenAI RECITATION fallback failed on Q${questionNumber} page ${chunkIndices[0] + 1}:`, openAiErr);
+                  }
+                }
+              }
+              if (!aiResponse) {
+                console.error(`🚨 [CLASSIFICATION] RECITATION recovery exhausted on Q${questionNumber} page(s) [${chunkIndices.map(p => p + 1).join(', ')}] — tagging pages as classificationFailed so Stage 4 Vision inspects images directly.`);
+                return {
+                  chunkIndex,
+                  pages: buildFailedChunkPages(chunkIndices, 'RECITATION', `Classification blocked by RECITATION on Q${questionNumber}`),
+                  apiUsed: 'error:RECITATION',
+                  usageTokens: 0,
+                  inputTokens: 0,
+                  outputTokens: 0
+                };
+              }
             } else {
-              throw error; // Rethrow if it's not a MAX_TOKENS error
+              throw error; // Rethrow if it's not a MAX_TOKENS or RECITATION error
             }
           }
 
@@ -1235,11 +1333,13 @@ ${pageHints}
           const baseCategory = (heliumCategory === 'questionAnswer' || hasHeliumStudentWork)
             ? 'questionAnswer'
             : rawMapperCategory;
-          const effectiveCategory = isHeliumMarkScheme
-            ? 'markScheme'
-            : (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
-              ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
-              : baseCategory;
+          const effectiveCategory = pageResult.classificationFailed
+            ? 'questionAnswer'
+            : isHeliumMarkScheme
+              ? 'markScheme'
+              : (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
+                ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
+                : baseCategory;
           const finalQuestions = isHeliumMarkScheme ? [] : safeProcessedQuestions;
 
           const normalizedOptionalGroups = normalizeOptionalGroups(pageResult.optionalGroups ?? pageResult.og);
@@ -1259,7 +1359,13 @@ ${pageHints}
               llmOutputTokens: isFirstPageOfQuestion ? totalOutputTokens : 0,
               mapperHints,
               ...(pageResult.rotation !== undefined ? { rotation: pageResult.rotation } : {}),
-              ...(normalizedOptionalGroups ? { optionalGroups: normalizedOptionalGroups } : {})
+              ...(normalizedOptionalGroups ? { optionalGroups: normalizedOptionalGroups } : {}),
+              ...(pageResult.classificationFailed
+                ? {
+                    classificationFailed: true,
+                    classificationError: String(pageResult.classificationError || 'CLASSIFICATION_FAILED')
+                  }
+                : {})
             }
           });
         });
@@ -1273,6 +1379,7 @@ ${pageHints}
       //  2) Canary Chunk-0 (>= 2 Qs incl. numeric tokens, 0 contradictions) passes
       //  3) Back-half Pre-Flight evidence_text_snippet (>= 1 match, < 2 contradictions) passes
       let skipPrintedTextUnlocked = false;
+      let slimScannedUploadedMsUnlocked = false;
       let slimNonDbTextUnlocked = false;
       let lockedPaperForSkip: LockedDbPaperCandidate | null = null;
       const pagesToSelfHeal = new Set<number>();
@@ -1334,6 +1441,22 @@ ${pageHints}
         }
       }
 
+      if (
+        !skipPrintedTextUnlocked &&
+        !slimNonDbTextUnlocked &&
+        !lockedPaperForSkip &&
+        !isVerbatimProse &&
+        process.env.ENABLE_CLASSIFICATION_SLIM_NON_DB !== 'false' &&
+        dbSkipContext?.hasUploadedMarkScheme === true &&
+        dbSkipContext?.isDigitalQp === false &&
+        markingTasks.length >= 1
+      ) {
+        slimScannedUploadedMsUnlocked = true;
+        console.log(
+          `⚡ [CLASSIFICATION-SLIM] Scanned QP with uploaded MS — enabling anti-recitation slim printed-text mode across ${markingTasks.length} task(s).`
+        );
+      }
+
       // Worker Pool for Marking Pass
       const worker = async (workerId: number) => {
         while (markingTasks.length > 0) {
@@ -1346,16 +1469,46 @@ ${pageHints}
               task,
               skipPrintedTextUnlocked && lockedPaperForSkip
                 ? { skipPrintedText: true, lockedPaper: lockedPaperForSkip }
-                : slimNonDbTextUnlocked
-                  ? { slimNonDbText: true }
-                  : undefined
+                : slimScannedUploadedMsUnlocked
+                  ? { slimScannedUploadedMs: true }
+                  : slimNonDbTextUnlocked
+                    ? { slimNonDbText: true }
+                    : undefined
             );
             healPages.forEach(p => pagesToSelfHeal.add(p));
             const duration = (Date.now() - startTime) / 1000;
             completedTasks++;
 
           } catch (err) {
+            const errCode = String((err as any)?.message || err || 'CLASSIFICATION_ERROR').slice(0, 120);
             console.error(`❌ [CLASSIFICATION] Failed to mark Q${task.questionNumber}:`, err);
+            const existingPages = new Set(results.map(r => r.pageIndex));
+            const taskQs = Array.isArray(task.baseQNumbers) && task.baseQNumbers.length > 0
+              ? task.baseQNumbers
+              : [task.questionNumber];
+            for (const pIdx of task.pageIndices || []) {
+              if (existingPages.has(pIdx)) continue;
+              results.push({
+                pageIndex: pIdx,
+                mapperCategory: 'questionAnswer',
+                result: {
+                  category: 'questionAnswer',
+                  reasoning: `Classification failed on Q${task.questionNumber}: ${errCode}`,
+                  classificationFailed: true,
+                  classificationError: errCode,
+                  questions: taskQs.filter(Boolean).map(qNum => ({
+                    questionNumber: String(qNum),
+                    text: '',
+                    sourceImageIndex: pIdx,
+                    sourceImageIndices: [pIdx],
+                    studentWorkLines: [],
+                    confidence: 0.1
+                  })),
+                  apiUsed: `error:${errCode}`,
+                  usageTokens: 0
+                }
+              });
+            }
           }
         }
       };
@@ -1531,6 +1684,7 @@ ${pageHints}
       results.sort((a, b) => a.pageIndex - b.pageIndex);
 
       const hasInvalidPlaceholder = results.some(r => {
+        if (r.result?.classificationFailed === true) return true;
         const serialized = JSON.stringify(r.result);
         return serialized.includes('MANUAL_REVIEW_REQUIRED') || serialized.includes('AI dropped this page from its response array.');
       });

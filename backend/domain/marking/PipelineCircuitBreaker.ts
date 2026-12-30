@@ -115,6 +115,7 @@ export interface EvaluatePipelineHealthParams {
   totalPossibleScore?: number;
   expectedPaperTotalMarks?: number;
   leakedMarkSchemePageCount?: number;
+  classificationFailedPages?: number[];
   budgetAuditReport?: { status?: 'OK' | 'MISMATCH'; paperTotal?: number | null; sumOfTasks?: number };
   usageSnapshot: {
     totalCostUsd: number;
@@ -131,6 +132,7 @@ export interface PipelineHealthReport {
     totalMarksDenominator: number;
     maxAnnotationsPerPage: number;
     leakedMarkSchemePageCount: number;
+    classificationFailedPageCount: number;
   };
   summaryLine: string;
 }
@@ -141,9 +143,13 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
     totalPossibleScore,
     expectedPaperTotalMarks,
     leakedMarkSchemePageCount = 0,
+    classificationFailedPages = [],
     budgetAuditReport,
     usageSnapshot,
   } = params;
+  const classificationFailedPageCount = Array.isArray(classificationFailedPages)
+    ? classificationFailedPages.length
+    : 0;
   const totalCostUsd = Number(usageSnapshot?.totalCostUsd || 0);
   const markingCalls = Number(usageSnapshot?.phases?.marking?.requestCount || 0);
   const questionCount = Array.isArray(questionResults) ? questionResults.length : 0;
@@ -183,13 +189,17 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
   if (leakedMarkSchemePageCount > 0) {
     flags.push('LEAKED_MARK_SCHEME_IN_STUDENT_WORK');
   }
+  if (classificationFailedPageCount > 0) {
+    flags.push('CLASSIFICATION_FAILED');
+  }
   if (budgetAuditReport?.status === 'MISMATCH') {
     flags.push('BUDGET_MISMATCH');
   }
 
   const healthy = flags.length === 0;
   const leakedPart = leakedMarkSchemePageCount > 0 ? ` | leakedMsPages=${leakedMarkSchemePageCount}` : '';
-  const stats = `cost=$${totalCostUsd.toFixed(4)} | markingCalls=${markingCalls} | totalMarks=${totalMarksDenominator} | maxAnnosPerPage=${maxAnnotationsPerPage}${leakedPart}`;
+  const clsFailedPart = classificationFailedPageCount > 0 ? ` | clsFailedPages=${classificationFailedPageCount}` : '';
+  const stats = `cost=$${totalCostUsd.toFixed(4)} | markingCalls=${markingCalls} | totalMarks=${totalMarksDenominator} | maxAnnosPerPage=${maxAnnotationsPerPage}${leakedPart}${clsFailedPart}`;
   const summaryLine = healthy
     ? `💚 [PIPELINE-HEALTH] OK | ${stats}`
     : `🚨 [PIPELINE-HEALTH] ANOMALY [${flags.join(', ')}] | ${stats}`;
@@ -203,6 +213,7 @@ export function evaluatePipelineHealth(params: EvaluatePipelineHealthParams): Pi
       totalMarksDenominator,
       maxAnnotationsPerPage,
       leakedMarkSchemePageCount,
+      classificationFailedPageCount,
     },
     summaryLine,
   };

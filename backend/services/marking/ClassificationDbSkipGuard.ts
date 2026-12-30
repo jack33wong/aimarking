@@ -33,6 +33,8 @@ export interface DbSkipContext {
   customText?: string;
   /** True when user attached a Mark Scheme (so Auto-Catalog needs full verbatim question text) */
   hasUploadedMarkScheme?: boolean;
+  /** True when any student/QP page comes from a born-digital PDF eligible for Auto-Catalog; false for scanned/photographed QPs */
+  isDigitalQp?: boolean;
   /** Optional injection for deterministic offline unit tests */
   allDbPapers?: any[];
 }
@@ -42,6 +44,18 @@ export const SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE = `\n\n**SLIM NON-DB QUESTION
 - For every question and sub-question, write ONLY a concise **<= 10-word stem summary + printed mark allocation** in \`"t"\` (e.g. \`"Explain importance of AVN delay [2]"\`, \`"Define polysaccharide [2]"\`, \`"Calculate price elasticity of supply [4]"\`). Do NOT copy multi-sentence printed paragraphs, data extracts, or instructions verbatim.
 - **ALWAYS preserve the exact printed mark allocation** (e.g. \`[2]\`, \`(4)\`, \`[6 marks]\`) at the end of \`"t"\` so mark budgets stay 100% accurate.
 - **KEEP 100% FULL VERBATIM STUDENT WORK**: Never shorten, omit, or summarize handwritten/typed \`studentWorkLines\` (\`"w"\`), \`"d"\`, \`"dp"\`, or coordinates — transcribe every student word/equation completely.`;
+
+export const SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE = `\n\n**SLIM SCANNED-PAPER MODE (UPLOADED MARK SCHEME ATTACHED — PREVENTS COPYRIGHT RECITATION)**:
+- An official/user mark scheme is already attached and this paper is a scanned/photographed document (not auto-cataloged as a digital QP).
+- NEVER copy multi-sentence printed exam paragraphs, passages, data tables, or instructions verbatim into \`"t"\`.
+- For every question and sub-question, write ONLY a concise **<= 10-word paraphrased topic summary + exact printed mark allocation** in \`"t"\` (e.g. \`"Calculate textile waste increase in standard form (1)"\`, \`"Explain how a cell becomes a cancer cell (2)"\`).
+- **ALWAYS preserve exact \`"qn"\`, \`"pt"\`, and printed mark allocations** (e.g. \`[2]\`, \`(4)\`, \`[6 marks]\`) at the end of \`"t"\`.
+- **KEEP 100% FULL VERBATIM STUDENT WORK**: Never shorten, omit, or summarize handwritten/typed \`studentWorkLines\` (\`"w"\`), MCQ crosses/ticks, \`"d"\`, \`"dp"\`, or coordinates — transcribe every student word/equation/selection completely.`;
+
+export const ANTI_RECITATION_RETRY_SYSTEM_RULE = `\n\n**ANTI-RECITATION STUDENT-WORK-ONLY MODE (MANDATORY RETRY)**:
+- A previous extraction attempt on this page triggered copyright recitation filtering.
+- DO NOT quote, copy, or paraphrase any printed exam paper wording in \`"t"\`. Set \`"t": ""\` (or ONLY the printed mark bracket such as \`"(2)"\` or \`"[4]"\`) on every question and sub-question.
+- Extract ONLY \`"qn"\`, \`"pt"\`, \`"og"\`, \`"d"\`/\`"dp"\`, and **100% FULL VERBATIM STUDENT WORK** (\`"w"\` — every handwritten line, equation, calculation, MCQ box cross/letter, and integer coordinate 0-100).`;
 
 export interface QuestionTokenIndex {
   norm: string;

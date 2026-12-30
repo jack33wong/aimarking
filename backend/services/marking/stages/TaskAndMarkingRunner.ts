@@ -279,6 +279,48 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             metaPageIndices,
             pageTextByPageIndex
         );
+        const classificationFailedPageSet = new Set<number>(
+            (allClassificationResults || [])
+                .filter((r: any) => r?.result?.classificationFailed === true)
+                .map((r: any) => Number(r.pageIndex))
+                .filter((n: number) => Number.isInteger(n))
+        );
+        const pagesWithAnyExtractedWork = new Set<number>();
+        for (const cls of allClassificationResults || []) {
+            const pIdx = Number(cls?.pageIndex);
+            if (!Number.isInteger(pIdx)) continue;
+            const qs = Array.isArray(cls?.result?.questions) ? cls.result.questions : [];
+            const hasClsWork = qs.some((q: any) =>
+                Boolean(
+                    q?.hasStudentDrawing ||
+                    (Array.isArray(q?.studentWorkLines) && q.studentWorkLines.length > 0) ||
+                    (Array.isArray(q?.subQuestions) && q.subQuestions.some((sq: any) =>
+                        Boolean(sq?.hasStudentDrawing || (Array.isArray(sq?.studentWorkLines) && sq.studentWorkLines.length > 0))
+                    ))
+                )
+            );
+            if (hasClsWork) pagesWithAnyExtractedWork.add(pIdx);
+        }
+        for (const ocr of allPagesOcrData || []) {
+            const pIdx = Number((ocr as any)?.pageIndex);
+            const blocks = Array.isArray((ocr as any)?.ocrData?.blocks) ? (ocr as any).ocrData.blocks : [];
+            const hasHwOcr = blocks.some((b: any) => b?.isHandwritten === true && String(b?.text || b?.cleanedText || '').trim().length > 0);
+            if (Number.isInteger(pIdx) && hasHwOcr) pagesWithAnyExtractedWork.add(pIdx);
+        }
+        for (const task of markingTasks) {
+            const taskPages = Array.isArray(task.sourcePages) ? task.sourcePages.map(Number) : [];
+            if (taskPages.some((p) => classificationFailedPageSet.has(p))) {
+                (task as any).hasClassificationFailure = true;
+            }
+            if (
+                taskPages.some((p) => {
+                    const geo = geometryResults?.[p];
+                    return geo?.has_handwriting === true && !geo?.is_cover_page && !pagesWithAnyExtractedWork.has(p);
+                })
+            ) {
+                (task as any).hasUnexplainedPreFlightHandwriting = true;
+            }
+        }
         if (markingScope) {
             markingTasks.forEach(t => {
                 (t as any).isScopedMarking = true;

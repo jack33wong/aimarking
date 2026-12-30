@@ -564,11 +564,15 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
             }
         }
     }
+    const classificationFailedPages = (ctx.allClassificationResults || [])
+        .filter((r: any) => r?.result?.classificationFailed === true)
+        .map((r: any) => Number(r.pageIndex));
     const pipelineHealth = evaluatePipelineHealth({
         questionResults: allQuestionResults,
         totalPossibleScore,
         expectedPaperTotalMarks: authoritativePaperTotalMarks ?? undefined,
         leakedMarkSchemePageCount,
+        classificationFailedPages,
         budgetAuditReport: ctx.budgetAuditReport,
         usageSnapshot: usageTracker.toJSON(actualModel)
     });

@@ -58,6 +58,11 @@ import { verifySchemeAlignment } from '../services/marking/SchemeAlignmentVerifi
 import { ScoreAuditor } from '../services/marking/core/ScoreAuditor.js';
 import { detectMarkSchemePageFromText } from '../domain/marking/MarkSchemePageDetector.js';
 import { hasSufficientDigitalTextForPrintedPages } from '../services/marking/stages/ClassificationAndOcrRunner.js';
+import {
+  SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE,
+  SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE,
+  ANTI_RECITATION_RETRY_SYSTEM_RULE,
+} from '../services/marking/ClassificationDbSkipGuard.js';
 import { SessionManagementService } from '../services/sessionManagementService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
@@ -3490,6 +3495,211 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       );
       expect(keptIds).not.toContain('p2_ocr_4');
       expect(keptIds).not.toContain('p2_ocr_5');
+    });
+
+    it('13L. RECITATION prevention (scanned+MS slim mode), automatic recovery chain, and Pre-Flight/health safety net (sub-1798652657481-guizvo)', async () => {
+      const capturedSystemPrompts: string[] = [];
+      let callCount = 0;
+
+      // Part A1: Scanned/non-digital QP + uploaded MS enables slim anti-recitation mode on ALL tasks (Task 0 AND Task 1)
+      let geminiSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(
+        async (systemPrompt: string) => {
+          callCount++;
+          capturedSystemPrompts.push(systemPrompt);
+          return {
+            content: JSON.stringify({
+              pages: [
+                {
+                  c: 'qa',
+                  qs: [
+                    {
+                      qn: callCount === 1 ? '3' : '4',
+                      t: 'Calculate textile waste (1)',
+                      w: [{ t: '4.2 x 10^7', p: [50, 70, 20, 5] }],
+                    },
+                  ],
+                },
+              ],
+            }),
+            usageTokens: 100,
+            inputTokens: 60,
+            outputTokens: 40,
+          } as any;
+        }
+      );
+
+      try {
+        const scannedImages = [
+          { imageData: 'data:image/jpeg;base64,test13L_scanned_p0', pageIndex: 0 },
+          { imageData: 'data:image/jpeg;base64,test13L_scanned_p1', pageIndex: 1 },
+        ];
+        const twoPageMaps: any[] = [
+          { pageIndex: 0, questions: ['3'], category: 'questionAnswer' },
+          { pageIndex: 1, questions: ['4'], category: 'questionAnswer' },
+        ];
+        await ClassificationService.classifyMultipleImages(
+          scannedImages,
+          'fast' as any,
+          false,
+          undefined,
+          twoPageMaps,
+          false,
+          null,
+          false,
+          undefined,
+          { hasUploadedMarkScheme: true, isDigitalQp: false }
+        );
+        expect(capturedSystemPrompts.length).toBeGreaterThanOrEqual(2);
+        for (const sp of capturedSystemPrompts) {
+          expect(sp).toContain(SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE);
+        }
+
+        // Part A2: Born-digital QP + uploaded MS does NOT enable slim mode (preserves Auto-Catalog fidelity)
+        capturedSystemPrompts.length = 0;
+        callCount = 0;
+        const digitalImages = [
+          { imageData: 'data:image/jpeg;base64,test13L_digital_p0', pageIndex: 0 },
+          { imageData: 'data:image/jpeg;base64,test13L_digital_p1', pageIndex: 1 },
+        ];
+        await ClassificationService.classifyMultipleImages(
+          digitalImages,
+          'fast' as any,
+          false,
+          undefined,
+          twoPageMaps,
+          false,
+          null,
+          false,
+          undefined,
+          { hasUploadedMarkScheme: true, isDigitalQp: true }
+        );
+        expect(capturedSystemPrompts.length).toBeGreaterThanOrEqual(2);
+        for (const sp of capturedSystemPrompts) {
+          expect(sp).not.toContain(SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE);
+          expect(sp).not.toContain(SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE);
+        }
+      } finally {
+        geminiSpy.mockRestore();
+      }
+
+      // Part B1: Anti-recitation retry rescues a chunk after finishReason=RECITATION
+      const retryPrompts: string[] = [];
+      let b1Calls = 0;
+      geminiSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(
+        async (systemPrompt: string) => {
+          b1Calls++;
+          retryPrompts.push(systemPrompt);
+          if (b1Calls === 1) {
+            throw new Error('Gemini API error: No content in response (finishReason=RECITATION)');
+          }
+          return {
+            content: JSON.stringify({
+              pages: [
+                {
+                  c: 'qa',
+                  qs: [
+                    {
+                      qn: '3',
+                      t: '(1)',
+                      w: [{ t: '4.2 x 10^7', p: [50, 70, 20, 5] }],
+                    },
+                  ],
+                },
+              ],
+            }),
+            usageTokens: 120,
+            inputTokens: 70,
+            outputTokens: 50,
+          } as any;
+        }
+      );
+
+      try {
+        const b1Res = await ClassificationService.classifyMultipleImages(
+          [{ imageData: 'data:image/jpeg;base64,test13L_b1_p0', pageIndex: 0 }],
+          'fast' as any,
+          false,
+          undefined,
+          [{ pageIndex: 0, questions: ['3'], category: 'questionAnswer' }] as any,
+          false,
+          null,
+          false,
+          undefined,
+          { hasUploadedMarkScheme: true, isDigitalQp: false }
+        );
+        expect(b1Calls).toBe(2);
+        expect(retryPrompts[1]).toContain(ANTI_RECITATION_RETRY_SYSTEM_RULE);
+        expect(b1Res.length).toBe(1);
+        expect((b1Res[0].result as any).classificationFailed).toBeFalsy();
+        const recoveredWork = (b1Res[0].result.questions?.[0]?.studentWorkLines || [])
+          .map((l: any) => l.text)
+          .join(' ');
+        expect(recoveredWork).toContain('4.2 x 10^7');
+      } finally {
+        geminiSpy.mockRestore();
+      }
+
+      // Part B2: When all RECITATION retries are exhausted, page is NOT silently dropped — returns classificationFailed + Q5 stub
+      const aiModelsModule = await import('../config/aiModels.js');
+      const openAiCfgSpy = jest.spyOn(aiModelsModule, 'isOpenAIConfigured').mockReturnValue(false);
+      geminiSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockRejectedValue(
+        new Error('Gemini API error: No content in response (finishReason=RECITATION)')
+      );
+      try {
+        const b2Res = await ClassificationService.classifyMultipleImages(
+          [{ imageData: 'data:image/jpeg;base64,test13L_b2_p0', pageIndex: 0 }],
+          'fast' as any,
+          false,
+          undefined,
+          [{ pageIndex: 0, questions: ['5'], category: 'questionAnswer' }] as any,
+          false,
+          null,
+          false,
+          undefined,
+          { hasUploadedMarkScheme: true, isDigitalQp: false }
+        );
+        expect(b2Res.length).toBe(1);
+        expect(b2Res[0].pageIndex).toBe(0);
+        expect((b2Res[0].result as any).classificationFailed).toBe(true);
+        expect((b2Res[0].result as any).classificationError).toBe('RECITATION');
+        expect((b2Res[0].result.questions || []).some((q: any) => String(q.questionNumber) === '5')).toBe(true);
+      } finally {
+        geminiSpy.mockRestore();
+        openAiCfgSpy.mockRestore();
+      }
+
+      // Part C: UNATTEMPTED-SHORTCIRCUIT guard + PIPELINE-HEALTH telemetry
+      expect(
+        MarkingExecutorModule.shouldBypassUnattemptedShortCircuitForVisualTask({
+          questionNumber: '3',
+          hasClassificationFailure: true,
+          markingScheme: { totalMarks: 9 },
+        })
+      ).toBe(true);
+      expect(
+        MarkingExecutorModule.shouldBypassUnattemptedShortCircuitForVisualTask({
+          questionNumber: '5',
+          hasUnexplainedPreFlightHandwriting: true,
+          markingScheme: { totalMarks: 12 },
+        })
+      ).toBe(true);
+      expect(
+        MarkingExecutorModule.shouldBypassUnattemptedShortCircuitForVisualTask({
+          questionNumber: '7',
+          markingScheme: { totalMarks: 12 },
+        })
+      ).toBe(false);
+
+      const health = evaluatePipelineHealth({
+        questionResults: [],
+        classificationFailedPages: [8, 11, 15],
+        usageSnapshot: { totalCostUsd: 0.1 },
+      } as any);
+      expect(health.healthy).toBe(false);
+      expect(health.flags).toContain('CLASSIFICATION_FAILED');
+      expect((health.metrics as any).classificationFailedPageCount).toBe(3);
+      expect(health.summaryLine).toContain('CLASSIFICATION_FAILED');
+      expect(health.summaryLine).toContain('clsFailedPages=3');
     });
   });
 });

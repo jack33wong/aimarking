@@ -519,6 +519,11 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     // Classify ALL images at once for better cross-page context (solves continuation page question number detection)
     // 🛑 CRITICAL: We pass the lightweightPages (Tier 2) which was already generated before Semantic Geometry
     // This prevents Gemini from doing massive inference on 2000px Mathpix images.
+    const isDigitalQpForCls = standardizedPages.length > 0 && standardizedPages.some((p: any) => {
+        const fileIdx = Number(p?._sourceIndex ?? p?._fileIndex ?? 0);
+        const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
+        return isDigitalPdfForAutoCatalog(art);
+    });
     let allClassificationResults = await ClassificationService.classifyMultipleImages(
         lightweightPages,
         actualModel as ModelType,  // Cast to ModelType
@@ -534,7 +539,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             geometryResults,
             geoPaperCodeHint,
             customText: options.customText,
-            hasUploadedMarkScheme: hasUploadedMarkSchemeForCls
+            hasUploadedMarkScheme: hasUploadedMarkSchemeForCls,
+            isDigitalQp: isDigitalQpForCls
         }
     );
 

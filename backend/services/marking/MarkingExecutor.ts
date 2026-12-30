@@ -485,6 +485,8 @@ export function detectPromptAnchoringAnomaly(
 export function shouldBypassUnattemptedShortCircuitForVisualTask(task: any): boolean {
   if (!task || typeof task !== 'object') return false;
   if (task.isTargetedUserRemark === true) return true;
+  if (task.hasClassificationFailure === true) return true;
+  if (task.hasUnexplainedPreFlightHandwriting === true) return true;
 
   const qText = String(task.questionText || '');
   const subText = Object.values(task.markingScheme?.subQuestionTexts || {})
