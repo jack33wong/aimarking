@@ -11,6 +11,8 @@ import https from 'https';
 import { AdminAlertService } from '../services/AdminAlertService.js';
 import { CompletionNotificationService } from '../services/CompletionNotificationService.js';
 import { runWithLogCapture } from '../utils/RequestLogCapture.js';
+import { runWithCassetteRecording } from '../utils/ProductionCassetteRecorder.js';
+import type { GoldenCassetteFile } from '../utils/CassetteCodec.js';
 import { UserFacingError } from '../utils/UserFacingError.js';
 import { FirestoreService } from '../services/firestoreService.js';
 import { SessionManagementService } from '../services/sessionManagementService.js';
@@ -91,6 +93,7 @@ export class MarkingController {
         }, 15000);
 
         let capturedRemarkLogs: { logsText: string; lineCount: number; durationMs: number; truncated: boolean } | null = null;
+        let capturedRemarkCassette: GoldenCassetteFile | null = null;
         let remarkModel = model;
         const remarkStartedAt = Date.now();
 
@@ -183,17 +186,24 @@ export class MarkingController {
             let remarkResult: any;
             let remarkError: any;
 
-            const result = await runWithLogCapture(
+            const result = await runWithCassetteRecording(
                 `remark-${sessionId}`,
-                () => MarkingPipelineService.executeRemarkPipeline(
-                    req,
-                    options,
-                    progressCallback,
-                    usageTracker
+                () => runWithLogCapture(
+                    `remark-${sessionId}`,
+                    () => MarkingPipelineService.executeRemarkPipeline(
+                        req,
+                        options,
+                        progressCallback,
+                        usageTracker
+                    ),
+                    (captured) => {
+                        capturedRemarkLogs = captured;
+                    }
                 ),
-                (captured) => {
-                    capturedRemarkLogs = captured;
-                }
+                (cassette) => {
+                    capturedRemarkCassette = cassette;
+                },
+                { costResolver: () => usageTracker.calculateCost(requestedModel).total }
             ).catch((err) => {
                 remarkError = err;
                 throw err;
@@ -234,13 +244,21 @@ export class MarkingController {
                     undefined;
 
                 let remarkUploadedFiles = AdminAlertService.extractUploadedFileLinksFromResult(remarkResult);
-                if (schemeMulterFiles.length > 0) {
-                    const schemeLogLinks = await Promise.race([
-                        AdminAlertService.uploadFilesForLog(schemeMulterFiles, resolvedRemarkUid),
-                        new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 4000)),
-                    ]);
-                    remarkUploadedFiles = [...remarkUploadedFiles, ...schemeLogLinks];
-                }
+                const [schemeLogLinks, remarkCassetteFile] = await Promise.all([
+                    schemeMulterFiles.length > 0
+                        ? Promise.race([
+                            AdminAlertService.uploadFilesForLog(schemeMulterFiles, resolvedRemarkUid),
+                            new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 4000)),
+                        ])
+                        : Promise.resolve([]),
+                    capturedRemarkCassette
+                        ? Promise.race([
+                            AdminAlertService.uploadCassetteForLog(capturedRemarkCassette, resolvedRemarkUid, sessionId, 'REMARK'),
+                            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+                        ])
+                        : Promise.resolve(null),
+                ]);
+                remarkUploadedFiles = [...remarkUploadedFiles, ...schemeLogLinks];
 
                 const remarkGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
@@ -258,6 +276,7 @@ export class MarkingController {
                     userInput: schemeFileNames ? `Uploaded marking scheme: ${schemeFileNames}` : (paperTitle ? `Official paper: ${paperTitle}` : undefined),
                     aiResponse: typeof rawRemarkAiContent === 'string' ? rawRemarkAiContent : undefined,
                     uploadedFiles: remarkUploadedFiles,
+                    cassetteFile: remarkCassetteFile,
                     flushImmediately: true,
                     ...capturedRemarkLogs,
                 });
@@ -390,6 +409,13 @@ export class MarkingController {
                     ]);
                 }
 
+                const remarkErrCassetteFile = capturedRemarkCassette
+                    ? await Promise.race([
+                        AdminAlertService.uploadCassetteForLog(capturedRemarkCassette, resolvedRemarkUid, sessionId, 'REMARK'),
+                        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+                    ])
+                    : null;
+
                 const remarkErrGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
                     submissionId: `remark-${sessionId}`,
@@ -405,6 +431,7 @@ export class MarkingController {
                     userInput: schemeFileNames ? `Uploaded marking scheme: ${schemeFileNames}` : (paperTitle ? `Official paper: ${paperTitle}` : undefined),
                     aiResponse: cleanErrorMessage,
                     uploadedFiles: remarkUploadedFiles,
+                    cassetteFile: remarkErrCassetteFile,
                     flushImmediately: true,
                     ...(capturedRemarkLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean }),
                 });
@@ -545,6 +572,7 @@ export class MarkingController {
         }, 15000); // Ping every 15 seconds
 
         let capturedMarkingLogs: { logsText: string; lineCount: number; durationMs: number; truncated: boolean } | null = null;
+        let capturedMarkingCassette: GoldenCassetteFile | null = null;
         const markingStartedAt = Date.now();
         const aiMessageId = req.body?.aiMessageId || `ai-${Date.now()}`;
         const jobUserId = (req as any).user?.uid || null;
@@ -742,19 +770,26 @@ export class MarkingController {
                 sendSseUpdate(res, data);
             };
 
-            const result = await runWithLogCapture(
+            const result = await runWithCassetteRecording(
                 submissionId,
-                () => MarkingPipelineService.executePipeline(
-                    req,
-                    files,
+                () => runWithLogCapture(
                     submissionId,
-                    options,
-                    progressCallback,
-                    usageTracker
+                    () => MarkingPipelineService.executePipeline(
+                        req,
+                        files,
+                        submissionId,
+                        options,
+                        progressCallback,
+                        usageTracker
+                    ),
+                    (captured) => {
+                        capturedMarkingLogs = captured;
+                    }
                 ),
-                (captured) => {
-                    capturedMarkingLogs = captured;
-                }
+                (cassette) => {
+                    capturedMarkingCassette = cassette;
+                },
+                { costResolver: () => usageTracker.calculateCost(finalModel || options.model || 'auto').total }
             );
             
             if (result?.sessionId) {
@@ -837,13 +872,24 @@ export class MarkingController {
 
             if (capturedMarkingLogs) {
                 const resolvedUid = userId || (isAuthenticated ? 'auth-user' : `guest:${userIP}`);
+                const resolvedTurnType = (result as any)?.mode === 'Question' ? 'QUESTION_MODE' : 'MARKING';
+                const resolvedLogSessionId = result?.sessionId || finalSessionId || submissionId;
                 let uploadedFiles = AdminAlertService.extractUploadedFileLinksFromResult(result);
-                if (uploadedFiles.length === 0 && files?.length > 0) {
-                    uploadedFiles = await Promise.race([
-                        AdminAlertService.uploadFilesForLog(files, resolvedUid),
-                        new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 2500)),
-                    ]);
-                }
+                const [fallbackUploadedFiles, markingCassetteFile] = await Promise.all([
+                    uploadedFiles.length === 0 && files?.length > 0
+                        ? Promise.race([
+                            AdminAlertService.uploadFilesForLog(files, resolvedUid),
+                            new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 2500)),
+                        ])
+                        : Promise.resolve(uploadedFiles),
+                    capturedMarkingCassette
+                        ? Promise.race([
+                            AdminAlertService.uploadCassetteForLog(capturedMarkingCassette, resolvedUid, resolvedLogSessionId, resolvedTurnType),
+                            new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+                        ])
+                        : Promise.resolve(null),
+                ]);
+                uploadedFiles = fallbackUploadedFiles;
 
                 const rawAiContent =
                     (result as any)?.message?.content ||
@@ -861,11 +907,12 @@ export class MarkingController {
                     userAgent: req.get('user-agent') || undefined,
                     model: options.model || 'auto',
                     isRemark: false,
-                    turnType: (result as any)?.mode === 'Question' ? 'QUESTION_MODE' : 'MARKING',
+                    turnType: resolvedTurnType,
                     result,
                     userInput: options.customText || undefined,
                     aiResponse: typeof rawAiContent === 'string' ? rawAiContent : undefined,
                     uploadedFiles,
+                    cassetteFile: markingCassetteFile,
                     flushImmediately: true,
                     ...capturedMarkingLogs,
                 });
@@ -913,6 +960,12 @@ export class MarkingController {
                 }
                 if (capturedMarkingLogs) {
                     const resolvedUid = finalUserId || (req as any).user?.uid || `guest:${req.ip || '0.0.0.0'}`;
+                    const creditErrCassetteFile = capturedMarkingCassette
+                        ? await Promise.race([
+                            AdminAlertService.uploadCassetteForLog(capturedMarkingCassette, resolvedUid, finalSessionId || sessionId || submissionId, 'MARKING'),
+                            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+                        ])
+                        : null;
                     const creditErrGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                     await AdminAlertService.notifyMarkingLog({
                         submissionId,
@@ -927,6 +980,7 @@ export class MarkingController {
                         error,
                         userInput: req.body?.customText || undefined,
                         uploadedFiles: [],
+                        cassetteFile: creditErrCassetteFile,
                         flushImmediately: true,
                         ...(capturedMarkingLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean }),
                     });
@@ -1115,6 +1169,12 @@ export class MarkingController {
                         new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 10000)),
                     ]);
                 }
+                const errCassetteFile = capturedMarkingCassette
+                    ? await Promise.race([
+                        AdminAlertService.uploadCassetteForLog(capturedMarkingCassette, resolvedUid, resolvedSessionId || submissionId, 'MARKING'),
+                        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+                    ])
+                    : null;
                 const errGuestIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || 'unknown';
                 await AdminAlertService.notifyMarkingLog({
                     submissionId,
@@ -1129,6 +1189,7 @@ export class MarkingController {
                     error,
                     userInput: req.body?.customText || undefined,
                     uploadedFiles,
+                    cassetteFile: errCassetteFile,
                     flushImmediately: true,
                     ...(capturedMarkingLogs as { logsText: string; lineCount: number; durationMs: number; truncated: boolean }),
                 });

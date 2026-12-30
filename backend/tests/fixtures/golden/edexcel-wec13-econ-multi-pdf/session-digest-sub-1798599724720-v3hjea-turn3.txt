@@ -1,0 +1,1690 @@
+Session ID: sub-1798599724720-v3hjea
+User: ayechanthadar.appleid@gmail.com
+Device / Browser (UA): Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15
+
+================================================================================
+TURN 1: MARKING | 2026-12-30T03:16:27.070Z | Model: fast | Status: OK | Duration: 109.0s
+Submission ID: sub-1798599724720-v3hjea
+Score: 55/80
+Student Input:
+can u mark it again this Is the right one
+--------------------------------------------------------------------------------
+[2026-12-30T03:14:38.010Z] [LOG] 
+🔄 ========== UNIFIED PIPELINE START ==========
+[2026-12-30T03:14:38.010Z] [LOG] 🔄 ============================================
+
+[2026-12-30T03:14:38.023Z] [LOG] ✅ [INPUT VALIDATION] COMPLETED in 0.0s (VALIDATION)
+[2026-12-30T03:14:38.539Z] [LOG] 📄 [INTAKE-PDF-TEXT] "October 2024 (IAL) QP 2.pdf": 39p | digital=true (bornDigital=true, nonEmpty=36/39, chars=133,149)
+[2026-12-30T03:14:38.540Z] [LOG] [INPUT TYPE] Detected: PDF (1 files)
+[2026-12-30T03:14:39.179Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=935 out=86 (thoughts=0) | cost=$0.000496
+[2026-12-30T03:14:39.179Z] [LOG] 🧭 [PDF-ROLE-LLM] "October 2024 (IAL) QP 2.pdf" -> role=student_paper | board=Pearson Edexcel | code=WEC13/01 | series=October 2024
+[2026-12-30T03:14:39.225Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-30T03:14:39.261Z] [LOG] ✨ [PDF-REPAIR] Validated 39 pages. Ready for chunked rasterization.
+[2026-12-30T03:15:03.216Z] [LOG] ✅ [PDF Processing] Converted 39 pages at 220 DPI in 23.99s.
+[2026-12-30T03:15:03.218Z] [LOG] 📊 [RAW UPLOAD] User 1l0ugBbBMpgKQ8P4bK28fd01Mow2 (ultra) uploaded 39 raw page(s) pre-geometry.
+[2026-12-30T03:15:08.243Z] [LOG] ✅ [VISION ORIENTATION CHECK] COMPLETED in 4.7s (GOOGLE CLOUD VISION)
+[2026-12-30T03:15:09.543Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,571 out=362 (thoughts=0) | cost=$0.003476
+[2026-12-30T03:15:10.233Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,994 out=610 (thoughts=0) | cost=$0.004223
+[2026-12-30T03:15:10.351Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,662 out=720 (thoughts=0) | cost=$0.004399
+[2026-12-30T03:15:10.460Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,759 [cached=3,785] out=697 (thoughts=0) | cost=$0.003348
+[2026-12-30T03:15:11.071Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,224 out=481 (thoughts=0) | cost=$0.003670
+[2026-12-30T03:15:11.074Z] [LOG] 📋 [PRE-FLIGHT AUDIT] Summary: 39 pages | ms=3 | hw=11
+[2026-12-30T03:15:11.751Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=fast     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=1,319 out=162 (thoughts=0) | cost=$0.000801
+[2026-12-30T03:15:11.753Z] [LOG] 🛡️ [BYOMS MODE] Uploaded Marking Scheme enabled alongside 28 non-Maths/English page(s). Enabling Universal Subject Marking!
+[2026-12-30T03:15:11.753Z] [LOG] 📄 [INTERCEPTOR] Page 21 is a Marking Scheme
+[2026-12-30T03:15:11.753Z] [LOG] 📄 [INTERCEPTOR] Page 22 is a Marking Scheme
+[2026-12-30T03:15:11.753Z] [LOG] 📄 [INTERCEPTOR] Page 23 is a Marking Scheme
+[2026-12-30T03:15:11.753Z] [LOG] ✅ [SEMANTIC GEOMETRY CHECK] COMPLETED in 3.5s (FAST (HARDCODED))
+[2026-12-30T03:15:11.755Z] [LOG] 📊 [PAGE GATING] User 1l0ugBbBMpgKQ8P4bK28fd01Mow2 (ultra): 36 student page(s) to grade (36 post-split page(s), 3 mark scheme page(s) exempted).
+[2026-12-30T03:15:23.264Z] [LOG] ⚡ [PREPROCESSING] Single-pass display-only preprocessing on 25/36 non-handwritten page(s).
+[2026-12-30T03:15:23.264Z] [LOG] ✅ [PREPROCESSING] COMPLETED in 11.5s (IMAGE-PROCESSING)
+[2026-12-30T03:15:23.656Z] [LOG] ⚡ [DIGITAL-STRUCTURE] Loaded verified structure from DB fullExamPapers for WEC13/01 October 2024 (113/80m, $0.00 LLM).
+[2026-12-30T03:15:24.445Z] [LOG] 🤖 [LLM-EXEC] phase=mapper         | req=lite     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=8,738 out=190 (thoughts=0) | cost=$0.003096
+[2026-12-30T03:15:24.447Z] [LOG] ⚡ [FAST-DIGITAL-MAPPER] Mapped 36 born-digital PDF page(s) via text-only Lite (0 Vision tokens) in 0.79s.
+[2026-12-30T03:15:24.479Z] [LOG] [CLASSIFICATION] Using pre-computed pageMaps from pipeline
+[2026-12-30T03:15:24.480Z] [LOG] 🏷️  [CLASSIFICATION] Scoped 3 duplicate/multi-section question entry(s) across 36 page(s).
+[2026-12-30T03:15:24.481Z] [LOG] 📦 [CLASSIFICATION-PACK] Packed 6 mapped task(s) into 5 batched call(s) (max 5 pages / 6 Qs per call).
+[2026-12-30T03:15:27.672Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,124 out=645 (thoughts=0) | cost=$0.009524
+[2026-12-30T03:15:27.675Z] [LOG] 🛡️ [CLASSIFICATION-DB-SKIP] Guardrail held (canary_insufficient_matches (1/4)) — classifying remaining 4 task(s) with full printed text.
+[2026-12-30T03:15:29.235Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,703 out=113 (thoughts=0) | cost=$0.004902
+[2026-12-30T03:15:29.858Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,115 out=377 (thoughts=0) | cost=$0.007500
+[2026-12-30T03:15:29.897Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,133 out=482 (thoughts=0) | cost=$0.008314
+[2026-12-30T03:15:29.932Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,562 out=181 (thoughts=169) | cost=$0.005201
+[2026-12-30T03:15:30.038Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,114 out=111 (thoughts=0) | cost=$0.005503
+[2026-12-30T03:15:30.351Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,115 out=655 (thoughts=0) | cost=$0.009585
+[2026-12-30T03:15:30.409Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,113 out=488 (thoughts=0) | cost=$0.008330
+[2026-12-30T03:15:30.912Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,114 out=269 (thoughts=249) | cost=$0.006689
+[2026-12-30T03:15:31.644Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,114 out=881 (thoughts=0) | cost=$0.011279
+[2026-12-30T03:15:32.177Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=2,560 out=194 (thoughts=159) | cost=$0.005295
+[2026-12-30T03:15:33.373Z] [LOG] 🤖 [LLM-EXEC] phase=classification | req=gemini-helium -> model=gemini-helium (thinking=MINIMAL) | in=3,668 out=1,355 (thoughts=0) | cost=$0.015665
+[2026-12-30T03:15:33.377Z] [LOG] ✅ [CLASSIFICATION] COMPLETED in 10.1s (FAST)
+[2026-12-30T03:15:33.377Z] [LOG] 🧭 [SUBJECT-ROUTER] Paper="WEC13/01" -> Profile="UNIVERSAL_BYOMS" | Paradigm="POINT_BASED" | OCR="VISION_VERBATIM"
+[2026-12-30T03:15:33.378Z] [LOG] 🛡️ [SUBJECT-GATE] Confident=ECONOMICS | 19/20 explicit page votes (ECONOMICS)
+[2026-12-30T03:15:33.382Z] [LOG] 📋 [BLANK-QUESTION-KEEP] Preserved blank question page(s) [3] in Marking Mode so the total denominator reflects the full exam.
+[2026-12-30T03:15:33.383Z] [LOG] 
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[2026-12-30T03:15:33.383Z] [LOG] 🔀 [PERFECT SPLIT] Building standalone structures with re-indexing
+[2026-12-30T03:15:33.383Z] [LOG] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+[2026-12-30T03:15:33.383Z] [LOG] 🎯 [MODE ROUTING] Pure marking mode
+[2026-12-30T03:15:33.383Z] [LOG] 
+✅ Perfect split complete - each mode has consecutive 0-based indices
+[2026-12-30T03:15:33.383Z] [LOG] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[2026-12-30T03:15:33.390Z] [LOG] 🔍 [MODE DETECTION] Analysis (AFTER overrides):
+[2026-12-30T03:15:33.390Z] [LOG]   - All question-only: false
+[2026-12-30T03:15:33.390Z] [LOG]   - Has mixed content: false
+[2026-12-30T03:15:33.390Z] [LOG]   - Has any student work: true
+[2026-12-30T03:15:33.390Z] [LOG]   - Selected mode: Marking Mode
+[2026-12-30T03:15:33.390Z] [LOG] 🎯 [OCR ROUTING] Surgical Mathpix routing: Skipping 14 non-exam pages.
+[2026-12-30T03:15:33.391Z] [LOG] 🔒 [USER-MS-PRIORITY] User uploaded marking scheme detected (0 PDF(s), 3 image(s)). Bypassing DB cover-guess override and running 4-tier exact cascade.
+[2026-12-30T03:15:33.408Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 1 ($0.00 extra)
+[2026-12-30T03:15:33.411Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 2 ($0.00 extra)
+[2026-12-30T03:15:33.418Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 5 ($0.00 extra)
+[2026-12-30T03:15:33.419Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 7 ($0.00 extra)
+[2026-12-30T03:15:33.421Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 9 ($0.00 extra)
+[2026-12-30T03:15:33.438Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 6 ($0.00 extra)
+[2026-12-30T03:15:33.443Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 8 ($0.00 extra)
+[2026-12-30T03:15:33.450Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 12 ($0.00 extra)
+[2026-12-30T03:15:33.451Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 11 ($0.00 extra)
+[2026-12-30T03:15:33.453Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 13 ($0.00 extra)
+[2026-12-30T03:15:33.453Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 10 ($0.00 extra)
+[2026-12-30T03:15:33.463Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 15 ($0.00 extra)
+[2026-12-30T03:15:33.464Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 16 ($0.00 extra)
+[2026-12-30T03:15:33.465Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 17 ($0.00 extra)
+[2026-12-30T03:15:33.467Z] [LOG] 🧠 [MarkingSchemeParser] Processing 3 marking scheme images...
+[2026-12-30T03:15:33.467Z] [LOG] 🤖 [MarkingSchemeParser] Using Hardcoded Model: gemini-helium
+[2026-12-30T03:15:33.471Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 18 ($0.00 extra)
+[2026-12-30T03:15:33.473Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 19 ($0.00 extra)
+[2026-12-30T03:15:33.479Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 20 ($0.00 extra)
+[2026-12-30T03:15:33.484Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 21 ($0.00 extra)
+[2026-12-30T03:15:33.486Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 22 ($0.00 extra)
+[2026-12-30T03:15:33.488Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 23 ($0.00 extra)
+[2026-12-30T03:15:33.489Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 24 ($0.00 extra)
+[2026-12-30T03:15:33.503Z] [LOG] ♻️ [VISION-VERBATIM] Reused Orientation Vision OCR for Page 25 ($0.00 extra)
+[2026-12-30T03:15:33.506Z] [LOG] ✅ [OCR PROCESSING] COMPLETED in 0.1s (GOOGLE-VISION)
+[2026-12-30T03:15:45.901Z] [LOG] 🤖 [LLM-EXEC] phase=markingScheme  | req=gemini-helium -> model=gemini-helium (thinking=LOW) | in=6,927 out=3,088 (thoughts=1,372) | cost=$0.033550
+[2026-12-30T03:15:45.905Z] [LOG] ✅ [MarkingSchemeParser] Successfully parsed custom scheme.
+[2026-12-30T03:15:45.907Z] [LOG] ✅ [CUSTOM SCHEME PARSING] COMPLETED in 12.5s (GEMINI-HELIUM)
+[2026-12-30T03:15:45.907Z] [LOG] ✅ [SCHEME PARSER] Extracted marking scheme via tier3_vision (gemini-helium).
+[2026-12-30T03:15:45.910Z] [LOG] 🛡️ [SUBJECT-GATE] DB detection restricted to ECONOMICS papers (19/20 explicit page votes (ECONOMICS))
+[2026-12-30T03:15:45.920Z] [LOG] 🔒 [USER-MS-LOCK] Keeping user-uploaded mark scheme active (1 key(s), force=false).
+[2026-12-30T03:15:45.926Z] [LOG] 🚫 [AUTO-CATALOG] Skipped "Pearson Edexcel WEC13/01 N/A" — failed official scheme eligibility (only 1 question(s)).
+[2026-12-30T03:15:45.926Z] [LOG] 📊 [AUTO-CATALOG-ENGINE] kind=official_ms_and_qp jobId=cat_730aa277-107 outcome=skipped scheme=false paper=false durationMs=4
+[2026-12-30T03:15:45.926Z] [LOG] 
+🔍 [DETECTION CONTEXT]
+[2026-12-30T03:15:45.926Z] [LOG]    Strategy: Global Search
+[2026-12-30T03:15:45.927Z] [LOG]    Pool Size: 0 papers, 0 total question candidates
+[2026-12-30T03:15:45.927Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-12-30T03:15:45.927Z] [LOG] 
+📋 [DETECTION AUDIT REPORT]
+[2026-12-30T03:15:45.927Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-12-30T03:15:45.927Z] [LOG] | Q#   | Input Text (Fragment)                       | Match Result / Paper Title                         | Score | Status        |
+[2026-12-30T03:15:45.927Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+[2026-12-30T03:15:45.927Z] [LOG] | 1    | A pineapple producer in Costa Rica, operat... | Edexcel IAL WEC13/01 N/A Q1                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 2    | In 2023 Cineworld sold tickets for standar... | Edexcel IAL WEC13/01 N/A Q2                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 4    | The table shows the total costs of a cloth... | Edexcel IAL WEC13/01 N/A Q4                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 5    | In 2002 the elasticity of demand for agric... | Edexcel IAL WEC13/01 N/A Q5                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 6    |                                               | Edexcel IAL WEC13/01 N/A Q6                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 7    | (Total for Question 7 = 34 marks) Study Fi... | Edexcel IAL WEC13/01 N/A Q7                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 7a   | With reference to Figure 2, calculate the ... | Edexcel IAL WEC13/01 N/A Q7                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 7b   | With reference to Extract B line 14, expla... | Edexcel IAL WEC13/01 N/A Q7                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 7c   | With reference to Extract A, analyse two w... | Edexcel IAL WEC13/01 N/A Q7                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 7d   | With reference to the last paragraph of Ex... | Edexcel IAL WEC13/01 N/A Q7                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 7e   | With reference to the information provided... | Edexcel IAL WEC13/01 N/A Q7                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 8    | In 2020 three pharmaceutical firms Lexon, ... | Edexcel IAL WEC13/01 N/A Q8                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 9    | In 2023 the Government of Mexico intervene... | Edexcel IAL WEC13/01 N/A Q9                        | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] | 10   |                                               | Edexcel IAL WEC13/01 N/A Q10                       | 1.000 | ✅ SUCCESS      |
+[2026-12-30T03:15:45.927Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+
+[2026-12-30T03:15:45.927Z] [LOG] 📝 [DETECTION FULL EXTRACTED TEXT]
+[2026-12-30T03:15:45.927Z] [LOG] --- Q1 (Extracted Full Text) ---
+A pineapple producer in Costa Rica, operating in a perfectly competitive market, is currently making supernormal profits. Which one of the following is the most likely outcome in the long-run? A: The producer will make more supernormal profit. B: The producer's output will decrease but industry output will increase. C: The producer will leave the market. D: The market concentration will increase. (Total for Question 1 = 1 mark)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q2 (Extracted Full Text) ---
+In 2023 Cineworld sold tickets for standard seats to watch movies at £9.99 in the UK. Students only paid £7.99 for the same seats. Which one of the following best describes this pricing strategy? A: Marginal cost pricing. B: Limit pricing. C: Price discrimination. D: Predatory pricing. (Total for Question 2 = 1 mark)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q4 (Extracted Full Text) ---
+The table shows the total costs of a clothing manufacturer producing jeans at different levels of output. Context: Table shows Output 0 has Total costs $40 000, Output 10 000 has $60 000, Output 20 000 has $100 000, Output 30 000 has $160 000, Output 40 000 has $240 000. What is the average fixed cost per unit if the firm produces 20 000 pairs of jeans? A: $2. B: $3. C: $4. D: $5. (Total for Question 4 = 1 mark)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q5 (Extracted Full Text) ---
+In 2002 the elasticity of demand for agricultural labour in South Africa was estimated to be -1.32. Which one of the following is most likely to influence the elasticity of demand for agricultural labour? A: The cost of capital required for farming relative to the cost of agricultural labour. B: The level of educational qualifications required to be an agricultural worker. C: The location of agricultural jobs in South Africa. D: The occupational and the geographical mobility of labour. (Total for Question 5 = 1 mark)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q6 (Extracted Full Text) ---
+(empty)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q7 (Extracted Full Text) ---
+(Total for Question 7 = 34 marks)
+Study Figures 1 and 2 and Extracts A, B and C in the Source Booklet before answering Question 7. Write your answers in the space provided on the following pages.
+[2026-12-30T03:15:45.927Z] [LOG] --- Q7a (Extracted Full Text) ---
+With reference to Figure 2, calculate the change in AstraZeneca's total costs between 2021 and 2022. You are advised to show your workings. (2)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q7b (Extracted Full Text) ---
+With reference to Extract B line 14, explain the term 'dynamic efficiency'. (4)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q7c (Extracted Full Text) ---
+With reference to Extract A, analyse two ways that pharmaceutical companies may benefit from external economies of scale. (6)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q7d (Extracted Full Text) ---
+With reference to the last paragraph of Extract B, examine the impact of the increase in fixed costs on AstraZeneca's profit. Illustrate your answer with an appropriate diagram(s). (8)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q7e (Extracted Full Text) ---
+With reference to the information provided and your own knowledge, discuss the likely barriers that might prevent a new company from entering the pharmaceutical industry. (14)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q8 (Extracted Full Text) ---
+In 2020 three pharmaceutical firms Lexon, King Pharmaceuticals Ltd and Alissa Healthcare Research Ltd, were found to have illegally shared information in order to keep prices artificially high. Each firm was fined £1.2 million for this collusion by the UK competition authorities.
+Evaluate the possible benefits of collusive behaviour between firms.
+Use a simple game theory model in your answer.
+(Total for Question 8 = 20 marks)
+[2026-12-30T03:15:45.927Z] [LOG] --- Q9 (Extracted Full Text) ---
+In 2023 the Government of Mexico intervened in the country’s labour market by:
+• increasing the daily minimum wage by 20% to 207.44 pesos
+• setting a maximum of 48 hours per week for a full-time employee.
+Evaluate the economic benefits of government intervention in labour markets.
+Illustrate your answer with an appropriate diagram(s).
+(Total for Question 9 = 20 marks)
+[2026-12-30T03:15:45.928Z] [LOG] --- Q10 (Extracted Full Text) ---
+(empty)
+[2026-12-30T03:15:45.928Z] [LOG] ------------------------------------------------------------------------------------------------------------------------------------
+
+[2026-12-30T03:15:45.928Z] [LOG] 
+📊 [QUESTION DETECTION STATISTICS]
+[2026-12-30T03:15:45.928Z] [LOG]    Total questions: 14
+[2026-12-30T03:15:45.928Z] [LOG]    Detected: 14/14
+[2026-12-30T03:15:45.928Z] [LOG]    Not detected: 0
+[2026-12-30T03:15:45.928Z] [LOG] ✅ [QUESTION DETECTION] COMPLETED in 0.0s (QUESTION-DETECTION)
+[2026-12-30T03:15:45.931Z] [LOG] 🛡️ [PDF INTEGRITY] Straightener bypassed. Maintaining exact physical sequence of the PDF.
+[2026-12-30T03:15:45.933Z] [LOG] 
+🔄 [OCR RE-ID] Regenerating Global Block IDs to match new Page Indices...
+[2026-12-30T03:15:45.934Z] [LOG] ✅ [OCR RE-ID] Completed. Blocks are now synchronized with physical pages.
+[2026-12-30T03:15:45.934Z] [LOG] ✅ [DIMENSIONS REBUILD] Map refreshed for 36 re-indexed pages.
+[2026-12-30T03:15:45.934Z] [LOG] 🔍 [DIMENSIONS DEBUG] Pages: 36
+[2026-12-30T03:15:45.934Z] [LOG] 🔍 [DIMENSIONS DEBUG] Map Size: 36
+[2026-12-30T03:15:45.935Z] [LOG]  🕵️ [PIPELINE-META] Collected Meta Indices: 0, 4, 14, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35
+[2026-12-30T03:15:46.118Z] [LOG] 📐 [BUDGET-AUDIT] paperTotal=80 | sum=180 | tasks=9 | source=db_qp | status=MISMATCH
+[2026-12-30T03:15:46.119Z] [LOG] 🔄 [AI MARKING] STARTING...
+[2026-12-30T03:15:46.124Z] [WARN] ⚠️ [CHUNK-PLANNER] Safety guard aborted chunking for Q7: chunks=2, slices=5, sum=40, effectiveTotal=20, emptyMaxScores=false
+[2026-12-30T03:15:46.127Z] [LOG] 🔥 [CACHE-WARMUP] Priming implicit prefix cache with Q1 before fanning out 8 remaining task(s)...
+[2026-12-30T03:15:46.132Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:46.132Z] [LOG] ==================================================================
+[2026-12-30T03:15:46.132Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:46.132Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:46.132Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 1 (Economics)
+
+## QUESTION TEXT
+**[1]**: A pineapple producer in Costa Rica, operating in a perfectly competitive market, is currently making supernormal profits. Which one of the following is the most likely outcome in the long-run? A: The producer will make more supernormal profit. B: The producer's output will decrease but industry output will increase. C: The producer will leave the market. D: The market concentration will increase. (Total for Question 1 = 1 mark)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 1: Page 1 (image index 0)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_q1_line_1] [selected] B: The producer's output will decrease but industry output will increase
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_7]: "[QT Q1]"
+[p0_ocr_14]: "x"
+[p0_ocr_13]: "A The producer will make more supernormal profit"
+[p0_ocr_15]: "☑ B The producer's output will decrease but industry output will increase"
+[p0_ocr_17]: "C The producer will leave the market"
+[p0_ocr_18]: "D The market concentration will increase"
+
+Please evaluate the student's work for Question 1 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:46.132Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.112Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=4,995 out=668 (thoughts=569) | cost=$0.012502
+[2026-12-30T03:15:51.112Z] [LOG] 
+========================================
+[2026-12-30T03:15:51.112Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:15:51.112Z] [LOG] ----------------------------------------
+[2026-12-30T03:15:51.112Z] [LOG] {"qn":"1","mode":"ADDITIVE","smo":true,"s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q1_line_1","o":"p0_ocr_15","q":"1","r":"Correct: new firms enter, P falls"}],"fb":"Correct! In perfect competition, supernormal profits attract new firms, increasing industry output and lowering price so individual output falls.","handwritingRisks":[]}
+[2026-12-30T03:15:51.112Z] [LOG] ========================================
+
+[2026-12-30T03:15:51.122Z] [LOG] ⚪ [UNATTEMPTED-SHORTCIRCUIT] Q6: Zero student work detected (0/20). Short-circuiting with $0.00 LLM cost.
+[2026-12-30T03:15:51.220Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.220Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.220Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.220Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.220Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 2 (Economics)
+
+## QUESTION TEXT
+**[2]**: In 2023 Cineworld sold tickets for standard seats to watch movies at £9.99 in the UK. Students only paid £7.99 for the same seats. Which one of the following best describes this pricing strategy? A: Marginal cost pricing. B: Limit pricing. C: Price discrimination. D: Predatory pricing. (Total for Question 2 = 1 mark)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 2: Page 1 (image index 0)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_q2_line_1] [selected] C: Price discrimination
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_19]: "[QT Q2]"
+[p0_ocr_24]: "A Marginal cost pricing"
+[p0_ocr_27]: "B Limit pricing"
+[p0_ocr_29]: "☑ C Price discrimination"
+[p0_ocr_30]: "D Predatory pricing"
+[p0_ocr_32]: "3 In 2023 the Government of the Philippines introduced a maximum price for rice of"
+[p0_ocr_33]: "41 pesos ( $ 0.72 ) per kilogram ."
+[p0_ocr_34]: "Ceteris paribus , which one of the following is the most likely impact of the"
+[p0_ocr_35]: "introduction of this maximum price for rice on producers ?"
+[p0_ocr_38]: "☑ A Producer surplus will increase"
+[p0_ocr_39]: "B Fixed costs will decrease"
+[p0_ocr_41]: "C Dynamic efficiency will increase"
+[p0_ocr_43]: "D Average revenue will decrease"
+[p0_ocr_46]: "2"
+[p0_ocr_47]: "P 7 8 3"
+[p0_ocr_49]: "2 A 0 2 28"
+[p0_ocr_48]: "8"
+
+Please evaluate the student's work for Question 2 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:51.220Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.220Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.220Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.220Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.220Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.220Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 4 (Economics)
+
+## QUESTION TEXT
+**[4]**: The table shows the total costs of a clothing manufacturer producing jeans at different levels of output. Context: Table shows Output 0 has Total costs $40 000, Output 10 000 has $60 000, Output 20 000 has $100 000, Output 30 000 has $160 000, Output 40 000 has $240 000. What is the average fixed cost per unit if the firm produces 20 000 pairs of jeans? A: $2. B: $3. C: $4. D: $5. (Total for Question 4 = 1 mark)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 4: Page 1 (image index 0)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_q4_line_1] [selected] A: $2
+[ID: p0_q4_line_2] AFC = \frac{40 000}{20 000}
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_20]: "40000"
+[p0_ocr_21]: "240 000 [QT Q4]"
+[p0_ocr_24]: "A $ 2"
+[p0_ocr_26]: "40 000"
+[p0_ocr_25]: "AFC ="
+[p0_ocr_27]: "B $ 3"
+[p0_ocr_29]: "20 000"
+[p0_ocr_30]: "C $ 4"
+[p0_ocr_33]: "☐ D $ 5"
+
+Please evaluate the student's work for Question 4 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:51.220Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.220Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.220Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.220Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.220Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.220Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 5 (Economics)
+
+## QUESTION TEXT
+**[5]**: In 2002 the elasticity of demand for agricultural labour in South Africa was estimated to be -1.32. Which one of the following is most likely to influence the elasticity of demand for agricultural labour? A: The cost of capital required for farming relative to the cost of agricultural labour. B: The level of educational qualifications required to be an agricultural worker. C: The location of agricultural jobs in South Africa. D: The occupational and the geographical mobility of labour. (Total for Question 5 = 1 mark)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 5: Page 1 (image index 0)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_q5_line_1] [selected] A: The cost of capital required for farming relative to the cost of agricultural labour
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_35]: "[QT Q5]"
+[p0_ocr_37]: "to be -1.32 ."
+[p0_ocr_39]: "agricultural labour ?"
+[p0_ocr_40]: "☑ A The cost of capital required for farming relative to the cost of"
+[p0_ocr_41]: "agricultural labour"
+[p0_ocr_43]: "B The level of educational qualifications required to be an agricultural worker"
+[p0_ocr_45]: "C The location of agricultural jobs in South Africa"
+[p0_ocr_47]: "D The occupational and the geographical mobility of labour"
+[p0_ocr_51]: "3"
+[p0_ocr_52]: "P 7 8 3"
+[p0_ocr_53]: "8 2 A 0 3 2 8"
+
+Please evaluate the student's work for Question 5 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:51.220Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.220Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.221Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.221Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.221Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 7 (Economics)
+
+## QUESTION TEXT
+**[7]**: (Total for Question 7 = 34 marks)
+Study Figures 1 and 2 and Extracts A, B and C in the Source Booklet before answering Question 7. Write your answers in the space provided on the following pages.
+
+**[7a]**: With reference to Figure 2, calculate the change in AstraZeneca's total costs between 2021 and 2022. You are advised to show your workings. (2)
+
+**[7b]**: With reference to Extract B line 14, explain the term 'dynamic efficiency'. (4)
+
+**[7c]**: With reference to Extract A, analyse two ways that pharmaceutical companies may benefit from external economies of scale. (6)
+
+**[7d]**: With reference to the last paragraph of Extract B, examine the impact of the increase in fixed costs on AstraZeneca's profit. Illustrate your answer with an appropriate diagram(s). (8)
+
+**[7e]**: With reference to the information provided and your own knowledge, discuss the likely barriers that might prevent a new company from entering the pharmaceutical industry. (14)
+
+### SOURCE / DATA INSERT
+### RefPage_34: [REFERENCE STIMULUS — READ-ONLY, DO NOT ANNOTATE] (PDF Page 34)
+PMT
+
+
+ Sources for use with Section B
+The pharmaceutical industry
+Figure 1 Largest pharmaceutical companies in Ireland, based on global revenue,
+$ billion, 2022
+
+ Global revenue
+ Rank Company
+ ($bn)
+
+ 1 Pfizer 100.30
+
+ 2 Roche 69.77
+
+ 3 Merck & Co 59.28
+
+ 4 AbbVie 58.05
+
+ 5 Bayer 53.88
+
+ 6 Johnson & Johnson 52.60
+
+
+Figure 2 AstraZeneca’s total global revenue and profit, $ million, 2021 and 2022
+
+ 2021 2022
+ ($m) ($m)
+
+ Total revenue 36 541 42 998
+
+ Profit 1 056 3 757
+
+
+ 2 P78382A
+ 
+
+### RefPage_35: [REFERENCE STIMULUS — READ-ONLY, DO NOT ANNOTATE] (PDF Page 35)
+PMT
+
+
+Extract A The pharmaceutical industry in Ireland
+Many large pharmaceutical companies have chosen to establish themselves in Ireland.
+The most important reason is the country’s low rate of corporation tax which is set at
+12.5% compared to 21% in the USA and 25% in the UK. Another reason for locating in
+Ireland is the speed at which new products are approved by Ireland’s pharmaceutical 5
+regulatory authority.
+Over 85 pharmaceutical companies operate in Ireland, enabling businesses located there
+to benefit from external economies of scale. These companies employ approximately
+30 000 highly skilled workers. The Government of Ireland has invested heavily in
+improving roads and railways. In 2021 it announced plans for a further €35 billion 10
+investment into the country’s transport system. There are many research partnerships
+between businesses and universities that share research and development (R&D) costs.
+These universities also help to ensure that students leave with the skills required to work
+in the pharmaceutical industry.
+Extract B AstraZeneca
+AstraZeneca is a UK-Swedish owned multinational pharmaceutical company that
+operates in over 100 countries around the world. In 2022 it was the tenth largest
+global pharmaceutical company, producing high quality medical equipment and
+pharmaceuticals for hospitals. 5
+
+AstraZeneca has a good reputation for R&D. In 2022 it invested $9.8 billion in R&D.
+This enabled it to:
+• develop three new medicines
+• continue research on medical advancements
+• improve productive efficiency. 10
+
+In 2023 AstraZeneca announced plans to invest $400 million in building a new factory in
+Dublin, Ireland. This was a change from its previous plan to open a new factory in the UK.
+The company stated that it needed to reduce costs to be price competitive. At the same
+time this investment was necessary for the company to achieve dynamic efficiency.
+One of the biggest problems facing AstraZeneca is the cost and time involved in 15
+producing new medicines. Also, the regulatory environment is complex because all
+pharmaceuticals must undergo clinical trials before medicines can be approved. The
+fixed costs associated with complying with these regulations have increased significantly.
+A low pricing strategy is critical to attract consumers because brand loyalty is low.
+Extract C The global pharmaceutical industry
+Although there are many companies in the pharmaceutical industry, they all own
+patents for their products. In the European Union these can last for up to 20 years.
+A business in this industry might spend up to 25% of its revenue on R&D. In 2022
+Johnson & Johnson spent $14.6 billion, Roche spent $14.8 billion and AstraZeneca 5
+spent $9.8 billion. This investment is risky because there is no guarantee of medical
+breakthroughs. Consequently, there are many mergers and frequent collaborations
+between pharmaceutical companies. For example, in 2022 there were 1 733 mergers and
+acquisitions in the industry.
+
+
+P78382A 3
+
+
+### RefPage_36: [REFERENCE STIMULUS — READ-ONLY, DO NOT ANNOTATE] (PDF Page 36)
+PMT
+
+
+ BLANK PAGE
+
+
+Acknowledgements
+
+Figure 1 adapted from: https://www.hobsonprior.com/blog-post/2023-6/top-10-pharmaceutical-companies-in-ireland
+
+Figure 2 adapted from: https://www.statista.com/statistics/266542/revenue-of-astrazeneca-since-2006/
+
+https://www.statista.com/statistics/266544/astrazeneca-operating-profit-since-2006/
+
+Extract A adapted from:
+
+https://www.irishtimes.com/business/2023/10/19/new-15-tax-rate-for-big-multinationals-forms-cornerstone-of-finance-
+bill/#:~:text=While%20the%20original%2012.5%20per,new%2015%20per%20cent%20rate
+
+https://pharma.nridigital.com/pharma_jan22/ireland_tax_pharma
+
+https://www.pharmaceutical-technology.com/comment/pharma-ireland-tax-rises/
+
+https://www.quanta-cs.com/blogs/2023-6/why-ireland-is-attracting-the-world-s-biggest-pharmaceutical
+
+https://www.idaireland.com/explore-your-sector/business-sectors/biopharma/
+
+Extract B adapted from:
+
+https://www.astrazeneca.com/content/dam/az/Investor_Relations/annual-report-2022/pdf/AstraZeneca_AR_2022.pdf
+
+https://www.astrazeneca.com/country-sites/ireland.html
+
+https://www.fiercepharma.com/manufacturing/astrazeneca-ceo-cites-discouraging-uk-tax-rate-behind-decision-build-
+ireland
+
+Extract C adapted from:
+
+https://sourceonhealthcare.org/pharmaceutical-pricing-lack-of-competition-in-the-pharmaceutical-market/
+
+https://www.investopedia.com/ask/answers/060115/how-much-drug-companys-spending-allocated-research-and-
+development-average.asp
+
+https://www.astrazeneca.com/content/dam/az/PDF/Sustainability/AZ-Equitable-Access-Research-and-Development-
+resource-allocation.pdf
+
+https://www.statista.com/statistics/965888/number-biotechnology-pharmaceutical-manda-deals/#:~:text=In%20
+2020%2C%20there%20were%20approximately,biorechnology%20and%20pharmaceutical%20sector%20worldwide
+
+ 4 P78382A
+ 
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 7: Page 1 (image index 0), Page 2 (image index 1), Page 3 (image index 2), Page 4 (image index 3), Page 5 (image index 4)
+- Sub-question 7a: Page 1 (image index 0), Page 2 (image index 1)
+- Sub-question 7b: Page 1 (image index 0)
+- Sub-question 7c: Page 1 (image index 0), Page 3 (image index 2)
+- Sub-question 7d: Page 1 (image index 0), Page 4 (image index 3)
+- Sub-question 7e: Page 1 (image index 0), Page 5 (image index 4)
+## STUDENT WORK (CLEAN STEPS)
+
+[SUB-QUESTION 7a]
+[ID: p1_q7_line_1] Cost = Rev - profit
+[ID: p1_q7_line_2] cost in 2021 = 36541 - 1056 = 35485 $m
+[ID: p1_q7_line_3] cost in 2022 = 42998 - 3757 = 39241 $m
+[ID: p1_q7_line_4] change in total cost = 39241 - 35485
+[ID: p1_q7_line_5] = 3756 $m
+
+[SUB-QUESTION 7c]
+[ID: p2_q7_line_6] low CRAG
+[ID: p2_q7_line_7] pool of labor
+[ID: p2_q7_line_8] (low tax)
+[ID: p2_q7_line_9] Two ways that pharmaceutical companies can benefit from economies of scale is that
+[ID: p2_q7_line_10] they can have better transport links to send to transport drugs and have a large pool
+[ID: p2_q7_line_11] of skilled labour.
+[ID: p2_q7_line_12] The governt of Ireland invested heavily about € 35 bn into the country's transport
+[ID: p2_q7_line_13] system, which means that the railway system, highway roads are well
+[ID: p2_q7_line_14] developed which makes it easier for many large pharmaceutical companies to
+[ID: p2_q7_line_15] delivers or export their medicine/drug to other neighbouring countries, making
+[ID: p2_q7_line_16] distribution channels easier and more convenient which can make it easier for
+[ID: p2_q7_line_17] firms to reach a wider market.
+[ID: p2_q7_line_18] Another reason, is that there are many research partnerships between businesses n
+[ID: p2_q7_line_19] universities that ensures that students hv skills required to work in the
+[ID: p2_q7_line_20] pharmaceutical so that's why there a large pool of skilled
+[ID: p2_q7_line_21] labour available. This means that large pharmaceuticals can
+[ID: p2_q7_line_22] hv access to skilled labour like they employ around 30 000
+[ID: p2_q7_line_23] highly skilled workers which can increase the efficiency of their
+[ID: p2_q7_line_24] businesses.
+
+[SUB-QUESTION 7d]
+[ID: p3_visual_drawing_7_37] [DRAWING]
+[ID: p3_q7_line_25] The increase in fixed costs due to cost and time involved in producing
+[ID: p3_q7_line_26] new medicines, will cause a decrease in the profit of AstraZeneca.
+[ID: p3_q7_line_27] The average cost increase from AC to AC1 because the fixed costs
+[ID: p3_q7_line_28] increase from complying with new regulations that requires pharmaceuticals to
+[ID: p3_q7_line_29] go through many clinical trials. This causes the supernormal \pi to
+[ID: p3_q7_line_30] fall from Paef to Pabc, as AC increased from AC to AC1. This can
+[ID: p3_q7_line_31] cause the dynamic efficiency of AstraZeneca.
+[ID: p3_q7_line_32] However, the supernormal \pi may not be affected if they increase the price of the
+[ID: p3_q7_line_33] drug to offset the increase of fixed costs by regulatory policies, this means
+[ID: p3_q7_line_34] that AstraZeneca's profit margin may be protected and their dynamic
+[ID: p3_q7_line_35] efficiency may not decreases, meaning that their medicine can remain innovative etc...
+
+[SUB-QUESTION 7e]
+[ID: p4_q7_line_36] high beuracy
+[ID: p4_q7_line_37] strong
+[ID: p4_q7_line_38] Firms that
+[ID: p4_q7_line_39] hold
+[ID: p4_q7_line_40] m s
+[ID: p4_q7_line_41] One barrier of entry for new firms is that there is a long
+[ID: p4_q7_line_42] beurauatic process to be qualified or get permit as a pharmaceutical company
+[ID: p4_q7_line_43] like from regulatory authorities like FDA etc... This means that the regulatory
+[ID: p4_q7_line_44] enviroment is complex as the companies needs to go through clinical trials
+[ID: p4_q7_line_45] before medicines can be approved which can cause time and money especially
+[ID: p4_q7_line_46] on top of the capital expenditure invested into R and D, for example
+[ID: p4_q7_line_47] Roche spent $14.8 bn. Therefore, making it hard for new firms to enter.
+[ID: p4_q7_line_48] However, a new entrant may be able to collaborate with one of the 85
+[ID: p4_q7_line_49] companies to exist in the market like Roche which would enable the new entrant
+[ID: p4_q7_line_50] to gain access to an already established customer base.
+[ID: p4_q7_line_51] Another barrier of entry is that there are strong firms that hold a lot of the
+[ID: p4_q7_line_52] market shares like Johnson & Johnson, Roche and Astra Zeneca. Additionally, since they are already
+[ID: p4_q7_line_53] established firms they have economies of scale which means they are able to provide the same
+[ID: p4_q7_line_54] or better quality of drugs at a lower price. This makes it hard for new entrants to remain
+[ID: p4_q7_line_55] price competitive as they have high fixed cost and cannot match the price.
+[ID: p4_q7_line_56] However, there are 85 firms in the pharmaceutical industry locating in Ireland which
+[ID: p4_q7_line_57] means that it may be a high contestable market. This means that it may not be as hard for
+[ID: p4_q7_line_58] new entrant to enter if there's a large no. of incumbent firms which may be due to
+[ID: p4_q7_line_59] the low brand loyalty for the consumers.
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_1]: "SECTION B [QT Q7]"
+[p0_ocr_6]: "NOT"
+[p0_ocr_5]: "7 ( a ) With reference to Figure 2 , calculate the change in AstraZeneca's total costs"
+[p0_ocr_7]: "[QT Q7a]"
+[p0_ocr_10]: "( 2 )"
+[p0_ocr_13]: "THIS"
+[p0_ocr_12]: "[QT Q7b]"
+[p0_ocr_14]: "( 4 )"
+[p0_ocr_15]: "[QT Q7c]"
+[p0_ocr_18]: "( 6 )"
+[p0_ocr_19]: "[QT Q7d]"
+[p0_ocr_22]: "( 8 )"
+[p0_ocr_25]: "NOT"
+[p0_ocr_24]: "[QT Q7e]"
+[p0_ocr_27]: "pharmaceutical industry ."
+[p0_ocr_28]: "( 14 )"
+[p0_ocr_31]: "THIS"
+[p0_ocr_34]: "NOT"
+[p0_ocr_37]: "THIS"
+[p0_ocr_39]: "P 7 8 3 8 2 A 0 6 28"
+[p1_ocr_0]: "PMT"
+[p1_ocr_1]: "7 ( a ) With reference to Figure 2 , calculate the change in AstraZeneca's total costs"
+[p1_ocr_6]: "Rev"
+[p1_ocr_7]: "profit"
+[p1_ocr_8]: "( 2 )"
+[p1_ocr_5]: "Cost >"
+[p1_ocr_9]: "THIS"
+[p1_ocr_12]: "36541"
+[p1_ocr_13]: "1056 ="
+[p1_ocr_11]: "2021 ="
+[p1_ocr_10]: "cust in"
+[p1_ocr_14]: "35485m"
+[p1_ocr_21]: "39241 Sun"
+[p1_ocr_19]: "2022 42998-3757"
+[p1_ocr_17]: "Cost"
+[p1_ocr_20]: "5"
+[p1_ocr_23]: "futal"
+[p1_ocr_27]: "35485"
+[p1_ocr_22]: "сиди м"
+[p1_ocr_24]: "Colt ="
+[p1_ocr_25]: "39241"
+[p1_ocr_28]: "NOT"
+[p1_ocr_30]: "37565m"
+[p1_ocr_32]: "( b ) With reference to Extract B line 14 , explain the term ' dynamic efficiency '"
+[p1_ocr_33]: "( 4 )"
+[p1_ocr_36]: "is"
+[p1_ocr_38]: "firms innovarer und"
+[p1_ocr_35]: "ething"
+[p1_ocr_34]: "by homic"
+[p1_ocr_37]: "слеп"
+[p1_ocr_39]: "from supernorma πL"
+[p1_ocr_40]: "try to beter heir product by investing"
+[p1_ocr_41]: "In Rend D ,"
+[p1_ocr_43]: "for example , investing $ 9.0 bn ."
+[p1_ocr_44]: "in Kana D. which is"
+[p1_ocr_45]: "THIS"
+[p1_ocr_47]: "Astra Zereca decided to open a factory in Ireland instead to"
+[p1_ocr_46]: "... why ."
+[p1_ocr_49]: "redient costs and protect it's supernormal profit margin ."
+[p1_ocr_51]: "NOT"
+[p1_ocr_54]: "THIS"
+[p1_ocr_57]: "NOT"
+[p1_ocr_59]: "7"
+[p1_ocr_60]: "P 7 8 3 8 2 A 07 28"
+[p2_ocr_0]: "PMT"
+[p2_ocr_1]: "( c ) With reference to Extract A , analyse two ways that pharmaceutical companies"
+[p2_ocr_3]: "( 6 )"
+[p2_ocr_7]: "NOT"
+[p2_ocr_6]: "POUL of labor"
+[p2_ocr_5]: "Low CRAG ."
+[p2_ocr_8]: "( low tax )"
+[p2_ocr_10]: "Two ways that pharmaceutical companies can belefit from economies of scace is that"
+[p2_ocr_16]: "THIS"
+[p2_ocr_15]: "a large poul"
+[p2_ocr_13]: "have befur transport links to send to transport drugs and"
+[p2_ocr_14]: "hav"
+[p2_ocr_12]: "my con"
+[p2_ocr_17]: "or sland"
+[p2_ocr_18]: "Cabcur"
+[p2_ocr_23]: "€ 35 bn into the county's transport"
+[p2_ocr_20]: "The"
+[p2_ocr_22]: "heavily about"
+[p2_ocr_21]: "governant of Fruhund inverted"
+[p2_ocr_24]: "system , which means that the railury system , highway roads ."
+[p2_ocr_25]: "are well"
+[p2_ocr_26]: "developed which makes it easier for many large phormale chical componies to"
+[p2_ocr_27]: "deliver or export teir medicne ( drag to other neighbouring countnes , making ."
+[p2_ocr_31]: "NOT"
+[p2_ocr_29]: "..distribution chonals casior and move convinent which con"
+[p2_ocr_30]: "maw it eajur for"
+[p2_ocr_32]: "firms to reach a wider moriced ."
+[p2_ocr_36]: "THIS"
+[p2_ocr_35]: "Anotur reason , is that the we many researen partnerships between businesses in"
+[p2_ocr_37]: "universities that ensay that student nu skills te qued to work in the"
+[p2_ocr_39]: "phormacusuteal so thats cong the a large poul of sland"
+[p2_ocr_40]: "laba availabu . This beans that lay phorametrical can"
+[p2_ocr_43]: "hey emply arend"
+[p2_ocr_44]: "30000"
+[p2_ocr_41]: "hr alles to salud"
+[p2_ocr_42]: "Lubour like"
+[p2_ocr_46]: "works which con inque te etterly of teil"
+[p2_ocr_45]: "highing sund"
+[p2_ocr_49]: "NOT"
+[p2_ocr_48]: "business ."
+[p2_ocr_52]: "THIS"
+[p2_ocr_54]: "00"
+[p2_ocr_55]: "P 7 8 3 8 2 A 08 2 8"
+[p3_ocr_0]: "PMT"
+[p3_ocr_1]: "( d ) With reference to the last paragraph of Extract B , examine the impact of the"
+[p3_ocr_6]: "NOT"
+[p3_ocr_5]: "( 8 )"
+[p3_ocr_7]: "mc"
+[p3_ocr_8]: "cost ,"
+[p3_ocr_9]: "rev"
+[p3_ocr_15]: "THIS"
+[p3_ocr_12]: "a"
+[p3_ocr_14]: "AC"
+[p3_ocr_16]: "P"
+[p3_ocr_17]: "d"
+[p3_ocr_19]: "PR"
+[p3_ocr_20]: "Output"
+[p3_ocr_21]: "MR"
+[p3_ocr_22]: "Pe increase in fixed costs due to cost and time invoted in producing ."
+[p3_ocr_23]: "new medicines will cause a decrease in the protit of Astra zeena"
+[p3_ocr_24]: "..... ་"
+[p3_ocr_27]: "NOT"
+[p3_ocr_26]: "Tu average cost increase from AL to AC1 because the fied costs"
+[p3_ocr_28]: "incrase from complying with new regulations that recques pho imprecitical to"
+[p3_ocr_30]: "go though many clinical trials . This causes te supernormi πl to"
+[p3_ocr_36]: "THIS"
+[p3_ocr_35]: "This can"
+[p3_ocr_34]: "Pabc , as AC inclead from AC to ACL .."
+[p3_ocr_32]: "fall from Paet"
+[p3_ocr_33]: "to"
+[p3_ocr_37]: "deme te dynamic crnany of Astra zena ."
+[p3_ocr_39]: "However , the superment & may not be afouled if they increase the price of the"
+[p3_ocr_40]: "drug to offset the increase of fixed costs by regulatory porroies ."
+[p3_ocr_41]: "this means"
+[p3_ocr_43]: "heir dynamic ."
+[p3_ocr_42]: "that Astra zemer ' s prota murgin may be projelere and"
+[p3_ocr_46]: "meaning that heir medieu an remain inqualie the .."
+[p3_ocr_45]: "er hairy may not decreases ,"
+[p3_ocr_44]: "ет"
+[p3_ocr_48]: "NOT"
+[p3_ocr_51]: "THIS"
+[p3_ocr_53]: "10"
+[p3_ocr_54]: "P 7 8 38 2 A 0 1 0 28"
+[p4_ocr_0]: "PMT"
+[p4_ocr_1]: "( e ) With reference to the information provided and your own knowledge , discuss"
+[p4_ocr_3]: "pharmaceutical industry ."
+[p4_ocr_4]: "( 14 )"
+[p4_ocr_8]: "NOT"
+[p4_ocr_6]: "high bearewny"
+[p4_ocr_7]: "Strong"
+[p4_ocr_9]: "films that"
+[p4_ocr_10]: "hold"
+[p4_ocr_11]: "ms"
+[p4_ocr_14]: "barrier of"
+[p4_ocr_16]: "for row films is that there is a long ."
+[p4_ocr_15]: "..entry ."
+[p4_ocr_13]: "..ne ."
+[p4_ocr_18]: "THIS"
+[p4_ocr_19]: "beuravatic process to be quarted or get permit as a pharmaceutical company ."
+[p4_ocr_22]: "This means that te regulary ."
+[p4_ocr_20]: "live from regulatory authorities like"
+[p4_ocr_21]: "FDA etc ..."
+[p4_ocr_25]: "the companies need to go through Clinical triat"
+[p4_ocr_24]: "environut is complex as"
+[p4_ocr_26]: "before medicines can be approved which can cause time and money especially"
+[p4_ocr_27]: "on top of the capital expenditum invested into RancD , for example"
+[p4_ocr_29]: "Rovu sport $ 14.8 bn . Pukture , making it nord for recu firms to enter ."
+[p4_ocr_30]: "NOT"
+[p4_ocr_31]: "However , a new entount may be abo"
+[p4_ocr_32]: "to collabirale"
+[p4_ocr_33]: "with are ok te 85"
+[p4_ocr_34]: "companies to exist in de market like"
+[p4_ocr_35]: "Ruche which would enabu te row entrant"
+[p4_ocr_40]: "THIS"
+[p4_ocr_39]: "gan aces to an already established customer base ."
+[p4_ocr_38]: "..to"
+[p4_ocr_43]: "barrier of entry is that there are strong firms that hold a lot at the"
+[p4_ocr_42]: "Anrher"
+[p4_ocr_46]: "Astra Zeseca . Additionally sine by are already ."
+[p4_ocr_45]: "lia Jenngan Tohson , Roche and"
+[p4_ocr_44]: "market shares"
+[p4_ocr_47]: "established firms thy have economies of scale"
+[p4_ocr_48]: "which nears buy are able to provide the same"
+[p4_ocr_50]: "a lower price . This malls it have for new entrant , to remain"
+[p4_ocr_49]: "or better quality of drugs at"
+[p4_ocr_54]: "NOT"
+[p4_ocr_53]: "by how high fired cost and cannot maten the price ."
+[p4_ocr_52]: ".price competitive as"
+[p4_ocr_56]: "However , there are 85 firms in the phorarantical induity locating in Ireland"
+[p4_ocr_57]: "which"
+[p4_ocr_61]: "THIS"
+[p4_ocr_59]: "means that it may be a high contestable murcus . This"
+[p4_ocr_60]: "neurs that it may not be co hard for"
+[p4_ocr_62]: "new entring to enter if trees a long hook incumbent firms"
+[p4_ocr_63]: "which may be due to"
+[p4_ocr_65]: "he low brand loyalty for the consumer " ."
+[p4_ocr_66]: "12"
+[p4_ocr_67]: "P 7 8 3 8 2 A 0 12 28"
+
+Please evaluate the student's work for Question 7 strictly against the MARKING SCHEME above and output the JSON response.
+
+
+> [REFERENCE STIMULUS IMAGES]: The final 2 attached image(s) (image #6–#7) are READ-ONLY Source Booklet / Figure reference pages. Inspect them for data/diagrams, NEVER place annotations on them, and keep all `p0_/`/`p1_/` IDs strictly referencing the first 5 student answer image(s).
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.221Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.221Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.221Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.221Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 8 (Economics)
+
+## QUESTION TEXT
+**[8]**: In 2020 three pharmaceutical firms Lexon, King Pharmaceuticals Ltd and Alissa Healthcare Research Ltd, were found to have illegally shared information in order to keep prices artificially high. Each firm was fined £1.2 million for this collusion by the UK competition authorities.
+Evaluate the possible benefits of collusive behaviour between firms.
+Use a simple game theory model in your answer.
+(Total for Question 8 = 20 marks)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 8: Page 1 (image index 0), Page 2 (image index 1), Page 3 (image index 2), Page 4 (image index 3)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_visual_drawing_8_9] [DRAWING]
+[ID: p1_q8_line_1] Collusion is when firms agree to cooperate in their pricing output policies in order
+[ID: p1_q8_line_2] One possible benefit of collusive behaviour is that firms can increase their profits by maintaining prices above the competitive level. This is because when firms like Lexon and king Pharmaceuticals collude, they can charge higher prices as they can discuss a price above market supply and demand and set a collective price so that all firms can experience supernormal profit and dominate the pharmaceuticals industry. This is because they are charging well above market price by charging at cartel P which creates supernormal profit of pcdp1. This increase in supernormal profit can be invested in Research and development which will increase dynamic efficiency and cause the unit cost to make each pack of medicine decrease, so it would bring a positive benefit to the market as innovation for new drugs increases, meaning that the medical market can advance and create more social benefit.
+[ID: p1_visual_drawing_8_10] [DRAWING]
+[ID: p2_q8_line_3] However, there is always going to be an incentive to cheat for both Lexon and King as they are private firms that want to maximise their personal gains.
+[ID: p2_visual_drawing_8_11] [DRAWING]
+[ID: p2_q8_line_4] This means that lexon or king may charge a lower price for the drug which will cause demand to increase, and cause sales to rise, leading to an increase in sales revenue so the firms may want to cheat to gain that extra sales revenue they will get from cheating. For example, If lexon cheats ( dominant strategy )and charges a lower price while assuming that King continues to charge at the predetermined price, Lexon will get 12m and King will get 1m. King may have the same logic and cheat which causes both of the firms to lower their prices so the price falls back to the free-market level and both firms only will get 2m each.
+[ID: p2_q8_line_5] Another benefit of collusion is that it reduces market uncertainty and less need for costly advertising can lower operational costs.This is because when Lexon and King shares information about their prices and production output of their drugs, this will allow firms to avoid aggressive price competition and divert their energy and capital into increasing production and long term investments. This could allow lexon and king to plan their production more efficiently as they don't need to be worried about competitor's price and focus on investing in larger factories to increase their production of medical products. As a result, both firms can benefit from economies of scale so as average cost falls, they can become more financially stable and increase their supernormal profit as LRAC falls.
+[ID: p2_q8_line_6] However, collusion could reduce efficiency instead of increase it. This is because firms may feel less competitive pressure due to the symmetric information between firms like lexon and king, therefore,firms may have increased X inefficiency as they are more lazy, which can lead to higher costs. This is why whether collusion can increase efficiency and promote economies of scale depends on if the firms use the stability created by collusion to exploit the market or to lower their costs.
+[ID: p2_q8_line_7] In conclusion, collusive behaviour can increase supernormal profit and reduce market uncertainty that can increase efficiency. However, it depends on whether firms reinvest their profits or use that increase stability to increase efficiency and invest in long-term expansion plans. In the pharmaceutical industry, the benefits of
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_6]: "NOT"
+[p0_ocr_4]: "[QT Q8]"
+[p0_ocr_11]: "NOT"
+[p0_ocr_9]: "UK competition authorities ."
+[p0_ocr_16]: "IMIS"
+[p0_ocr_19]: "THIS"
+[p0_ocr_18]: "ARCA"
+[p1_ocr_1]: "8"
+[p1_ocr_0]: "Question"
+[p1_ocr_2]: "SECTION C"
+[p1_ocr_3]: "Answer TWO questions from this section ."
+[p1_ocr_4]: "DU"
+[p1_ocr_8]: "NUT"
+[p1_ocr_5]: "8"
+[p1_ocr_10]: "UK competition authorities ."
+[p1_ocr_15]: "THIS"
+[p1_ocr_16]: "ARCA"
+[p1_ocr_17]: "Collusion is when firms agree to cooperate in their pricing output policies in order"
+[p1_ocr_18]: "One possible benefit of collusive behaviour is that firms can increase their profits by"
+[p1_ocr_19]: "maintaining prices above the competitive level . This is because when firms like"
+[p1_ocr_20]: "Lexon and king Pharmaceuticals collude , they can charge higher prices as they can"
+[p1_ocr_21]: "discuss a price above market supply and demand and set a collective price so that"
+[p1_ocr_22]: "all firms can experience supernormal profit and dominate the pharmaceuticals"
+[p1_ocr_23]: "industry . This is because they are charging well above market price by charging at"
+[p1_ocr_24]: "cartel P which creates supernormal profit of pcdp1 . This increase in supernormal"
+[p1_ocr_25]: "profit can be invested in Research and development which will increase dynamic"
+[p1_ocr_26]: "efficiency and cause the unit cost to make each pack of medicine decrease , so it"
+[p1_ocr_27]: "would bring a positive benefit to the market as innovation for new drugs increases ,"
+[p1_ocr_28]: "meaning that the medical market can advance and create more social benefit ."
+[p1_ocr_31]: "the"
+[p1_ocr_30]: "Industry"
+[p1_ocr_29]: "Firm"
+[p1_ocr_32]: "/ MC"
+[p1_ocr_34]: "AC"
+[p1_ocr_33]: "mc"
+[p1_ocr_37]: "Pos"
+[p1_ocr_35]: "cust"
+[p1_ocr_38]: "rev"
+[p1_ocr_40]: "to"
+[p1_ocr_39]: "C"
+[p1_ocr_41]: ".P ..."
+[p1_ocr_42]: "P₁"
+[p1_ocr_44]: "AR"
+[p1_ocr_43]: "MR"
+[p1_ocr_48]: "output"
+[p1_ocr_47]: "Q"
+[p1_ocr_45]: "Q₁"
+[p1_ocr_46]: "Q₂"
+[p2_ocr_0]: "However , there is always going to be an incentive to cheat for both Lexon and King"
+[p2_ocr_1]: "as they are private firms that want to maximise their personal gains ."
+[p2_ocr_3]: "quota"
+[p2_ocr_2]: "king"
+[p2_ocr_5]: "Low P"
+[p2_ocr_4]: "highp"
+[p2_ocr_6]: "( collusion )"
+[p2_ocr_7]: "nigh"
+[p2_ocr_8]: "4m"
+[p2_ocr_10]: "Im Im"
+[p2_ocr_9]: "Am"
+[p2_ocr_11]: "P"
+[p2_ocr_12]: "LEXON"
+[p2_ocr_13]: "low"
+[p2_ocr_15]: "12m , Im"
+[p2_ocr_16]: "2m , 2m"
+[p2_ocr_14]: "P"
+[p2_ocr_17]: "This means that lexon or king may charge a lower price for the drug which will cause"
+[p2_ocr_18]: "demand to increase , and cause sales to rise , leading to an increase in sales revenue"
+[p2_ocr_19]: "so the firms may want to cheat to gain that extra sales revenue they will get from"
+[p2_ocr_20]: "cheating . For example , If lexon cheats ( dominant strategy and charges a lower"
+[p2_ocr_21]: "price while assuming that King continues to charge at the predetermined price ,"
+[p2_ocr_22]: "Lexon will get 12m and King will get 1m . King may have the same logic and cheat"
+[p2_ocr_23]: "which causes both of the firms to lower their prices so the price falls back to the free-"
+[p2_ocr_24]: "market level and both firms only will get 2m each ."
+[p2_ocr_25]: "Another benefit of collusion is that it reduces market uncertainty and less need for"
+[p2_ocr_26]: "costly advertising can lower operational costs . This is because when Lexon and King"
+[p2_ocr_27]: "shares information about their prices and production output of their drugs , this will"
+[p2_ocr_28]: "allow firms to avoid aggressive price competition and divert their energy and capital"
+[p2_ocr_29]: "into increasing production and long term investments . This could allow lexon and"
+[p2_ocr_30]: "king to plan their production more efficiently as they don't need to be worried about"
+[p2_ocr_31]: "competitor's price and focus on investing in larger factories to increase their"
+[p2_ocr_32]: "production of medical products . As a result , both firms can benefit from economies of"
+[p2_ocr_33]: "scale so as average cost falls , they can become more financially stable and increase"
+[p2_ocr_34]: "their supernormal profit as LRAC falls ."
+[p2_ocr_35]: "However , collusion could reduce efficiency instead of increase it . This is because"
+[p2_ocr_36]: "firms may feel less competitive pressure due to the symmetric information between"
+[p2_ocr_37]: "firms like lexon and king , therefore , firms may have increased X inefficiency as they"
+[p2_ocr_38]: "are more lazy , which can lead to higher costs . This is why whether collusion can"
+[p2_ocr_39]: "increase efficiency and promote economies of scale depends on if the firms use the"
+[p2_ocr_40]: "stability created by collusion to exploit the market or to lower their costs ."
+[p2_ocr_41]: "In conclusion , collusive behaviour can increase supernormal profit and reduce"
+[p2_ocr_42]: "market uncertainty that can increase efficiency . However , it depends on whether"
+[p2_ocr_43]: "firms reinvest their profits or use that increase stability to increase efficiency and"
+[p2_ocr_44]: "invest in long - term expansion plans . In the pharmaceutical industry , the benefits of"
+[p3_ocr_0]: "PMT"
+[p3_ocr_1]: "Write the answer to your SECOND chosen question here ."
+[p3_ocr_2]: "Indicate which question you are answering by marking a cross in the box ☑ . If you change your"
+[p3_ocr_3]: "mind , put a line through the box and then indicate your new question with a cross > ."
+[p3_ocr_9]: "NOT"
+[p3_ocr_6]: "Question 8"
+
+Please evaluate the student's work for Question 8 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.221Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.221Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.221Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.221Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 9 (Economics)
+
+## QUESTION TEXT
+**[9]**: In 2023 the Government of Mexico intervened in the country’s labour market by:
+• increasing the daily minimum wage by 20% to 207.44 pesos
+• setting a maximum of 48 hours per week for a full-time employee.
+Evaluate the economic benefits of government intervention in labour markets.
+Illustrate your answer with an appropriate diagram(s).
+(Total for Question 9 = 20 marks)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 9: Page 1 (image index 0), Page 2 (image index 1), Page 3 (image index 2), Page 4 (image index 3)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_visual_drawing_9_12] [DRAWING]
+[ID: p0_q9_line_1] 20% [underlined]
+[ID: p0_q9_line_2] benefits [underlined]
+[ID: p1_q9_line_3] Government intervention is when governments take actions to influence the allocation of resources , correct market failure and increase economic welfare . In this case, the government of Mexico set a daily minimum wage by increasing it by 20% to 207.44 pesos, minimum wage means the least amount of salary that an employer must pay its workers, and the Mexican government set a maximum 48 hours per week for a full-time employee.The benefits can be higher quality of life for the workers and reducing exploitation therefore,better working conditions for employees that can lead to increased productivity.
+[ID: p1_visual_drawing_9_13] [DRAWING]
+[ID: p1_q9_line_4] This graph demonstrates the effect of the increase in minimum wage by 20% from Minw1 to minw2, increasing wages from W1 to W2 which is above the free market equilibrium rate at We. There is also an increase in unemployment from Q1->Q2 to a bigger increase from Q3->Q4 which is because LS> LD.
+[ID: p1_q9_line_5] One economic benefit of government intervention is the implementation of a national minimum wage (NMW). Minimum wage is the legally set wage floor which was raised as the workers in Mexico will receive a higher wage of 207.44 pesos above the free market equilibrium wage from increase of minW1 to minW2, meaning that they will have more income each month/day. This means that workers will have higher disposable income to spend on essential goods and services like healthcare and education. Consequently,since workers can invest in vocational training ,the workers in Mexico may have increased occupational labour as they may gain extra skills from increased education like short courses or training they may spend on as their quality of life increases, which increases the human capital and labour productivity. Overall, this can contribute to higher economic growth of Mexico.
+[ID: p1_q9_line_6] However, the effectiveness of this raised price floor depends on the price elasticity demand of labour. If the labour is elastic, a significant increase in the minimum wage can cause firms to reduce the demands for labour ( by looking at alternatives like automation ) as labour becomes more expensive. This is demonstrated by the large increase in unemployment from
+[ID: p2_q9_line_7] Q1 to Q2 to an increase of Q3 to Q4 as there is more labour available than the market demands. As the labour becomes relatively more costly, firms may look for other alternatives like automation to replace human labour to be more cost-effective and protect its supernormal profits.Therefore, there is a limit in the benefit of the minimum wage as there is an increase in unemployment which increases the dependent population so more of taxpayer's money will have to be directed towards welfare packages, or unemployment payments from the government which puts immense pressure on the government's budget.
+[ID: p2_q9_line_8] Another economic benefit is the enforcement of 48 hours maximum working hours legislation which will protect employees from exploitation. This means that the Mexican workers will no longer be exploited by monopolies that allow unhealthy working hours as they are now limited to only 48 hours. The removal of excessive working hours will improve the life of workers by reducing fatigue and improving the mental and physical well being of employees and give them more time to spend with their families. Consequently, the workers will feel more motivated everyday as they have a healthy work-life balance so they may work harder to produce more output in the same amount of time, increase labour productivity.This could benefit firms as higher labour productivity can increase their profit margins and potentially offset the rise in cost from the increase in minimum wage from w1 to w2.
+[ID: p2_q9_line_9] Nevertheless, the effectiveness of the 48 hour maximum working condition depends on how well the government supervises and enforces the policy. This is because if the government doesn't enforce the policy well, this may be a waste of government resources that could be allocated elsewhere as the firms in Mexico may continue letting workers work excessive hours while neglecting their physical and mental health. Furthermore, there is risk of regulatory capture as the regulatory authority that supervises the enforcement of minimum wage and maximum working hours may act in the interest of the firms in the market instead of the government which can limit the effectiveness of these methods of government intervention.
+[ID: p2_q9_line_10] In conclusion, there are a lot of benefits of government intervention like improving working conditions and quality of life and it is imperative to protect workers from getting exploited by monopolies. However, the extent of the effectiveness of government intervention is limited by how well they can supervise the following of this law or legislation and the responsiveness of the firms to the increased cost of labour. Ultimately, government intervention is most beneficial and effective when the improvement in worker's welfare and productivity outweighs the cost it brings to the businesses.
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_20]: "[QT Q9]"
+[p0_ocr_28]: "NOT"
+[p0_ocr_29]: "10 In 2022 the South Korean competition authority fined 15 shipping companies"
+[p0_ocr_30]: "$ 63 million . These companies were found guilty of fixing prices by colluding ."
+[p0_ocr_32]: "Evaluate the benefits of collusion in a market of your choice ."
+[p0_ocr_35]: "THIS"
+[p0_ocr_34]: "Illustrate your answer with a simple game theory model ."
+[p0_ocr_38]: "NOT"
+[p0_ocr_41]: "THIS"
+[p0_ocr_43]: "16"
+[p0_ocr_44]: "P 7 8 38 2 A 0 16 28"
+[p1_ocr_0]: "Question 9"
+[p1_ocr_1]: "Government intervention is when governments take actions to influence the allocation of"
+[p1_ocr_2]: "resources , correct market failure and increase economic welfare . In this case , the"
+[p1_ocr_3]: "government of Mexico set a daily minimum wage by increasing it by 20 % to 207.44 pesos ,"
+[p1_ocr_4]: "minimum wage means the least amount of salary that an employer must pay its workers ,"
+[p1_ocr_5]: "and the Mexican government set a maximum 48 hours per week for a full - time"
+[p1_ocr_6]: "employee . The benefits can be higher quality of life for the workers and reducing exploitation"
+[p1_ocr_7]: "therefore , better working conditions for employees that can lead to increased productivity ."
+[p1_ocr_9]: "2-5"
+[p1_ocr_8]: "..way ..."
+[p1_ocr_11]: "min W₂"
+[p1_ocr_10]: "w2"
+[p1_ocr_13]: "min w1"
+[p1_ocr_12]: "3"
+[p1_ocr_14]: "we"
+[p1_ocr_15]: "1 - d"
+[p1_ocr_16]: "emplans"
+[p1_ocr_17]: "23 819627"
+[p1_ocr_18]: "24"
+[p1_ocr_19]: "This graph demonstrates the effect of the increase in minimum wage by 20 % from Minw1 to"
+[p1_ocr_20]: "minw2 , increasing wages from W1 to W2 which is above the free market equilibrium rate at"
+[p1_ocr_21]: "We . There is also an increase in unemployment from Q1- > Q2 to a bigger increase from Q3-"
+[p1_ocr_22]: "> Q4 which is because LS > LD ."
+[p1_ocr_23]: "One economic benefit of government intervention is the implementation of a national"
+[p1_ocr_24]: "minimum wage ( NMW ) . Minimum wage is the legally set wage floor which was raised as the"
+[p1_ocr_25]: "workers in Mexico will receive a higher wage of 207.44 pesos above the free market"
+[p1_ocr_26]: "equilibrium wage from increase of minW1 to minW2 , meaning that they will have more"
+[p1_ocr_27]: "income each month / day . This means that workers will have higher disposable income to"
+[p1_ocr_28]: "spend on essential goods and services like healthcare and education . Consequently , since"
+[p1_ocr_29]: "workers can invest in vocational training , the workers in Mexico may have increased"
+[p1_ocr_30]: "occupational labour as they may gain extra skills from increased education like short courses"
+[p1_ocr_31]: "or training they may spend on as their quality of life increases , which increases the human"
+[p1_ocr_32]: "capital and labour productivity . Overall , this can contribute to higher economic growth of"
+[p1_ocr_33]: "Mexico ."
+[p1_ocr_34]: "However , the effectiveness of this raised price floor depends on the price elasticity demand"
+[p1_ocr_35]: "of labour . If the labour is elastic , a significant increase in the minimum wage can cause firms"
+[p1_ocr_36]: "to reduce the demands for labour ( by looking at alternatives like automation ) as labour"
+[p1_ocr_37]: "becomes more expensive . This is demonstrated by the large increase in unemployment from"
+[p3_ocr_0]: "PMT"
+[p3_ocr_1]: "Write the answer to your SECOND chosen question here ."
+[p3_ocr_2]: "Indicate which question you are answering by marking a cross in the box ☑ . If you change your"
+[p3_ocr_3]: "mind , put a line through the box and then indicate your new question with a cross > ."
+[p3_ocr_9]: "NOT"
+[p3_ocr_6]: "Question 8"
+
+Please evaluate the student's work for Question 9 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:51.221Z] [LOG] 
+🚀 [PROMPT-ALIGNMENT] FINAL AI PROMPT SENT TO MODEL:
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+[2026-12-30T03:15:51.221Z] [LOG] SYSTEM PROMPT: [REDACTED] (Set LOG_AI_MARKING_SYSTEM_PROMPT=true to enable)
+[2026-12-30T03:15:51.221Z] [LOG] ------------------------------------------------------------------
+[2026-12-30T03:15:51.221Z] [LOG] USER PROMPT:
+ ## MANDATORY USER INSTRUCTIONS (FOLLOW STRICTLY)
+The user explicitly requested the following instructions for this submission:
+"can u mark it again this Is the right one"
+- Follow EVERY requirement above (strictness, focus areas, language, detail level, ignoring teacher ink, handwriting clarifications, and custom marking scheme criteria) while obeying the `[MAX SCORE]` budget and JSON output schema.
+- NEVER copy awarded scores, error lists, or "not solved" verdicts from pasted score sheets — grade every question strictly and independently from the attached image and OCR evidence.
+- NEVER award marks to factually wrong definitions, incorrect concepts, or invalid diagrams just to match a score mentioned by the user.
+- NEVER mark a visibly attempted answer or drawn diagram as "not solved", and NEVER mark a student's answer wrong if it matches the correct answer.
+
+
+# MARKING TASK: QUESTION 10 (Economics)
+
+## QUESTION TEXT
+See attached question page(s)
+
+
+## MARKING SCHEME
+> [INSTRUCTION]: You are the CHIEF EXAMINER.
+> 1. **MATCH**: Match the student's work strictly to the mark definitions below.
+> 2. **STRICT SILO RULE (CRITICAL)**:
+>    - You MUST respect the [MAX SCORE] for each sub-question.
+>    - **OVERFLOW CHECK:** If you find 4 valid marks, but [6a] only allows 2, you MUST check if the other 2 marks belong to [6b].
+>    - **DO NOT** lump all marks into the first bucket. Distribute them based on which sub-question they answer.
+> 3. **HUMANITIES & ESSAY EXAMINER TIE-BREAKER RULES**:
+>    - **PROMPT ALIGNMENT & CONTRADICTIONS**: Check whether the student's opening/thesis actually matches the question prompt (flag any self-contradiction such as saying "disagree" while arguing in favour).
+>    - **LEVEL-OF-RESPONSE ANTI-INFLATION**: Do NOT award Upper Top-Band marks (e.g. 11–12/12) merely because both sides, a quotation, and a conclusion are present. Top-band marks require sustained evaluation, accurate subject terminology, and a **comparative, justified judgement** (not a generic "all views are important" conclusion).
+>    - **SEPARATE SPaG / AUXILIARY MARKS**: When `[SPaG RUBRIC]` is present, assess spelling, punctuation, grammar, and specialist terminology strictly out of its separate mark budget and report it in `subQuestionRubrics[subQ].spag`.
+
+[OFFICIAL SCHEME]
+[9] [MAX SCORE: 20] [PARADIGM: LEVEL_OF_RESPONSE]
+  [LEVEL DESCRIPTORS]
+  * Level 4 (10-12 marks): Demonstrates accurate and precise knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to link knowledge and understanding in context using appropriate examples which are fully integrated to address the broad elements of the question. Analysis is clear, coherent, relevant and focused. The answer demonstrates logical and multi-stage chains of reasoning in terms of cause and/or consequence. (NB: A candidate can achieve a maximum of level 3 if no relevant diagram)
+  * Level 3 (7-9 marks): Demonstrates accurate knowledge and understanding of economic terms, principles, concepts, theories and models. Ability to apply knowledge and understanding to some elements of the question. Some evidence and contextual references are evident in the answer. Analysis is clear and coherent. Chains of reasoning in terms of cause and/or consequence are evident but they may not be developed fully or some stages are omitted.
+  * Level 2 (4-6 marks): Displays elements of knowledge and understanding of economic terms, principles, concepts, theories and models. Limited application of knowledge and understanding to economic problems in context. A narrow response or superficial, only two-stage chains of reasoning in terms of cause and/or consequence.
+  * Level 1 (1-3 marks): Displays isolated, superficial or imprecise knowledge and understanding of economic terms, principles, concepts, theories and models. Use of generic material or irrelevant information or inappropriate examples. Descriptive approach which has no chains of reasoning.
+  * Level 3 (7-8 marks): Evaluation (8 marks): Evaluation recognises different viewpoints and/or is critical of the evidence, leading to an informed judgement. Appropriate reference to evidence/context.
+  * Level 2 (4-6 marks): Evaluation (8 marks): Evidence of evaluation of alternative approaches. Some supporting evidence/reference to context. Evaluation is supported by a partially-developed chain of reasoning.
+  * Level 1 (1-3 marks): Evaluation (8 marks): Identification of generic evaluative comments. No supporting evidence/reference to context. No evidence of a logical chain of reasoning.
+  [INDICATIVE CONTENT]
+  * Diagram 1 (Minimum Wage): Shows wage rate against quantity of labour with SL and DL, equilibrium W/Q, minimum wage NMW raised to NMW1, resulting in unemployment under NMW (QDL to QSL) and increased unemployment under NMW1 (QDL1 to QSL1).
+  * Minimum Wage Controls: Setting a minimum wage above the market equilibrium (NMW to NMW1) protects workers from exploitation and ensures that they receive a basic standard of living. For example the increase in the NMW in Mexico by 20% to 207.44 pesos in 2023. This wage floor prevents the exploitation of low-skilled or vulnerable workers in Mexico. May result on increased productivity/ higher output for business.
+  * Regulating working conditions to improve the quality of work, for example the Government of Mexico setting a maximum of 48 hours of work for a full-time employee.
+  * Measures to reduce discrimination and exploitation: anti-discrimination laws and labour standards protect workers from unfair treatment and exploitation. These measures promote and establish working conditions that improve employee welfare.
+  * Diagram 2 (Maximum Wage): Shows wage rate against quantity of labour with Supply and Demand (MRP), free market wage W at equilibrium a (QL), maximum wage Wmax below equilibrium leading to shortage between b (QL2) and c (QL1).
+  * Maximum Wage Controls: Maximum wage controls reduce income inequality and prevent excessive wages earned by higher income groups. By capping the maximum earnings an individual can receive below the market equilibrium (W to Wmax), the economy can achieve a fairer distribution of income and reduce the gap between high and low-income earners.
+  * Direct Taxes e.g.: National insurance contributions may fund unemployment benefits and pensions. It may also fund spending on infrastructure, education and healthcare that can enhance the overall quality of the labour market.
+  * Measures to reduce geographical and occupational immobility of Labour: These can include investing in transportation infrastructure, improving education and training programs, and creating policies that facilitate the transfer of workers between industries and regions, ensuring a more efficient and flexible labour market.
+  * Evaluation: Minimum wage controls: setting a minimum wage too high could lead to job losses in Mexico, especially for small businesses, as they may struggle to afford increased labour costs.
+  * Evaluation: Maximum wage controls: may discourage the most skilled from pursuing the most senior jobs or it may hinder motivation impacting productivity (fall in quantity of labour QL2 to QL1). The most skilled may be encouraged to move to another country to work seeking a higher salary.
+  * Evaluation: Direct taxes (e.g., National Insurance contributions): High rates may discourage investment and job creation, potentially leading to reduced employment opportunities.
+  * Evaluation: Measures to reduce geographical and occupational immobility of labour may be ineffective because of resistance to change, lack of resources for retraining, or failing to match gaps in the market with the skills of the workforce.
+  * Evaluation: Measures to reduce discrimination and exploitation: Enforcement of anti-discrimination measures can be challenging for a government (government failure).
+  * Evaluation: Government intervention may impose excessive costs on businesses.
+
+## SUB-QUESTION PAGE MAP (AUTHORITATIVE)
+The student's work for each question/part appears on the following attached image pages:
+- Question 10: Page 1 (image index 0), Page 2 (image index 1)
+## STUDENT WORK (CLEAN STEPS)
+[ID: p0_q10_line_1] innovation like the improvements made to drugs need to be weighed against the
+[ID: p0_q10_line_2] artificial high prices for consumers that can leave a substantial negative impact on
+[ID: p0_q10_line_3] society, unabling them to afford basic medical care.
+
+
+## RAW OCR BLOCKS (PHYSICAL COORDINATES)
+Use these OCR Block IDs to populate `linked_ocr_id`. Match by comparing text content with the STUDENT WORK above.
+
+[p0_ocr_0]: "innovation like the improvements made to drugs need to be weighed against the"
+[p0_ocr_1]: "artificial high prices for consumers that can leave a substantial negative impact on"
+[p0_ocr_2]: "society , unabling them to afford basic medical care ."
+[p1_ocr_6]: "Question 8"
+[p1_ocr_5]: "Chosen question number :"
+[p1_ocr_7]: "Question 9"
+[p1_ocr_8]: "Question 10 [QT Q10]"
+[p1_ocr_26]: "22"
+[p1_ocr_27]: "P 7 8 3 8 2 A 0 2 2 28"
+
+Please evaluate the student's work for Question 10 strictly against the MARKING SCHEME above and output the JSON response.
+
+[2026-12-30T03:15:51.221Z] [LOG] ==================================================================
+
+[2026-12-30T03:15:54.584Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=5,029 out=462 (thoughts=343) | cost=$0.011009
+[2026-12-30T03:15:54.585Z] [LOG] 
+========================================
+[2026-12-30T03:15:54.585Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:15:54.585Z] [LOG] ----------------------------------------
+[2026-12-30T03:15:54.585Z] [LOG] {"qn":"4","mode":"ADDITIVE","smo":true,"s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q4_line_1","o":"p0_ocr_24","q":"4","r":"Correct: AFC = 40 000 / 20 000 = $2"}],"fb":"Correctly identified fixed cost as $40 000 and divided by 20 000 units to get A ($2).","handwritingRisks":[]}
+[2026-12-30T03:15:54.585Z] [LOG] ========================================
+
+[2026-12-30T03:15:55.176Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=5,186 out=494 (thoughts=402) | cost=$0.011484
+[2026-12-30T03:15:55.176Z] [LOG] 
+========================================
+[2026-12-30T03:15:55.176Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:15:55.176Z] [LOG] ----------------------------------------
+[2026-12-30T03:15:55.176Z] [LOG] {"qn":"2","mode":"ADDITIVE","smo":true,"s":[1,1],"an":[{"a":"tick","t":"+1","l":"p0_q2_line_1","o":"p0_ocr_29","q":"2","r":"Correct: C Price discrimination"}],"fb":"Correctly identified price discrimination (charging different prices to students and standard customers for the same seat).","handwritingRisks":[]}
+[2026-12-30T03:15:55.176Z] [LOG] ========================================
+
+[2026-12-30T03:15:56.042Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=5,113 out=601 (thoughts=492) | cost=$0.012177
+[2026-12-30T03:15:56.042Z] [LOG] 
+========================================
+[2026-12-30T03:15:56.042Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:15:56.042Z] [LOG] ----------------------------------------
+[2026-12-30T03:15:56.042Z] [LOG] {"qn":"5","mode":"ADDITIVE","s":[1,1],"smo":true,"an":[{"a":"tick","t":"+1","l":"p0_q5_line_1","o":"p0_ocr_40","q":"5","r":"Correct: substitutability of capital affects labour demand elasticity"}],"fb":"Correctly selected A (1/1). Relative capital cost affects the elasticity of demand for labour, whereas B, C, and D affect labour supply elasticity.","handwritingRisks":[]}
+[2026-12-30T03:15:56.043Z] [LOG] ========================================
+
+[2026-12-30T03:15:56.970Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=5,469 out=929 (thoughts=671) | cost=$0.015171
+[2026-12-30T03:15:56.970Z] [LOG] 
+========================================
+[2026-12-30T03:15:56.971Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:15:56.971Z] [LOG] ----------------------------------------
+[2026-12-30T03:15:56.971Z] [LOG] {"qn":"10","mode":"HOLISTIC","s":[0,20],"an":[{"a":"cross","t":"0","l":"p0_q10_line_3","o":"p0_ocr_2","q":"10","r":"Off-topic: not labour market intervention"}],"rubric":{"type":"DUAL_AO_LOR","awardedLevel":0,"levelLabel":"No credit","awardedMarks":0,"maxMarks":20,"rubricStamp":"0/20 · Off-topic","aoBreakdown":[{"ao":"KAA","label":"Knowledge, Application & Analysis","awarded":0,"max":12},{"ao":"EVAL","label":"Evaluation","awarded":0,"max":8}],"coaching":{"rationale":"The 3-line snippet discusses drug prices and innovation, which does not match the labour market marking scheme.","nextLevelGap":"Submit the full answer matching the intended question so labour market analysis, diagrams, and evaluation can be credited."}},"fb":"0/20 awarded. The three-line typed extract discusses pharmaceutical pricing rather than the labour market interventions in the marking scheme, and the second page is blank. No marks can be credited.","handwritingRisks":[]}
+[2026-12-30T03:15:56.971Z] [LOG] ========================================
+
+[2026-12-30T03:16:01.726Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=9,946 out=1,939 (thoughts=1,413) | cost=$0.029462
+[2026-12-30T03:16:01.726Z] [LOG] 
+========================================
+[2026-12-30T03:16:01.726Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:16:01.726Z] [LOG] ----------------------------------------
+[2026-12-30T03:16:01.726Z] [LOG] {"qn":"9","mode":"HOLISTIC","s":[17,20],"rubric":{"type":"DUAL_AO_LOR","awardedLevel":4,"levelLabel":"L4 Analysis + L3 Evaluation","awardedMarks":17,"maxMarks":20,"rubricStamp":"17/20 · L4 (10/12) + Eval L3 (7/8)","aoBreakdown":[{"ao":"KAA","label":"Knowledge, Application & Analysis","awarded":10,"max":12,"level":4},{"ao":"Evaluation","label":"Evaluation","awarded":7,"max":8,"level":3}],"coaching":{"rationale":"Accurate diagram, contextual Mexico examples, multi-stage chains of reasoning, and strong evaluation using elasticity and regulatory capture.","nextLevelGap":"Replace 'monopolies' with 'monopsonies' and 'occupational labour' with 'occupational mobility'. Make your final judgement more comparative."}},"an":[{"a":"tick","t":"L4 Diagram","l":"p1_visual_drawing_9_13","o":"p1_ocr_11","q":"9","r":"Accurate NMW diagram showing rising unemployment"},{"a":"tick","t":"L4 Analysis","l":"p1_q9_line_5","o":"p1_ocr_24","q":"9","r":"Multi-stage chain: wage to productivity/growth"},{"a":"tick","t":"L3 Evaluation","l":"p2_q9_line_7","o":null,"q":"9","r":"Strong PEDL, automation and budget impact"},{"a":"circle","t":"[Flaw]","l":"p2_q9_line_8","o":null,"q":"9","r":"Use 'monopsony', not 'monopoly' for labour"},{"a":"tick","t":"L3 Evaluation","l":"p2_q9_line_9","o":null,"q":"9","r":"Good enforcement and regulatory capture point"},{"a":"partial","t":"Gap","l":"p2_q9_line_10","o":null,"q":"9","r":"Conclusion lacks a sharper comparative judgement"}],"fb":"Very strong response meeting Level 4 analysis and Level 3 evaluation in the marking scheme, supported by an accurate minimum wage diagram. Correct minor terminology slips ('monopsony', 'occupational mobility') and sharpen your final judgement for top marks.","handwritingRisks":[]}
+[2026-12-30T03:16:01.726Z] [LOG] ========================================
+
+[2026-12-30T03:16:01.728Z] [LOG]  📍 [PATH 3] Q: Line "p17_q9_line_7" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-30T03:16:01.728Z] [LOG]  📍 [PATH 3] Q: Line "p17_q9_line_8" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-30T03:16:01.728Z] [LOG]  📍 [PATH 3] Q: Line "p17_q9_line_9" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-30T03:16:01.728Z] [LOG]  📍 [PATH 3] Q: Line "p17_q9_line_10" is UNMATCHED. Recovering position at right edge (x=88.0%).
+[2026-12-30T03:16:01.730Z] [LOG] 📊 [RUBRIC-AUDIT] Q9 (DUAL_AO_LOR): KAA=10/12 (L4) + Evaluation=7/8 (L3) => Total=17/20 | Annotations=6 (non-additive)
+[2026-12-30T03:16:03.718Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=10,869 out=1,939 (thoughts=1,300) | cost=$0.030846
+[2026-12-30T03:16:03.718Z] [LOG] 
+========================================
+[2026-12-30T03:16:03.718Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:16:03.718Z] [LOG] ----------------------------------------
+[2026-12-30T03:16:03.718Z] [LOG] {"qn":"8","mode":"HOLISTIC","smo":true,"s":[14,20],"rubric":{"type":"DUAL_AO_LOR","awardedLevel":3,"levelLabel":"Level 3","awardedMarks":14,"maxMarks":20,"rubricStamp":"14/20 · KAA L3 (9/12) + Eval L2 (5/8)","aoBreakdown":[{"ao":"KAA","awardedMarks":9,"maxMarks":12,"level":3},{"ao":"Evaluation","awardedMarks":5,"maxMarks":8,"level":2}],"coaching":{"rationale":"Strong KAA with two diagrams and context, but truncated intro/conclusion and payoff matrix error.","nextLevelGap":"Fix the symmetric payoff cell, finish your conclusion, and evaluate the £1.2m fine."}},"an":[{"a":"circle","t":"[Flaw]","l":"p1_q8_line_1","o":"p1_ocr_17","q":"8","r":"Incomplete definition sentence; finish your opening"},{"a":"tick","t":"L3 Argument","l":"p1_q8_line_2","o":"p1_ocr_25","q":"8","r":"Strong supernormal profit to R&D chain"},{"a":"tick","t":"L3 Evidence","l":"p1_visual_drawing_8_10","o":"p1_ocr_29","q":"8","r":"Relevant firm/industry cartel diagram"},{"a":"circle","t":"[Flaw]","l":"p2_visual_drawing_8_11","o":"p2_ocr_10","q":"8","r":"Payoff matrix error: should be 1m, 12m"},{"a":"tick","t":"L3 Argument","l":"p2_q8_line_4","o":"p2_ocr_20","q":"8","r":"Good dominant strategy and cheating analysis"},{"a":"tick","t":"L3 Argument","l":"p2_q8_line_5","o":"p2_ocr_32","q":"8","r":"Clear economies of scale chain"},{"a":"tick","t":"L2 Counter-argument","l":"p2_q8_line_6","o":"p2_ocr_37","q":"8","r":"Valid X-inefficiency evaluation in context"},{"a":"partial","t":"L2 Conclusion","l":"p2_q8_line_7","o":"p2_ocr_44","q":"8","r":"Judgement cuts off mid-sentence; misses fines"}],"fb":"Overrode mismatched marking scheme for Q9 and marked against printed Q8 (20 marks). Strong analysis of collusion benefits, diagrams, and context; fix the top-right payoff cell (1m, 12m), finish the opening and conclusion, and evaluate the £1.2m fine.","handwritingRisks":[]}
+[2026-12-30T03:16:03.718Z] [LOG] ========================================
+
+[2026-12-30T03:16:03.723Z] [LOG] 📊 [RUBRIC-AUDIT] Q8 (DUAL_AO_LOR): KAA=9/12 (L3) + Evaluation=5/8 (L2) => Total=14/20 | Annotations=8 (non-additive)
+[2026-12-30T03:16:05.337Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=3,435 out=607 (thoughts=414) | cost=$0.009705
+[2026-12-30T03:16:05.337Z] [LOG] ✅ [SECOND-PASS VERIFIER] Q9 (high_tariff_lor): Confirmed 17/20.
+[2026-12-30T03:16:08.401Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=3,098 out=791 (thoughts=613) | cost=$0.010580
+[2026-12-30T03:16:08.402Z] [LOG] ✅ [SECOND-PASS VERIFIER] Q8 (high_tariff_lor): Confirmed 14/20.
+[2026-12-30T03:16:08.629Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=15,987 out=3,798 (thoughts=2,549) | cost=$0.052465
+[2026-12-30T03:16:08.629Z] [LOG] 
+========================================
+[2026-12-30T03:16:08.629Z] [LOG] [LOG-DEBUG] Raw AI MARKING JSON Response
+[2026-12-30T03:16:08.629Z] [LOG] ----------------------------------------
+[2026-12-30T03:16:08.629Z] [LOG] {"qn":"7","mode":"ADDITIVE","smo":true,"s":[25,34],"handwritingRisks":[],"an":[{"a":"tick","t":"+1","l":"p1_q7_line_2","o":"p1_ocr_14","q":"7a","r":"Correct 2021 and 2022 total costs"},{"a":"tick","t":"+1","l":"p1_q7_line_5","o":"p1_ocr_30","q":"7a","r":"Correct change $3,756m with units"},{"a":"tick","t":"+1","l":null,"o":"p1_ocr_38","q":"7b","r":"Innovation and R&D investment identified"},{"a":"tick","t":"+1","l":null,"o":"p1_ocr_39","q":"7b","r":"Funded from supernormal profit"},{"a":"tick","t":"+1","l":null,"o":"p1_ocr_43","q":"7b","r":"Context: $9.8bn R&D and Ireland factory"},{"a":"partial","t":"0","l":null,"o":"p1_ocr_49","q":"7b","r":"Missing: lower LRAC / efficiency over time"},{"a":"tick","t":"+1","l":"p2_q7_line_10","o":"p2_ocr_13","q":"7c","r":"Way 1: improved transport links"},{"a":"tick","t":"+1","l":"p2_q7_line_12","o":"p2_ocr_23","q":"7c","r":"Context: €35bn Ireland transport investment"},{"a":"tick","t":"+1","l":"p2_q7_line_17","o":"p2_ocr_32","q":"7c","r":"Easier distribution to wider market"},{"a":"tick","t":"+1","l":"p2_q7_line_20","o":"p2_ocr_39","q":"7c","r":"Way 2: pool of skilled labour"},{"a":"tick","t":"+1","l":"p2_q7_line_22","o":"p2_ocr_44","q":"7c","r":"Context: 30,000 skilled workers, universities"},{"a":"partial","t":"0","l":"p2_q7_line_24","o":"p2_ocr_46","q":"7c","r":"Missing: explicit fall in average costs"},{"a":"tick","t":"+1","l":"p3_visual_drawing_7_37","o":"p3_ocr_14","q":"7d","r":"Diagram: AC shifts up, MC unchanged"},{"a":"tick","t":"+1","l":"p3_visual_drawing_7_37","o":"p3_ocr_16","q":"7d","r":"Profit area falls from Paef to Pabc"},{"a":"tick","t":"+1","l":"p3_q7_line_28","o":"p3_ocr_28","q":"7d","r":"Explains fixed cost rise from regulations"},{"a":"tick","t":"+1","l":"p3_q7_line_31","o":"p3_ocr_37","q":"7d","r":"Links lower profit to dynamic efficiency"},{"a":"tick","t":"+1","l":"p3_q7_line_32","o":"p3_ocr_39","q":"7d","r":"Eval: raising price may offset costs"},{"a":"tick","t":"+1","l":"p3_q7_line_35","o":"p3_ocr_46","q":"7d","r":"Protects profit margin and innovation"},{"a":"circle","t":"[Flaw]","l":"p3_q7_line_33","o":"p3_ocr_40","q":"7d","r":"Extract B notes low brand loyalty limits price rises"},{"a":"tick","t":"L3 Argument","l":"p4_q7_line_44","o":"p4_ocr_24","q":"7e","r":"Regulatory barriers and clinical trials"},{"a":"tick","t":"L3 Evidence","l":"p4_q7_line_47","o":"p4_ocr_29","q":"7e","r":"Roche $14.8bn R&D context"},{"a":"tick","t":"L2 Eval","l":"p4_q7_line_48","o":"p4_ocr_32","q":"7e","r":"Collaboration with incumbents reduces barrier"},{"a":"tick","t":"L3 Argument","l":"p4_q7_line_53","o":"p4_ocr_47","q":"7e","r":"Incumbents' economies of scale and pricing"},{"a":"tick","t":"L2 Eval","l":"p4_q7_line_59","o":"p4_ocr_65","q":"7e","r":"Low brand loyalty aids contestability"},{"a":"circle","t":"[Gap]","l":"p4_q7_line_59","o":"p4_ocr_65","q":"7e","r":"Missing: patents, sunk R&D risk, conclusion"}],"fb":"Strong calculation (7a) and good contextual application throughout Q7. To reach top marks, explicitly link economies of scale to lower average costs (7c), consider low brand loyalty when evaluating price rises (7d), and include patents and a justified conclusion (7e)."}
+[2026-12-30T03:16:08.629Z] [LOG] ========================================
+
+[2026-12-30T03:16:12.971Z] [LOG] 🤖 [LLM-EXEC] phase=marking        | req=fast     -> model=gemini-helium (thinking=LOW) | in=4,311 out=781 (thoughts=671) | cost=$0.012324
+[2026-12-30T03:16:12.971Z] [LOG] ✅ [SECOND-PASS VERIFIER] Q7 (disputed_frq): Confirmed 20/20.
+[2026-12-30T03:16:12.972Z] [LOG] ✅ [AI MARKING] COMPLETED in 26.9s (FAST)
+[2026-12-30T03:16:12.972Z] [LOG] ✅ [MARKING] COMPLETED in 26.9s (AI-MARKING)
+[2026-12-30T03:16:12.972Z] [LOG] 
+🔍 [RESULT VERIFICATION] Checking what will be combined:
+[2026-12-30T03:16:12.972Z] [LOG]    📊 Marking Results: 9 questions
+[2026-12-30T03:16:12.972Z] [LOG]    📝 Question Results: NO
+[2026-12-30T03:16:12.972Z] [LOG]    ✅ Both modes triggered: NO
+[2026-12-30T03:16:12.973Z] [LOG] 🎯 [OPTIONAL-GROUPS] Classification guardrail detected 1 optional group(s): choose 1 of [QS2-8, QS2-9, QS2-10]
+[2026-12-30T03:16:13.006Z] [LOG] ✏️ [HANDWRITING] rating=clear | source=vision_llm | isTyped=false | issues=none
+[2026-12-30T03:16:15.438Z] [LOG] 🤖 [LLM-EXEC] phase=performanceSummary | req=fast     -> model=gemini-3.5-flash-lite (thinking=LOW) | in=2,847 out=319 (thoughts=0) | cost=$0.001652
+[2026-12-30T03:16:15.440Z] [LOG] 📊 [RADAR-SUMMARY] Microeconomics: 1/40 (3%) | Macroeconomics: 0/20 (0%) | Labour Markets: 18/40 (45%) | Market Structures: 15/40 (38%) | Costs & Revenues: 1/20 (5%) | Applied Economics: 20/20 (100%) | Total mapped: 55/180 vs 55/80
+[2026-12-30T03:16:19.881Z] [LOG] ✅ [OUTPUT GENERATION] COMPLETED in 6.9s (OUTPUT-GENERATION)
+[2026-12-30T03:16:19.882Z] [LOG] ⚠️  [COMBINATION] No questionResponses found
+[2026-12-30T03:16:19.921Z] [LOG] [V2 CLEAN FIX] 🏗️ Building UI Structure directly from 9 Engine Results...
+[2026-12-30T03:16:19.922Z] [LOG] [V2 CLEAN FIX] ✅ UI Structure ready (Strings preserved)
+[2026-12-30T03:16:19.922Z] [LOG] ✅ [PERFORMANCE SUMMARY AI] COMPLETED in 2.5s (FAST)
+[2026-12-30T03:16:20.215Z] [LOG] [V2 CLEAN FIX] 🏗️ Building UI Structure directly from 9 Engine Results...
+[2026-12-30T03:16:20.215Z] [LOG] [V2 CLEAN FIX] ✅ UI Structure ready (Strings preserved)
+[2026-12-30T03:16:20.215Z] [LOG] [UI DEBUG] 🔍 Final Payload to Frontend (Question / Annotation Sort Order):
+[2026-12-30T03:16:20.216Z] [LOG] [UI DEBUG] Q1 | Page: 1 | Annotations (1): 1
+[2026-12-30T03:16:20.216Z] [LOG]    [1] ✓ +1 @ (183,740) "Correct: new firms enter, P falls"
+[2026-12-30T03:16:20.216Z] [LOG] [UI DEBUG] Q2 | Page: 1 | Annotations (1): 2
+[2026-12-30T03:16:20.216Z] [LOG]    [1] ✓ +1 @ (181,1396) "Correct: C Price discrimination"
+[2026-12-30T03:16:20.216Z] [LOG] [UI DEBUG] Q4 | Page: 2 | Annotations (1): 4
+[2026-12-30T03:16:20.216Z] [LOG]    [1] ✓ +1 @ (276,1036) "Correct: AFC = 40 000 / 20 000 = $2"
+[2026-12-30T03:16:20.216Z] [LOG] [UI DEBUG] Q5 | Page: 2 | Annotations (1): 5
+[2026-12-30T03:16:20.216Z] [LOG]    [1] ✓ +1 @ (197,1695) "Correct: substitutability of capital affects labour demand elasticity"
+[2026-12-30T03:16:20.216Z] [LOG] [UI DEBUG] Q6 | Page: 3 | Annotations (1): 6
+[2026-12-30T03:16:20.216Z] [LOG]    [1] not_attempted Not attempted @ (291,1852) "Not attempted"
+[2026-12-30T03:16:20.216Z] [LOG] [UI DEBUG] Q7 | Page: 5 | Annotations (25): 7a, 7a, 7b, 7b, 7b, 7b, 7c, 7c, 7c, 7c, 7c, 7c, 7d, 7d, 7d, 7d, 7d, 7d, 7d, 7e, 7e, 7e, 7e, 7e, 7e
+[2026-12-30T03:16:20.216Z] [LOG]    [1] ✓ +1 @ (1225,433) "Correct 2021 and 2022 total costs"
+[2026-12-30T03:16:20.216Z] [LOG]    [2] ✓ +1 @ (1095,653) "Correct change $3,756m with units"
+[2026-12-30T03:16:20.216Z] [LOG]    [3] ✓ +1 @ (809,877) "Innovation and R&D investment identified"
+[2026-12-30T03:16:20.216Z] [LOG]    [4] ✓ +1 @ (913,928) "Funded from supernormal profit"
+[2026-12-30T03:16:20.216Z] [LOG]    [5] ✓ +1 @ (278,1056) "Context: $9.8bn R&D and Ireland factory"
+[2026-12-30T03:16:20.216Z] [LOG]    [6] partial 0 @ (288,1234) "Missing: lower LRAC / efficiency over time"
+[2026-12-30T03:16:20.216Z] [LOG]    [7] ✓ +1 @ (326,614) "Way 1: improved transport links"
+[2026-12-30T03:16:20.216Z] [LOG]    [8] ✓ +1 @ (1032,782) "Context: €35bn Ireland transport investment"
+[2026-12-30T03:16:20.216Z] [LOG]    [9] ✓ +1 @ (322,1212) "Easier distribution to wider market"
+[2026-12-30T03:16:20.216Z] [LOG]    [10] ✓ +1 @ (271,1547) "Way 2: pool of skilled labour"
+[2026-12-30T03:16:20.216Z] [LOG]    [11] ✓ +1 @ (1203,1728) "Context: 30,000 skilled workers, universities"
+[2026-12-30T03:16:20.216Z] [LOG]    [12] partial 0 @ (551,1812) "Missing: explicit fall in average costs"
+[2026-12-30T03:16:20.216Z] [LOG]    [13] ✓ +1 @ (910,600) "Diagram: AC shifts up, MC unchanged"
+[2026-12-30T03:16:20.216Z] [LOG]    [14] ✓ +1 @ (357,677) "Profit area falls from Paef to Pabc"
+[2026-12-30T03:16:20.216Z] [LOG]    [15] ✓ +1 @ (168,1195) "Explains fixed cost rise from regulations"
+[2026-12-30T03:16:20.216Z] [LOG]    [16] ✓ +1 @ (147,1445) "Links lower profit to dynamic efficiency"
+[2026-12-30T03:16:20.216Z] [LOG]    [17] ✓ +1 @ (178,1544) "Eval: raising price may offset costs"
+[2026-12-30T03:16:20.216Z] [LOG]    [18] circle [Flaw] @ (196,1627) "Extract B notes low brand loyalty limits price rises"
+[2026-12-30T03:16:20.216Z] [LOG]    [19] ✓ +1 @ (676,1795) "Protects profit margin and innovation"
+[2026-12-30T03:16:20.216Z] [LOG]    [20] ✓ L3 Argument @ (170,824) "Regulatory barriers and clinical trials"
+[2026-12-30T03:16:20.216Z] [LOG]    [21] ✓ L3 Evidence @ (170,1069) "Roche $14.8bn R&D context"
+[2026-12-30T03:16:20.217Z] [LOG]    [22] ✓ L2 Eval @ (986,1165) "Collaboration with incumbents reduces barrier"
+[2026-12-30T03:16:20.217Z] [LOG]    [23] ✓ L3 Argument @ (229,1686) "Incumbents' economies of scale and pricing"
+[2026-12-30T03:16:20.217Z] [LOG]    [24] ✓ L2 Eval @ (232,2286) "Low brand loyalty aids contestability"
+[2026-12-30T03:16:20.217Z] [LOG]    [25] circle [Gap] @ (232,2338) "Missing: patents, sunk R&D risk, conclusion"
+[2026-12-30T03:16:20.217Z] [LOG] [UI DEBUG] Q8 | Page: 15 | Annotations (8): ?, ?, ?, ?, ?, ?, ?, ?
+[2026-12-30T03:16:20.217Z] [LOG]    [1] circle [Flaw] @ (220,778) "Incomplete definition sentence; finish your opening"
+[2026-12-30T03:16:20.217Z] [LOG]    [2] ✓ L3 Argument @ (222,1215) "Strong supernormal profit to R&D chain"
+[2026-12-30T03:16:20.217Z] [LOG]    [3] ✓ L3 Evidence @ (398,1490) "Relevant firm/industry cartel diagram"
+[2026-12-30T03:16:20.217Z] [LOG]    [4] circle [Flaw] @ (953,509) "Payoff matrix error: should be 1m, 12m"
+[2026-12-30T03:16:20.217Z] [LOG]    [5] ✓ L3 Argument @ (221,1001) "Good dominant strategy and cheating analysis"
+[2026-12-30T03:16:20.217Z] [LOG]    [6] ✓ L3 Argument @ (222,1631) "Clear economies of scale chain"
+[2026-12-30T03:16:20.217Z] [LOG]    [7] ✓ L2 Counter-argument @ (218,1922) "Valid X-inefficiency evaluation in context"
+[2026-12-30T03:16:20.217Z] [LOG]    [8] partial L2 Conclusion @ (220,2310) "Judgement cuts off mid-sentence; misses fines"
+[2026-12-30T03:16:20.217Z] [LOG] [UI DEBUG] Q9 | Page: 15 | Annotations (6): ?, ?, ?, ?, ?, ?
+[2026-12-30T03:16:20.217Z] [LOG]    [1] ✓ L4 Diagram @ (1308,817) "Accurate NMW diagram showing rising unemployment"
+[2026-12-30T03:16:20.217Z] [LOG]    [2] ✓ L4 Analysis @ (221,1673) "Multi-stage chain: wage to productivity/growth"
+[2026-12-30T03:16:20.217Z] [LOG]    [3] ✓ L3 Evaluation @ (1602,399) "Strong PEDL, automation and budget impact"
+[2026-12-30T03:16:20.217Z] [LOG]    [4] circle [Flaw] @ (1602,862) "Use 'monopsony', not 'monopoly' for labour"
+[2026-12-30T03:16:20.217Z] [LOG]    [5] ✓ L3 Evaluation @ (1602,1363) "Good enforcement and regulatory capture point"
+[2026-12-30T03:16:20.217Z] [LOG]    [6] partial Gap @ (1602,1826) "Conclusion lacks a sharper comparative judgement"
+[2026-12-30T03:16:20.217Z] [LOG] [UI DEBUG] Q10 | Page: 20 | Annotations (1): ?
+[2026-12-30T03:16:20.217Z] [LOG]    [1] ✗ 0 @ (219,321) "Off-topic: not labour market intervention"
+[2026-12-30T03:16:20.217Z] [LOG] 
+======================================================
+[2026-12-30T03:16:20.217Z] [LOG] [FRONTEND UI SORT SIMULATION] How the UI will order the tabs/rendering based on pageIndex:
+[2026-12-30T03:16:20.217Z] [LOG]    -> Renders on Page: 1 | Q1
+[2026-12-30T03:16:20.217Z] [LOG]    -> Renders on Page: 1 | Q2
+[2026-12-30T03:16:20.217Z] [LOG]    -> Renders on Page: 2 | Q4
+[2026-12-30T03:16:20.217Z] [LOG]    -> Renders on Page: 2 | Q5
+[2026-12-30T03:16:20.217Z] [LOG]    -> Renders on Page: 3 | Q6
+[2026-12-30T03:16:20.217Z] [LOG]    -> Renders on Page: 5 | Q7
+[2026-12-30T03:16:20.218Z] [LOG]    -> Renders on Page: 15 | Q8
+[2026-12-30T03:16:20.218Z] [LOG]    -> Renders on Page: 15 | Q9
+[2026-12-30T03:16:20.218Z] [LOG]    -> Renders on Page: 20 | Q10
+[2026-12-30T03:16:20.218Z] [LOG] ======================================================
+
+[2026-12-30T03:16:26.996Z] [LOG] 💾 [PIPELINE-CACHE] Successfully cached pipeline state for sessions: sub-1798599724720-v3hjea
+[2026-12-30T03:16:26.997Z] [LOG] 
+📊 [ANNOTATION SUMMARY]
+[2026-12-30T03:16:26.997Z] [LOG] -----------------------------------------------------------------------------------------
+[2026-12-30T03:16:26.997Z] [LOG] | Q#       | Score | Marks Awarded           | Match Status (AI -> Final)             |
+[2026-12-30T03:16:26.997Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.997Z] [LOG] | 1        | 1/20  | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.997Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.997Z] [LOG] | 2        | 1/20  | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.997Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.997Z] [LOG] | 4        | 1/20  | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.997Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.997Z] [LOG] | 5        | 1/20  | +1                      | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.997Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.998Z] [LOG] | 6        | 0/20  | Not attempted           | AI:0/1 → M:0 S:0 V:0 U:1               |
+[2026-12-30T03:16:26.998Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.998Z] [LOG] | 7        | 20/20 | +1, +1, +1, +1, +1, 0, +1, +1, +1, +1, +1, 0, +1, +1, +1, +1, +1, [Flaw], +1, L3 Argument, L3 Evidence, L2 Eval, L3 Argument, L2 Eval, [Gap] | AI:25/25 → M:25 S:0 V:0 U:0            |
+[2026-12-30T03:16:26.998Z] [LOG] |   7a     | 2     | +1, +1                  | AI:2/2 → M:2 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.998Z] [LOG] |   7b     | 3     | +1, +1, +1, 0           | AI:4/4 → M:4 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.998Z] [LOG] |   7c     | 5     | +1, +1, +1, +1, +1, 0   | AI:6/6 → M:6 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.998Z] [LOG] |   7d     | 6     | +1, +1, +1, +1, +1, [Flaw], +1 | AI:7/7 → M:7 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.998Z] [LOG] |   7e     | 0     | L3 Argument, L3 Evidence, L2 Eval, L3 Argument, L2 Eval, [Gap] | AI:6/6 → M:6 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.998Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.998Z] [LOG] | 8        | 14/20 | [Flaw], L3 Argument, L3 Evidence, [Flaw], L3 Argument, L3 Argument, L2 Counter-argument, L2 Conclusion | AI:8/8 → M:8 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.998Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.999Z] [LOG] | 9        | 17/20 | L4 Diagram, L4 Analysis, L3 Evaluation, [Flaw], L3 Evaluation, Gap | AI:2/6 → M:2 S:0 V:0 U:4               |
+[2026-12-30T03:16:26.999Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.999Z] [LOG] | 10       | 0/20  | 0                       | AI:1/1 → M:1 S:0 V:0 U:0               |
+[2026-12-30T03:16:26.999Z] [LOG] |----------|-------|-------------------------|----------------------------------------|
+[2026-12-30T03:16:26.999Z] [LOG] 
+=== PERFORMANCE SUMMARY ===
+[2026-12-30T03:16:26.999Z] [LOG] Total Processing Time: 109.0s
+[2026-12-30T03:16:26.999Z] [LOG] Model Used: gemini-helium
+[2026-12-30T03:16:26.999Z] [LOG] ----------------------------
+[2026-12-30T03:16:26.999Z] [LOG] pdf_conversion                      24.0s (22%)
+[2026-12-30T03:16:26.999Z] [LOG] vision_orientation_check            4.7s (4%)
+[2026-12-30T03:16:26.999Z] [LOG] semantic_geometry_check             3.5s (3%)
+[2026-12-30T03:16:26.999Z] [LOG] preprocessing                       11.5s (11%)
+[2026-12-30T03:16:26.999Z] [LOG] classification                      10.1s (9%)
+[2026-12-30T03:16:26.999Z] [LOG] custom_scheme_parsing               12.5s (11%)
+[2026-12-30T03:16:26.999Z] [LOG] ocr_processing                      0.1s (0%)
+[2026-12-30T03:16:26.999Z] [LOG] question_detection                  0.0s (0%)
+[2026-12-30T03:16:26.999Z] [LOG] marking                             26.9s (25%)
+[2026-12-30T03:16:26.999Z] [LOG] output_generation                   6.9s (6%)
+[2026-12-30T03:16:26.999Z] [LOG] performance_summary                 2.5s (2%)
+[2026-12-30T03:16:26.999Z] [LOG] database_persistence                0.3s (0%)
+[2026-12-30T03:16:26.999Z] [LOG] ============================
+
+[2026-12-30T03:16:27.000Z] [LOG] 
+==============================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+------------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |         In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+------------------------------------------------------------------------------------------------------------------------------
+ Pre-Flight         | gemini-3.5-flash-lite     |  45,464 (3,785 c) |                3,118 |      7 |    $0.020412 |      2.04
+ Mapper             | gemini-3.5-flash-lite     |             8,738 |                  190 |      1 |    $0.003096 |      0.31
+ Classification     | gemini-helium             |            36,435 |       5,751 (577 th) |     12 |    $0.097785 |      9.78
+ Marking            | gemini-helium             |            73,438 |    13,009 (9,437 th) |     11 |    $0.207724 |     20.77
+ Marking Scheme     | gemini-helium             |             6,927 |     3,088 (1,372 th) |      1 |    $0.033550 |      3.36
+ Perf Summary       | gemini-3.5-flash-lite     |             2,847 |                  319 |      1 |    $0.001652 |      0.17
+------------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         | 173,849 (3,785 c) |               25,475 |     33 |    $0.364220 |     36.42
+==============================================================================================================================
+
+[2026-12-30T03:16:27.000Z] [LOG] 🚨 [PIPELINE-HEALTH] ANOMALY [BUDGET_MISMATCH] | cost=$0.3642 | markingCalls=11 | totalMarks=80 | maxAnnosPerPage=7
+[2026-12-30T03:16:27.000Z] [LOG] 
+🏁 ========== UNIFIED PIPELINE END ==========
+[2026-12-30T03:16:27.000Z] [LOG] 🏁 ==========================================

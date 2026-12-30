@@ -1,7 +1,9 @@
+import { gzipSync } from 'node:zlib';
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { Request } from 'express';
 import admin from 'firebase-admin';
 import { getStorage, getFirebaseAuth, getFirestore } from '../config/firebase.js';
+import type { GoldenCassetteFile } from '../utils/CassetteCodec.js';
 
 export interface FunnelEventLog {
   event: string;
@@ -25,6 +27,16 @@ export interface SessionDigestUploadedFile {
   filename: string;
   url: string;
   sizeBytes?: number;
+}
+
+export interface SessionDigestCassetteFile {
+  filename: string;
+  url: string;
+  callCount: number;
+  sizeBytes: number; // gzipped size in bytes
+  rawSizeBytes?: number;
+  turnType?: SessionTurnType;
+  recordedAt: string;
 }
 
 export interface AutoCatalogRecoveryAttachment {
@@ -65,6 +77,7 @@ interface SessionDigestEntry {
   lastActivityAt: string;
   turns: SessionDigestTurn[];
   uploadedFiles: SessionDigestUploadedFile[];
+  cassetteFiles?: SessionDigestCassetteFile[];
   recoveryAttachments?: AutoCatalogRecoveryAttachment[];
   timer: NodeJS.Timeout;
   expiresAt: number;
@@ -594,6 +607,73 @@ ${funnelText}
   }
 
   /**
+   * Upload a gzipped replay cassette (`GoldenCassetteFile`, zero base64 images) to GCS
+   * and return a 7-day signed download URL that browsers auto-decompress as `.json`.
+   */
+  public static async uploadCassetteForLog(
+    cassette: GoldenCassetteFile | null | undefined,
+    userId: string,
+    sessionId: string,
+    turnType?: SessionTurnType
+  ): Promise<SessionDigestCassetteFile | null> {
+    try {
+      if (!cassette || !Array.isArray(cassette.entries) || cassette.entries.length === 0) {
+        return null;
+      }
+
+      const storage = getStorage();
+      const bucketName = process.env.FIREBASE_STORAGE_BUCKET || 'intellimark-6649e.firebasestorage.app';
+      const bucket = storage.bucket(bucketName);
+
+      const safeSessionId = String(sessionId || 'session').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dateStr = new Date().toISOString().split('T')[0];
+      const timestamp = Date.now();
+      const nowIso = new Date(timestamp).toISOString();
+      const filename = `cassette-${safeSessionId}-${turnType ? turnType.toLowerCase() : 'marking'}.json`;
+      const gcsPath = `session-cassettes/${dateStr}/${timestamp}_${safeSessionId}.json.gz`;
+
+      const rawJson = JSON.stringify(cassette);
+      const rawBuf = Buffer.from(rawJson, 'utf8');
+      const gzippedBuf = gzipSync(rawBuf);
+
+      const fileRef = bucket.file(gcsPath);
+      await fileRef.save(gzippedBuf, {
+        contentType: 'application/json; charset=utf-8',
+        metadata: {
+          contentEncoding: 'gzip',
+          contentDisposition: `attachment; filename="${filename}"`,
+          metadata: {
+            uploadedBy: userId || 'anonymous',
+            sessionId: safeSessionId,
+            callCount: String(cassette.callCount || cassette.entries.length),
+            turnType: turnType || 'MARKING',
+            rawSizeBytes: String(rawBuf.length),
+            uploadedAt: nowIso,
+          },
+        },
+      });
+
+      const [signedUrl] = await fileRef.getSignedUrl({
+        action: 'read',
+        expires: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
+      });
+
+      return {
+        filename,
+        url: signedUrl,
+        callCount: cassette.callCount || cassette.entries.length,
+        sizeBytes: gzippedBuf.length,
+        rawSizeBytes: rawBuf.length,
+        turnType,
+        recordedAt: cassette.updatedAt || nowIso,
+      };
+    } catch (storageErr) {
+      console.warn('⚠️ [ADMIN-ALERT] Failed to upload replay cassette to GCS:', storageErr);
+      return null;
+    }
+  }
+
+  /**
    * Upload Multer files to GCS for session digest logs when no Firebase Storage URLs exist (e.g. guest users)
    */
   public static async uploadFilesForLog(
@@ -1028,6 +1108,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     userInput?: string;
     aiResponse?: string;
     uploadedFiles?: SessionDigestUploadedFile[];
+    cassetteFile?: SessionDigestCassetteFile | null;
     logsText: string;
     lineCount: number;
     durationMs: number;
@@ -1052,6 +1133,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
         userInput,
         aiResponse,
         uploadedFiles = [],
+        cassetteFile = null,
         logsText,
         lineCount,
         durationMs,
@@ -1254,6 +1336,13 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           }
         }
 
+        if (cassetteFile?.url) {
+          existing.cassetteFiles = existing.cassetteFiles || [];
+          if (!existing.cassetteFiles.some((c) => c.url === cassetteFile.url)) {
+            existing.cassetteFiles.push(cassetteFile);
+          }
+        }
+
         existing.expiresAt = expiresAt;
         existing.timer = setTimeout(() => {
           this.sessionDigests.delete(targetSessionId);
@@ -1300,6 +1389,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           lastActivityAt: nowIso,
           turns: [turn],
           uploadedFiles: dedupedFiles,
+          ...(cassetteFile?.url ? { cassetteFiles: [cassetteFile] } : {}),
           expiresAt,
           timer: setTimeout(() => {
             this.sessionDigests.delete(targetSessionId);
@@ -1350,6 +1440,16 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
       }
       if (!existing.userEmail && preEntry.userEmail) existing.userEmail = preEntry.userEmail;
       if (!existing.userAgent && preEntry.userAgent) existing.userAgent = preEntry.userAgent;
+      if (preEntry.cassetteFiles?.length) {
+        existing.cassetteFiles = existing.cassetteFiles || [];
+        const seenCassetteUrls = new Set(existing.cassetteFiles.map((c) => c.url));
+        for (const c of preEntry.cassetteFiles) {
+          if (c?.url && !seenCassetteUrls.has(c.url)) {
+            seenCassetteUrls.add(c.url);
+            existing.cassetteFiles.push(c);
+          }
+        }
+      }
     } else {
       const migrated: SessionDigestEntry = {
         ...preEntry,
@@ -1520,6 +1620,34 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
       const threadRootId = `<session-${safeSessionId}@aimarking.ai>`;
       const emailMessageId = `<session-${safeSessionId}-${Date.now()}@aimarking.ai>`;
 
+      const cassetteList = entry.cassetteFiles || [];
+      const formatSize = (bytes: number): string =>
+        bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(2)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      const cassettesText =
+        cassetteList.length > 0
+          ? [
+              '',
+              `Replay Cassette (Offline Troubleshooting — 7-day link, drop into golden/<case>/cassette.json):`,
+              ...cassetteList.map(
+                (c) =>
+                  `- ${c.filename}${c.turnType ? ` [${c.turnType}]` : ''} (${c.callCount} calls, ${formatSize(c.sizeBytes)} gz): ${c.url}`
+              ),
+            ].join('\n')
+          : '';
+      const cassettesHtml =
+        cassetteList.length > 0
+          ? `<h3 style="font-size: 14px; margin: 16px 0 6px 0;">📼 Replay Cassette (Offline Troubleshooting)</h3>
+<p style="margin: 2px 0 6px 0; font-size: 12px; color: #555;">7-day signed link (auto-decompresses to <code>.json</code>). Drop into <code>tests/fixtures/golden/&lt;case&gt;/cassette.json</code> or attach for $0.00 offline replay.</p>
+<ul style="margin: 6px 0; padding-left: 20px;">${cassetteList
+              .map(
+                (c) =>
+                  `<li><a href="${escapeHtml(c.url)}" target="_blank" style="color: #0066cc; font-weight: 600;">Download ${escapeHtml(c.filename)}</a>${
+                    c.turnType ? ` <span style="color:#555;">[${escapeHtml(c.turnType)}]</span>` : ''
+                  } — ${c.callCount} calls, ${escapeHtml(formatSize(c.sizeBytes))} gzipped</li>`
+              )
+              .join('')}</ul>`
+          : '';
+
       const recoveryList = entry.recoveryAttachments || [];
       const recoveryText =
         recoveryList.length > 0
@@ -1564,6 +1692,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
           '',
           'Uploaded Files:',
           filesText,
+          cassettesText,
           recoveryText,
           '',
           turnsText,
@@ -1592,6 +1721,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
 
   <h3 style="font-size: 14px; margin: 16px 0 6px 0;">Uploaded Files</h3>
   ${filesHtml}
+  ${cassettesHtml}
   ${recoveryHtml}
 
   <h3 style="font-size: 14px; margin: 18px 0 8px 0;">Session Turns (${entry.turns.length})</h3>
@@ -1636,6 +1766,7 @@ ${funnel.map(f => `[${f.timestamp}] ${f.event} (${f.path || '/'})`).join('\n')}
     userInput?: string;
     aiResponse?: string;
     uploadedFiles?: SessionDigestUploadedFile[];
+    cassetteFile?: SessionDigestCassetteFile | null;
     logsText: string;
     lineCount: number;
     durationMs: number;

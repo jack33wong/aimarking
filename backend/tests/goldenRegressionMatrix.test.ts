@@ -125,11 +125,11 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
   // =========================================================================
   // 0. Manifest & Real Golden Fixture Sanity
   // =========================================================================
-  describe('0. Golden Folder Manifest Coverage (All 14 Folders)', () => {
-    it('declares all 14 golden folders with unique IDs and valid files when present on disk', () => {
-      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(14);
+  describe('0. Golden Folder Manifest Coverage (All 15 Folders)', () => {
+    it('declares all 15 golden folders with unique IDs and valid files when present on disk', () => {
+      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(15);
       const ids = new Set(GOLDEN_FOLDER_MANIFEST.map((g) => g.id));
-      expect(ids.size).toBe(14);
+      expect(ids.size).toBe(15);
 
       for (const spec of GOLDEN_FOLDER_MANIFEST) {
         const folderPath = path.join(GOLDEN_ROOT, spec.dir);

@@ -1,0 +1,158 @@
+Session ID: sub-1798599724720-v3hjea
+User: ayechanthadar.appleid@gmail.com
+Device / Browser (UA): Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15
+
+================================================================================
+TURN 1: PRE_INSPECT | 2026-12-30T02:59:50.206Z | Model: lite | Status: OK | Duration: 1.0s
+Submission ID: pi-1798599590203-1050f0eee20b
+Student Input:
+October 2024 (IAL) MS.pdf (352KB)
+Raw AI Response:
+[ACTION_NEEDED | mark_scheme_only] Pearson Edexcel · WEC13/01 · Economics · Mark scheme only — attach student paper
+--------------------------------------------------------------------------------
+[2026-12-30T02:59:49.251Z] [LOG] 
+🔍 [PRE-INSPECT] Starting pre-inspection for 1 file(s) (user: 1l0ugBbBMpgKQ8P4bK28fd01Mow2, plan: ultra)...
+[2026-12-30T02:59:50.197Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=629 out=84 (thoughts=0) | cost=$0.000399
+[2026-12-30T02:59:50.198Z] [LOG] 🧭 [PDF-ROLE-LLM] "October 2024 (IAL) MS.pdf" -> role=mark_scheme | board=Pearson Edexcel | code=WEC13/01 | series=October 2024
+[2026-12-30T02:59:50.198Z] [LOG] ⚡ [PRE-INSPECT] PDF "October 2024 (IAL) MS.pdf" (23 page(s), digital Mark Scheme already identified via text LLM: Pearson Edexcel WEC13/01) -> skipping 96-DPI rasterization & Vision call
+[2026-12-30T02:59:50.202Z] [LOG] 📄 [PRE-INSPECT FILE] October 2024 (IAL) MS.pdf (application/pdf, 352KB, 23p) | role=mark_scheme | subj=Economics | hw=false | printedQ=true | firstQ=N/A | obs="Digital mark scheme PDF (identified via text LLM)"
+[2026-12-30T02:59:50.204Z] [LOG] ✅ [PRE-INSPECT] Complete in 0.95s | status=action_needed | docType=mark_scheme_only | msSource=user_attached | board=Pearson Edexcel | subject=Economics | paper=WEC13/01 | series=N/A | reqs=1 | tokens=713 | cost=$0.000399
+[2026-12-30T02:59:50.205Z] [LOG] 
+📊 [PRE-INSPECT USAGE]
+
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |          629 |                   84 |      1 |    $0.000399 |      0.04
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |          629 |                   84 |      1 |    $0.000399 |      0.04
+=========================================================================================================================
+
+
+================================================================================
+TURN 2: PRE_INSPECT | 2026-12-30T03:00:30.328Z | Model: lite | Status: OK | Duration: 4.4s
+Submission ID: pi-1798599630326-1ae77e9d688e
+Student Input:
+October 2024 (IAL) MS.pdf (352KB), October 2024 (IAL) QP.pdf (2031KB)
+Raw AI Response:
+[READY | student_work] Pearson Edexcel · WEC13/01 · October 2024 · Economics · Using your attached mark scheme · Ready to mark
+--------------------------------------------------------------------------------
+[2026-12-30T03:00:25.959Z] [LOG] 
+🔍 [PRE-INSPECT] Starting pre-inspection for 2 file(s) (user: 1l0ugBbBMpgKQ8P4bK28fd01Mow2, plan: ultra)...
+[2026-12-30T03:00:26.104Z] [LOG] ⚡ [PRE-INSPECT CACHE HIT] Reusing recent pre-inspect for "October 2024 (IAL) MS.pdf" (0ms, 0 LLM calls)
+[2026-12-30T03:00:26.629Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=921 out=58 (thoughts=0) | cost=$0.000421
+[2026-12-30T03:00:26.629Z] [LOG] 🧭 [PDF-ROLE-LLM] "October 2024 (IAL) QP.pdf" -> role=student_paper | board=Pearson Edexcel | code=WEC13/01 | series=October 2024
+[2026-12-30T03:00:26.630Z] [LOG] 📄 [PRE-INSPECT] PDF "October 2024 (IAL) QP.pdf" (32 page(s)) -> sampling page indices [0, 2, 16] at 96 DPI
+[2026-12-30T03:00:26.632Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-30T03:00:26.683Z] [LOG] ✨ [PDF-REPAIR] Validated 32 pages. Ready for chunked rasterization.
+[2026-12-30T03:00:26.684Z] [LOG] ✂️ [PDF Processing] Pre-rasterization filter: rasterizing 3/32 selected page(s).
+[2026-12-30T03:00:29.045Z] [LOG] ✅ [PDF Processing] Converted 3 pages at 96 DPI in 2.41s.
+[2026-12-30T03:00:30.278Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=5,373 out=232 (thoughts=0) | cost=$0.002192
+[2026-12-30T03:00:30.324Z] [LOG] 📄 [PRE-INSPECT FILE] October 2024 (IAL) QP.pdf (application/pdf, 2031KB, 32p) | role=student_paper | subj=Economics | hw=true | printedQ=true | firstQ=4 | obs="Clean front cover of Pearson Edexcel Economics exam paper. / Clear printed exam page with two Economics multiple choice questions." | snippet="The table shows the total costs of a clothing manufacturer producing jeans at / Write the answer to your FIRST chosen question here."
+[2026-12-30T03:00:30.327Z] [LOG] ✅ [PRE-INSPECT] Complete in 4.37s | status=ready | docType=student_work | msSource=user_attached | board=Pearson Edexcel | subject=Economics | paper=WEC13/01 | series=October 2024 | reqs=2 | tokens=6,584 | cost=$0.002613
+[2026-12-30T03:00:30.328Z] [LOG] 
+📊 [PRE-INSPECT USAGE]
+
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |        6,294 |                  290 |      2 |    $0.002613 |      0.26
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |        6,294 |                  290 |      2 |    $0.002613 |      0.26
+=========================================================================================================================
+
+
+================================================================================
+TURN 3: PRE_INSPECT | 2026-12-30T03:01:52.960Z | Model: lite | Status: OK | Duration: 3.3s
+Submission ID: pi-1798599712957-b808a4c1da83
+Student Input:
+October 2024 (IAL) MS.pdf (352KB), October 2024 (IAL) QP.pdf (2031KB), Untitled document-6.pdf (3015KB)
+Raw AI Response:
+[READY | student_work] Pearson Edexcel · WEC13/01 · October 2024 · Economics · Using your attached mark scheme · Ready to mark
+--------------------------------------------------------------------------------
+[2026-12-30T03:01:49.623Z] [LOG] 
+🔍 [PRE-INSPECT] Starting pre-inspection for 3 file(s) (user: 1l0ugBbBMpgKQ8P4bK28fd01Mow2, plan: ultra)...
+[2026-12-30T03:01:49.811Z] [LOG] ⚡ [PRE-INSPECT CACHE HIT] Reusing recent pre-inspect for "October 2024 (IAL) MS.pdf" (0ms, 0 LLM calls)
+[2026-12-30T03:01:49.813Z] [LOG] ⚡ [PRE-INSPECT CACHE HIT] Reusing recent pre-inspect for "October 2024 (IAL) QP.pdf" (0ms, 0 LLM calls)
+[2026-12-30T03:01:50.335Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=900 out=65 (thoughts=0) | cost=$0.000432
+[2026-12-30T03:01:50.335Z] [LOG] 🧭 [PDF-ROLE-LLM] "Untitled document-6.pdf" -> role=student_paper | board=- | code=- | series=-
+[2026-12-30T03:01:50.336Z] [LOG] 📄 [PRE-INSPECT] PDF "Untitled document-6.pdf" (8 page(s)) -> sampling page indices [0, 2, 4] at 96 DPI
+[2026-12-30T03:01:50.337Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-30T03:01:50.343Z] [LOG] ✨ [PDF-REPAIR] Validated 8 pages. Ready for chunked rasterization.
+[2026-12-30T03:01:50.343Z] [LOG] ✂️ [PDF Processing] Pre-rasterization filter: rasterizing 3/8 selected page(s).
+[2026-12-30T03:01:51.665Z] [LOG] ✅ [PDF Processing] Converted 3 pages at 96 DPI in 1.33s.
+[2026-12-30T03:01:52.920Z] [LOG] 🤖 [LLM-EXEC] phase=preInspect     | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=5,373 out=160 (thoughts=0) | cost=$0.002012
+[2026-12-30T03:01:52.955Z] [LOG] 📄 [PRE-INSPECT FILE] Untitled document-6.pdf (application/pdf, 3015KB, 8p) | role=student_paper | subj=Business Studies | hw=true | printedQ=true | firstQ=9 | obs="Clear black and white student response page with a graph and typed text. / Clear black and white student script page with diagrams and typed text." | snippet="Question 9 Government intervention is when governments take actions to influence the allocation / SECTION C Answer TWO questions from this section. In 2020 thre"
+[2026-12-30T03:01:52.959Z] [LOG] ✅ [PRE-INSPECT] Complete in 3.33s | status=ready | docType=student_work | msSource=user_attached | board=Pearson Edexcel | subject=Economics | paper=WEC13/01 | series=October 2024 | reqs=2 | tokens=6,498 | cost=$0.002444
+[2026-12-30T03:01:52.959Z] [LOG] 
+📊 [PRE-INSPECT USAGE]
+
+=========================================================================================================================
+📊 [UsageTracker] Execution Audit Summary (Requested: fast)
+-------------------------------------------------------------------------------------------------------------------------
+ Phase              | Model(s) Executed         |    In Tokens |       Out (Thoughts) |   Reqs |     Cost ($) |   Credits
+-------------------------------------------------------------------------------------------------------------------------
+ Pre-Inspect        | gemini-3.5-flash-lite     |        6,273 |                  225 |      2 |    $0.002444 |      0.24
+-------------------------------------------------------------------------------------------------------------------------
+ TOTAL              | -                         |        6,273 |                  225 |      2 |    $0.002444 |      0.24
+=========================================================================================================================
+
+📊 [FUNNEL] marking_submit_clicked | 1l0ugBbBMpgKQ8P4bK28fd01Mow2 | isGuest=false | files=3 | ms=true
+
+================================================================================
+TURN 4: MARKING | 2026-12-30T03:02:53.912Z | Model: fast | Status: FAILED | Duration: 31.8s
+Submission ID: sub-1798599724720-v3hjea
+Error: Ambiguous mark scheme pairing for "October 2024 (IAL) MS.pdf" across 2 student PDFs.
+Student Input:
+I uploaded the 20 markers in the separated document  -unitoitled document 6, I didn't do the mcq assume its all correct mark the attempted Only mark attempted questions.
+--------------------------------------------------------------------------------
+[2026-12-30T03:02:16.168Z] [LOG] 
+🔄 ========== UNIFIED PIPELINE START ==========
+[2026-12-30T03:02:16.168Z] [LOG] 🔄 ============================================
+
+[2026-12-30T03:02:16.183Z] [LOG] ✅ [INPUT VALIDATION] COMPLETED in 0.0s (VALIDATION)
+[2026-12-30T03:02:16.410Z] [LOG] 📄 [INTAKE-PDF-TEXT] "Untitled document-6.pdf": 8p | digital=true (bornDigital=true, nonEmpty=5/8, chars=7,180)
+[2026-12-30T03:02:16.484Z] [LOG] 📄 [INTAKE-PDF-TEXT] "October 2024 (IAL) MS.pdf": 23p | digital=true (bornDigital=true, nonEmpty=23/23, chars=28,190)
+[2026-12-30T03:02:16.783Z] [LOG] 📄 [INTAKE-PDF-TEXT] "October 2024 (IAL) QP.pdf": 32p | digital=true (bornDigital=true, nonEmpty=32/32, chars=132,554)
+[2026-12-30T03:02:16.784Z] [LOG] [INPUT TYPE] Detected: Multiple PDFs (3 files)
+[2026-12-30T03:02:16.859Z] [LOG] ⏭️  [DEFERRED-MS-PDF] Holding Mark Scheme PDF "October 2024 (IAL) MS.pdf" off Stage 1 rasterization until DB pre-check.
+[2026-12-30T03:02:16.863Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-30T03:02:16.871Z] [LOG] 🧼 [PDF-REPAIR] Loading document into pdf-lib to check page count & clean structural metadata...
+[2026-12-30T03:02:16.876Z] [LOG] ✨ [PDF-REPAIR] Validated 8 pages. Ready for chunked rasterization.
+[2026-12-30T03:02:16.925Z] [LOG] ✨ [PDF-REPAIR] Validated 32 pages. Ready for chunked rasterization.
+[2026-12-30T03:02:24.506Z] [LOG] ✅ [PDF Processing] Converted 8 pages at 220 DPI in 7.64s.
+[2026-12-30T03:02:38.841Z] [LOG] ✅ [PDF Processing] Converted 32 pages at 220 DPI in 21.98s.
+[2026-12-30T03:02:38.848Z] [LOG] 📊 [RAW UPLOAD] User 1l0ugBbBMpgKQ8P4bK28fd01Mow2 (ultra) uploaded 40 raw page(s) pre-geometry.
+[2026-12-30T03:02:43.890Z] [LOG] ✅ [VISION ORIENTATION CHECK] COMPLETED in 4.7s (GOOGLE CLOUD VISION)
+[2026-12-30T03:02:43.898Z] [LOG] ♻️ [PRE-INSPECT REUSE] Reused cached geometry for 7 page(s) from token pi-1798599712957-b808a4c1da83 (merged preInspect cost: $0.002444)
+[2026-12-30T03:02:45.797Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,645 out=426 (thoughts=0) | cost=$0.003658
+[2026-12-30T03:02:45.854Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,591 out=680 (thoughts=0) | cost=$0.004277
+[2026-12-30T03:02:46.563Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,893 out=1,000 (thoughts=0) | cost=$0.005168
+[2026-12-30T03:02:46.760Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=8,903 out=1,124 (thoughts=0) | cost=$0.005481
+[2026-12-30T03:02:47.254Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=lite     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=6,877 out=292 (thoughts=0) | cost=$0.002793
+[2026-12-30T03:02:47.261Z] [LOG] 📋 [PRE-FLIGHT AUDIT] Summary: 40 pages | ms=3 | hw=9
+[2026-12-30T03:02:47.933Z] [LOG] 🤖 [LLM-EXEC] phase=preFlight      | req=fast     -> model=gemini-3.5-flash-lite (thinking=NONE) | in=1,362 out=186 (thoughts=0) | cost=$0.000874
+[2026-12-30T03:02:47.935Z] [LOG] 🧠 [INTENT-SCOPE] Resolved marking scope from instruction: Attempted questions only (type=attempted_only)
+[2026-12-30T03:02:47.935Z] [LOG] 🛡️ [BYOMS MODE] Uploaded Marking Scheme enabled alongside 37 non-Maths/English page(s). Enabling Universal Subject Marking!
+[2026-12-30T03:02:47.935Z] [LOG] 📄 [INTERCEPTOR] Page 37 is a Marking Scheme
+[2026-12-30T03:02:47.935Z] [LOG] 📄 [INTERCEPTOR] Page 38 is a Marking Scheme
+[2026-12-30T03:02:47.935Z] [LOG] 📄 [INTERCEPTOR] Page 39 is a Marking Scheme
+[2026-12-30T03:02:47.936Z] [LOG] ✅ [SEMANTIC GEOMETRY CHECK] COMPLETED in 4.0s (FAST (HARDCODED))
+[2026-12-30T03:02:47.941Z] [ERROR] ❌ Pipeline Error: UserFacingError: Ambiguous mark scheme pairing for "October 2024 (IAL) MS.pdf" across 2 student PDFs.
+    at PaperSplitterService.splitIntoPaperBuckets (file:///app/dist/services/marking/PaperSplitterService.js:1164:23)
+    at runSubjectGateAndSplittingStage (file:///app/dist/services/marking/stages/SubjectGateAndSplittingRunner.js:777:51)
+    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)
+    at async MarkingPipelineService.executePipeline (file:///app/dist/services/marking/MarkingPipelineService.js:61:25)
+    at async file:///app/dist/utils/RequestLogCapture.js:59:20
+    at async processMarkingRequest (file:///app/dist/controllers/MarkingController.js:616:28) {
+  code: 'AMBIGUOUS_MARK_SCHEME_PAIRING',
+  category: 'user_fixable',
+  userMessage: 'Could not determine which paper the marking scheme "October 2024 (IAL) MS.pdf" belongs to. Please include the paper code in the marking scheme filename (e.g. 1MA1-1H-MS.pdf) or upload 1 paper + 1 marking scheme at a time.',
+  shouldAlertAdmin: false,
+  requiresUpgrade: false,
+  detectedPaperGroups: undefined
+}

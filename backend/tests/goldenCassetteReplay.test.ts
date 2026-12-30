@@ -193,7 +193,7 @@ describe(
 
     if (!IS_RECORD_MODE && activeSpecs.length === 0) {
       it('has no recorded cassette.json files on disk yet (0 live calls made)', () => {
-        expect(GOLDEN_FOLDER_MANIFEST.length).toBe(14);
+        expect(GOLDEN_FOLDER_MANIFEST.length).toBe(15);
       });
       return;
     }
