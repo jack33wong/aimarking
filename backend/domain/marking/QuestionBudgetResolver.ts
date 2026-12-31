@@ -442,15 +442,29 @@ export function resolveGenericGroupBudget(params: {
     }
 
     // Partial missing child budgets: clear poisoned/incomplete sub-budgets so GUI/prompt don't cap at partial sums.
-    // Preserve authoritative DB/digital parent total when available; otherwise 0 so MarkingTaskFactory can recover.
-    const authoritativeParent = dbParentMarks || digitalParentMarks || 0;
+    // Guard against leaking a "(Total for Question N = X marks)" footer total onto a partial non-initial
+    // letter subset (e.g. lone "7e" continuation without "7a") in Generic Mode.
+    const isPartialNonInitialLetterSubset = (() => {
+      if (childKeys.length === 0) return false;
+      const relParts = childKeys.map((ck) => extractRelativePart(cleanBase, ck).toLowerCase());
+      return relParts.every((p) => /^[a-z]/.test(p)) && !relParts.some((p) => p.startsWith('a'));
+    })();
+    const hasFooterTotalText = groupItems.some((it) =>
+      /total\s+for\s+question\s+\d+\s*(?:=|is)\s*\d+\s*marks?/i.test(String(it?.questionText || ''))
+    );
+    const isGenericFooterLeak =
+      Boolean(masterMatch?.isGeneric) &&
+      isPartialNonInitialLetterSubset &&
+      hasFooterTotalText &&
+      !digitalParentMarks;
+    const authoritativeParent = isGenericFooterLeak ? 0 : (dbParentMarks || digitalParentMarks || 0);
     return {
       baseQuestionNumber: cleanBase,
       totalMarks: authoritativeParent,
       subQuestionMaxScores: {},
       subQuestionTexts: subQTexts,
       hasIncompleteSubQuestionBudgets: true,
-      source: dbParentMarks > 0 ? 'db_qp' : digitalParentMarks > 0 ? 'digital_structure' : 'item_fallback',
+      source: isGenericFooterLeak ? 'item_fallback' : (dbParentMarks > 0 ? 'db_qp' : digitalParentMarks > 0 ? 'digital_structure' : 'item_fallback'),
     };
   }
 

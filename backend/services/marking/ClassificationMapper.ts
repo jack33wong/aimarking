@@ -462,7 +462,9 @@ export class ClassificationMapper {
             });
 
             const sortedResults = ClassificationMapper.applyContinuationInheritance(
-                results.sort((a, b) => a.pageIndex - b.pageIndex)
+                ClassificationMapper.resolveBareSubQuestionInheritance(
+                    results.sort((a, b) => a.pageIndex - b.pageIndex)
+                )
             );
 
             const duration = (Date.now() - startTime) / 1000;
@@ -473,6 +475,112 @@ export class ClassificationMapper {
             console.error('❌ [MAPPER] Map Pass failed:', error);
             return [];
         }
+    }
+
+    /**
+     * 🛡️ BIDIRECTIONAL BARE SUB-QUESTION INHERITANCE:
+     * When partial uploads or multi-page essays emit bare sub-part labels without a parent number
+     * (e.g. ["e", "e", "7e"] or ["7d", "e", "e"]), resolve them deterministically against the
+     * adjacent numbered question instead of dropping them into unmapped fallback "Q1".
+     */
+    static resolveBareSubQuestionInheritance(sortedResults: PageMap[]): PageMap[] {
+        if (!Array.isArray(sortedResults) || sortedResults.length < 2) return sortedResults;
+
+        const extractBareSubPart = (raw: string): string | null => {
+            const trimmed = String(raw || '').trim();
+            const m = trimmed.match(/^\(?([a-z]|[a-z][ivx]{1,3}|[ivx]{1,3})\)?$/i);
+            return m ? m[1].toLowerCase() : null;
+        };
+
+        const isPageBareSubPartOnly = (page: PageMap): string | null => {
+            if (!page || page.category === 'metadata' || page.category === 'frontPage' || page.category === 'markScheme') {
+                return null;
+            }
+            if (!Array.isArray(page.questions) || page.questions.length !== 1) return null;
+            const q = page.questions[0];
+            if (!q || (Array.isArray(q.subQuestions) && q.subQuestions.length > 0)) return null;
+            return extractBareSubPart(q.questionNumber);
+        };
+
+        const findMatchingNumberedBase = (page: PageMap, targetPart: string): string | null => {
+            if (!page || page.category === 'metadata' || page.category === 'frontPage' || page.category === 'markScheme') {
+                return null;
+            }
+            const targetLower = targetPart.toLowerCase();
+            for (const q of page.questions || []) {
+                const base = String(q.questionNumber || '').trim().replace(/^0+(?=\d)/, '');
+                if (!/^\d+$/.test(base)) continue;
+                const subs = Array.isArray(q.subQuestions) ? q.subQuestions : [];
+                if (subs.some(s => String(s || '').trim().replace(/[()\s]/g, '').toLowerCase() === targetLower)) {
+                    return base;
+                }
+                const expectedFlat = combineQuestionAndPart(base, targetLower).toLowerCase();
+                if ((page.flatQuestions || []).some(f => String(f || '').trim().toLowerCase() === expectedFlat)) {
+                    return base;
+                }
+            }
+            return null;
+        };
+
+        const findLastNumberedBase = (page: PageMap): string | null => {
+            if (!page || page.category === 'metadata' || page.category === 'frontPage' || page.category === 'markScheme') {
+                return null;
+            }
+            for (let k = (page.questions || []).length - 1; k >= 0; k--) {
+                const base = String(page.questions[k]?.questionNumber || '').trim().replace(/^0+(?=\d)/, '');
+                if (/^\d+$/.test(base)) return base;
+            }
+            return null;
+        };
+
+        // Pass 1 (Forward lookahead): e.g. [e, e, 7e] -> [7e, 7e, 7e]
+        let i = 0;
+        while (i < sortedResults.length) {
+            const targetPart = isPageBareSubPartOnly(sortedResults[i]);
+            if (!targetPart || sortedResults[i].isStandaloneNewAnswer) {
+                i++;
+                continue;
+            }
+            let end = i;
+            while (
+                end + 1 < sortedResults.length &&
+                !sortedResults[end + 1].isStandaloneNewAnswer &&
+                isPageBareSubPartOnly(sortedResults[end + 1]) === targetPart
+            ) {
+                end++;
+            }
+            if (end + 1 < sortedResults.length) {
+                const matchedBase = findMatchingNumberedBase(sortedResults[end + 1], targetPart);
+                if (matchedBase) {
+                    for (let j = i; j <= end; j++) {
+                        sortedResults[j].questions = [{ questionNumber: matchedBase, subQuestions: [targetPart] }];
+                        sortedResults[j].flatQuestions = [combineQuestionAndPart(matchedBase, targetPart)];
+                        console.log(
+                            `   🔗 [MAPPER BARE-SUB-BACKFILL] Global[${sortedResults[j].pageIndex}] ("${targetPart}") -> "${combineQuestionAndPart(matchedBase, targetPart)}" from Global[${sortedResults[end + 1].pageIndex}]`
+                        );
+                    }
+                }
+            }
+            i = end + 1;
+        }
+
+        // Pass 2 (Backward lookbehind): e.g. [7d, e, e] -> [7d, 7e, 7e]
+        for (let idx = 1; idx < sortedResults.length; idx++) {
+            const curr = sortedResults[idx];
+            if (curr.isStandaloneNewAnswer) continue;
+            const targetPart = isPageBareSubPartOnly(curr);
+            if (!targetPart) continue;
+            const prevBase = findLastNumberedBase(sortedResults[idx - 1]);
+            if (prevBase) {
+                curr.questions = [{ questionNumber: prevBase, subQuestions: [targetPart] }];
+                curr.flatQuestions = [combineQuestionAndPart(prevBase, targetPart)];
+                console.log(
+                    `   🔗 [MAPPER BARE-SUB-BACKFILL] Global[${curr.pageIndex}] ("${targetPart}") -> "${combineQuestionAndPart(prevBase, targetPart)}" from Global[${sortedResults[idx - 1].pageIndex}]`
+                );
+            }
+        }
+
+        return sortedResults;
     }
 
     /**
@@ -829,6 +937,9 @@ export class ClassificationMapper {
                 }
             }
         }
+
+        // Resolve any bare sub-question labels (e.g. [e, e, 7e] or [7d, e, e]) before handwriting continuity promotion.
+        ClassificationMapper.resolveBareSubQuestionInheritance(maps);
 
         // Base-question handwriting continuity promotion:
         // If ANY page belonging to base question Q has handwriting, promote ALL pages of Q to `questionAnswer`.

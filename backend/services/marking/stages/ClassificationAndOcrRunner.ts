@@ -35,7 +35,7 @@ import {
     extractQualTierAndPaperNumberFromGeometry,
     type CoverExamMetadata
 } from '../../../domain/curriculum/index.js';
-import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers, isContinuationHeaderOnly } from './ClassificationMappingStage.js';
+import { extractLeadingBaseQNum, getInstanceMinWeight, isUnnumberedQuestionLabel, assignFallbackQuestionNumbers, reconcileOrphanSubQuestionSplits, isContinuationHeaderOnly } from './ClassificationMappingStage.js';
 import { resolveArtifactForFile } from './DocumentIngestor.js';
 import { detectMarkSchemePageFromText } from '../../../domain/marking/MarkSchemePageDetector.js';
 import { backfillSchemeExamDetailsFromCover, parseUploadedMarkScheme, formatUploadedSchemeFileNames } from './SchemeResolver.js';
@@ -1705,6 +1705,13 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
     for (const assignment of fallbackAssignments) {
         console.log(
             `🏷️ [UNNUMBERED-FALLBACK] Page ${assignment.pageIndex + 1} had no visible question number -> assigned Q${assignment.assignedQuestionNumber} (${assignment.reason})`
+        );
+    }
+
+    const orphanReconcile = reconcileOrphanSubQuestionSplits(allQuestions);
+    if (orphanReconcile.mergedCount > 0 || orphanReconcile.reboundCount > 0) {
+        console.log(
+            `🔗 [ORPHAN-SUBQ-RECONCILE] Merged ${orphanReconcile.mergedCount} split orphan sub-question(s), rebound ${orphanReconcile.reboundCount}.`
         );
     }
 

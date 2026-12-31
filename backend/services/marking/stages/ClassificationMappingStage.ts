@@ -948,3 +948,270 @@ export function assignFallbackQuestionNumbers(
 
   return assignments;
 }
+
+function isContinuationOnlyQuestionText(text: string): boolean {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  if (isContinuationHeaderOnly(t)) return true;
+  if (/^\(\s*continued\s*\)\.?$/i.test(t)) return true;
+  if (/^\(?\s*total\s+for\s+question\s+\d+\s*(?:=|is)\s*\d+\s*marks?\s*\)?\.?$/i.test(t)) return true;
+  return false;
+}
+
+function normalizeRelativeSubPart(rawPart: unknown, baseNum: string): string {
+  let clean = String(rawPart ?? '').trim().replace(/[()\s.]/g, '').toLowerCase();
+  if (!clean) return '';
+  const baseLower = String(baseNum || '').trim().toLowerCase();
+  if (baseLower && clean.startsWith(baseLower) && /^[a-z]/i.test(clean.slice(baseLower.length))) {
+    clean = clean.slice(baseLower.length);
+  }
+  return clean;
+}
+
+function getSingleLetterSubPart(q: any): { part: string; subObj: any } | null {
+  if (!q || !Array.isArray(q.subQuestions) || q.subQuestions.length !== 1) return null;
+  const subObj = q.subQuestions[0];
+  if (!subObj || typeof subObj !== 'object') return null;
+  const baseNum = getScopedBaseQuestionNumber(String(q.questionNumber || ''));
+  const part = normalizeRelativeSubPart(subObj.part || subObj.questionNumber, baseNum);
+  if (!part || !/^(?:[a-z]|[a-z](?:i{1,3}|iv))$/i.test(part)) return null;
+  return { part: part.toLowerCase(), subObj };
+}
+
+function hasExplicitPrintedParentNumber(q: any, baseNum: string): boolean {
+  const cleanBase = String(baseNum || '').replace(/^[ps]\d+[·\-]/i, '').trim();
+  if (!cleanBase || !/^\d+$/.test(cleanBase)) return false;
+  const texts: string[] = [];
+  if (typeof q?.text === 'string' && q.text.trim()) texts.push(q.text.trim());
+  if (Array.isArray(q?.subQuestions)) {
+    for (const sq of q.subQuestions) {
+      if (typeof sq?.text === 'string' && sq.text.trim()) texts.push(sq.text.trim());
+    }
+  }
+  const escaped = cleanBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const explicitPatterns = [
+    new RegExp(`^\\s*question\\s+${escaped}\\b`, 'i'),
+    new RegExp(`^\\s*q\\.?\\s*${escaped}\\b`, 'i'),
+    new RegExp(`^\\s*${escaped}\\s*\\([a-z]\\)`, 'i'),
+    new RegExp(`^\\s*${escaped}\\s*\\.\\s*\\d+`, 'i'),
+    new RegExp(`\\btotal\\s+for\\s+question\\s+${escaped}\\b`, 'i'),
+  ];
+  return texts.some((txt) => explicitPatterns.some((re) => re.test(txt)));
+}
+
+function collectQuestionPageIndices(q: any, fallbackIdx: number = 0): number[] {
+  const pages = new Set<number>();
+  if (Array.isArray(q?.sourceImageIndices)) {
+    for (const p of q.sourceImageIndices) {
+      if (typeof p === 'number' && Number.isFinite(p)) pages.add(p);
+    }
+  }
+  if (typeof q?.sourceImageIndex === 'number' && Number.isFinite(q.sourceImageIndex)) {
+    pages.add(q.sourceImageIndex);
+  }
+  if (typeof q?.pageIndex === 'number' && Number.isFinite(q.pageIndex)) {
+    pages.add(q.pageIndex);
+  }
+  if (Array.isArray(q?.subQuestions)) {
+    for (const sq of q.subQuestions) {
+      if (Array.isArray(sq?.sourceImageIndices)) {
+        for (const p of sq.sourceImageIndices) {
+          if (typeof p === 'number' && Number.isFinite(p)) pages.add(p);
+        }
+      }
+      if (typeof sq?.pageIndex === 'number' && Number.isFinite(sq.pageIndex)) {
+        pages.add(sq.pageIndex);
+      }
+    }
+  }
+  if (pages.size === 0) pages.add(fallbackIdx);
+  return Array.from(pages).sort((a, b) => a - b);
+}
+
+function extractSinglePrintedMarkFromText(text?: string): number {
+  const t = String(text || '');
+  if (!t) return 0;
+  const m =
+    t.match(/\[\s*(\d{1,2})\s*marks?\s*\]/i) ||
+    t.match(/\(\s*(\d{1,2})\s*marks?\s*\)/i) ||
+    t.match(/\(\s*(\d{1,2})\s*\)\s*$/m);
+  if (!m) return 0;
+  const val = parseInt(m[1], 10);
+  return Number.isFinite(val) && val > 0 && val <= 45 ? val : 0;
+}
+
+/**
+ * Deterministic post-classification / post-scheme structural reconciliation:
+ * - Pass A: Merges orphan/synthetic split sub-parts (e.g. Q1[1e] on p0–p1 + Q7[7e "(continued)"] on p2)
+ *   into a single unified Q7[7e] keeping printed prompt & all work lines in physical page order.
+ * - Pass B: When an uploaded Mark Scheme is present, rebinds an orphan sub-part (e.g. Q1[1e] 14m)
+ *   to the uniquely matching scheme key (e.g. 7e 14m) if no explicit printed parent number exists.
+ */
+export function reconcileOrphanSubQuestionSplits(
+  questions: any[],
+  opts?: { uploadedSchemeQuestions?: Record<string, any> }
+): { mergedCount: number; reboundCount: number } {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return { mergedCount: 0, reboundCount: 0 };
+  }
+
+  let mergedCount = 0;
+  let reboundCount = 0;
+  const indicesToRemove = new Set<number>();
+
+  // Pass A: Adjacent Split Merge (e.g. Q1[e] + Q7[e (continued)] -> Q7[e])
+  const indexed = questions
+    .map((q, idx) => {
+      const pages = collectQuestionPageIndices(q, idx);
+      return { q, idx, minPage: pages[0], maxPage: pages[pages.length - 1], pages };
+    })
+    .sort((a, b) => a.minPage - b.minPage || a.idx - b.idx);
+
+  for (let i = 0; i < indexed.length - 1; i++) {
+    const early = indexed[i];
+    if (indicesToRemove.has(early.idx)) continue;
+    const later = indexed[i + 1];
+    if (indicesToRemove.has(later.idx)) continue;
+
+    const baseEarly = getScopedBaseQuestionNumber(String(early.q?.questionNumber || ''));
+    const baseLater = getScopedBaseQuestionNumber(String(later.q?.questionNumber || ''));
+    if (!baseEarly || !baseLater || baseEarly === baseLater) continue;
+
+    const earlySub = getSingleLetterSubPart(early.q);
+    const laterSub = getSingleLetterSubPart(later.q);
+    if (!earlySub || !laterSub || earlySub.part !== laterSub.part) continue;
+
+    const earlyIsOrphan =
+      early.q.isSyntheticQuestionNumber === true ||
+      (!hasExplicitPrintedParentNumber(early.q, baseEarly) && earlySub.part !== 'a');
+    if (!earlyIsOrphan) continue;
+
+    const contiguous = later.minPage <= early.maxPage + 1 && later.minPage >= early.minPage;
+    if (!contiguous) continue;
+
+    const laterIsContinuationOnly =
+      isContinuationOnlyQuestionText(later.q.text || '') &&
+      isContinuationOnlyQuestionText(laterSub.subObj.text || '');
+    if (!laterIsContinuationOnly) continue;
+
+    // Merge early into later (keep baseLater as the authoritative parent number)
+    const earlyQText = String(early.q.text || '').trim();
+    const earlySubText = String(earlySub.subObj.text || '').trim();
+    later.q.text = earlyQText && !isContinuationOnlyQuestionText(earlyQText) ? earlyQText : '';
+    laterSub.subObj.text = earlySubText && !isContinuationOnlyQuestionText(earlySubText) ? earlySubText : earlySubText || laterSub.subObj.text;
+    laterSub.subObj.part = earlySub.part;
+
+    const mergedWorkLines = [
+      ...(Array.isArray(earlySub.subObj.studentWorkLines) ? earlySub.subObj.studentWorkLines : []),
+      ...(Array.isArray(laterSub.subObj.studentWorkLines) ? laterSub.subObj.studentWorkLines : []),
+    ];
+    laterSub.subObj.studentWorkLines = mergedWorkLines;
+
+    const mergedParentWorkLines = [
+      ...(Array.isArray(early.q.studentWorkLines) ? early.q.studentWorkLines : []),
+      ...(Array.isArray(later.q.studentWorkLines) ? later.q.studentWorkLines : []),
+    ];
+    if (mergedParentWorkLines.length > 0) {
+      later.q.studentWorkLines = mergedParentWorkLines;
+    }
+
+    const earlyWorkStr = String(early.q.studentWork || '').trim();
+    const laterWorkStr = String(later.q.studentWork || '').trim();
+    if (earlyWorkStr || laterWorkStr) {
+      later.q.studentWork = [earlyWorkStr, laterWorkStr].filter(Boolean).join('\n');
+    }
+
+    const earlySubPages = collectQuestionPageIndices(earlySub.subObj, early.minPage);
+    const laterSubPages = collectQuestionPageIndices(laterSub.subObj, later.minPage);
+    const mergedSubPages = Array.from(new Set([...earlySubPages, ...laterSubPages])).sort((a, b) => a - b);
+    laterSub.subObj.sourceImageIndices = mergedSubPages;
+    laterSub.subObj.pageIndex = mergedSubPages[0];
+
+    const mergedAllPages = Array.from(new Set([...early.pages, ...later.pages])).sort((a, b) => a - b);
+    later.q.sourceImageIndices = mergedAllPages;
+    later.q.sourceImageIndex = mergedAllPages[0];
+    later.q.pageIndex = mergedAllPages[0];
+
+    if (early.q.hasStudentDrawing || earlySub.subObj.hasStudentDrawing) {
+      later.q.hasStudentDrawing = true;
+      laterSub.subObj.hasStudentDrawing = laterSub.subObj.hasStudentDrawing || earlySub.subObj.hasStudentDrawing;
+    }
+    const mergedDrawings = [
+      ...(Array.isArray(early.q.studentDrawingPages) ? early.q.studentDrawingPages : []),
+      ...(Array.isArray(later.q.studentDrawingPages) ? later.q.studentDrawingPages : []),
+    ];
+    if (mergedDrawings.length > 0) {
+      later.q.studentDrawingPages = mergedDrawings.sort((a: any, b: any) => (a?.pageIndex ?? 0) - (b?.pageIndex ?? 0));
+    }
+
+    // Update bounds so a 3-way chain merges cleanly if present
+    later.minPage = mergedAllPages[0];
+    later.maxPage = mergedAllPages[mergedAllPages.length - 1];
+    later.pages = mergedAllPages;
+    delete later.q.isSyntheticQuestionNumber;
+
+    indicesToRemove.add(early.idx);
+    mergedCount++;
+  }
+
+  if (indicesToRemove.size > 0) {
+    const kept = questions.filter((_, idx) => !indicesToRemove.has(idx));
+    questions.length = 0;
+    questions.push(...kept);
+  }
+
+  // Pass B: Uploaded MS Orphan Rebinding
+  const msQuestions = opts?.uploadedSchemeQuestions;
+  if (msQuestions && typeof msQuestions === 'object' && Object.keys(msQuestions).length > 0) {
+    const schemeEntries: Array<{ rawKey: string; base: string; part: string; totalMarks: number }> = [];
+    for (const [rawKey, entry] of Object.entries(msQuestions)) {
+      const cleanKey = String(rawKey || '').trim().replace(/^q/i, '').replace(/^0+(?=\d)/, '');
+      const base = getScopedBaseQuestionNumber(cleanKey);
+      if (!base) continue;
+      const part = normalizeRelativeSubPart(cleanKey, base);
+      const totalMarks = Number((entry as any)?.totalMarks ?? (entry as any)?.maxMarks ?? (entry as any)?.marks ?? 0) || 0;
+      schemeEntries.push({ rawKey, base, part, totalMarks });
+    }
+
+    const existingBases = new Set(
+      questions
+        .map((q) => getScopedBaseQuestionNumber(String(q?.questionNumber || '')))
+        .filter(Boolean)
+    );
+
+    for (const q of questions) {
+      if (!q) continue;
+      const baseQ = getScopedBaseQuestionNumber(String(q.questionNumber || ''));
+      if (!baseQ) continue;
+      const alreadyMatchesScheme = schemeEntries.some((se) => se.base === baseQ);
+      if (alreadyMatchesScheme) continue;
+
+      const singleSub = getSingleLetterSubPart(q);
+      if (!singleSub) continue;
+
+      const isOrphan =
+        q.isSyntheticQuestionNumber === true ||
+        (!hasExplicitPrintedParentNumber(q, baseQ) && singleSub.part !== 'a');
+      if (!isOrphan) continue;
+
+      const candidates = schemeEntries.filter(
+        (se) => se.part === singleSub.part && !existingBases.has(se.base)
+      );
+      if (candidates.length !== 1) continue;
+
+      const cand = candidates[0];
+      const printedMarks = extractSinglePrintedMarkFromText(singleSub.subObj.text || q.text);
+      if (printedMarks > 0 && cand.totalMarks > 0 && printedMarks !== cand.totalMarks) {
+        continue;
+      }
+
+      existingBases.delete(baseQ);
+      existingBases.add(cand.base);
+      q.questionNumber = cand.base;
+      delete q.isSyntheticQuestionNumber;
+      reboundCount++;
+    }
+  }
+
+  return { mergedCount, reboundCount };
+}

@@ -29,6 +29,21 @@ export function isRecitationBlockError(error: any): boolean {
   return msg.includes('recitation') || msg.includes('promptfeedback') || msg.includes('blockreason');
 }
 
+export function shouldUseDirectSmallBatchClassification(params: {
+  imageCount: number;
+  isMapperMocked: boolean;
+  isVerbatimProse: boolean;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  const env = params.env || process.env;
+  if (params.isMapperMocked) return false;
+  if (!(params.imageCount > 0 && params.imageCount <= 5)) return false;
+  if (params.isVerbatimProse) return false;
+  if (env.DISABLE_SMALL_UPLOAD_MAPPER_SKIP === 'true') return false;
+  if (env.NODE_ENV === 'test' && env.FORCE_SMALL_UPLOAD_DIRECT_BATCH !== 'true') return false;
+  return true;
+}
+
 export interface OptionalQuestionGroup {
   questions: string[]; // Base question numbers in this mutually-exclusive group (e.g. ["6", "7"])
   choose: number;      // How many questions a student must answer from this group (e.g. 1)
@@ -365,12 +380,11 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         const { ClassificationMapper } = await import('./ClassificationMapper.js');
         const mapperFn = ClassificationMapper.mapQuestionsToPages as any;
         const isMapperMocked = Boolean(mapperFn?._isMockFunction || mapperFn?.mock);
-        const shouldSkipSmallUploadMapper =
-          !isMapperMocked &&
-          images.length <= 5 &&
-          !isVerbatimProse &&
-          !allowDuplicateQuestionScoping &&
-          process.env.DISABLE_SMALL_UPLOAD_MAPPER_SKIP !== 'true';
+        const shouldSkipSmallUploadMapper = shouldUseDirectSmallBatchClassification({
+          imageCount: images.length,
+          isMapperMocked,
+          isVerbatimProse,
+        });
 
         if (shouldSkipSmallUploadMapper) {
           isDirectSmallBatchMode = true;
@@ -633,8 +647,32 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       } else {
         const sortedUnmapped = [...unmappedContentPages].sort((a, b) => a.pageIndex - b.pageIndex);
         let pendingContigPages: number[] = [];
+        const findAdjacentQaTask = (targetPageIdx: number, direction: 'prev' | 'next') => {
+          const candidates = markingTasks.filter(
+            t =>
+              !(t as any).isFullPage &&
+              Array.isArray(t.pageIndices) &&
+              t.pageIndices.length > 0 &&
+              t.pageIndices.every(p => (pageCategoryMap.get(p) || 'questionAnswer') !== 'questionOnly')
+          );
+          if (direction === 'prev') {
+            return candidates
+              .sort((a, b) => b.pageIndices[b.pageIndices.length - 1] - a.pageIndices[a.pageIndices.length - 1])
+              .find(t => t.pageIndices[t.pageIndices.length - 1] === targetPageIdx - 1);
+          }
+          return candidates
+            .sort((a, b) => a.pageIndices[0] - b.pageIndices[0])
+            .find(t => t.pageIndices[0] === targetPageIdx + 1);
+        };
         const flushContig = () => {
           if (pendingContigPages.length === 0) return;
+          const lastPage = pendingContigPages[pendingContigPages.length - 1];
+          const nextTask = findAdjacentQaTask(lastPage, 'next');
+          if (nextTask && nextTask.pageIndices.length + pendingContigPages.length <= 6) {
+            nextTask.pageIndices = Array.from(new Set([...pendingContigPages, ...nextTask.pageIndices])).sort((a, b) => a - b);
+            pendingContigPages = [];
+            return;
+          }
           const firstPageNum = pendingContigPages[0] + 1;
           markingTasks.push({
             questionNumber: `Page ${firstPageNum}`,
@@ -647,14 +685,18 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         for (const map of sortedUnmapped) {
           if (map.category === 'questionAnswer') {
             // Try attaching to an immediately preceding questionAnswer task (if <= 6 pages total)
-            const prevTask = [...markingTasks]
-              .filter(t => !(t as any).isFullPage && Array.isArray(t.pageIndices) && t.pageIndices.length > 0 && t.pageIndices.every(p => (pageCategoryMap.get(p) || 'questionAnswer') !== 'questionOnly'))
-              .sort((a, b) => b.pageIndices[b.pageIndices.length - 1] - a.pageIndices[a.pageIndices.length - 1])
-              .find(t => t.pageIndices[t.pageIndices.length - 1] === map.pageIndex - 1);
+            const prevTask = findAdjacentQaTask(map.pageIndex, 'prev');
             if (prevTask && prevTask.pageIndices.length < 6) {
               flushContig();
               prevTask.pageIndices.push(map.pageIndex);
               prevTask.pageIndices.sort((a, b) => a - b);
+              continue;
+            }
+            // Also try attaching forward to an immediately following questionAnswer task (e.g. orphan p0/p1 -> p2 Q7e)
+            const nextTask = findAdjacentQaTask(map.pageIndex, 'next');
+            if (nextTask && pendingContigPages.length === 0 && nextTask.pageIndices.length < 6) {
+              nextTask.pageIndices.push(map.pageIndex);
+              nextTask.pageIndices.sort((a, b) => a - b);
               continue;
             }
             if (pendingContigPages.length > 0 && map.pageIndex === pendingContigPages[pendingContigPages.length - 1] + 1 && pendingContigPages.length < 6) {
@@ -930,11 +972,13 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
           // Put ALL dynamic per-chunk page numbers, question hints, and scoped rules in taskUserPrompt!
           let taskUserPrompt = '';
           if ((task as any).isDirectSmallBatch) {
-            taskUserPrompt = `Classify all ${chunkIndices.length} page(s) in exact order (${chunkIndices.map((idx, localPos) => `Image ${localPos + 1} = Page ${idx + 1}`).join(', ')}) and extract EVERY question, sub-question, printed mark allocation, and student work line visible on each page.\n\n**RULES**:\n- Return exactly ${chunkIndices.length} entries in "pages" in the exact input order.\n- For pages with only cover metadata/instructions/blank space, set "c":"metadata" and "qs":[].\n- Keep nested sub-part labels flat in "sq" (e.g. "ai", "bii").\n- If a page starts with a dangling sub-label (e.g. "(b)" or "(ii)"), infer the parent question number from the previous page.`;
+            taskUserPrompt = `Classify all ${chunkIndices.length} page(s) in exact order (${chunkIndices.map((idx, localPos) => `Image ${localPos + 1} = Page ${idx + 1}`).join(', ')}) and extract EVERY question, sub-question, printed mark allocation, and student work line visible on each page.\n\n**RULES**:\n- Return exactly ${chunkIndices.length} entries in "pages" in the exact input order.\n- For pages with only cover metadata/instructions/blank space, set "c":"metadata" and "qs":[].\n- Keep nested sub-part labels flat in "sq" (e.g. "ai", "bii").\n- If a page starts with a dangling sub-label (e.g. "(b)" or "(ii)"), infer the parent question number from the previous page.\n- If an earlier page starts with a bare sub-label (e.g. "(e)") and a later page in this batch shows its parent number (e.g. "(Total for Question 7 = ...)" or "7e"), assign that SAME parent questionNumber (e.g. "7", part "e") to ALL pages of that response — never invent a phantom "1".\n- If a page genuinely contains two distinct exercises repeating the same printed number, output them as separate question objects in top-to-bottom order.`;
           } else if ((task as any).isFullPage) {
             if (isVerbatimProse && chunkIndices.length > 1) {
               const primaryQNum = `${chunkIndices[0] + 1}`;
               taskUserPrompt = `Analyze Pages ${chunkIndices.map(idx => idx + 1).join(', ')} as ONE CONTINUOUS student response/essay with no printed question numbers. Extract ALL text and student work across all these pages as a single unified question. You MUST set questionNumber to "${primaryQNum}" on EVERY page in the "pages" array.`;
+            } else if (chunkIndices.length > 1) {
+              taskUserPrompt = `Analyze Pages ${chunkIndices.map(idx => idx + 1).join(', ')} together in exact order. If they form one continuous response, keep the same questionNumber across all pages (using any printed question number or "(Total for Question N)" footer visible on any page; otherwise "${chunkIndices[0] + 1}").`;
             } else {
               taskUserPrompt = `Analyze Page ${chunkIndices[0] + 1} (no specific question number detected). Extract ALL text and student work from this page as a single question with questionNumber "${chunkIndices[0] + 1}".`;
             }

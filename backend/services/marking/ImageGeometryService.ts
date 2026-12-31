@@ -157,6 +157,29 @@ export function isMathsMechanicsFalsePositivePhysics(raw: {
     return MATHS_MECHANICS_SIGNATURE_REGEX.test(combinedText);
 }
 
+const EXPLICIT_BUSINESS_PAPER_CODE_REGEX = /\b(1bs0|9bs0|wbs1\d|7132|8132|0450|9609|h431|h031|j204)\b/i;
+const ECONOMICS_SIGNATURE_REGEX = /\b(occupational\s+(?:im)?mobility|geographical\s+(?:im)?mobility|immobility\s+of\s+labour|mobility\s+of\s+labour|market\s+failure|government\s+failure|external\s+costs?|externalities|cross[- ]elasticity|income\s+elasticity|price\s+elasticity\s+of\s+demand|production\s+possibility\s+frontier|aggregate\s+demand|aggregate\s+supply|consumer\s+surplus|producer\s+surplus|ad\s+valorem\s+tax|comparative\s+advantage|monetary\s+policy|fiscal\s+policy|wec1\d|9ec0|8ec0|7136|7135|9708|0455)\b/i;
+
+export function isEconomicsFalsePositiveBusinessStudies(raw: {
+    detected_subject?: string;
+    unsupported_subject_name?: string;
+    visual_observations?: string;
+    evidence_text_snippet?: string;
+    paper_code_hint?: string;
+}): boolean {
+    if (raw.detected_subject !== 'UNSUPPORTED_SUBJECT') return false;
+    const subj = (raw.unsupported_subject_name || '').trim().toLowerCase();
+    if (!/^business(?:\s+studies)?$/i.test(subj)) return false;
+
+    const codeHint = (raw.paper_code_hint || '').trim();
+    if (EXPLICIT_BUSINESS_PAPER_CODE_REGEX.test(codeHint)) return false;
+
+    const combinedText = `${raw.visual_observations || ''} ${raw.evidence_text_snippet || ''} ${codeHint}`;
+    if (EXPLICIT_BUSINESS_PAPER_CODE_REGEX.test(combinedText)) return false;
+
+    return ECONOMICS_SIGNATURE_REGEX.test(combinedText);
+}
+
 export function isRecognizedAcademicSubject(subjectName?: string): boolean {
     if (!subjectName || typeof subjectName !== 'string') return false;
     const clean = subjectName
@@ -324,6 +347,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
      * ONLY when unmistakably NOT educational/exam work: parking/venue notices, arrival rules, personal receipts/invoices, banknotes, selfies, menus, or random photos.
    - **ZERO-FALSE-POSITIVE GUARDS**:
      * **Mechanics & Statistics vs. Physics**: Classify Mechanics (inclined planes, pulleys/pegs, inextensible strings, GPE/KE, friction, kinematics, moments, "Applied Test") & Statistics as \`"MATHS"\` (\`is_supported_doc: true\`), NEVER \`"Physics"\`, UNLESS the page explicitly prints \`"Physics"\` or a Physics paper code (\`8463\`, \`7408\`, \`1PH0\`, \`H556\`) in the header/cover or tests non-Maths physics (circuits, waves, optics, nuclear, thermal, electromagnetism).
+     * **Economics vs. Business Studies**: Classify labour mobility/immobility, market or government failure, externalities, elasticity (PED/YED/XED), consumer/producer surplus, AD/AS, monetary/fiscal policy, tariffs, or PPF as \`"Economics"\` (NEVER \`"Business Studies"\`), UNLESS the page explicitly prints \`"Business"\` or a Business Studies paper code (\`1BS0\`, \`9BS0\`, \`WBS11\`, \`7132\`).
      * **Real-World / Science Contexts & Cover Pages**: Maths/Statistics word problems using science/real-world contexts (bacteria, density, medical trials, car-park fees) or mock invoices/receipts in Maths/Accounting/Business, and official exam cover pages/formula sheets/inserts are ALWAYS academic (classify by subject, NEVER \`"NON_ACADEMIC"\`).
      * **Exam Continuation & Lined Answer Pages**: Blank/lined exam answer sheets or continuation pages (e.g. "Question 8", "Question 8 continued", "Leave blank", "DO NOT WRITE IN THIS AREA", "Turn over") are ALWAYS academic exam pages — NEVER \`"NON_ACADEMIC"\`.
 6. exam_board (string): Official board printed on the page ("Pearson Edexcel", "AQA", "OCR", "WJEC", "Eduqas", "CIE", "IB"), else "".
@@ -498,6 +522,9 @@ Analyze the image and return ONLY valid JSON matching the schema below.
             parsed.is_supported_doc = true;
             parsed.unsupported_subject_name = '';
             parsed.rejection_reason = '';
+        } else if (isEconomicsFalsePositiveBusinessStudies(parsed)) {
+            // Deterministic guard: Economics labour mobility / market failure / macro essays misclassified as Business Studies
+            parsed.unsupported_subject_name = 'Economics';
         } else if (
             parsed.paper_code_hint &&
             /^(8700|1EN0|4EA1|4EB1|J351|C700|0500|0522|0990)\b/i.test(String(parsed.paper_code_hint).trim())

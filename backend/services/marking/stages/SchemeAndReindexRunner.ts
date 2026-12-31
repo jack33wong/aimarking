@@ -5,13 +5,14 @@ import { resolveDuplicateMarkSchemeMapping } from '../DuplicateQuestionScopeServ
 import type { StandardizedPage } from '../../../types/markingRouter.js';
 import { MarkingSchemeOrchestrationService } from '../MarkingSchemeOrchestrationService.js';
 import { hasValidMappedQuestions } from '../MarkingScopeUtils.js';
-import { resolveSubjectProfile } from '../../../config/subjectProfiles.js';
+import { resolveSubjectProfile, computeSubjectGate, type SubjectProfile, type SubjectGate } from '../../../config/subjectProfiles.js';
+import { extractQuestionsFromClassification } from '../MarkingHelpers.js';
 import { verifySchemeAlignment } from '../SchemeAlignmentVerifier.js';
 import { hasSeriesConflict } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import { resolvePaperIdentity, extractQualTierAndPaperNumberFromGeometry } from '../../../domain/curriculum/index.js';
 import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers, resolveCoverPriorityPaperTotal, isSourceBookletOrInsertText } from './IntakePreFlightStage.js';
-import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight } from './ClassificationMappingStage.js';
+import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight, reconcileOrphanSubQuestionSplits } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { resolveArtifactForFile as resolveSharedArtifactForFile } from './DocumentIngestor.js';
 import { backfillSchemeExamDetailsFromCover, resolveSchemeResolution, attachExaminerReportInsights, formatUploadedSchemeFileNames } from './SchemeResolver.js';
@@ -168,6 +169,81 @@ export function shouldClearCoverMetaAfterSchemeMismatch(params: {
     return !hasPhysicalCoverPage;
 }
 
+export function refineSubjectContextFromUploadedScheme(params: {
+    parsedCustomScheme: any;
+    geometryResults: any[];
+    geoSubjectVote?: string;
+    geoPaperCodeHint?: string;
+    customText?: string;
+    uploadedFileNames: string[];
+    subjectProfile: SubjectProfile;
+    subjectGate: SubjectGate;
+    coverMeta?: any;
+}): {
+    subjectProfile: SubjectProfile;
+    subjectGate: SubjectGate;
+    coverMeta: any;
+    changed: boolean;
+} {
+    const parsedSchemeSubject = String(params.parsedCustomScheme?.examDetails?.subject || '').trim();
+    const parsedSchemePaperCode = String(params.parsedCustomScheme?.examDetails?.paperCode || '').trim();
+    const isMeaningfulSubject = Boolean(
+        parsedSchemeSubject && !/^(n\/a|unknown|none|general|general subject|uploaded|custom)$/i.test(parsedSchemeSubject)
+    );
+
+    let nextProfile = params.subjectProfile;
+    let nextGate = params.subjectGate;
+    let nextCoverMeta = params.coverMeta;
+    let changed = false;
+
+    if (isMeaningfulSubject || parsedSchemePaperCode) {
+        const schemeResolvedProfile = resolveSubjectProfile({
+            detectedSubject: params.geoSubjectVote,
+            subject: isMeaningfulSubject ? parsedSchemeSubject : undefined,
+            paperCode: params.geoPaperCodeHint || parsedSchemePaperCode,
+            customText: params.customText,
+            fileNames: params.uploadedFileNames,
+        });
+        if (
+            schemeResolvedProfile.key !== nextProfile.key ||
+            schemeResolvedProfile.displayName !== nextProfile.displayName
+        ) {
+            nextProfile = schemeResolvedProfile;
+            changed = true;
+        }
+    }
+
+    const hasPhysicalCoverPage =
+        Array.isArray(params.geometryResults) &&
+        params.geometryResults.some((g: any) => g?.is_cover_page === true);
+    if (isMeaningfulSubject && (!hasPhysicalCoverPage || !nextCoverMeta?.subject || nextCoverMeta.subject !== parsedSchemeSubject)) {
+        if (!hasPhysicalCoverPage || !nextCoverMeta?.subject) {
+            nextCoverMeta = { ...(nextCoverMeta || {}), subject: parsedSchemeSubject };
+            changed = true;
+        }
+    }
+
+    if (isMeaningfulSubject || parsedSchemePaperCode) {
+        nextGate = computeSubjectGate({
+            geometryResults: params.geometryResults,
+            resolvedProfileKey: nextProfile.key,
+            paperCodeHint: params.geoPaperCodeHint || parsedSchemePaperCode,
+            subjectNameHint: nextProfile.displayName,
+            hasUploadedMarkingScheme: true,
+        });
+        if (nextGate.confident !== params.subjectGate.confident || nextGate.key !== params.subjectGate.key) {
+            changed = true;
+        }
+    }
+
+    return {
+        subjectProfile: nextProfile,
+        subjectGate: nextGate,
+        coverMeta: nextCoverMeta,
+        changed,
+    };
+}
+
 export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, logStep,
@@ -198,22 +274,45 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     if (parsedCustomScheme) {
         backfillSchemeExamDetailsFromCover(parsedCustomScheme, coverMeta);
         inputMarkingScheme = parsedCustomScheme;
-        const parsedSchemeSubject = (parsedCustomScheme as any)?.examDetails?.subject;
-        const parsedSchemePaperCode = (parsedCustomScheme as any)?.examDetails?.paperCode;
-        if (parsedSchemeSubject || parsedSchemePaperCode) {
-            const schemeResolvedProfile = resolveSubjectProfile({
-                detectedSubject: geoSubjectVote,
-                subject: parsedSchemeSubject,
-                paperCode: geoPaperCodeHint || parsedSchemePaperCode,
-                customText: options.customText,
-                fileNames: uploadedFileNames
-            });
-            if (schemeResolvedProfile.key !== subjectProfile.key || schemeResolvedProfile.displayName !== subjectProfile.displayName) {
-                console.log(
-                    `🧭 [SUBJECT-ROUTER] Refined from Uploaded Scheme (subject="${parsedSchemeSubject || 'N/A'}") -> Profile="${schemeResolvedProfile.key}" | Display="${schemeResolvedProfile.displayName}"`
-                );
-                subjectProfile = schemeResolvedProfile;
-            }
+        const refined = refineSubjectContextFromUploadedScheme({
+            parsedCustomScheme,
+            geometryResults,
+            geoSubjectVote,
+            geoPaperCodeHint,
+            customText: options.customText,
+            uploadedFileNames,
+            subjectProfile,
+            subjectGate,
+            coverMeta,
+        });
+        if (refined.changed) {
+            console.log(
+                `🧭 [SUBJECT-ROUTER] Refined from Uploaded Scheme (subject="${(parsedCustomScheme as any)?.examDetails?.subject || 'N/A'}") -> Profile="${refined.subjectProfile.key}" | Display="${refined.subjectProfile.displayName}"`
+            );
+        }
+        subjectProfile = refined.subjectProfile;
+        subjectGate = refined.subjectGate;
+        coverMeta = refined.coverMeta;
+    }
+
+    // Reconcile any cached/upstream orphan sub-question split (e.g. Q1[1e] + Q7[7e continued] or lone Q1[1e] vs MS Q7e)
+    if (
+        inputMarkingScheme &&
+        !inputMarkingSchemeCameFromDb &&
+        typeof inputMarkingScheme === 'object' &&
+        (inputMarkingScheme as any)?.questions &&
+        Array.isArray(allQuestions) &&
+        allQuestions.length > 0
+    ) {
+        const postSchemeReconcile = reconcileOrphanSubQuestionSplits(allQuestions, {
+            uploadedSchemeQuestions: (inputMarkingScheme as any).questions,
+        });
+        if (postSchemeReconcile.mergedCount > 0 || postSchemeReconcile.reboundCount > 0) {
+            console.log(
+                `🔗 [POST-SCHEME-RECONCILE] Merged ${postSchemeReconcile.mergedCount} split orphan sub-question(s), rebound ${postSchemeReconcile.reboundCount} against uploaded marking scheme.`
+            );
+            classificationResult.questions = allQuestions;
+            individualQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
         }
     }
 
@@ -1526,7 +1625,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     // ========================== END: ADD QUESTION DETECTION STAGE ==========================
 
     Object.assign(ctx, {
-        actualModel, totalLLMTokens, inputMarkingScheme, subjectProfile, coverMeta,
+        actualModel, totalLLMTokens, inputMarkingScheme, subjectProfile, subjectGate, coverMeta,
         standardizedPages, allPagesOcrData, allClassificationResults, classificationResult,
         individualQuestions, pageDimensionsMap,
         markingSchemesMap, detectionResults, pageSortMap, oldToNewIndex, dominantPaperHint

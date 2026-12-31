@@ -94,6 +94,10 @@ import {
 import { refineMarkingPolicyWithIntent } from '../services/marking/stages/PolicyCompiler.js';
 import { MarkingPromptService } from '../services/marking/MarkingPromptService.js';
 import { ClassificationService } from '../services/marking/ClassificationService.js';
+import * as ClassificationServiceModule from '../services/marking/ClassificationService.js';
+import * as ClassificationMappingStageModule from '../services/marking/stages/ClassificationMappingStage.js';
+import * as ImageGeometryServiceModule from '../services/marking/ImageGeometryService.js';
+import { MarkingTaskFactory } from '../services/marking/core/MarkingTaskFactory.js';
 import { scopeDuplicateMapperPages } from '../services/marking/DuplicateQuestionScopeService.js';
 import {
   resolveQuestionScoringMode,
@@ -4643,6 +4647,378 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
           geometryResults: [{ is_cover_page: false }],
         })
       ).toBe(false);
+    });
+
+    it('Test 13W: enforces 4-pillar holistic small uploads, bidirectional orphan sub-question merging, footer-total anti-leak, and Economics subject authority', () => {
+      // Pillar 1: shouldUseDirectSmallBatchClassification
+      const shouldDirectFn = (ClassificationServiceModule as any).shouldUseDirectSmallBatchClassification;
+      expect(typeof shouldDirectFn).toBe('function');
+      expect(
+        shouldDirectFn({
+          imageCount: 3,
+          isMapperMocked: false,
+          isVerbatimProse: false,
+          env: { NODE_ENV: 'production' },
+        })
+      ).toBe(true);
+      expect(
+        shouldDirectFn({
+          imageCount: 3,
+          isMapperMocked: false,
+          isVerbatimProse: false,
+          env: { NODE_ENV: 'test', FORCE_SMALL_UPLOAD_DIRECT_BATCH: 'true' },
+        })
+      ).toBe(true);
+      // Safety guards
+      expect(
+        shouldDirectFn({
+          imageCount: 6,
+          isMapperMocked: false,
+          isVerbatimProse: false,
+          env: { NODE_ENV: 'production' },
+        })
+      ).toBe(false);
+      expect(
+        shouldDirectFn({
+          imageCount: 3,
+          isMapperMocked: false,
+          isVerbatimProse: true,
+          env: { NODE_ENV: 'production' },
+        })
+      ).toBe(false);
+      expect(
+        shouldDirectFn({
+          imageCount: 3,
+          isMapperMocked: true,
+          isVerbatimProse: false,
+          env: { NODE_ENV: 'production' },
+        })
+      ).toBe(false);
+      expect(
+        shouldDirectFn({
+          imageCount: 3,
+          isMapperMocked: false,
+          isVerbatimProse: false,
+          env: { NODE_ENV: 'production', DISABLE_SMALL_UPLOAD_MAPPER_SKIP: 'true' },
+        })
+      ).toBe(false);
+      expect(
+        shouldDirectFn({
+          imageCount: 3,
+          isMapperMocked: false,
+          isVerbatimProse: false,
+          env: { NODE_ENV: 'test' },
+        })
+      ).toBe(false);
+
+      // Pillar 2A: ClassificationMapper.resolveBareSubQuestionInheritance
+      const resolveBareFn = (ClassificationMapper as any).resolveBareSubQuestionInheritance;
+      expect(typeof resolveBareFn).toBe('function');
+      const forwardMapped = resolveBareFn([
+        { pageIndex: 0, category: 'questionAnswer', questions: [{ questionNumber: 'e' }], flatQuestions: ['e'] },
+        { pageIndex: 1, category: 'questionAnswer', questions: [{ questionNumber: 'e' }], flatQuestions: ['e'] },
+        { pageIndex: 2, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['e'] }], flatQuestions: ['7e'] },
+      ]);
+      expect(forwardMapped.map((p: any) => p.flatQuestions)).toEqual([['7e'], ['7e'], ['7e']]);
+      expect(forwardMapped.map((p: any) => p.questions[0])).toEqual([
+        { questionNumber: '7', subQuestions: ['e'] },
+        { questionNumber: '7', subQuestions: ['e'] },
+        { questionNumber: '7', subQuestions: ['e'] },
+      ]);
+
+      const backwardMapped = resolveBareFn([
+        { pageIndex: 0, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['d'] }], flatQuestions: ['7d'] },
+        { pageIndex: 1, category: 'questionAnswer', questions: [{ questionNumber: 'e' }], flatQuestions: ['e'] },
+        { pageIndex: 2, category: 'questionAnswer', questions: [{ questionNumber: 'e' }], flatQuestions: ['e'] },
+      ]);
+      expect(backwardMapped.map((p: any) => p.flatQuestions)).toEqual([['7d'], ['7e'], ['7e']]);
+
+      // Safety guard: standalone new answer is NOT merged; distinct numbered questions untouched
+      const guardedMapped = resolveBareFn([
+        { pageIndex: 0, category: 'questionAnswer', isStandaloneNewAnswer: true, questions: [{ questionNumber: 'e' }], flatQuestions: ['e'] },
+        { pageIndex: 1, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['e'] }], flatQuestions: ['7e'] },
+      ]);
+      expect(guardedMapped[0].flatQuestions).toEqual(['e']);
+      const distinctMapped = resolveBareFn([
+        { pageIndex: 0, category: 'questionAnswer', questions: [{ questionNumber: '1', subQuestions: ['a'] }], flatQuestions: ['1a'] },
+        { pageIndex: 1, category: 'questionAnswer', questions: [{ questionNumber: '2', subQuestions: ['a'] }], flatQuestions: ['2a'] },
+      ]);
+      expect(distinctMapped.map((p: any) => p.flatQuestions)).toEqual([['1a'], ['2a']]);
+
+      // Pillar 2B: reconcileOrphanSubQuestionSplits (Adjacent split merge)
+      const reconcileFn = (ClassificationMappingStageModule as any).reconcileOrphanSubQuestionSplits;
+      expect(typeof reconcileFn).toBe('function');
+      const splitQuestions: any[] = [
+        {
+          questionNumber: '1',
+          text: '(e) With reference to Extract C, discuss the policies that have been introduced. (14)',
+          sourceImageIndex: 0,
+          sourceImageIndices: [0, 1],
+          subQuestions: [
+            {
+              part: 'e',
+              text: '(e) With reference to Extract C, discuss the policies that have been introduced. (14)',
+              pageIndex: 0,
+              sourceImageIndices: [0, 1],
+              studentWorkLines: [
+                { text: 'The immobility of labour is a type of market failure.', pageIndex: 0 },
+                { text: 'There', pageIndex: 1 },
+              ],
+            },
+          ],
+        },
+        {
+          questionNumber: '7',
+          text: '(Total for Question 7 = 34 marks)',
+          sourceImageIndex: 2,
+          sourceImageIndices: [2],
+          subQuestions: [
+            {
+              part: 'e',
+              text: '(continued)',
+              pageIndex: 2,
+              sourceImageIndices: [2],
+              studentWorkLines: [
+                { text: 'may be a large number of unskilled workers.', pageIndex: 2 },
+              ],
+            },
+          ],
+        },
+      ];
+      const mergeOutcome = reconcileFn(splitQuestions);
+      expect(mergeOutcome.mergedCount).toBe(1);
+      expect(splitQuestions).toHaveLength(1);
+      expect(splitQuestions[0].questionNumber).toBe('7');
+      expect(splitQuestions[0].sourceImageIndices).toEqual([0, 1, 2]);
+      expect(splitQuestions[0].sourceImageIndex).toBe(0);
+      expect(splitQuestions[0].subQuestions).toHaveLength(1);
+      expect(splitQuestions[0].subQuestions[0].part).toBe('e');
+      expect(splitQuestions[0].subQuestions[0].text).toContain('With reference to Extract C');
+      expect(splitQuestions[0].subQuestions[0].studentWorkLines.map((l: any) => l.text)).toEqual([
+        'The immobility of labour is a type of market failure.',
+        'There',
+        'may be a large number of unskilled workers.',
+      ]);
+
+      // Pillar 2B: Uploaded MS orphan rebinding
+      const orphanMsQuestions: any[] = [
+        {
+          questionNumber: '1',
+          text: '(e) Discuss policies to reduce labour immobility. (14)',
+          sourceImageIndex: 0,
+          sourceImageIndices: [0, 1],
+          subQuestions: [
+            {
+              part: 'e',
+              text: '(e) Discuss policies to reduce labour immobility. (14)',
+              pageIndex: 0,
+              studentWorkLines: [{ text: 'Occupational immobility...', pageIndex: 0 }],
+            },
+          ],
+        },
+      ];
+      const rebindOutcome = reconcileFn(orphanMsQuestions, {
+        uploadedSchemeQuestions: {
+          '7e': { totalMarks: 14 },
+        },
+      });
+      expect(rebindOutcome.reboundCount).toBe(1);
+      expect(orphanMsQuestions[0].questionNumber).toBe('7');
+      expect(orphanMsQuestions[0].subQuestions[0].part).toBe('e');
+
+      // Pillar 2B: Zero-false-positive guard on genuine Q1(1a,1b) + Q7(7e)
+      const genuineDistinct: any[] = [
+        {
+          questionNumber: '1',
+          text: 'Question 1',
+          sourceImageIndex: 0,
+          sourceImageIndices: [0],
+          subQuestions: [
+            { part: 'a', text: 'Define X. (2)', pageIndex: 0 },
+            { part: 'b', text: 'Explain Y. (4)', pageIndex: 0 },
+          ],
+        },
+        {
+          questionNumber: '7',
+          text: 'Question 7',
+          sourceImageIndex: 1,
+          sourceImageIndices: [1],
+          subQuestions: [
+            { part: 'e', text: '(e) Evaluate government intervention. (14)', pageIndex: 1 },
+          ],
+        },
+      ];
+      const distinctOutcome = reconcileFn(genuineDistinct);
+      expect(distinctOutcome.mergedCount).toBe(0);
+      expect(genuineDistinct).toHaveLength(2);
+
+      // Pillar 3A: resolveGenericGroupBudget must NOT leak "(Total for Question 7 = 34 marks)" onto lone 7e
+      const lone7eBudget = resolveGenericGroupBudget({
+        baseQuestionNumber: '7',
+        groupItems: [
+          {
+            rawQNum: '7',
+            questionText: '(Total for Question 7 = 34 marks)',
+            estimatedTextMarks: 34,
+            itemMatch: { marks: 34, parentQuestionMarks: 34, isGeneric: true },
+          },
+          {
+            rawQNum: '7e',
+            questionText: '(continued)',
+            estimatedTextMarks: 0,
+            itemMatch: { marks: 34, parentQuestionMarks: 34, isGeneric: true },
+          },
+        ],
+        masterMatch: { marks: 34, parentQuestionMarks: 34, isGeneric: true },
+      });
+      expect(lone7eBudget.subQuestionMaxScores['7e']).toBeUndefined();
+      expect(lone7eBudget.totalMarks).toBe(0);
+      expect(lone7eBudget.hasIncompleteSubQuestionBudgets).toBe(true);
+
+      // Pillar 3B: MarkingTaskFactory Pass C must NOT equal-split 34 marks onto lone 7e continuation
+      const q7SchemeMap = new Map<string, any>([
+        [
+          '7_Pearson Edexcel_Generic Question',
+          {
+            isGeneric: true,
+            totalMarks: 34,
+            parentQuestionMarks: 34,
+            subQuestionMaxScores: {},
+            subQuestionNumbers: ['7e'],
+          },
+        ],
+      ]);
+      const q7Tasks = MarkingTaskFactory.createTasksFromClassification(
+        {
+          questions: [
+            {
+              questionNumber: '7',
+              text: '(Total for Question 7 = 34 marks)',
+              sourceImageIndex: 0,
+              sourceImageIndices: [0],
+              subQuestions: [
+                {
+                  part: 'e',
+                  text: '(continued)',
+                  pageIndex: 0,
+                  studentWorkLines: [{ text: 'Evaluation...', pageIndex: 0, position: { x: 10, y: 10, width: 80, height: 5 } }],
+                },
+              ],
+            },
+          ],
+        },
+        [
+          {
+            pageIndex: 0,
+            ocrData: {
+              text: '(Total for Question 7 = 34 marks)',
+              mathBlocks: [
+                { text: '(Total for Question 7 = 34 marks)', coordinates: { x: 10, y: 900, width: 300, height: 20 } },
+              ],
+            },
+          },
+        ],
+        q7SchemeMap,
+        new Map([[0, { width: 1000, height: 1000 }]]),
+        [{ pageIndex: 0, imageData: 'img0' }]
+      );
+      expect(q7Tasks).toHaveLength(1);
+      expect(q7Tasks[0].markingScheme.subQuestionMaxScores?.['7e']).toBeUndefined();
+      expect(q7Tasks[0].markingScheme.totalMarks).toBe(0);
+
+      // Pillar 3C: Genuine equal-split preserved for AQA Q1 [4 marks] across 1.1..1.4
+      const aqaQ1SchemeMap = new Map<string, any>([
+        [
+          '1_AQA_Generic Question',
+          {
+            isGeneric: true,
+            totalMarks: 4,
+            parentQuestionMarks: 4,
+            subQuestionMaxScores: {},
+            subQuestionNumbers: ['1.1', '1.2', '1.3', '1.4'],
+          },
+        ],
+      ]);
+      const aqaTasks = MarkingTaskFactory.createTasksFromClassification(
+        {
+          questions: [
+            {
+              questionNumber: '1',
+              text: 'Answer all four parts [4 marks]',
+              sourceImageIndex: 0,
+              sourceImageIndices: [0],
+              subQuestions: [
+                { part: '1.1', text: 'Part 1', pageIndex: 0 },
+                { part: '1.2', text: 'Part 2', pageIndex: 0 },
+                { part: '1.3', text: 'Part 3', pageIndex: 0 },
+                { part: '1.4', text: 'Part 4', pageIndex: 0 },
+              ],
+            },
+          ],
+        },
+        [{ pageIndex: 0, ocrData: { text: 'Answer all four parts [4 marks]', mathBlocks: [] } }],
+        aqaQ1SchemeMap,
+        new Map([[0, { width: 1000, height: 1000 }]]),
+        [{ pageIndex: 0, imageData: 'img0' }]
+      );
+      expect(aqaTasks[0].markingScheme.subQuestionMaxScores).toEqual({
+        '1.1': 1,
+        '1.2': 1,
+        '1.3': 1,
+        '1.4': 1,
+      });
+      expect(aqaTasks[0].markingScheme.totalMarks).toBe(4);
+
+      // Pillar 4A: isEconomicsFalsePositiveBusinessStudies
+      const isEconFpFn = (ImageGeometryServiceModule as any).isEconomicsFalsePositiveBusinessStudies;
+      expect(typeof isEconFpFn).toBe('function');
+      expect(
+        isEconFpFn({
+          detected_subject: 'UNSUPPORTED_SUBJECT',
+          unsupported_subject_name: 'Business Studies',
+          evidence_text_snippet: 'overcome the barrier of occupational immobility.',
+          visual_observations: 'Student exam script discussing labour mobility and market failure.',
+        })
+      ).toBe(true);
+      expect(
+        isEconFpFn({
+          detected_subject: 'UNSUPPORTED_SUBJECT',
+          unsupported_subject_name: 'Business Studies',
+          evidence_text_snippet: 'Explain two advantages of a franchise using SWOT analysis and cash flow forecast.',
+          visual_observations: 'Business studies paper.',
+        })
+      ).toBe(false);
+      expect(
+        isEconFpFn({
+          detected_subject: 'UNSUPPORTED_SUBJECT',
+          unsupported_subject_name: 'Business Studies',
+          paper_code_hint: '1BS0/01',
+          evidence_text_snippet: 'Discuss market failure and externalities.',
+        })
+      ).toBe(false);
+
+      // Pillar 4B: refineSubjectContextFromUploadedScheme
+      const refineSubjFn = (SchemeAndReindexRunnerModule as any).refineSubjectContextFromUploadedScheme;
+      expect(typeof refineSubjFn).toBe('function');
+      const refined = refineSubjFn({
+        parsedCustomScheme: {
+          examDetails: { subject: 'Economics', paperCode: 'P81794A' },
+        },
+        geometryResults: [
+          { detected_subject: 'UNSUPPORTED_SUBJECT', unsupported_subject_name: 'Business Studies', is_cover_page: false },
+          { detected_subject: 'UNSUPPORTED_SUBJECT', unsupported_subject_name: 'Business Studies', is_cover_page: false },
+        ],
+        geoSubjectVote: 'Business Studies',
+        geoPaperCodeHint: 'P81794A',
+        customText: '',
+        uploadedFileNames: ['IMG_7165.jpeg'],
+        subjectProfile: SubjectProfilesModule.resolveSubjectProfile({ subject: 'Business Studies', paperCode: 'P81794A' }),
+        subjectGate: { key: 'BUSINESS', confident: true, explicitVotes: 3, topVotes: 3, reason: '3/3 explicit page votes (BUSINESS)' },
+        coverMeta: { subject: 'Business Studies', paperCode: 'P81794A' },
+      });
+      expect(refined.subjectProfile.displayName).toBe('Economics');
+      expect(refined.coverMeta.subject).toBe('Economics');
+      expect(refined.subjectGate.confident).toBe(false);
     });
   });
 });

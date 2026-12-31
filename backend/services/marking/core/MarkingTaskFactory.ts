@@ -899,7 +899,8 @@ export class MarkingTaskFactory {
                     if (Number(v) > 0) subScores[k] = Number(v);
                 }
 
-                const markBracketRegex = /(?:\[\s*(\d{1,2})\s*marks?\s*\]|\(\s*(\d{1,2})\s*marks?\s*\)|Total\s*(?:for\s*Question\s*\d+\s*is\s*)?(\d{1,2})\s*marks?)/i;
+                const subMarkBracketRegex = /(?:\[\s*(\d{1,2})\s*marks?\s*\]|\(\s*(\d{1,2})\s*marks?\s*\))/i;
+                const parentTotalBracketRegex = /(?:\[\s*(\d{1,2})\s*marks?\s*\]|\(\s*(\d{1,2})\s*marks?\s*\)|Total\s*(?:for\s*Question\s*\d+\s*(?:is|=)\s*)?(\d{1,2})\s*marks?)/i;
 
                 // Pass A: Sequential scan of allOcrBlocks using [PRINTED_INSTRUCTION [Q...]] landmarks on each page
                 let currentSubLbl: string | null = null;
@@ -923,16 +924,16 @@ export class MarkingTaskFactory {
                         }
                     }
                     if (inParentHeader && parentHeaderMarks === 0) {
-                        const pm = txt.match(markBracketRegex);
+                        const pm = txt.match(parentTotalBracketRegex);
                         const parsedPM = pm ? parseInt(pm[1] || pm[2] || pm[3], 10) : 0;
-                        if (parsedPM > 0 && parsedPM <= 30) {
+                        if (parsedPM > 0 && parsedPM <= 45) {
                             parentHeaderMarks = parsedPM;
                         }
                     }
                     if (currentSubLbl && (currentSubPage === null || b.pageIndex === currentSubPage)) {
-                        const m = txt.match(markBracketRegex);
-                        const parsedM = m ? parseInt(m[1] || m[2] || m[3], 10) : 0;
-                        if (parsedM > 0 && parsedM <= 30 && !(subScores[currentSubLbl] > 0)) {
+                        const m = txt.match(subMarkBracketRegex);
+                        const parsedM = m ? parseInt(m[1] || m[2], 10) : 0;
+                        if (parsedM > 0 && parsedM <= 45 && !(subScores[currentSubLbl] > 0)) {
                             subScores[currentSubLbl] = parsedM;
                         }
                     }
@@ -952,9 +953,9 @@ export class MarkingTaskFactory {
                                 (b.coordinates?.y ?? 0) <= (z.endY ?? 99999) + 15
                         );
                         for (const zb of zoneBlocks) {
-                            const m = String(zb.text || '').match(markBracketRegex);
-                            const parsedM = m ? parseInt(m[1] || m[2] || m[3], 10) : 0;
-                            if (parsedM > 0 && parsedM <= 30) {
+                            const m = String(zb.text || '').match(subMarkBracketRegex);
+                            const parsedM = m ? parseInt(m[1] || m[2], 10) : 0;
+                            if (parsedM > 0 && parsedM <= 45) {
                                 subScores[subLbl] = parsedM;
                                 break;
                             }
@@ -974,9 +975,9 @@ export class MarkingTaskFactory {
                                 (b.coordinates?.y ?? 0) <= (z.endY ?? 99999) + 15
                         );
                         for (const zb of zoneBlocks) {
-                            const pm = String(zb.text || '').match(markBracketRegex);
+                            const pm = String(zb.text || '').match(parentTotalBracketRegex);
                             const parsedPM = pm ? parseInt(pm[1] || pm[2] || pm[3], 10) : 0;
-                            if (parsedPM > 0 && parsedPM <= 30) {
+                            if (parsedPM > 0 && parsedPM <= 45) {
                                 parentHeaderMarks = parsedPM;
                                 break;
                             }
@@ -999,9 +1000,9 @@ export class MarkingTaskFactory {
                         (b: any) => b.pageIndex === firstPageIdx && (b.coordinates?.y ?? 0) < minSubStartY
                     );
                     for (const pb of preSubBlocks) {
-                        const pm = String(pb.text || '').match(markBracketRegex);
+                        const pm = String(pb.text || '').match(parentTotalBracketRegex);
                         const parsedPM = pm ? parseInt(pm[1] || pm[2] || pm[3], 10) : 0;
-                        if (parsedPM > 0 && parsedPM <= 30) {
+                        if (parsedPM > 0 && parsedPM <= 45) {
                             parentHeaderMarks = parsedPM;
                             break;
                         }
@@ -1033,9 +1034,30 @@ export class MarkingTaskFactory {
                 const distinctFullSubLabels = Array.from(new Set(
                     subLabelsForQ.filter(lbl => /^\d+(\.[a-z0-9]+|[a-z]+)$/i.test(lbl))
                 ));
+                const isPartialNonInitialLetterSubset = (() => {
+                    if (distinctFullSubLabels.length === 0) return false;
+                    const relParts = distinctFullSubLabels.map((lbl) => {
+                        const stripped = lbl.slice(baseQNum.length).replace(/^\.+/, '').toLowerCase();
+                        return stripped;
+                    });
+                    return relParts.every((p) => /^[a-z]/.test(p)) && !relParts.some((p) => p.startsWith('a'));
+                })();
+                const isQuestionTotalFooter = /total\s+for\s+question\s+\d+\s*(?:=|is)\s*\d+\s*marks?/i.test(
+                    String(group.mainQuestion?.text || '')
+                );
+                const skipEqualSplitForPartialFooter =
+                    isPartialNonInitialLetterSubset ||
+                    (distinctFullSubLabels.length === 1 && isQuestionTotalFooter);
+
                 const anySubHasScore = distinctFullSubLabels.some(lbl => subScores[lbl] > 0);
                 const effectiveParentTotal = parentHeaderMarks || Number(group.markingScheme.totalMarks) || 0;
-                if (!anySubHasScore && distinctFullSubLabels.length > 0 && effectiveParentTotal > 0 && effectiveParentTotal % distinctFullSubLabels.length === 0) {
+                if (
+                    !anySubHasScore &&
+                    !skipEqualSplitForPartialFooter &&
+                    distinctFullSubLabels.length > 0 &&
+                    effectiveParentTotal > 0 &&
+                    effectiveParentTotal % distinctFullSubLabels.length === 0
+                ) {
                     const markPerSub = effectiveParentTotal / distinctFullSubLabels.length;
                     for (const lbl of distinctFullSubLabels) {
                         subScores[lbl] = markPerSub;
@@ -1054,14 +1076,21 @@ export class MarkingTaskFactory {
                         recoveredTotal += subScores[fk];
                     }
                 }
-                if (recoveredTotal === 0 && parentHeaderMarks > 0) {
-                    recoveredTotal = parentHeaderMarks;
-                }
+                if (recoveredTotal === 0 && isPartialNonInitialLetterSubset && isQuestionTotalFooter) {
+                    group.markingScheme.subQuestionMaxScores = {};
+                    group.markingScheme.totalMarks = 0;
+                    group.markingScheme.parentQuestionMarks = 0;
+                    group.markingScheme.hasIncompleteSubQuestionBudgets = true;
+                } else {
+                    if (recoveredTotal === 0 && parentHeaderMarks > 0) {
+                        recoveredTotal = parentHeaderMarks;
+                    }
 
-                group.markingScheme.subQuestionMaxScores = subScores;
-                if (recoveredTotal > 0) {
-                    group.markingScheme.totalMarks = recoveredTotal;
-                    group.markingScheme.parentQuestionMarks = recoveredTotal;
+                    group.markingScheme.subQuestionMaxScores = subScores;
+                    if (recoveredTotal > 0) {
+                        group.markingScheme.totalMarks = recoveredTotal;
+                        group.markingScheme.parentQuestionMarks = recoveredTotal;
+                    }
                 }
             }
 
