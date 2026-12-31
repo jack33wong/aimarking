@@ -410,13 +410,16 @@ export class ScoreAuditor {
         );
 
         let awardedMarks = Number(rubricEvaluation?.awardedMarks ?? parsedFallback.awardedMarks ?? 0);
-        const scoringType = rubricEvaluation?.scoringType || (hasNumericAoBreakdown && aoBreakdown.length > 1 ? 'DUAL_AO_LOR' : 'SINGLE_AO_LOR');
+        const scoringType = rubricEvaluation?.scoringType || rubricEvaluation?.type || (hasNumericAoBreakdown && aoBreakdown.length > 1 ? 'DUAL_AO_LOR' : 'SINGLE_AO_LOR');
 
         if (hasNumericAoBreakdown) {
             let sumAwarded = 0;
             let sumMax = 0;
             let anyExplicitAoAward = false;
             aoBreakdown.forEach(item => {
+                if (item && typeof item === 'object' && !item.ao && typeof item.code === 'string' && item.code.trim()) {
+                    item.ao = item.code.trim();
+                }
                 const rawAward = getAoAwarded(item);
                 if (rawAward !== undefined && rawAward !== null && rawAward !== '' && !Number.isNaN(Number(rawAward))) {
                     anyExplicitAoAward = true;
@@ -503,12 +506,17 @@ export class ScoreAuditor {
             ...(spagObj ? { spag: { ...spagObj, awardedMarks: spagAwarded, maxMarks: spagMax } } : {})
         };
 
+        const fmtLevel = (lvl: any) => {
+            const s = String(lvl ?? '').trim();
+            if (!s) return '';
+            return /^L\d/i.test(s) ? ` (${s.toUpperCase()})` : ` (L${s})`;
+        };
+
         // Ensure a clean, deterministic rubricStamp exists
         if (!updatedEval.rubricStamp || typeof updatedEval.rubricStamp !== 'string') {
             if (hasNumericAoBreakdown && aoBreakdown.length > 1) {
                 const parts = aoBreakdown.map(b => {
-                    const lvl = b.level ? ` (L${b.level})` : '';
-                    return `${b.ao || 'AO'}: ${b.awardedMarks}/${b.maxMarks}${lvl}`;
+                    return `${b.ao || b.code || 'AO'}: ${b.awardedMarks}/${b.maxMarks}${fmtLevel(b.level)}`;
                 });
                 updatedEval.rubricStamp = `[${parts.join(' + ')} = ${awardedMarks}/${totalMarks}]`;
             } else if (spagAddedSeparately) {
@@ -521,7 +529,7 @@ export class ScoreAuditor {
         }
 
         const breakdownLog = hasNumericAoBreakdown
-            ? aoBreakdown.map(b => `${b.ao || 'AO'}=${b.awardedMarks}/${b.maxMarks}${b.level ? ` (L${b.level})` : ''}`).join(' + ')
+            ? aoBreakdown.map(b => `${b.ao || b.code || 'AO'}=${b.awardedMarks}/${b.maxMarks}${fmtLevel(b.level)}`).join(' + ')
             : (spagAddedSeparately
                 ? `${updatedEval.levelLabel || 'LoR'}=${contentAwardedForLog}/${contentMaxForLog} + SPaG=${spagAwarded}/${spagMax}`
                 : `${updatedEval.levelLabel || 'LoR'}=${awardedMarks}/${totalMarks}`);

@@ -823,7 +823,8 @@ export class MarkingInstructionService {
           cleanedOcrText: cleanedOcrText,
           studentScore: annotationData.studentScore || { totalMarks: 0, awardedMarks: 0, scoreText: '0/0' },
           rubricEvaluation: (annotationData as any).rubricEvaluation,
-          subQuestionRubrics: (annotationData as any).subQuestionRubrics
+          subQuestionRubrics: (annotationData as any).subQuestionRubrics,
+          scoringMode: (annotationData as any).scoringMode
         } as any;
       }
 
@@ -895,6 +896,7 @@ export class MarkingInstructionService {
         taggedOcrBlocks: annotationData.taggedOcrBlocks, // [FIX] Propagate tagged blocks to Executor
         rubricEvaluation: (annotationData as any).rubricEvaluation,
         subQuestionRubrics: (annotationData as any).subQuestionRubrics,
+        scoringMode: (annotationData as any).scoringMode,
         handwritingRisks: (annotationData as any).handwritingRisks,
         meta: (annotationData as any).meta,
         _rawAiStatedAwardedMarks: (annotationData as any)._rawAiStatedAwardedMarks,

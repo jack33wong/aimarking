@@ -15,8 +15,8 @@ export interface ScoringModeResolution {
 
 const EXPLICIT_ADDITIVE_CODE_RE = /\b(?:dM|depM|SC|FT|[BMAPCKEUR])\d+\b/i;
 const PLUS_MARK_CODE_RE = /^\+\d+$/;
-const HOLISTIC_STAMP_RE = /\b(\d+)\s*\/\s*(\d+)\s*[·•|\-–]\s*L([1-6])\b/i;
-const QUALITATIVE_BAND_TAG_RE = /^(?:\[?\s*(?:L[1-6]|AO[1-6])\b)/i;
+const HOLISTIC_STAMP_RE = /\b(\d+)\s*\/\s*(\d+)\s*[·•|\-–]\s*(?:(?:KAA|AO[1-6]|EV)\s+)?L([1-6])\b/i;
+const QUALITATIVE_BAND_TAG_RE = /^(?:\[?\s*(?:L[1-6]|AO[1-6]|(?:KAA|EV)\s+L[1-6])\b)/i;
 
 function normalizeWireMode(raw: unknown): QuestionScoringMode | undefined {
   const s = String(raw || '').trim().toUpperCase();
@@ -47,7 +47,7 @@ export function resolveQuestionScoringMode(params: {
 
   // Priority 2: Explicit holistic rubricEvaluation
   if (rubricEvaluation && typeof rubricEvaluation === 'object') {
-    const rt = String(rubricEvaluation.scoringType || '').toUpperCase();
+    const rt = String(rubricEvaluation.scoringType || rubricEvaluation.type || '').toUpperCase();
     if (rt && rt !== 'POINT_BASED') {
       return { mode: 'HOLISTIC', reason: 'rubric_eval' };
     }

@@ -162,12 +162,43 @@ export class MarkingResultParser {
             parsed.meta = { question_total_marks: parsed.qMax };
         }
 
+        const normalizeRubricObject = (rubric: any) => {
+            if (!rubric || typeof rubric !== 'object' || Array.isArray(rubric)) return;
+            if (!rubric.scoringType && typeof rubric.type === 'string' && rubric.type.trim()) {
+                rubric.scoringType = rubric.type.trim();
+            }
+            if (Array.isArray(rubric.aoBreakdown)) {
+                rubric.aoBreakdown.forEach((item: any) => {
+                    if (!item || typeof item !== 'object') return;
+                    if (!item.ao && typeof item.code === 'string' && item.code.trim()) {
+                        item.ao = item.code.trim();
+                    }
+                    if (item.awardedMarks === undefined) {
+                        const rawAward = item.awarded ?? item.marks ?? item.score;
+                        if (rawAward !== undefined && rawAward !== null && rawAward !== '' && Number.isFinite(Number(rawAward))) {
+                            item.awardedMarks = Number(rawAward);
+                        }
+                    }
+                    if (item.maxMarks === undefined && item.max !== undefined && item.max !== null && item.max !== '' && Number.isFinite(Number(item.max))) {
+                        item.maxMarks = Number(item.max);
+                    }
+                    if (item.level === undefined && item.awardedLevel !== undefined) {
+                        item.level = item.awardedLevel;
+                    }
+                });
+            }
+        };
+
         if (parsed.rubricEvaluation === undefined && parsed.rubric !== undefined) {
             parsed.rubricEvaluation = parsed.rubric;
         }
+        normalizeRubricObject(parsed.rubricEvaluation);
 
         if (parsed.subQuestionRubrics === undefined && parsed.subRubrics !== undefined) {
             parsed.subQuestionRubrics = parsed.subRubrics;
+        }
+        if (parsed.subQuestionRubrics && typeof parsed.subQuestionRubrics === 'object' && !Array.isArray(parsed.subQuestionRubrics)) {
+            Object.values(parsed.subQuestionRubrics).forEach((subRubric: any) => normalizeRubricObject(subRubric));
         }
 
         if (parsed.schemeMismatchOverride === undefined && parsed.smo !== undefined) {

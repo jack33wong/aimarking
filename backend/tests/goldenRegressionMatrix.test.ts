@@ -3735,5 +3735,143 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(mcq.endsWith('; Ans: C')).toBe(true);
       expect(mcq.length).toBeLessThanOrEqual(72);
     });
+
+    it('13N. Preserves HOLISTIC scoringMode, rubric.type, Dual-AO stamps, and aoBreakdown.code across transit (sub-1798709601365-q600uw Q14/Q12e)', () => {
+      const q14Annotations = [
+        { a: 'tick', t: 'KAA L3 Definition', l: 'p0_q14_line_4', o: 'p0_ocr_25', q: '14', r: 'Clear definition of division of labour' },
+        { a: 'tick', t: 'KAA L3 Analysis', l: 'p0_q14_line_13', o: 'p0_ocr_77', q: '14', r: 'Efficiency and fewer mistakes raise output' },
+        { a: 'circle', t: '[Flaw]', l: 'p0_q14_line_20', o: 'p0_ocr_106', q: '14', r: 'Surplus area BE to EFG is imprecise' },
+        { a: 'tick', t: 'KAA L3 Point', l: 'p1_q14_line_29', o: 'p1_ocr_23', q: '14', r: 'Lower training time and cost explained' },
+        { a: 'tick', t: 'EV L2 Point', l: 'p1_q14_line_34', o: 'p1_ocr_44', q: '14', r: 'Boredom lowers motivation and productivity' },
+        { a: 'tick', t: 'EV L2 Context', l: 'p1_q14_line_40', o: 'p1_ocr_76', q: '14', r: 'Structural unemployment applied to textiles' },
+        { a: 'partial', t: 'EV L2 Conclusion', l: 'p2_q14_line_49', o: 'p2_ocr_13', q: '14', r: 'Simple judgement; lacks deeper comparison' },
+        { a: 'partial', t: '11/20 · KAA L3 (7/12) + EV L2 (4/8)', l: 'p2_q14_line_51', o: 'p2_ocr_20', q: '14', r: 'Holistic essay band award' },
+      ];
+
+      // 1. rubricEvaluation.type === 'DUAL_AO_LOR' resolves to HOLISTIC via rubric_eval even without wireMode
+      expect(
+        resolveQuestionScoringMode({
+          wireMode: undefined,
+          rubricEvaluation: {
+            type: 'DUAL_AO_LOR',
+            awardedMarks: 11,
+            maxMarks: 20,
+            aoBreakdown: [
+              { ao: 'KAA', level: 'L3', awarded: 7, max: 12 },
+              { ao: 'EV', level: 'L2', awarded: 4, max: 8 },
+            ],
+          },
+          annotations: q14Annotations,
+          studentScore: { awardedMarks: 11, totalMarks: 20 },
+        })
+      ).toEqual({ mode: 'HOLISTIC', reason: 'rubric_eval' });
+
+      // 2. Dual-AO holistic stamp resolves to HOLISTIC via annotation_signature even without wireMode or rubricEvaluation
+      expect(
+        resolveQuestionScoringMode({
+          wireMode: undefined,
+          rubricEvaluation: undefined,
+          annotations: q14Annotations,
+          studentScore: { awardedMarks: 11, totalMarks: 20 },
+        })
+      ).toEqual({ mode: 'HOLISTIC', reason: 'annotation_signature' });
+
+      // 3. MarkingResultParser.normalizeWireResponse + postProcessMarkingResponse preserves Q14 11/20 (never 16/20)
+      const q14Compact = {
+        qn: '14',
+        mode: 'HOLISTIC',
+        s: [11, 20],
+        an: q14Annotations,
+        fb: 'Good definition, clear examples, and balanced points.',
+        rubric: {
+          type: 'DUAL_AO_LOR',
+          awardedLevel: 'L3',
+          levelLabel: 'KAA L3 / EV L2',
+          awardedMarks: 11,
+          maxMarks: 20,
+          rubricStamp: '11/20 · KAA L3 (7/12) + EV L2 (4/8)',
+          aoBreakdown: [
+            { ao: 'KAA', level: 'L3', awarded: 7, max: 12 },
+            { ao: 'EV', level: 'L2', awarded: 4, max: 8 },
+          ],
+        },
+      };
+      const normalized = MarkingResultParser.normalizeWireResponse(JSON.parse(JSON.stringify(q14Compact)));
+      const processed = MarkingResultParser.postProcessMarkingResponse(
+        normalized,
+        { totalMarks: 20, questions: {} } as any,
+        {},
+        '14'
+      );
+      expect(processed.scoringMode).toBe('HOLISTIC');
+      expect(processed.rubricEvaluation.scoringType).toBe('DUAL_AO_LOR');
+      expect(processed.rubricEvaluation.aoBreakdown[0].awardedMarks).toBe(7);
+      expect(processed.rubricEvaluation.aoBreakdown[0].maxMarks).toBe(12);
+      expect(processed.rubricEvaluation.aoBreakdown[1].awardedMarks).toBe(4);
+      expect(processed.rubricEvaluation.aoBreakdown[1].maxMarks).toBe(8);
+      expect(processed.studentScore.awardedMarks).toBe(11);
+      expect(processed.studentScore.totalMarks).toBe(20);
+
+      // 4. ScoreAuditor normalizes Q12e `code` labels (`KAA`/`EV`) and avoids `(LL3)` on Q14 `level: 'L3'`
+      const logs: string[] = [];
+      const logSpy = jest.spyOn(console, 'log').mockImplementation((...args: any[]) => {
+        logs.push(args.map((a) => String(a)).join(' '));
+      });
+      try {
+        const q12eRes = ScoreAuditor.reconcileLevelOfResponseScore(
+          {
+            type: 'DUAL_AO_LOR',
+            awardedLevel: 2,
+            levelLabel: 'Level 2',
+            awardedMarks: 8,
+            maxMarks: 14,
+            rubricStamp: '8/14 · L2 (KAA 5/8, EV 3/6)',
+            aoBreakdown: [
+              { code: 'KAA', label: 'Knowledge, Application & Analysis', awardedLevel: 2, awardedMarks: 5, maxMarks: 8 },
+              { code: 'EV', label: 'Evaluation', awardedLevel: 2, awardedMarks: 3, maxMarks: 6 },
+            ],
+          },
+          { awardedMarks: 8, totalMarks: 14 },
+          { totalMarks: 14 },
+          [],
+          '12e'
+        );
+        expect(q12eRes.rubricEvaluation.scoringType).toBe('DUAL_AO_LOR');
+        expect(q12eRes.rubricEvaluation.aoBreakdown[0].ao).toBe('KAA');
+        expect(q12eRes.rubricEvaluation.aoBreakdown[1].ao).toBe('EV');
+        expect(logs.some((l) => l.includes('[RUBRIC-AUDIT] Q12e') && l.includes('KAA=5/8 + EV=3/6'))).toBe(true);
+
+        const q14Res = ScoreAuditor.reconcileLevelOfResponseScore(
+          {
+            type: 'DUAL_AO_LOR',
+            awardedLevel: 'L3',
+            levelLabel: 'KAA L3 / EV L2',
+            awardedMarks: 11,
+            maxMarks: 20,
+            aoBreakdown: [
+              { ao: 'KAA', level: 'L3', awarded: 7, max: 12 },
+              { ao: 'EV', level: 'L2', awarded: 4, max: 8 },
+            ],
+          },
+          { awardedMarks: 11, totalMarks: 20 },
+          { totalMarks: 20 },
+          q14Annotations,
+          '14'
+        );
+        expect(q14Res.rubricEvaluation.rubricStamp).toContain('(L3)');
+        expect(q14Res.rubricEvaluation.rubricStamp).not.toContain('(LL3)');
+        expect(logs.some((l) => l.includes('[RUBRIC-AUDIT] Q14') && l.includes('(L3)') && !l.includes('(LL3)'))).toBe(true);
+      } finally {
+        logSpy.mockRestore();
+      }
+
+      // 5. MarkingInstructionService propagates scoringMode in BOTH return paths
+      const misSource = fs.readFileSync(
+        path.resolve(process.cwd(), 'services/marking/MarkingInstructionService.ts'),
+        'utf8'
+      );
+      const returnMatches = misSource.match(/scoringMode:\s*\(annotationData as any\)\.scoringMode/g) || [];
+      expect(returnMatches.length).toBeGreaterThanOrEqual(2);
+    });
   });
 });
