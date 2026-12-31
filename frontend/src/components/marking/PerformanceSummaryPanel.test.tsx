@@ -1012,4 +1012,82 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(screen.getByText('Handwriting clarity')).toBeInTheDocument();
     expect(screen.queryByText(/Photo:/i)).not.toBeInTheDocument();
   });
+
+  it('compares partial-paper score directly when boundaries are already scaled to upload total (~Grade 8, not ~Grade 9)', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Strong problem-solving skills shown overall, but focus on quadratics and inequalities.',
+      score: {
+        awardedMarks: 26,
+        totalMarks: 33,
+        percentage: 79,
+        questionsTotal: 8,
+        questionsFullMarks: 6,
+        questionsAttempted: 8,
+      },
+      grading: {
+        grade: 'Partial Paper',
+        predictedGrade: '~Grade 8',
+        boundaries: { '9': 28, '8': 24, '7': 20, '6': 16, '5': 12, '4': 9, '3': 6 },
+        boundariesSource: 'estimated',
+      },
+      radar: [],
+      mastered: [],
+      focusNext: [],
+      handwriting: {
+        rating: 'clear',
+        label: 'Clear',
+        tip: 'Clean, legible handwriting.',
+        source: 'vision_llm',
+        issues: [],
+      },
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    expect(screen.getByText('~Grade 8')).toBeInTheDocument();
+    expect(screen.queryByText('~Grade 9')).not.toBeInTheDocument();
+  });
+
+  it('still prorates partial-paper score onto full-paper boundaries when boundaries exceed uploaded total', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Partial paper matched against official full-paper boundaries.',
+      score: {
+        awardedMarks: 26,
+        totalMarks: 33,
+        percentage: 79,
+        questionsTotal: 8,
+        questionsFullMarks: 6,
+        questionsAttempted: 8,
+      },
+      grading: {
+        grade: 'Partial Paper',
+        predictedGrade: '~Grade 8',
+        boundaries: { '9': 68, '8': 57, '7': 46, '6': 35, '5': 25, '4': 16 },
+        boundariesSource: 'official',
+      },
+      radar: [],
+      mastered: [],
+      focusNext: [],
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    // Math.round(0.79 * 80) = 63 >= 57 (Grade 8) and < 68 (Grade 9)
+    expect(screen.getByText('~Grade 8')).toBeInTheDocument();
+    expect(screen.queryByText('~Grade 9')).not.toBeInTheDocument();
+  });
 });

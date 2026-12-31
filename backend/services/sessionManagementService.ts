@@ -2332,18 +2332,21 @@ export class SessionManagementService {
         );
       })();
 
-      if (isPartialUpload && resolvedBoundaries && (finalPredictedGrade === 'N/A' || finalPredictedGrade === 'U')) {
+      if (isPartialUpload && resolvedBoundaries) {
         const maxBoundaryMark = Math.max(...Object.values(resolvedBoundaries).map((v: any) => Number(v) || 0));
+        const boundariesAlreadyScaledToUpload = totalMarks > 0 && maxBoundaryMark <= totalMarks;
         const fullPaperMax = maxBoundaryMark > 100 ? 160 : (maxBoundaryMark > 45 ? 80 : 100);
-        const proratedMark = Math.round((overallPct / 100) * fullPaperMax);
-        const sorted = Object.entries(resolvedBoundaries)
-          .map(([g, m]) => ({ grade: g, mark: Number(m) }))
-          .sort((a, b) => b.mark - a.mark);
-        const match = sorted.find(b => proratedMark >= b.mark);
-        if (match) {
-          finalPredictedGrade = `~Grade ${match.grade}`;
-        } else {
-          finalPredictedGrade = 'N/A';
+        if (finalPredictedGrade === 'N/A' || finalPredictedGrade === 'U') {
+          const comparableMark = boundariesAlreadyScaledToUpload
+            ? awardedMarks
+            : Math.round((overallPct / 100) * fullPaperMax);
+          const sorted = Object.entries(resolvedBoundaries)
+            .map(([g, m]) => ({ grade: g, mark: Number(m) }))
+            .sort((a, b) => b.mark - a.mark);
+          const match = sorted.find(b => comparableMark >= b.mark);
+          finalPredictedGrade = match ? `~Grade ${match.grade}` : 'N/A';
+        } else if (!finalPredictedGrade.startsWith('~')) {
+          finalPredictedGrade = `~Grade ${finalPredictedGrade.replace(/^Grade\s+/i, '').trim()}`;
         }
       }
 

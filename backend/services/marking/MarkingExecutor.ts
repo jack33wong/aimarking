@@ -273,7 +273,7 @@ export function applyScopedSubQuestionDenominatorReduction(params: {
     }
   }
 
-  if (effectiveSkippedSubQuestions.size > 0 && schemeSubEntries.length > 0) {
+  if (effectiveSkippedSubQuestions.size > 0) {
     let deductedSkippedMarks = 0;
     let schemeFullSubSum = 0;
     const countedKeys = new Set<string>();
@@ -314,12 +314,68 @@ export function applyScopedSubQuestionDenominatorReduction(params: {
       }
     }
 
-    const expectedIncludedTotal = schemeFullSubSum - deductedSkippedMarks + extraIncludedSpagMax;
-    if (deductedSkippedMarks > 0 && expectedIncludedTotal > 0 && parsedScore.totalMarks > expectedIncludedTotal) {
-      const adjustedTotal = Math.max(parsedScore.awardedMarks, expectedIncludedTotal);
-      const actualDelta = parsedScore.totalMarks - adjustedTotal;
+    // Fallback for Generic-mode questions with incomplete subQuestionMaxScores (e.g. Q10 where 10ai+10aii
+    // share (3) and 10b prints (2)): extract the skipped sub-question's printed mark budget from subQuestionTexts.
+    const rawSubTexts: Record<string, string> = {
+      ...((task.markingScheme as any)?.questionMarks?.subQuestionTexts || {}),
+      ...((task.markingScheme as any)?.subQuestionTexts || {}),
+    };
+    const printedFallbackDeductedLabels: string[] = [];
+    let printedFallbackDeductedMarks = 0;
+    if (Object.keys(rawSubTexts).length > 0) {
+      for (const skippedKey of effectiveSkippedSubQuestions) {
+        if (countedKeys.has(skippedKey)) continue;
+        for (const [rawTextKey, rawTextVal] of Object.entries(rawSubTexts)) {
+          if (withPrefix(normKey(rawTextKey)) !== skippedKey) continue;
+          const extractedMarks = extractPrintedMarksTotal(String(rawTextVal || ''));
+          if (extractedMarks > 0 && extractedMarks < parsedScore.totalMarks) {
+            countedKeys.add(skippedKey);
+            countedLabels.push(rawTextKey);
+            printedFallbackDeductedLabels.push(rawTextKey);
+            printedFallbackDeductedMarks += extractedMarks;
+            deductedSkippedMarks += extractedMarks;
+            const existingEx = excludedSubQuestionsInScopedMode.find(
+              ex => withPrefix(normKey(ex.subQuestion)) === skippedKey
+            );
+            if (existingEx) {
+              existingEx.maxMarks = extractedMarks;
+            } else if (!seenExcludedKeys.has(skippedKey)) {
+              seenExcludedKeys.add(skippedKey);
+              excludedSubQuestionsInScopedMode.push({
+                subQuestion: rawTextKey,
+                reason: 'Not attempted',
+                maxMarks: extractedMarks,
+              });
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    if (schemeSubEntries.length > 0 && schemeFullSubSum > 0) {
+      const expectedIncludedTotal = schemeFullSubSum - deductedSkippedMarks + extraIncludedSpagMax;
+      if (deductedSkippedMarks > 0 && expectedIncludedTotal > 0 && parsedScore.totalMarks > expectedIncludedTotal) {
+        const adjustedTotal = Math.max(parsedScore.awardedMarks, expectedIncludedTotal);
+        const actualDelta = parsedScore.totalMarks - adjustedTotal;
+        console.log(
+          `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${countedLabels.join(', ')}] (-${actualDelta} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
+        );
+        parsedScore.totalMarks = adjustedTotal;
+        parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;
+        if (task.markingScheme) {
+          (task.markingScheme as any).totalMarks = adjustedTotal;
+          (task.markingScheme as any).parentQuestionMarks = adjustedTotal;
+        }
+        if (reconciledRubricEval && typeof reconciledRubricEval === 'object') {
+          reconciledRubricEval.maxMarks = adjustedTotal;
+        }
+      }
+    } else if (printedFallbackDeductedMarks > 0 && printedFallbackDeductedMarks < parsedScore.totalMarks) {
+      const prevTotal = parsedScore.totalMarks;
+      const adjustedTotal = Math.max(parsedScore.awardedMarks, prevTotal - printedFallbackDeductedMarks);
       console.log(
-        `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${countedKeys.size} skipped/out-of-scope sub-question(s) [${countedLabels.join(', ')}] (-${actualDelta} marks). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${parsedScore.totalMarks}).`
+        `✂️ [SCOPED-DENOMINATOR] Q${questionId}: Excluded ${printedFallbackDeductedLabels.length} skipped/out-of-scope sub-question(s) [${printedFallbackDeductedLabels.join(', ')}] (-${printedFallbackDeductedMarks} marks, via printed sub-question text). Adjusted denominator: ${parsedScore.awardedMarks}/${adjustedTotal} (was ${parsedScore.awardedMarks}/${prevTotal}).`
       );
       parsedScore.totalMarks = adjustedTotal;
       parsedScore.scoreText = `${parsedScore.awardedMarks}/${adjustedTotal}`;

@@ -1616,12 +1616,19 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
   const visibleFocusNext = isFullMarksOverall ? [] : (focusNext || []);
 
   let proratedGradeStr: string | null = null;
-  if (isPartialPaper) {
-    const fullPaperMax = maxBoundaryMark > 45 ? 80 : 100;
-    const proratedMark = Math.round((score.percentage / 100) * fullPaperMax);
-    const matchedBoundary = sortedBoundariesDesc.find(b => proratedMark >= b.mark);
+  if (isPartialPaper && sortedBoundariesDesc.length > 0) {
+    // If boundaries are already scaled to the uploaded partial total (e.g. 28 <= 33),
+    // compare raw awardedMarks directly; only prorate onto fullPaperMax when boundaries
+    // represent a full exam paper strictly larger than score.totalMarks (e.g. 68 > 33).
+    const boundariesAlreadyScaledToUpload = score.totalMarks > 0 && maxBoundaryMark <= score.totalMarks;
+    const comparableMark = boundariesAlreadyScaledToUpload
+      ? score.awardedMarks
+      : Math.round((score.percentage / 100) * (maxBoundaryMark > 100 ? 160 : (maxBoundaryMark > 45 ? 80 : 100)));
+    const matchedBoundary = sortedBoundariesDesc.find(b => comparableMark >= b.mark);
     if (matchedBoundary) {
       proratedGradeStr = `Grade ${matchedBoundary.grade}`;
+    } else if (boundariesAlreadyScaledToUpload) {
+      proratedGradeStr = 'U';
     }
   }
 

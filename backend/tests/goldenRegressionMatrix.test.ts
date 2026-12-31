@@ -4566,5 +4566,83 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(cleanCameraRes.rating).toBe('good');
       expect(cleanCameraRes.affectedPageCount).toBe(0);
     });
+
+    it('Test 13V: deducts unattempted sub-question printed marks in Generic Mode and clears stale coverMeta on scheme mismatch', () => {
+      // 1. Bug 1 (Q10b under "Only mark attempted questions" with incomplete Generic subQuestionMaxScores)
+      const excluded: Array<{ subQuestion: string; reason: string; maxMarks?: number }> = [];
+      const seen = new Set<string>();
+      const q10Task = {
+        isScopedMarking: true,
+        markingScheme: {
+          isGeneric: true,
+          totalMarks: 5,
+          subQuestionMaxScores: {},
+          subQuestionTexts: {
+            '10ai': 'Use the information in the table to complete the box plot.',
+            '10aii': 'Use the information in the box plot to complete the table. (3)',
+            '10b': 'Work out an estimate for the number of days Bernie saw more than 300 people. (2)',
+          },
+        },
+      };
+      const res = MarkingExecutorModule.applyScopedSubQuestionDenominatorReduction({
+        task: q10Task,
+        questionId: '10',
+        parsedScore: { awardedMarks: 2, totalMarks: 5, scoreText: '2/5' },
+        finalAnnotations: [
+          { subQuestion: '10aii', action: 'tick', text: 'B1' },
+          { subQuestion: '10ai', action: 'tick', text: 'B1' },
+          { subQuestion: '10ai', action: 'cross', text: 'A0' },
+        ],
+        skippedSubQuestionsInScopedMode: new Set(['10b']),
+        excludedSubQuestionsInScopedMode: excluded,
+        seenExcludedKeys: seen,
+      });
+      expect(res.parsedScore.totalMarks).toBe(3);
+      expect(res.parsedScore.scoreText).toBe('2/3');
+      expect(excluded).toEqual(
+        expect.arrayContaining([expect.objectContaining({ subQuestion: '10b', maxMarks: 2 })])
+      );
+
+      // Safety guard: never deduct a printed mark >= totalMarks (would drop denominator <= 0)
+      const guardedTask = {
+        isScopedMarking: true,
+        markingScheme: {
+          isGeneric: true,
+          totalMarks: 2,
+          subQuestionMaxScores: {},
+          subQuestionTexts: { '10b': 'Estimate (2)' },
+        },
+      };
+      const guardedRes = MarkingExecutorModule.applyScopedSubQuestionDenominatorReduction({
+        task: guardedTask,
+        questionId: '10',
+        parsedScore: { awardedMarks: 0, totalMarks: 2, scoreText: '0/2' },
+        finalAnnotations: [],
+        skippedSubQuestionsInScopedMode: new Set(['10b']),
+        excludedSubQuestionsInScopedMode: [],
+        seenExcludedKeys: new Set(),
+      });
+      expect(guardedRes.parsedScore.totalMarks).toBe(2);
+
+      // 2. Bug 2B: clear stale Pre-Inspect coverMeta when SCHEME-VERIFY-GUARD rejects paper without physical cover
+      expect(
+        SchemeAndReindexRunnerModule.shouldClearCoverMetaAfterSchemeMismatch({
+          schemeRejectedByAlignmentGuard: true,
+          geometryResults: [{ is_cover_page: false }, { is_cover_page: false }],
+        })
+      ).toBe(true);
+      expect(
+        SchemeAndReindexRunnerModule.shouldClearCoverMetaAfterSchemeMismatch({
+          schemeRejectedByAlignmentGuard: true,
+          geometryResults: [{ is_cover_page: true }, { is_cover_page: false }],
+        })
+      ).toBe(false);
+      expect(
+        SchemeAndReindexRunnerModule.shouldClearCoverMetaAfterSchemeMismatch({
+          schemeRejectedByAlignmentGuard: false,
+          geometryResults: [{ is_cover_page: false }],
+        })
+      ).toBe(false);
+    });
   });
 });

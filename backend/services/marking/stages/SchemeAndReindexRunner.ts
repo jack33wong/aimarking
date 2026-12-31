@@ -157,6 +157,17 @@ export function buildResolvedMarkingSource(params: {
     };
 }
 
+export function shouldClearCoverMetaAfterSchemeMismatch(params: {
+    schemeRejectedByAlignmentGuard: boolean;
+    geometryResults?: any[];
+}): boolean {
+    if (!params.schemeRejectedByAlignmentGuard) return false;
+    const hasPhysicalCoverPage =
+        Array.isArray(params.geometryResults) &&
+        params.geometryResults.some((g: any) => g?.is_cover_page === true);
+    return !hasPhysicalCoverPage;
+}
+
 export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, logStep,
@@ -520,6 +531,9 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             schemeRejectedByAlignmentGuard = true;
             inputMarkingScheme = undefined;
             inputMarkingSchemeCameFromDb = false;
+            if (shouldClearCoverMetaAfterSchemeMismatch({ schemeRejectedByAlignmentGuard, geometryResults })) {
+                coverMeta = undefined;
+            }
             orchestrationResult = await MarkingSchemeOrchestrationService.orchestrateMarkingSchemeLookup(
                 individualQuestions,
                 classificationResult,
@@ -1512,7 +1526,7 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
     // ========================== END: ADD QUESTION DETECTION STAGE ==========================
 
     Object.assign(ctx, {
-        actualModel, totalLLMTokens, inputMarkingScheme, subjectProfile,
+        actualModel, totalLLMTokens, inputMarkingScheme, subjectProfile, coverMeta,
         standardizedPages, allPagesOcrData, allClassificationResults, classificationResult,
         individualQuestions, pageDimensionsMap,
         markingSchemesMap, detectionResults, pageSortMap, oldToNewIndex, dominantPaperHint
