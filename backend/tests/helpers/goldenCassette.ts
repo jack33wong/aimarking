@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { jest } from '@jest/globals';
@@ -41,6 +42,7 @@ import {
 } from '../../utils/EvalEnvironment.js';
 import { GoogleVisionService } from '../../services/ocr/GoogleVisionService.js';
 import { MathpixService } from '../../services/ocr/MathpixService.js';
+import { PdfProcessingService } from '../../services/pdf/PdfProcessingService.js';
 import { GradeBoundaryService } from '../../services/marking/GradeBoundaryService.js';
 import { QuestionDetectionService } from '../../services/marking/questionDetectionService.js';
 import { DigitalPaperStructureService } from '../../services/marking/DigitalPaperStructureService.js';
@@ -265,6 +267,22 @@ function wrapMethod<T extends object, K extends keyof T>(
       }
     },
   };
+}
+
+export function buildGoldenPdfCacheKey(pdfBuffer: Buffer, options: any = {}): string {
+  const pdfSha = sha256Hex(pdfBuffer);
+  const normOpts = {
+    density: options?.density ?? null,
+    maxPages: options?.maxPages ?? null,
+    selectedPageIndices: Array.isArray(options?.selectedPageIndices)
+      ? options.selectedPageIndices.map((n: any) => Number(n))
+      : null,
+    format: options?.format ?? null,
+    width: options?.width ?? null,
+    height: options?.height ?? null,
+  };
+  const optsHash = sha256Hex(JSON.stringify(normOpts)).slice(0, 16);
+  return `v1-${pdfSha.slice(0, 24)}-${optsHash}`;
 }
 
 export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCassetteHandle {
@@ -1717,6 +1735,51 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       }
     )
   );
+
+  // Replay-only disk cache for immutable PDF rasterization (never active in record mode).
+  if (mode === 'replay' && process.env.GOLDEN_PDF_CACHE !== 'false') {
+    const pdfCacheDir =
+      process.env.GOLDEN_PDF_CACHE_DIR || path.join(os.tmpdir(), 'aimarking-golden-pdf-cache');
+    const origConvertPdfToImages = PdfProcessingService.convertPdfToImages.bind(PdfProcessingService);
+    spies.push(
+      wrapMethod(
+        PdfProcessingService,
+        'convertPdfToImages',
+        async (pdfBuffer: Buffer, convertOptions: any = {}) => {
+          if (!Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
+            return origConvertPdfToImages(pdfBuffer, convertOptions);
+          }
+          const cacheKey = buildGoldenPdfCacheKey(pdfBuffer, convertOptions);
+          const cachePath = path.join(pdfCacheDir, `${cacheKey}.json`);
+          if (fs.existsSync(cachePath)) {
+            try {
+              const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+              if (
+                Array.isArray(parsed) &&
+                parsed.every((p: any) => p && typeof p.imageData === 'string')
+              ) {
+                return parsed;
+              }
+            } catch {
+              // Corrupt cache entry — fall through to real rasterization.
+            }
+          }
+          const pages = await origConvertPdfToImages(pdfBuffer, convertOptions);
+          if (Array.isArray(pages) && pages.length > 0) {
+            try {
+              fs.mkdirSync(pdfCacheDir, { recursive: true });
+              const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+              fs.writeFileSync(tmpPath, JSON.stringify(pages), 'utf8');
+              fs.renameSync(tmpPath, cachePath);
+            } catch {
+              // Non-fatal if cache write fails.
+            }
+          }
+          return pages;
+        }
+      )
+    );
+  }
 
   return {
     getStats(): GoldenCassetteStats {

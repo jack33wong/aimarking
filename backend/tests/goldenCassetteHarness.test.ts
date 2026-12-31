@@ -13,6 +13,7 @@ import { PreInspectService } from '../services/marking/PreInspectService.js';
 import { ClassificationService } from '../services/marking/ClassificationService.js';
 import { MarkingSchemeParserService } from '../services/marking/MarkingSchemeParserService.js';
 import { ExamCatalogRepository } from '../services/marking/catalog/ExamCatalogRepository.js';
+import { PdfProcessingService } from '../services/pdf/PdfProcessingService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { AdminAlertService } from '../services/AdminAlertService.js';
 import {
@@ -1306,6 +1307,96 @@ describe('Passive Production Cassette Recorder & Alert Email Link ($0.00)', () =
       expect(parsed.pages[1].qs[0].qn).toBe('9');
     } finally {
       handle.restore();
+    }
+  });
+
+  it('caches PDF rasterization in replay mode keyed by SHA-256 + options, isolates mutations, and skips cache in record mode', async () => {
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-pdf-cache-test-'));
+    const savedCacheFlag = process.env.GOLDEN_PDF_CACHE;
+    const savedCacheDir = process.env.GOLDEN_PDF_CACHE_DIR;
+    const origConvert = PdfProcessingService.convertPdfToImages;
+    const stubConvert = jest.fn(async (_buf: Buffer, _opts: any) => [
+      { pageIndex: 0, imageData: 'data:image/jpeg;base64,abc', width: 1000, height: 1400 },
+    ]);
+    PdfProcessingService.convertPdfToImages = stubConvert as any;
+    process.env.GOLDEN_PDF_CACHE = 'true';
+    process.env.GOLDEN_PDF_CACHE_DIR = cacheDir;
+
+    fs.writeFileSync(
+      cassettePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        goldenId: 'pdf-cache-test',
+        recordedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        entries: [],
+      }),
+      'utf8'
+    );
+
+    const bufA = Buffer.from('%PDF-1.4 sample-A');
+    const bufB = Buffer.from('%PDF-1.4 sample-B');
+
+    let replayHandle: ReturnType<typeof installGoldenCassette> | null = null;
+    try {
+      replayHandle = installGoldenCassette({
+        goldenId: 'pdf-cache-test',
+        cassettePath,
+        mode: 'replay',
+        budgetUsd: 0,
+      });
+
+      const first = await PdfProcessingService.convertPdfToImages(bufA, { density: 220 });
+      expect(stubConvert).toHaveBeenCalledTimes(1);
+      // Mutate returned object — cached disk copy must stay clean
+      first[0].imageData = 'mutated';
+
+      const second = await PdfProcessingService.convertPdfToImages(bufA, { density: 220 });
+      expect(stubConvert).toHaveBeenCalledTimes(1);
+      expect(second[0].imageData).toBe('data:image/jpeg;base64,abc');
+
+      // Different density / selectedPageIndices / buffer bytes must miss cache
+      await PdfProcessingService.convertPdfToImages(bufA, { density: 96 });
+      expect(stubConvert).toHaveBeenCalledTimes(2);
+      await PdfProcessingService.convertPdfToImages(bufA, { density: 220, selectedPageIndices: [0] });
+      expect(stubConvert).toHaveBeenCalledTimes(3);
+      await PdfProcessingService.convertPdfToImages(bufB, { density: 220 });
+      expect(stubConvert).toHaveBeenCalledTimes(4);
+
+      replayHandle.restore();
+      replayHandle = null;
+
+      // GOLDEN_PDF_CACHE='false' bypasses disk cache
+      process.env.GOLDEN_PDF_CACHE = 'false';
+      const bypassHandle = installGoldenCassette({
+        goldenId: 'pdf-cache-test',
+        cassettePath,
+        mode: 'replay',
+        budgetUsd: 0,
+      });
+      await PdfProcessingService.convertPdfToImages(bufA, { density: 220 });
+      expect(stubConvert).toHaveBeenCalledTimes(5);
+      bypassHandle.restore();
+
+      // Record mode NEVER reads or uses disk cache
+      process.env.GOLDEN_PDF_CACHE = 'true';
+      const recordHandle = installGoldenCassette({
+        goldenId: 'pdf-cache-test',
+        cassettePath,
+        mode: 'record',
+        budgetUsd: 1,
+      });
+      await PdfProcessingService.convertPdfToImages(bufA, { density: 220 });
+      expect(stubConvert).toHaveBeenCalledTimes(6);
+      recordHandle.restore();
+    } finally {
+      replayHandle?.restore();
+      PdfProcessingService.convertPdfToImages = origConvert;
+      if (savedCacheFlag === undefined) delete process.env.GOLDEN_PDF_CACHE;
+      else process.env.GOLDEN_PDF_CACHE = savedCacheFlag;
+      if (savedCacheDir === undefined) delete process.env.GOLDEN_PDF_CACHE_DIR;
+      else process.env.GOLDEN_PDF_CACHE_DIR = savedCacheDir;
+      fs.rmSync(cacheDir, { recursive: true, force: true });
     }
   });
 });
