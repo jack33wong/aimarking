@@ -3,7 +3,7 @@ import type { ModelType } from '../../../types/index.js';
 import PdfProcessingService from '../../pdf/PdfProcessingService.js';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
-import { extractQuestionsFromClassification, hasUnofficialPaperIndicators, hasVerifiedUnofficialGeometryFlag } from '../MarkingHelpers.js';
+import { extractQuestionsFromClassification, extractOptionalGroupsFromClassification, hasUnofficialPaperIndicators, hasVerifiedUnofficialGeometryFlag } from '../MarkingHelpers.js';
 import UsageTracker from '../../../utils/UsageTracker.js';
 import { UserFacingError } from '../../../utils/UserFacingError.js';
 import type { MarkingSessionContext } from '../../../types/sessionManagement.js';
@@ -21,6 +21,7 @@ import { QuestionModeHandlerService } from '../QuestionModeHandlerService.js';
 import { ModeSplitService } from '../ModeSplitService.js';
 import { parseMarkingScope, extractPastedQuestionPromptFromCustomText, applyScopeAndBlankPageHandling } from '../MarkingScopeUtils.js';
 import { hasExplicitWrittenQuestionNumber, matchUnnumberedSeparateAnswerToReferencePdf, type ReferenceQuestionCandidate } from '../SeparateAnswerMatcher.js';
+import { extractPrintedTotalMarksFromQuestionText } from './PipelineQuotaHelpers.js';
 import { SessionManagementService } from '../../sessionManagementService.js';
 import { ChatContextBuilder } from '../ChatContextBuilder.js';
 import { createAIMessage } from '../../../utils/messageUtils.js';
@@ -996,6 +997,82 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                     }
                 }
             }
+
+            // Preserve full Reference QP metadata (cover total, all questions, optional groups)
+            // before ejecting blank QP pages so Stage 4 can synthesize $0.00 Not attempted results
+            // for omitted compulsory questions on substantial separate-answer full-paper attempts.
+            const ejectedRefPageIndices = new Set<number>(
+                standardizedPages
+                    .filter(p => pureReferenceFileKeys.has(getSourceFileKey(p)))
+                    .map(p => p.pageIndex)
+            );
+            const ejectedRefClassifications = allClassificationResults.filter(cls =>
+                ejectedRefPageIndices.has(cls.pageIndex)
+            );
+            const ejectedCoverTotal =
+                resolveCoverPriorityPaperTotal(geometryResults || []) ||
+                resolveCoverPriorityPaperTotal(
+                    (geometryResults || []).filter((_g, idx) => ejectedRefPageIndices.has(idx))
+                ) ||
+                null;
+            const ejectedOptionalGroups = extractOptionalGroupsFromClassification(ejectedRefClassifications);
+            const ejectedQuestionsByBase = new Map<string, {
+                baseQNum: string;
+                text: string;
+                subQuestionsMap: Map<string, string>;
+                printedMarks?: number;
+            }>();
+            const collectRefSubQuestions = (subs: any[], targetMap: Map<string, string>, prefix: string = '') => {
+                if (!Array.isArray(subs)) return;
+                for (const sq of subs) {
+                    const rawPart = String(sq?.part || '').replace(/[()\s]/g, '').toLowerCase();
+                    const fullPart = prefix ? `${prefix}${rawPart}` : rawPart;
+                    const sqText = String(sq?.text || sq?.questionText || '').trim();
+                    if (fullPart && sqText && sqText !== 'null') {
+                        const existing = targetMap.get(fullPart) || '';
+                        if (sqText.length > existing.length) targetMap.set(fullPart, sqText);
+                    }
+                    if (Array.isArray(sq?.subQuestions)) {
+                        collectRefSubQuestions(sq.subQuestions, targetMap, fullPart);
+                    }
+                }
+            };
+            for (const cls of ejectedRefClassifications) {
+                const qs = Array.isArray(cls.result?.questions) ? cls.result.questions : [];
+                for (const q of qs) {
+                    const baseNum = extractLeadingBaseQNum(q?.questionNumber);
+                    if (!baseNum) continue;
+                    if (!ejectedQuestionsByBase.has(baseNum)) {
+                        ejectedQuestionsByBase.set(baseNum, {
+                            baseQNum: baseNum,
+                            text: '',
+                            subQuestionsMap: new Map<string, string>(),
+                        });
+                    }
+                    const entry = ejectedQuestionsByBase.get(baseNum)!;
+                    const qText = String(q?.text || (q as any)?.questionText || '').trim();
+                    if (qText && qText !== 'null' && qText.length > entry.text.length) {
+                        entry.text = qText;
+                    }
+                    collectRefSubQuestions(q?.subQuestions, entry.subQuestionsMap);
+                    const qMarksDirect = Number((q as any)?.marks || 0);
+                    if (Number.isInteger(qMarksDirect) && qMarksDirect > 0 && (!entry.printedMarks || qMarksDirect > entry.printedMarks)) {
+                        entry.printedMarks = qMarksDirect;
+                    }
+                }
+            }
+            for (const entry of ejectedQuestionsByBase.values()) {
+                const combinedText = [entry.text, ...Array.from(entry.subQuestionsMap.values())].filter(Boolean).join('\n');
+                const parsedPrinted = extractPrintedTotalMarksFromQuestionText(combinedText);
+                if (parsedPrinted > 0 && (!entry.printedMarks || parsedPrinted > entry.printedMarks)) {
+                    entry.printedMarks = parsedPrinted;
+                }
+            }
+            ctx.ejectedReferencePaperMeta = {
+                coverTotalMarks: ejectedCoverTotal,
+                questionsByBase: ejectedQuestionsByBase,
+                optionalGroups: ejectedOptionalGroups,
+            };
 
             const keptPages: StandardizedPage[] = [];
             const keptClassifications: typeof allClassificationResults = [];

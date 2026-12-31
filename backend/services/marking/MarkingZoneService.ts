@@ -267,8 +267,9 @@ export class MarkingZoneService {
             for (let i = 0; i < pageList.length - 1; i++) {
                 const current = pageList[i];
                 const next = pageList[i + 1];
+                const sameRowTolerance = Math.max(40, Math.round((current.origH || 2400) * 0.02));
 
-                if (next.startY < current.endY && next.startY > current.startY) {
+                if (next.startY < current.endY && (next.startY - current.startY) >= sameRowTolerance) {
                     console.log(` ⚖️ [ZONE-TIGHTEN] Pulling Q${current.label} endY from ${current.endY} up to Q${next.label} startY (${next.startY})`);
                     current.endY = next.startY;
                 }
@@ -868,6 +869,12 @@ export class MarkingZoneService {
                 break;
             }
 
+            // 🛡️ [FORMULA-LINE GUARD]: Never match a mathematical formula starting with a bare coefficient
+            // (e.g. `6 nurv, 6 × (8.9 × 10^-4) ... = 2.52 × 10^-5 N`) as a question header `[QT Q6]`.
+            if (/^\d+$/.test(label) && MarkingZoneService.isMathematicalFormulaLine(firstBlock.text || '')) {
+                continue;
+            }
+
             // 🛡️ [TABLE-CELL / BARE-DIGIT / PAGE-FOOTER GUARD]:
             // A bare integer block (e.g. "5" or page number "16" with no delimiter like ")", ".", ":", "Q")
             // inside a LaTeX table, outside the left margin (x > 22% of page width), or in the bottom page footer
@@ -927,6 +934,10 @@ export class MarkingZoneService {
                 let finalScore = details.total;
                 if (isLabelMatch) {
                     finalScore += 0.5;
+                    const explicitDelimMatch = /^\s*(?:Question\s+\d+|Q\d+|\(\d+\)|\d+[.)])/i.test(firstBlock.text || '');
+                    if (explicitDelimMatch && MarkingZoneService.checkLabelMatch(firstBlock.text || '', label)) {
+                        finalScore += 0.15;
+                    }
                 }
 
                 // Apply directional penalties (Footers/Totals) — always penalize page footers/total lines
@@ -1087,6 +1098,26 @@ export class MarkingZoneService {
                 }
             }
         });
+    }
+
+    /**
+     * Detects mathematical formula lines that begin with a bare integer coefficient
+     * (e.g. `6 nurv, 6 × (8.9 × 10^-4) ... = 2.52 × 10^-5 N`, `6\eta\pi vr`).
+     * Never flags delimited question labels like `(6) A`, `6.`, `6)`, `Q6`, or `Question 6`.
+     */
+    public static isMathematicalFormulaLine(rawText: string): boolean {
+        const trimmed = String(rawText || '').trim();
+        if (!trimmed) return false;
+        // Explicit question-number delimiters are never formula coefficients.
+        if (/^(?:question\s+\d+|q\d+|\(\d+\)|\d+[.)])/i.test(trimmed)) return false;
+        // Must start with a bare integer followed by non-digit content.
+        if (!/^\d+\s+[^\d]|^\d+(?:\\?[a-z])/i.test(trimmed)) return false;
+
+        const hasFormulaOperator = /=|\\times|\\div|\\frac|×|÷|\\pi|\^\{|10\^/i.test(trimmed);
+        if (hasFormulaOperator) return true;
+
+        // Compact algebraic coefficient term (e.g. "6 nurv, ..." or "6xy + ...")
+        return /^\d+\s*(?:\\?[a-z]{1,4}\s*[,=×+\-/*^])/i.test(trimmed);
     }
 
     private static checkLabelMatch(text: string, label: string): boolean {

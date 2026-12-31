@@ -294,6 +294,7 @@ export interface PipelineExecutionContext {
     schemeParserPromise: Promise<any | null>;
     examinerReportParserPromise?: Promise<any | null>;
     digitalPaperStructure?: DigitalPaperStructure | null;
+    ejectedReferencePaperMeta?: import('../../../domain/marking/QuestionBudgetResolver.js').EjectedReferencePaperMeta;
 
     // Stage 3 (Scheme & Reindex) state
     markingSchemesMap: Map<string, any>;

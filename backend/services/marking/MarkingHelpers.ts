@@ -2004,6 +2004,11 @@ export function calculateQuestionFirstPageScores(
 
   // 1. Group Question Data
   allQuestionResults.forEach(qr => {
+    // Off-page omitted compulsory questions (synthesized from an ejected Reference QP) belong to
+    // overall paper totals (e.g. 26/80) — NEVER pollute Page 0's top-right score circle (e.g. 14/21).
+    if ((qr as any).isOmittedFromSeparateAnswer === true || (typeof qr.pageIndex === 'number' && qr.pageIndex < 0)) {
+      return;
+    }
     const baseQNum = getScopedBaseQuestionNumber(String(qr.questionNumber || ''));
 
     // Determine earliest and latest page index for THIS specific result
@@ -2178,6 +2183,9 @@ export function calculatePerPageScores(
 
   // First pass: Calculate awarded marks per page
   allQuestionResults.forEach((qr) => {
+    if ((qr as any).isOmittedFromSeparateAnswer === true || (typeof qr.pageIndex === 'number' && qr.pageIndex < 0)) {
+      return;
+    }
     const pageIndex = getPageIndexFromQuestionResult(qr, classificationResult);
 
     if (!pageScores[pageIndex]) {
@@ -2191,6 +2199,9 @@ export function calculatePerPageScores(
   // Second pass: Calculate total marks per page by grouping by base question number (avoid double-counting sub-questions)
   const pageBaseQuestionToTotalMarks = new Map<number, Map<string, number>>(); // pageIndex -> baseQNum -> totalMarks
   allQuestionResults.forEach((qr) => {
+    if ((qr as any).isOmittedFromSeparateAnswer === true || (typeof qr.pageIndex === 'number' && qr.pageIndex < 0)) {
+      return;
+    }
     const pageIndex = getPageIndexFromQuestionResult(qr, classificationResult);
 
     if (!pageBaseQuestionToTotalMarks.has(pageIndex)) {

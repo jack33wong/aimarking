@@ -113,14 +113,22 @@ export class AnnotationLinker {
             let physicalId = anno.linked_ocr_id || anno.linkedOcrId;
             const lineId = anno.line_id || anno.lineId;
 
+            const sourceStep = this.findStepByLineId(stepsDataForMapping, lineId, primaryPage);
+            const rawStudentText = anno.student_text || anno.studentText || "";
+            const realStudentContent = sourceStep ? sourceStep.text : (rawStudentText || anno.text || "");
+
             // 🛡️ [HEADER-DETACH]: If AI matched a printed instruction/header, SEVER the link.
             // This allows Path 3 (Rescue) to find the actual handwriting.
-            // EXCEPTION: For `action === 'not_attempted'`, there IS NO student handwriting — the printed
-            // sub-question header (e.g. "(ii) Using the information...") is the exact intended anchor!
+            // EXCEPTIONS:
+            //  - For `action === 'not_attempted'`, the printed sub-question header IS the intended anchor.
+            //  - On loose handwritten scripts, blocks like `(12) Laminar flow` or `(3) A` ARE the student's answer.
             const isNotAttempted = String(anno.action || '').toLowerCase() === 'not_attempted';
             if (physicalId && !isNotAttempted) {
                 const block = allOcrBlocks.find(b => b.id === physicalId);
-                const isHeader = block && (block.id === (zoneData as any)?.headerBlockId || (block as any)._isInstruction);
+                const isHeader =
+                    block &&
+                    (block.id === (zoneData as any)?.headerBlockId || (block as any)._isInstruction) &&
+                    !this.isHandwrittenStudentAnswerBlock(block, realStudentContent);
                 if (isHeader) {
                     console.log(` 🛡️ [HEADER-DETACH] Q${anno.subQuestion}: Detaching from printed header "${block.text}" (ID ${physicalId})`);
                     physicalId = null;
@@ -128,10 +136,6 @@ export class AnnotationLinker {
                     anno.ocr_match_status = "UNMATCHED";
                 }
             }
-
-            const sourceStep = this.findStepByLineId(stepsDataForMapping, lineId, primaryPage);
-            const rawStudentText = anno.student_text || anno.studentText || "";
-            const realStudentContent = sourceStep ? sourceStep.text : (rawStudentText || anno.text || "");
             const isMcqSelection =
                 /(?:\[\s*(?:tick(?:ed)?|shad(?:ed)|check(?:ed)?|circl(?:ed)|✓|✔)|\b(?:ticked|shaded)\s+box\b|^[✓✔]|\\checkmark)/i.test(realStudentContent) ||
                 /(?:\[\s*(?:tick(?:ed)?|shad(?:ed)|check(?:ed)?|circl(?:ed)|✓|✔)|\b(?:ticked|shaded)\s+box\b|^[✓✔]|\\checkmark)/i.test(rawStudentText);
@@ -145,8 +149,10 @@ export class AnnotationLinker {
                 const directBlock = allOcrBlocks.find(b => b.id === physicalId);
                 const directY = directBlock?.coordinates?.y ?? directBlock?.bbox?.[1];
                 const isDirectHeader = directBlock && (
-                    directBlock.id === (zoneData as any).headerBlockId ||
-                    (directBlock as any)._isInstruction ||
+                    (
+                        directBlock.id === (zoneData as any).headerBlockId ||
+                        (directBlock as any)._isInstruction
+                    ) && !this.isHandwrittenStudentAnswerBlock(directBlock, realStudentContent) ||
                     (directBlock.text || '').includes('[PRINTED_INSTRUCTION')
                 );
                 if (directBlock && !isDirectHeader && directY !== undefined && ZoneUtils.isPointInZone(directY, zoneData, 0)) {
@@ -198,7 +204,9 @@ export class AnnotationLinker {
                                 return Math.abs(yA - aiY) - Math.abs(yB - aiY);
                             })[0];
                         }
-                        const isHeader = (bestBlock.id === (zoneData as any).headerBlockId) || (bestBlock as any)._isInstruction;
+                        const isHeader =
+                            ((bestBlock.id === (zoneData as any).headerBlockId) || (bestBlock as any)._isInstruction) &&
+                            !this.isHandwrittenStudentAnswerBlock(bestBlock, realStudentContent);
 
                         if (!isHeader) {
                             console.log(` 🧲 [LINKER-RESCUE] ${anno.subQuestion}: Snapped UNMATCHED "${realStudentContent}" to Block ${bestBlock.id}`);
@@ -215,7 +223,9 @@ export class AnnotationLinker {
                 const block = allOcrBlocks.find(b => b.id === physicalId);
                 if (block) {
                     const markY = block.coordinates?.y ?? block.bbox?.[1];
-                    const isHeader = (physicalId === (zoneData as any).headerBlockId);
+                    const isHeader =
+                        (physicalId === (zoneData as any).headerBlockId) &&
+                        !this.isHandwrittenStudentAnswerBlock(block, realStudentContent);
 
                     const blockTextNorm = this.normalizeForMatching(block.text);
                     let isClassificationText = false;
@@ -554,6 +564,44 @@ export class AnnotationLinker {
 
             return anno;
         });
+    }
+
+    /**
+     * Identifies OCR blocks on loose handwritten scripts that combine a question label and the
+     * student's answer on the same line (e.g. `(12) Laminar flow`, `(3) A`, `(a) The ratio of stress and strain`).
+     * Never misclassifies explicit `[PRINTED_INSTRUCTION` blocks or printed exam question prompts.
+     */
+    private static isHandwrittenStudentAnswerBlock(block: any, studentContent: string): boolean {
+        if (!block) return false;
+        const rawBlockText = String(block.text || '').trim();
+        if (rawBlockText.includes('[PRINTED_INSTRUCTION')) return false;
+        if (block.isHandwritten === true) return true;
+
+        const cleanedBlock = rawBlockText
+            .replace(/\[QT[^\]]*\]/gi, '')
+            .replace(/^\s*(?:Q\s*)?(?:\(\s*\d+[a-z]*\s*\)|\d+[.)]|\(\s*[a-zivx]+\s*\)|[a-zivx]+[.)])\s*/i, '')
+            .trim();
+        if (!cleanedBlock) return false;
+
+        if (
+            /^(?:calculate|explain|state|determine|show\s+that|prove|find|solve|sketch|draw|which\s+of\s+the\s+following|describe|suggest|deduce|assess|evaluate|define)\b/i.test(cleanedBlock) ||
+            /^\(?\s*Total\s+for\s+Question\b/i.test(cleanedBlock)
+        ) {
+            return false;
+        }
+
+        const norm = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const nb = norm(cleanedBlock);
+        const ns = norm(studentContent);
+        if (!nb || !ns) return false;
+        if (nb === ns) return true;
+        if (ns.length >= 4 && nb.includes(ns)) return true;
+
+        const sTokens = ns.split(/\s+/).filter(Boolean);
+        const bTokens = new Set(nb.split(/\s+/).filter(Boolean));
+        if (sTokens.length === 0) return false;
+        const overlap = sTokens.filter(t => bTokens.has(t)).length;
+        return overlap / sTokens.length >= 0.5;
     }
 
     public static stripMcqPrefix(text: string): string {

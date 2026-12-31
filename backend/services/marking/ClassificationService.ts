@@ -2329,6 +2329,69 @@ ${pageHints}
   }
 
   /**
+   * Scans every bounding box on a single page across questions/sub-questions (including minified `p`,
+   * 5-element tuples, and `studentDrawingPosition`/`dp`) to decide once per page whether the LLM
+   * emitted 0–1000 normalized coordinates or 0–100 percentage coordinates.
+   * Prevents top-margin continuation lines (e.g. y=45, h=25) from staying unscaled at 45%.
+   */
+  private static detectPageAxisScale(questions: any[]): { horizLarge: boolean; vertLarge: boolean } {
+    let horizLarge = false;
+    let vertLarge = false;
+
+    const inspectBox = (xRaw: any, yRaw: any, wRaw: any, hRaw: any) => {
+      const px = Number(xRaw);
+      const py = Number(yRaw);
+      const pw = Number(wRaw);
+      const ph = Number(hRaw);
+      if (Number.isFinite(px) && Number.isFinite(pw) && (px > 100 || pw > 100 || (px + pw) > 105)) {
+        horizLarge = true;
+      }
+      if (Number.isFinite(py) && Number.isFinite(ph) && (py > 100 || ph > 100 || (py + ph) > 105)) {
+        vertLarge = true;
+      }
+    };
+
+    const visit = (node: any) => {
+      if (!node || typeof node !== 'object' || (horizLarge && vertLarge)) return;
+      const lines = Array.isArray(node.studentWorkLines)
+        ? node.studentWorkLines
+        : (Array.isArray(node.w) ? node.w : []);
+      for (const entry of lines) {
+        if (Array.isArray(entry) && entry.length >= 5) {
+          inspectBox(entry[1], entry[2], entry[3], entry[4]);
+        } else if (entry && typeof entry === 'object') {
+          if (Array.isArray(entry.p) && entry.p.length >= 4) {
+            inspectBox(entry.p[0], entry.p[1], entry.p[2], entry.p[3]);
+          } else if (entry.position && typeof entry.position === 'object') {
+            inspectBox(entry.position.x, entry.position.y, entry.position.width, entry.position.height);
+          }
+        }
+        if (horizLarge && vertLarge) return;
+      }
+      const dp = node.studentDrawingPosition ?? node.dp;
+      if (Array.isArray(dp) && dp.length >= 4) {
+        inspectBox(dp[0], dp[1], dp[2], dp[3]);
+      } else if (dp && typeof dp === 'object') {
+        inspectBox(dp.x, dp.y, dp.width, dp.height);
+      }
+      const subs = Array.isArray(node.subQuestions)
+        ? node.subQuestions
+        : (Array.isArray(node.sq) ? node.sq : []);
+      for (const sq of subs) {
+        visit(sq);
+        if (horizLarge && vertLarge) return;
+      }
+    };
+
+    for (const q of questions || []) {
+      visit(q);
+      if (horizLarge && vertLarge) break;
+    }
+
+    return { horizLarge, vertLarge };
+  }
+
+  /**
    * Parse hierarchical question structure from AI response
    */
   private static parseQuestionsFromResponse(parsed: any, defaultConfidence: number = 0.9): any[] {
@@ -2336,30 +2399,31 @@ ${pageHints}
       return [];
     }
 
-    let rawQuestions: any[] = [];
+    let pageGroups: any[][] = [];
 
-    // Handle 'pages' structure (both verbose `questions` and compact `qs`)
+    // Handle 'pages' structure (both verbose `questions` and compact `qs`) — keep pages grouped
+    // so coordinate-scale detection (0-1000 vs 0-100) runs uniformly per page.
     if (Array.isArray(parsed.pages)) {
       parsed.pages.forEach((page: any) => {
         if (!page || typeof page !== 'object') return;
         const pageQs = Array.isArray(page.questions) ? page.questions : (Array.isArray(page.qs) ? page.qs : null);
-        if (pageQs) {
-          rawQuestions = rawQuestions.concat(pageQs);
+        if (pageQs && pageQs.length > 0) {
+          pageGroups.push(pageQs);
         }
       });
     }
     // Handle direct 'questions' / 'qs' structure
-    else if (Array.isArray(parsed.questions)) {
-      rawQuestions = parsed.questions;
-    } else if (Array.isArray(parsed.qs)) {
-      rawQuestions = parsed.qs;
+    else if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
+      pageGroups = [parsed.questions];
+    } else if (Array.isArray(parsed.qs) && parsed.qs.length > 0) {
+      pageGroups = [parsed.qs];
     }
 
-    if (rawQuestions.length === 0) {
+    if (pageGroups.length === 0) {
       return [];
     }
 
-    const recursiveParse = (rawNode: any): any => {
+    const recursiveParse = (rawNode: any, pageScale: { horizLarge: boolean; vertLarge: boolean }): any => {
       if (!rawNode || typeof rawNode !== 'object') return null;
       const q: any = { ...rawNode };
       // Expand compact wire keys -> canonical keys (idempotent & backward-compatible)
@@ -2423,10 +2487,10 @@ ${pageHints}
           const pw = Number(p.width);
           const ph = Number(p.height);
 
-          // Normalize per-axis so mixed-scale LLM outputs (e.g. x/width in 0-100 and y/height in 0-1000,
-          // or vice versa) never shrink an already-percentage axis by 10x.
-          const isHorizLarge = px > 100 || pw > 100 || (px + pw) > 105;
-          const isVertLarge = py > 100 || ph > 100 || (py + ph) > 105;
+          // Normalize uniformly per page axis so top-margin lines on 0-1000 continuation pages
+          // never stay unscaled at 45%/85%.
+          const isHorizLarge = pageScale.horizLarge || px > 100 || pw > 100 || (px + pw) > 105;
+          const isVertLarge = pageScale.vertLarge || py > 100 || ph > 100 || (py + ph) > 105;
 
           if (isHorizLarge || isVertLarge) {
             line.position = {
@@ -2451,9 +2515,9 @@ ${pageHints}
         let width = typeof pos.width === 'number' ? pos.width : parseFloat(pos.width);
         let height = typeof pos.height === 'number' ? pos.height : parseFloat(pos.height);
 
-        // Normalize per-axis if on 0-1000 scale
-        const isHorizLarge = x > 100 || width > 100 || (x + width) > 105;
-        const isVertLarge = y > 100 || height > 100 || (y + height) > 105;
+        // Normalize uniformly per page axis if on 0-1000 scale
+        const isHorizLarge = pageScale.horizLarge || x > 100 || width > 100 || (x + width) > 105;
+        const isVertLarge = pageScale.vertLarge || y > 100 || height > 100 || (y + height) > 105;
         if (isHorizLarge) {
           x /= 10;
           width /= 10;
@@ -2482,7 +2546,7 @@ ${pageHints}
             if (sq && typeof sq === 'object' && !sq.studentDrawingPosition && studentDrawingPosition) {
               sq.studentDrawingPosition = studentDrawingPosition;
             }
-            return recursiveParse(sq);
+            return recursiveParse(sq, pageScale);
           }).filter(Boolean)
         : undefined;
 
@@ -2538,7 +2602,15 @@ ${pageHints}
       };
     };
 
-    return rawQuestions.map(q => recursiveParse(q)).filter(Boolean);
+    const parsedQuestions: any[] = [];
+    for (const pageQs of pageGroups) {
+      const pageScale = this.detectPageAxisScale(pageQs);
+      for (const q of pageQs) {
+        const parsedQ = recursiveParse(q, pageScale);
+        if (parsedQ) parsedQuestions.push(parsedQ);
+      }
+    }
+    return parsedQuestions;
   }
 
   private static async parseGeminiResponse(cleanContent: string, result: any, modelType: string): Promise<ClassificationResult> {

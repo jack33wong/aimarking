@@ -14,7 +14,8 @@ import { isLevelOfResponseQuestion, type SubjectProfile } from '../../../config/
 import type UsageTracker from '../../../utils/UsageTracker.js';
 import { recoverGenericTotalMarks, getAnnotationMarkVal, applyPointBasedGuillotine } from './MarkingVerificationStage.js';
 import { pruneUnattemptedOptionalTasks } from './PipelineQuotaHelpers.js';
-import { reconcileAndValidatePaperBudgets } from '../../../domain/marking/QuestionBudgetResolver.js';
+import { reconcileAndValidatePaperBudgets, synthesizeOmittedSeparateAnswerQuestions } from '../../../domain/marking/QuestionBudgetResolver.js';
+import { extractOptionalGroupsFromClassification, getQuestionSortValue } from '../MarkingHelpers.js';
 import {
     planMarkingChunksForTask,
     attachStimulusAndReferencePages,
@@ -534,6 +535,34 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
             }
             // if (qr.mathpixCalls) totalMathpixCalls += qr.mathpixCalls; // FIX: Prevent double counting (already counted in OCR phase)
         });
+    }
+
+    // Reconcile omitted compulsory questions from an ejected Reference Question Paper PDF ($0.00, 0 LLM calls)
+    if (ctx.ejectedReferencePaperMeta) {
+        const synthOutcome = synthesizeOmittedSeparateAnswerQuestions({
+            existingResults: allQuestionResults,
+            ejectedReferencePaperMeta: ctx.ejectedReferencePaperMeta,
+            inputMarkingScheme: ctx.parsedUserUploadedScheme || ctx.inputMarkingScheme,
+            digitalPaperStructure: ctx.digitalPaperStructure,
+            isScopedMarking: Boolean(ctx.markingScope),
+            additionalOptionalGroups: extractOptionalGroupsFromClassification(allClassificationResults),
+        });
+        if (synthOutcome.synthesizedResults.length > 0) {
+            allQuestionResults = [...allQuestionResults, ...synthOutcome.synthesizedResults].sort(
+                (a, b) => getQuestionSortValue(a.questionNumber) - getQuestionSortValue(b.questionNumber)
+            );
+            const newSum = (ctx.budgetAuditReport?.sumOfTasks || 0) + synthOutcome.addedMarks;
+            if (ctx.budgetAuditReport) {
+                ctx.budgetAuditReport.sumOfTasks = newSum;
+                ctx.budgetAuditReport.taskCount += synthOutcome.synthesizedResults.length;
+                if (ctx.budgetAuditReport.paperTotal && newSum === ctx.budgetAuditReport.paperTotal) {
+                    ctx.budgetAuditReport.status = 'OK';
+                }
+            }
+            console.log(
+                `📋 [SEPARATE-ANSWER RECONCILE] Synthesized ${synthOutcome.synthesizedResults.length} omitted compulsory question(s) [Q${synthOutcome.synthesizedResults.map((r: any) => r.questionNumber).join(', Q')}] at $0.00 (+${synthOutcome.addedMarks}m -> total=${newSum}/${synthOutcome.targetPaperTotal ?? '?'}).`
+            );
+        }
     }
 
     progressCallback(createProgressData(6, 'All questions marked.', MULTI_IMAGE_STEPS));

@@ -41,8 +41,13 @@ import { MarkingOutputService } from '../services/marking/MarkingOutputService.j
 import { SVGOverlayService, formatMarginReasoningText } from '../services/marking/svgOverlayService.js';
 import {
   calculateOverallScore,
+  calculateQuestionFirstPageScores,
+  calculatePerPageScores,
   getQuestionSortValue,
 } from '../services/marking/MarkingHelpers.js';
+import { MarkingZoneService } from '../services/marking/MarkingZoneService.js';
+import { ZoneArchitect } from '../services/marking/core/ZoneArchitect.js';
+import { AnnotationLinker } from '../services/marking/core/AnnotationLinker.js';
 import {
   comparePageSortEntries,
   computeIsScrambledPdf,
@@ -3872,6 +3877,278 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       );
       const returnMatches = misSource.match(/scoringMode:\s*\(annotationData as any\)\.scoringMode/g) || [];
       expect(returnMatches.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('Test 13O: separate-answer full-paper upload synthesizes omitted compulsory Q13/Q14 (26/68 -> 26/80) while keeping Page 0 circle at 14/21 and respecting attempted-only & optionalGroups', () => {
+      const synthesizeFn = (QuestionBudgetResolverModule as any).synthesizeOmittedSeparateAnswerQuestions;
+      expect(typeof synthesizeFn).toBe('function');
+
+      // Reproduce WPH11/01 January 2020 (sub-1798721730809-tnmyke):
+      // 17 answered/attempted questions totaling 68 marks (missing compulsory Q13=6m and Q14=6m -> 80m total).
+      const existingResults = [
+        { questionNumber: '1', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 0, totalMarks: 1, scoreText: '0/1' }, annotations: [{ action: 'cross', text: '0', pageIndex: 0 }] },
+        { questionNumber: '2', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '3', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 0, totalMarks: 1, scoreText: '0/1' }, annotations: [{ action: 'cross', text: '0', pageIndex: 0 }] },
+        { questionNumber: '4', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '5', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '6', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '7', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 0, totalMarks: 1, scoreText: '0/1' }, annotations: [{ action: 'cross', text: '0', pageIndex: 0 }] },
+        { questionNumber: '8', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '9', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '10', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 1, scoreText: '1/1' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '11', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 1, totalMarks: 5, scoreText: '1/5' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '12', pageIndex: 0, sourceImageIndices: [0], score: { awardedMarks: 6, totalMarks: 6, scoreText: '6/6' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 0 }] },
+        { questionNumber: '15', pageIndex: 1, sourceImageIndices: [1], score: { awardedMarks: 2, totalMarks: 8, scoreText: '2/8' }, annotations: [{ action: 'tick', text: 'B1', pageIndex: 1 }] },
+        { questionNumber: '16', pageIndex: 1, sourceImageIndices: [1, 2], score: { awardedMarks: 6, totalMarks: 9, scoreText: '6/9' }, annotations: [{ action: 'tick', text: 'M1', pageIndex: 1 }] },
+        { questionNumber: '17', pageIndex: 2, sourceImageIndices: [2], score: { awardedMarks: 2, totalMarks: 9, scoreText: '2/9' }, annotations: [{ action: 'tick', text: 'M1', pageIndex: 2 }] },
+        { questionNumber: '18', pageIndex: 2, sourceImageIndices: [2, 3], score: { awardedMarks: 2, totalMarks: 9, scoreText: '2/9' }, annotations: [{ action: 'tick', text: '+1', pageIndex: 2 }] },
+        { questionNumber: '19', pageIndex: 3, sourceImageIndices: [3], score: { awardedMarks: 0, totalMarks: 12, scoreText: '0/12' }, annotations: [{ action: 'cross', text: '0', pageIndex: 3 }] },
+      ];
+
+      const questionsByBase = new Map<string, any>([
+        ['13', { baseQNum: '13', text: 'A book of length l and weight W is positioned on a shelf. (Total for Question 13 = 6 marks)', subQuestionsMap: new Map(), printedMarks: 6 }],
+        ['14', { baseQNum: '14', text: 'When concrete is placed under stress, cracks may form. (Total for Question 14 = 6 marks)', subQuestionsMap: new Map(), printedMarks: 6 }],
+      ]);
+
+      const inputMarkingScheme = {
+        examDetails: { paperTotalMarks: 80 },
+        subQuestionMaxScores: {
+          '13': 6,
+          '13a': 1,
+          '13b': 3,
+          '13c': 2,
+          '14': 6,
+        },
+        questions: {
+          '13': { totalMarks: 6, questionText: 'Book on shelf' },
+          '14': { totalMarks: 6, questionText: 'Concrete glue capsules' },
+        },
+      };
+
+      const synth = synthesizeFn({
+        existingResults,
+        ejectedReferencePaperMeta: {
+          coverTotalMarks: 80,
+          questionsByBase,
+          optionalGroups: [],
+        },
+        inputMarkingScheme,
+        digitalPaperStructure: null,
+        isScopedMarking: false,
+      });
+
+      expect(synth.addedMarks).toBe(12);
+      expect(synth.targetPaperTotal).toBe(80);
+      expect(synth.synthesizedResults.map((r: any) => r.questionNumber)).toEqual(['13', '14']);
+      expect(synth.synthesizedResults[0].score).toEqual({ awardedMarks: 0, totalMarks: 6, scoreText: '0/6' });
+      expect(synth.synthesizedResults[1].score).toEqual({ awardedMarks: 0, totalMarks: 6, scoreText: '0/6' });
+      expect(synth.synthesizedResults[0].pageIndex).toBe(-1);
+      expect(synth.synthesizedResults[0].isOmittedFromSeparateAnswer).toBe(true);
+
+      const combined = [...existingResults, ...synth.synthesizedResults].sort(
+        (a: any, b: any) => getQuestionSortValue(a.questionNumber) - getQuestionSortValue(b.questionNumber)
+      );
+      const overall = calculateOverallScore(combined as any);
+      expect(overall.overallScore).toBe(26);
+      expect(overall.totalPossibleScore).toBe(80);
+      expect(overall.overallScoreText).toBe('26/80');
+
+      // Off-page omitted Q13/Q14 must NEVER pollute Page 0's top-right circle (stays 14/21)
+      const firstPageScores = calculateQuestionFirstPageScores(combined as any, { questions: [] });
+      expect(firstPageScores.get(0)?.[0]?.awarded).toBe(14);
+      expect(firstPageScores.get(0)?.[0]?.total).toBe(21);
+      const perPageScores = calculatePerPageScores(combined as any, { questions: [] });
+      expect(perPageScores[0]?.awarded).toBe(14);
+      expect(perPageScores[0]?.total).toBe(21);
+
+      // Scoped / attempted-only MUST skip synthesizing omitted compulsory questions
+      const scopedSynth = synthesizeFn({
+        existingResults,
+        ejectedReferencePaperMeta: { coverTotalMarks: 80, questionsByBase, optionalGroups: [] },
+        inputMarkingScheme,
+        digitalPaperStructure: null,
+        isScopedMarking: true,
+      });
+      expect(scopedSynth.synthesizedResults).toHaveLength(0);
+
+      // Partial practice upload (only 2 questions attempted) MUST NOT inject the rest of the paper
+      const partialSynth = synthesizeFn({
+        existingResults: existingResults.slice(0, 2),
+        ejectedReferencePaperMeta: { coverTotalMarks: 80, questionsByBase, optionalGroups: [] },
+        inputMarkingScheme,
+        digitalPaperStructure: null,
+        isScopedMarking: false,
+      });
+      expect(partialSynth.synthesizedResults).toHaveLength(0);
+
+      // Optional-choice group (choose 1 of [Q13, Q14]) must NOT inject unchosen Q14
+      const optionalSynth = synthesizeFn({
+        existingResults: [
+          ...existingResults,
+          { questionNumber: '13', pageIndex: 1, sourceImageIndices: [1], score: { awardedMarks: 4, totalMarks: 6, scoreText: '4/6' }, annotations: [] },
+        ],
+        ejectedReferencePaperMeta: {
+          coverTotalMarks: 74,
+          questionsByBase,
+          optionalGroups: [{ choose: 1, questions: ['13', '14'] }],
+        },
+        inputMarkingScheme: { ...inputMarkingScheme, examDetails: { paperTotalMarks: 74 } },
+        digitalPaperStructure: null,
+        isScopedMarking: false,
+      });
+      expect(optionalSynth.synthesizedResults).toHaveLength(0);
+    });
+
+    it('Test 13P: loose handwritten script anchoring blocks formula-line [QT Q6] hijack, preserves horizontal MCQ rows, and prevents HEADER-DETACH on handwritten answers', () => {
+      // 1. Formula line `6 nurv, 6 × ...` must NOT be matched as Q6 header
+      const isFormulaFn = (MarkingZoneService as any).isMathematicalFormulaLine;
+      expect(typeof isFormulaFn).toBe('function');
+      expect(isFormulaFn('6 nurv, \\( 6 \\times (8.9 \\times 10^{-4}) \\times \\pi = 2.52 \\times 10^{-5} \\mathrm{N} \\)')).toBe(true);
+      expect(isFormulaFn('6 A ball is travelling horizontally at a speed of 7.0 m/s.')).toBe(false);
+      expect(isFormulaFn('(6) A')).toBe(false);
+
+      const pageDims = new Map<number, { width: number; height: number }>([[0, { width: 1654, height: 2339 }]]);
+      const blocks: any[] = [
+        { id: 'p0_ocr_4', pageIndex: 0, text: '(3) A', coordinates: { x: 250, y: 260, width: 100, height: 40 } },
+        { id: 'p0_ocr_6', pageIndex: 0, text: '(4) D (5) D', coordinates: { x: 450, y: 260, width: 200, height: 40 } },
+        { id: 'p0_ocr_7', pageIndex: 0, text: '(6) A', coordinates: { x: 920, y: 260, width: 90, height: 40 } },
+        { id: 'p0_ocr_26', pageIndex: 0, text: '6 nurv, \\( 6 \\times (8.9 \\times 10^{-4}) \\times \\pi \\times (0.5) \\times (3 \\times 10^{-3}) = 2.52 \\times 10^{-5} \\mathrm{N} \\)', coordinates: { x: 120, y: 1735, width: 1100, height: 55 } },
+      ];
+      const detectedZones = MarkingZoneService.detectSemanticZones(
+        blocks,
+        pageDims,
+        [{ label: '6', text: 'Which expression gives the time of contact t?', targetPages: [0] }]
+      );
+      expect(detectedZones['6']).toBeDefined();
+      expect(blocks.find((b) => b.id === 'p0_ocr_26')?._isInstruction).not.toBe(true);
+      expect(blocks.find((b) => b.id === 'p0_ocr_7')?._isInstruction).toBe(true);
+
+      // 2. Horizontal MCQ rows (Q3 y=258, Q4 y=255) must NOT trigger vertical ZONE-TIGHTEN collapse
+      const rowZones = MarkingZoneService.refineZones({
+        '3': [{ label: '3', pageIndex: 0, startY: 250, endY: 348, origH: 2339 }],
+        '4': [{ label: '4', pageIndex: 0, startY: 255, endY: 348, origH: 2339 }],
+      });
+      expect(rowZones['3'][0].endY).toBe(348);
+
+      const archZones = ZoneArchitect.detectAndRefineZones(
+        {
+          questionNumber: '3',
+          sourcePages: [0],
+          mathBlocks: [],
+          semanticZones: {
+            '3': [{ label: '3', pageIndex: 0, startY: 250, endY: 348, origH: 2339 }],
+            '4': [{ label: '4', pageIndex: 0, startY: 255, endY: 348, origH: 2339 }],
+          },
+        } as any,
+        pageDims
+      );
+      expect(archZones['3'][0].endY).toBe(348);
+
+      // 3. HEADER-DETACH must NOT sever handwritten student answers like "(12) Laminar flow"
+      const hwAnswerBlock = {
+        id: 'p0_ocr_21',
+        pageIndex: 0,
+        text: '(12) Laminar flow',
+        _isInstruction: true,
+        coordinates: { x: 100, y: 1300, width: 320, height: 50 },
+      };
+      const printedHeaderBlock = {
+        id: 'p0_ocr_99',
+        pageIndex: 0,
+        text: '[PRINTED_INSTRUCTION [Q12a]] State one other condition for Stokes law.',
+        _isInstruction: true,
+        coordinates: { x: 100, y: 1200, width: 800, height: 50 },
+      };
+      const linked = AnnotationLinker.resolveLinksWithZones(
+        [
+          {
+            action: 'tick',
+            text: '+1',
+            subQuestion: '12a',
+            line_id: 'p0_q12_line_1',
+            linked_ocr_id: 'p0_ocr_21',
+            ocr_match_status: 'MATCHED',
+            pageIndex: 0,
+          },
+          {
+            action: 'tick',
+            text: '+1',
+            subQuestion: '12b',
+            line_id: 'p0_q12_line_2',
+            linked_ocr_id: 'p0_ocr_99',
+            ocr_match_status: 'MATCHED',
+            pageIndex: 0,
+          },
+        ],
+        {
+          '12a': [{ label: '12a', pageIndex: 0, startY: 1250, endY: 1400, headerBlockId: 'p0_ocr_21' }],
+          '12b': [{ label: '12b', pageIndex: 0, startY: 1180, endY: 1600, headerBlockId: 'p0_ocr_99' }],
+        },
+        [hwAnswerBlock, printedHeaderBlock],
+        [],
+        '12',
+        [
+          { line_id: 'p0_q12_line_1', text: 'Laminar flow', pageIndex: 0 },
+          { line_id: 'p0_q12_line_2', text: 'W = mg', pageIndex: 0 },
+        ],
+        pageDims
+      );
+      expect(linked[0].linked_ocr_id).toBe('p0_ocr_21');
+      expect(linked[0].ocr_match_status).toBe('MATCHED');
+      expect(linked[1].linked_ocr_id).not.toBe('p0_ocr_99');
+    });
+
+    it('Test 13Q: page-level coordinate scale normalization prevents top-margin continuation lines from teleporting to 45%/85%', () => {
+      // Reproduce sub-1798717678816-xp2rnc continuation page (0-1000 scale):
+      // Top 2 lines have y=45, h=25 (sum=70 <= 105) and y=85, h=20 (sum=105 <= 105),
+      // while later lines on the same page have y=120..830 (>100).
+      const parsed = (ClassificationService as any).parseQuestionsFromResponse({
+        pages: [
+          {
+            questions: [
+              {
+                qn: '4',
+                pageIndex: 1,
+                w: [
+                  { t: 'reasoning for the hunt as the adjective essential', p: [80, 45, 700, 25] },
+                  { t: 'the reader that the narwhals are not being hunted for', p: [80, 85, 700, 20] },
+                  { t: 'sport or for fun but as a means of survival', p: [80, 125, 700, 25] },
+                  { t: 'which creates tension and worry in', p: [80, 830, 700, 25] },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      const lines = parsed[0].studentWorkLines;
+      expect(lines).toHaveLength(4);
+      // Every line on the page MUST be uniformly normalized to 0-100%
+      expect(lines[0].position.y).toBeCloseTo(4.5, 2);
+      expect(lines[1].position.y).toBeCloseTo(8.5, 2);
+      expect(lines[2].position.y).toBeCloseTo(12.5, 2);
+      expect(lines[3].position.y).toBeCloseTo(83.0, 2);
+      // Monotonic top-to-bottom order preserved
+      expect(lines[0].position.y).toBeLessThan(lines[1].position.y);
+      expect(lines[1].position.y).toBeLessThan(lines[2].position.y);
+      expect(lines[2].position.y).toBeLessThan(lines[3].position.y);
+      // Multi-page separation: a second page that legitimately uses 0-100% MUST NOT be divided by 10
+      const multiPage = (ClassificationService as any).parseQuestionsFromResponse({
+        pages: [
+          {
+            questions: [
+              { qn: '4', pageIndex: 1, w: [{ t: 'top line', p: [80, 45, 700, 25] }, { t: 'bottom', p: [80, 830, 700, 25] }] },
+            ],
+          },
+          {
+            questions: [
+              { qn: '4', pageIndex: 2, w: [{ t: 'pct top', p: [8, 12, 70, 3] }, { t: 'pct mid', p: [8, 45, 70, 3] }] },
+            ],
+          },
+        ],
+      });
+      expect(multiPage[0].studentWorkLines[0].position.y).toBeCloseTo(4.5, 2);
+      expect(multiPage[1].studentWorkLines[0].position.y).toBeCloseTo(12, 2);
+      expect(multiPage[1].studentWorkLines[1].position.y).toBeCloseTo(45, 2);
     });
   });
 });

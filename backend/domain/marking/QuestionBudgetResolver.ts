@@ -734,3 +734,284 @@ export function reconcileAndValidatePaperBudgets(params: {
     repairedQuestions: Array.from(new Set(repairedQuestions)),
   };
 }
+
+export interface EjectedReferencePaperMeta {
+  coverTotalMarks: number | null;
+  questionsByBase: Map<string, {
+    baseQNum: string;
+    text: string;
+    subQuestionsMap: Map<string, string>;
+    printedMarks?: number;
+  }>;
+  optionalGroups?: Array<{ choose: number; questions: string[] }>;
+}
+
+/**
+ * Resolves the mark allocation for a single base question from an uploaded/DB marking scheme,
+ * pruning ancestor container keys (e.g. `13` vs `13a, 13b, 13c`) so parent+child never double-count.
+ */
+function resolveQuestionMarksFromScheme(baseQNum: string, scheme: any): number {
+  if (!scheme || typeof scheme !== 'object') return 0;
+  const cleanBase = cleanBaseNumber(baseQNum);
+  if (!cleanBase) return 0;
+
+  const subScores = scheme.subQuestionMaxScores;
+  if (subScores && typeof subScores === 'object' && !Array.isArray(subScores)) {
+    const childMap: Record<string, number> = {};
+    let bareVal = 0;
+    for (const [rawKey, rawVal] of Object.entries(subScores)) {
+      const val = toPositiveMark(rawVal);
+      if (val === undefined) continue;
+      const key = String(rawKey || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+      const keyBase = cleanBaseNumber(key);
+      if (keyBase !== cleanBase) continue;
+      if (key === cleanBase) {
+        bareVal = val;
+      } else {
+        childMap[key] = val;
+      }
+    }
+    const prunedChildren = pruneAncestorSubQuestionKeys(cleanBase, childMap);
+    const childSum = Object.values(prunedChildren).reduce((acc, v) => acc + v, 0);
+    if (childSum > 0) return childSum;
+    if (bareVal > 0) return bareVal;
+  }
+
+  const questions = scheme.questions;
+  if (questions && typeof questions === 'object') {
+    const entries: Array<[string, any]> = Array.isArray(questions)
+      ? questions.map((q: any, idx: number) => [String(q?.questionNumber ?? idx + 1), q])
+      : Object.entries(questions);
+    const getEntryMarks = (qVal: any): number => {
+      const direct = toPositiveMark(qVal?.totalMarks ?? qVal?.maxMarks ?? qVal?.marks);
+      if (direct !== undefined) return direct;
+      if (Array.isArray(qVal?.marks)) {
+        const count = qVal.marks.filter((m: any) => m && typeof m === 'object' && m.mark).length;
+        return count > 0 ? count : 0;
+      }
+      return 0;
+    };
+    const childMap: Record<string, number> = {};
+    let bareVal = 0;
+    for (const [rawKey, qVal] of entries) {
+      const key = String(rawKey || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+      if (cleanBaseNumber(key) !== cleanBase) continue;
+      const val = getEntryMarks(qVal);
+      if (val <= 0) continue;
+      if (key === cleanBase) {
+        bareVal = val;
+      } else {
+        childMap[key] = val;
+      }
+    }
+    const prunedChildren = pruneAncestorSubQuestionKeys(cleanBase, childMap);
+    const childSum = Object.values(prunedChildren).reduce((acc, v) => acc + v, 0);
+    if (childSum > 0) return childSum;
+    if (bareVal > 0) return bareVal;
+  }
+
+  return 0;
+}
+
+/**
+ * Resolves concise question text & scheme summary for a synthesized omitted question.
+ */
+function resolveQuestionFallbackFromScheme(baseQNum: string, scheme: any): { text: string; summary: string } {
+  if (!scheme || typeof scheme !== 'object') return { text: '', summary: '' };
+  const cleanBase = cleanBaseNumber(baseQNum);
+  const questions = scheme.questions;
+  if (!questions || typeof questions !== 'object') return { text: '', summary: '' };
+  const entry = Array.isArray(questions)
+    ? questions.find((q: any) => cleanBaseNumber(q?.questionNumber) === cleanBase)
+    : (questions[cleanBase] ?? questions[`Q${cleanBase}`]);
+  if (!entry || typeof entry !== 'object') return { text: '', summary: '' };
+  const text = String(entry.questionText ?? entry.text ?? '').trim();
+  const marksVal = toPositiveMark(entry.totalMarks ?? entry.maxMarks) ?? 0;
+  const summary = marksVal > 0 ? `[${cleanBase}] [MAX SCORE: ${marksVal}]` : '';
+  return { text, summary };
+}
+
+/**
+ * Synthesizes $0.00 zero-LLM-call `Not attempted` (`0/N`) QuestionResults for compulsory questions
+ * omitted from loose handwritten sheets when a full Reference Question Paper PDF was ejected by
+ * `SEPARATE-ANSWER DEMUX` (Requirement 2: full-paper denominator = 80m, not 68m).
+ *
+ * Guardrails:
+ * - Never runs under explicit user marking scopes (e.g. "attempted only", Requirement 4).
+ * - Never runs on small partial practice uploads (< 3 answered questions or < 50% of paper).
+ * - Never injects unchosen optional questions from `optionalGroups`.
+ * - Never over-injects past `targetPaperTotal` (prevents phantom marks on undocumented choice papers).
+ */
+export function synthesizeOmittedSeparateAnswerQuestions(params: {
+  existingResults: any[];
+  ejectedReferencePaperMeta?: EjectedReferencePaperMeta | null;
+  inputMarkingScheme?: any;
+  digitalPaperStructure?: DigitalPaperStructure | null;
+  isScopedMarking: boolean;
+  additionalOptionalGroups?: Array<{ choose: number; questions: string[] }>;
+}): {
+  synthesizedResults: any[];
+  addedMarks: number;
+  targetPaperTotal: number | null;
+} {
+  const {
+    existingResults,
+    ejectedReferencePaperMeta,
+    inputMarkingScheme,
+    digitalPaperStructure,
+    isScopedMarking,
+    additionalOptionalGroups,
+  } = params;
+
+  if (isScopedMarking || !ejectedReferencePaperMeta) {
+    return { synthesizedResults: [], addedMarks: 0, targetPaperTotal: null };
+  }
+
+  const results = Array.isArray(existingResults) ? existingResults : [];
+  const answeredBaseSet = new Set<string>();
+  let answeredMarksSum = 0;
+  for (const r of results) {
+    if (!r) continue;
+    const base = cleanBaseNumber(String(r.questionNumber || ''));
+    if (base) answeredBaseSet.add(base);
+    answeredMarksSum += Number(r.score?.totalMarks ?? r.totalMarks ?? 0) || 0;
+  }
+
+  const candidatePaperTotals = [
+    ejectedReferencePaperMeta.coverTotalMarks,
+    digitalPaperStructure?.expectedTotalMarks,
+    inputMarkingScheme?.examDetails?.paperTotalMarks,
+  ];
+  let targetPaperTotal: number | null = null;
+  for (const raw of candidatePaperTotals) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && Number.isInteger(n) && n > 0) {
+      targetPaperTotal = n;
+      break;
+    }
+  }
+
+  const candidateBaseSet = new Set<string>();
+  if (ejectedReferencePaperMeta.questionsByBase instanceof Map) {
+    for (const k of ejectedReferencePaperMeta.questionsByBase.keys()) {
+      const base = cleanBaseNumber(k);
+      if (base) candidateBaseSet.add(base);
+    }
+  }
+  if (digitalPaperStructure?.questionTotalsByBase && typeof digitalPaperStructure.questionTotalsByBase === 'object') {
+    for (const k of Object.keys(digitalPaperStructure.questionTotalsByBase)) {
+      const base = cleanBaseNumber(k);
+      if (base) candidateBaseSet.add(base);
+    }
+  }
+  if (inputMarkingScheme?.subQuestionMaxScores && typeof inputMarkingScheme.subQuestionMaxScores === 'object') {
+    for (const k of Object.keys(inputMarkingScheme.subQuestionMaxScores)) {
+      const base = cleanBaseNumber(k);
+      if (base) candidateBaseSet.add(base);
+    }
+  }
+  if (inputMarkingScheme?.questions && typeof inputMarkingScheme.questions === 'object') {
+    const qKeys = Array.isArray(inputMarkingScheme.questions)
+      ? inputMarkingScheme.questions.map((q: any) => q?.questionNumber)
+      : Object.keys(inputMarkingScheme.questions);
+    for (const k of qKeys) {
+      const base = cleanBaseNumber(k);
+      if (base) candidateBaseSet.add(base);
+    }
+  }
+
+  // Substantial-attempt gate: never turn a 1-2 question practice upload into an 80-mark paper.
+  const isSubstantialAttempt =
+    answeredBaseSet.size >= 3 &&
+    targetPaperTotal !== null &&
+    targetPaperTotal > 0 &&
+    answeredMarksSum < targetPaperTotal &&
+    (
+      answeredMarksSum >= targetPaperTotal * 0.5 ||
+      (candidateBaseSet.size >= 4 && answeredBaseSet.size >= candidateBaseSet.size * 0.5)
+    );
+
+  if (!isSubstantialAttempt || targetPaperTotal === null) {
+    return { synthesizedResults: [], addedMarks: 0, targetPaperTotal: targetPaperTotal };
+  }
+
+  // Optional-choice protection: never synthesize unchosen sibling questions.
+  const excludedOptionalBases = new Set<string>();
+  const mergedOptionalGroups = [
+    ...(Array.isArray(ejectedReferencePaperMeta.optionalGroups) ? ejectedReferencePaperMeta.optionalGroups : []),
+    ...(Array.isArray(additionalOptionalGroups) ? additionalOptionalGroups : []),
+  ];
+  for (const group of mergedOptionalGroups) {
+    if (!group || !Array.isArray(group.questions)) continue;
+    const choose = Number(group.choose);
+    if (!Number.isInteger(choose) || choose < 1) continue;
+    const normQs = Array.from(new Set(group.questions.map((q) => cleanBaseNumber(q)).filter(Boolean)));
+    const attemptedCount = normQs.filter((q) => answeredBaseSet.has(q)).length;
+    if (attemptedCount >= choose) {
+      for (const q of normQs) {
+        if (!answeredBaseSet.has(q)) excludedOptionalBases.add(q);
+      }
+    }
+  }
+
+  const missingBases = Array.from(candidateBaseSet)
+    .filter((q) => !answeredBaseSet.has(q) && !excludedOptionalBases.has(q))
+    .sort((a, b) => {
+      const nA = Number(a);
+      const nB = Number(b);
+      if (Number.isFinite(nA) && Number.isFinite(nB) && nA !== nB) return nA - nB;
+      return a.localeCompare(b, undefined, { numeric: true });
+    });
+
+  const pending: Array<{ qNum: string; qTotalMarks: number; text: string; schemeSummary: string }> = [];
+  let missingSum = 0;
+
+  for (const qNum of missingBases) {
+    const refEntry = ejectedReferencePaperMeta.questionsByBase?.get(qNum);
+    const schemeMarks = resolveQuestionMarksFromScheme(qNum, inputMarkingScheme);
+    const structMarks = toPositiveMark(digitalPaperStructure?.questionTotalsByBase?.[qNum]) ?? 0;
+    const printedMarks = toPositiveMark(refEntry?.printedMarks) ?? 0;
+    const qTotalMarks = schemeMarks || structMarks || printedMarks;
+    if (!(qTotalMarks > 0)) continue;
+
+    const schemeFallback = resolveQuestionFallbackFromScheme(qNum, inputMarkingScheme);
+    pending.push({
+      qNum,
+      qTotalMarks,
+      text: (refEntry?.text || '').trim() || schemeFallback.text || `Question ${qNum}`,
+      schemeSummary: schemeFallback.summary,
+    });
+    missingSum += qTotalMarks;
+  }
+
+  // Total-cap safety check: never over-inject past targetPaperTotal (e.g. undocumented optional sections).
+  if (pending.length === 0 || missingSum <= 0 || answeredMarksSum + missingSum > targetPaperTotal) {
+    return { synthesizedResults: [], addedMarks: 0, targetPaperTotal };
+  }
+
+  const synthesizedResults = pending.map(({ qNum, qTotalMarks, text, schemeSummary }) => ({
+    questionNumber: qNum,
+    questionText: text,
+    markingScheme: schemeSummary,
+    score: {
+      awardedMarks: 0,
+      totalMarks: qTotalMarks,
+      scoreText: `0/${qTotalMarks}`,
+    },
+    marks: qTotalMarks,
+    totalMarks: qTotalMarks,
+    annotations: [],
+    studentWork: '',
+    pageIndex: -1,
+    sourceImageIndices: [],
+    overallPerformanceSummary: 'Not attempted (omitted from handwritten answer sheets).',
+    feedback: 'Not attempted (omitted from handwritten answer sheets).',
+    isOmittedFromSeparateAnswer: true,
+  }));
+
+  return {
+    synthesizedResults,
+    addedMarks: missingSum,
+    targetPaperTotal,
+  };
+}

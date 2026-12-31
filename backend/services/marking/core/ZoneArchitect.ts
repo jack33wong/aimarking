@@ -86,8 +86,9 @@ export class ZoneArchitect {
             for (let i = 0; i < pageList.length - 1; i++) {
                 const current = pageList[i];
                 const next = pageList[i + 1];
+                const sameRowTolerance = Math.max(40, Math.round((current.origH || 2400) * 0.02));
 
-                if (next.startY < current.endY && next.startY > current.startY) {
+                if (next.startY < current.endY && (next.startY - current.startY) >= sameRowTolerance) {
                     console.log(` ⚖️ [ZONE-TIGHTEN] Pulling Q${current.label} endY from ${current.endY} up to Q${next.label} startY (${next.startY})`);
                     current.endY = next.startY;
                 }
