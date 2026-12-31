@@ -40,17 +40,23 @@ export interface SecondPassVerificationInput {
   tracker?: UsageTracker;
   maxCallsPerSubmission?: number;
   forceEnableInTest?: boolean;
+  isGenericVisualDiagramMcq?: boolean;
+  studentSelectedOption?: string | null;
+  zoomedDiagramImage?: string | null;
 }
 
 export interface SecondPassVerificationResult {
   triggered: boolean;
-  reason?: 'high_tariff_lor' | 'composite_high_tariff_lor' | 'disputed_frq';
+  reason?: 'high_tariff_lor' | 'composite_high_tariff_lor' | 'disputed_frq' | 'generic_visual_mcq_disagreement';
   adjusted: boolean;
   awardedMarks: number;
   scoreText: string;
   rubricEvaluation?: any;
   subQuestionRubrics?: Record<string, any>;
   auditNote?: string;
+  verifiedCorrectOption?: string;
+  verifiedFeedback?: string;
+  verifiedAnnotationReasoning?: string;
 }
 
 export class SecondPassVerifier {
@@ -91,7 +97,7 @@ export class SecondPassVerifier {
 
   static shouldTrigger(input: SecondPassVerificationInput): {
     trigger: boolean;
-    reason?: 'high_tariff_lor' | 'composite_high_tariff_lor' | 'disputed_frq';
+    reason?: 'high_tariff_lor' | 'composite_high_tariff_lor' | 'disputed_frq' | 'generic_visual_mcq_disagreement';
   } {
     if (process.env.DISABLE_SECOND_PASS_VERIFIER === 'true') {
       return { trigger: false };
@@ -124,6 +130,18 @@ export class SecondPassVerifier {
       return { trigger: true, reason: 'disputed_frq' };
     }
 
+    // 3. Generic-mode visual-diagram MCQs (1-2 marks) marked 0 when student selected an option
+    if (
+      !input.isLoRQuestion &&
+      input.isGenericVisualDiagramMcq === true &&
+      total >= 1 &&
+      total <= 2 &&
+      input.firstPassAwardedMarks === 0 &&
+      Boolean(input.studentSelectedOption)
+    ) {
+      return { trigger: true, reason: 'generic_visual_mcq_disagreement' };
+    }
+
     return { trigger: false };
   }
 
@@ -138,6 +156,120 @@ export class SecondPassVerifier {
         scoreText: baseScoreText,
         rubricEvaluation: input.rubricEvaluation,
       };
+    }
+
+    // Blind independent solver for Generic visual-diagram MCQs marked 0 (never sees student's letter or Pass 1 verdict)
+    if (check.reason === 'generic_visual_mcq_disagreement') {
+      const studentOption = String(input.studentSelectedOption || '').trim().toUpperCase();
+      const blindImages = Array.from(
+        new Set(
+          [input.zoomedDiagramImage, input.pageImages?.[0]].filter(
+            (img): img is string => typeof img === 'string' && img.trim().length > 0
+          )
+        )
+      );
+      if (!studentOption || blindImages.length === 0) {
+        return {
+          triggered: false,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+        };
+      }
+
+      const slot = this.tryReserveSubmissionSlot(input.tracker, input.maxCallsPerSubmission);
+      if (!slot.allowed) {
+        console.warn(
+          `🛑 [CIRCUIT-BREAKER] SecondPassVerifier submission cap reached (${slot.used}/${slot.limit}) — skipping blind visual MCQ check Q${input.questionId}.`
+        );
+        return {
+          triggered: false,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+        };
+      }
+
+      const blindSystemPrompt = `You are an independent Subject Examiner solving a single visual-diagram multiple-choice question from scratch.
+Always say "marking scheme" — never "rubric".
+Ignore any student crosses, ticks, or handwritten sketches on the page; solve strictly from the printed stem diagram and printed options.
+1. Identify every exact printed feature of the stem diagram (e.g. exact direction/angle of every arrow or vector, axis labels, circuit connections, signs, curve shape).
+2. Inspect EVERY printed option (A, B, C, D, ...) one by one — explicitly noting arrowhead directions (tip-to-tail vs closed loop for vectors, resultant arrow pointing from free tail to free tip), curve shapes, polarity, or labels.
+3. Determine the single uniquely correct option letter.
+4. Return ONLY valid JSON: {"correctOption":"A"|"B"|"C"|"D"|"E"|"F","confidence":"high"|"medium"|"low","stemSummary":"<=20 words","optionCheck":{"A":"...","B":"...","C":"...","D":"..."},"shortReason":"<=10 words"}`;
+
+      const blindUserPrompt = `Question ${input.questionId}
+Printed Question Stem:
+${String(input.questionText || 'Inspect the attached image.').slice(0, 1200)}
+${input.zoomedDiagramImage && blindImages.length > 1 ? 'Image 1 is a zoomed close-up of the diagram and options; Image 2 is the full page.' : 'Inspect the attached page image closely.'}`;
+
+      try {
+        const resp = await ModelProvider.callGeminiChat(
+          blindSystemPrompt,
+          blindUserPrompt,
+          blindImages,
+          input.model || 'fast',
+          true,
+          input.tracker,
+          'marking',
+          'HIGH',
+          { imageMediaResolutions: blindImages.map(() => 'ULTRA_HIGH' as const) }
+        );
+
+        const cleanJson = String(resp.content || '')
+          .replace(/^```json\s*/i, '')
+          .replace(/```\s*$/i, '')
+          .trim();
+        const parsed = JSON.parse(cleanJson);
+        const correctOptMatch = String(parsed?.correctOption || '').trim().toUpperCase().match(/^([A-H])$/);
+        const correctOption = correctOptMatch ? correctOptMatch[1] : null;
+        const confidence = String(parsed?.confidence || 'medium').trim().toLowerCase();
+        const shortReason = String(parsed?.shortReason || '').trim();
+
+        if (correctOption && correctOption === studentOption && confidence !== 'low') {
+          console.log(
+            `⚖️ [SECOND-PASS VERIFIER] Q${input.questionId} (generic_visual_mcq_disagreement): Blind visual solve confirmed option ${correctOption} matches student selection -> overturning 0/${input.totalMarks} to ${input.totalMarks}/${input.totalMarks}!`
+          );
+          return {
+            triggered: true,
+            reason: check.reason,
+            adjusted: true,
+            awardedMarks: input.totalMarks,
+            scoreText: `${input.totalMarks}/${input.totalMarks}`,
+            rubricEvaluation: input.rubricEvaluation,
+            verifiedCorrectOption: correctOption,
+            verifiedAnnotationReasoning: shortReason || `Correct option ${correctOption}`,
+            verifiedFeedback: `Correct. ${shortReason || `Option ${correctOption} is the correct diagram.`}`,
+            auditNote: `Blind visual verification confirmed ${correctOption}`,
+          };
+        }
+
+        console.log(
+          `✅ [SECOND-PASS VERIFIER] Q${input.questionId} (generic_visual_mcq_disagreement): Blind visual solve returned ${correctOption || 'unknown'} (student=${studentOption}, confidence=${confidence}) — keeping 0/${input.totalMarks}.`
+        );
+        return {
+          triggered: true,
+          reason: check.reason,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+          verifiedCorrectOption: correctOption || undefined,
+          auditNote: correctOption ? `Blind visual verification returned ${correctOption}` : undefined,
+        };
+      } catch (err) {
+        console.warn(`⚠️ [SECOND-PASS VERIFIER] Blind visual MCQ check Q${input.questionId} skipped on non-fatal error:`, err);
+        return {
+          triggered: true,
+          reason: check.reason,
+          adjusted: false,
+          awardedMarks: input.firstPassAwardedMarks,
+          scoreText: baseScoreText,
+          rubricEvaluation: input.rubricEvaluation,
+        };
+      }
     }
 
     const studentText = String(input.studentWorkText || '').trim();

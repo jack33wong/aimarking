@@ -33,6 +33,19 @@ const SUBJECT_CALIBRATION_PACKS: Record<string, SubjectCalibrationPack> = {
 - **Universal Economic Precision (all boards):** Verify diagram axes, equilibrium labels, shifts vs movements along curves, fixed vs variable cost shifts (fixed costs shift AC/ATC only, NOT MC), shaded profit/welfare areas, and game-theory payoff matrix symmetry/Nash equilibrium. Enforce printed/board level caps when a required diagram or model is absent or flawed. Flag classic precision errors: monopoly vs monopsony (labour markets), revenue vs profit, price vs cost, real vs nominal, short-run vs long-run, and contestability (low sunk costs, not just firm count).
 - **Curriculum-Adaptive Scoring (Generic Mode only):** Match the authentic curriculum in \`[DOCUMENT CONTEXT]\` — use point-based FRQ/calculation steps for AP, HKDSE quantitative, or university mathematical derivations; use AO1–AO4 markbands for IB essays; use KAA + Evaluation levels for UK A-Level/IAL essays (never force UK essay bands onto AP or mathematical papers).`,
   },
+  PHYSICS: {
+    subjectKey: 'PHYSICS',
+    radarAxes: [
+      'Knowledge & Concepts',
+      'Calculations & Equations',
+      'Diagrams & Vectors',
+      'Data & Graphs',
+      'Experimental & Practical Skills',
+    ],
+    promptAddendum: `### PHYSICS CALIBRATION PACK (CURRICULUM-ADAPTIVE, WORLDWIDE)
+- **Visual Vector, Force & Circuit Precision:** For vector diagrams, verify tip-to-tail addition strictly — the resultant \`R\` points from the **free tail of the first vector** to the **free tip of the last vector** (NOT a closed loop around the triangle). Check free-body arrow origins/directions, ray arrowheads, and circuit polarity (ammeter in series, voltmeter in parallel).
+- **Graphs, Units & "Show That" Rigour:** Read graph axis scale multipliers carefully (e.g. \`10⁻⁴ m²\`, \`10⁻³ m s⁻¹\`) before computing gradients or areas — never re-square an already-squared axis (like \`d²\`). On "Show that" questions verify an unrounded intermediate value to at least 1 extra significant figure before rounding. Never silently auto-correct wrong or missing SI units (e.g. \`N\`, \`J\`, \`Pa s\`, \`m s⁻¹\` vs \`m s⁻²\`).`,
+  },
 };
 
 /**

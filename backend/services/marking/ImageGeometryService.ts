@@ -6,6 +6,28 @@ import { cleanSubjectAndQualification, sanitizeUnofficialPaperFlag } from './Mar
 
 export type PageLayoutType = '1x1' | '1x2' | '2x1' | '2x2' | 'unsupported_canvas';
 
+export type PhotoQualityIssueTag = 'angled' | 'blurry' | 'dim_lighting' | 'shadow_or_glare' | 'curved_page';
+
+const VALID_PHOTO_QUALITY_TAGS = new Set<PhotoQualityIssueTag>([
+    'angled',
+    'blurry',
+    'dim_lighting',
+    'shadow_or_glare',
+    'curved_page',
+]);
+
+function sanitizePhotoQualityTags(raw: any): PhotoQualityIssueTag[] {
+    if (!Array.isArray(raw)) return [];
+    const out: PhotoQualityIssueTag[] = [];
+    for (const item of raw) {
+        const tag = String(item || '').trim().toLowerCase() as PhotoQualityIssueTag;
+        if (VALID_PHOTO_QUALITY_TAGS.has(tag) && !out.includes(tag)) {
+            out.push(tag);
+        }
+    }
+    return out;
+}
+
 export type PdfDocumentRole = 'student_paper' | 'mark_scheme' | 'examiner_report' | 'source_insert' | 'non_academic';
 
 export interface PdfDocumentRoleResult {
@@ -30,6 +52,7 @@ export interface PdfDocumentRoleResult {
 export interface GeometryAnalysisResult {
     is_acceptable_quality: boolean;
     rejection_reason?: string;
+    photo_quality_issues?: PhotoQualityIssueTag[];
     needs_rotation: number;
     is_two_page_spread: boolean;
     /** Detected page grid/canvas layout: '1x1' (normal), '1x2' (side-by-side landscape), '2x1' (two stacked vertically), '2x2' (4-up grid), or 'unsupported_canvas' (OneNote Printout / asymmetric whitespace with shrunk or drifting sub-pages). */
@@ -167,6 +190,7 @@ interface RawGeometryAnalysisResult {
     visual_observations: string;
     is_acceptable_quality: boolean;
     rejection_reason: string;
+    photo_quality_issues?: string[];
     is_two_page_spread: boolean;
     page_layout?: string;
     unsupported_layout_reason?: string;
@@ -265,6 +289,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 # Field Rules
 1. visual_observations (string): Max 15 words noting text clarity, academic subject, and whether a vertical spine divides two full pages side-by-side. Do NOT transcribe the page.
 2. is_acceptable_quality (boolean): false ONLY if extremely blurry, unreadable, extreme skew, or >4 pages squeezed into one photo. Otherwise true.
+2b. photo_quality_issues (string[], default []): ONLY for camera photos (ALWAYS [] for digital PDFs or clean flat scans). Return [] on 85%+ of pages. Include 1–2 tags ONLY when clearly noticeable enough to risk misreading small symbols/diagrams: "angled" (tilted/perspective trapezoid angle), "blurry" (out of focus/motion blur), "dim_lighting" (dark/low-contrast gray paper), "shadow_or_glare" (heavy shadow or flash glare over content), "curved_page" (strong spiral/booklet curvature distorting lines).
 3. is_two_page_spread (boolean): true ONLY for a wide/landscape capture showing two FULL pages side-by-side (~50% left, ~50% right divided by a central fold/spine) where BOTH pages are meant to be read. Return false for a single portrait page even if a spine/adjacent margin peeks in.
 3b. page_layout ("1x1" | "1x2" | "2x1" | "2x2" | "unsupported_canvas"):
    - "1x1": Default for any normal single exam page or answer sheet — INCLUDING a single page containing 2 or 3 questions (e.g. Q1 and Q2 on one sheet).
@@ -318,7 +343,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
 17. evidence_text_snippet (string): First 15 verbatim words of printed question text whenever \`has_printed_questions\` is true and \`is_cover_page\` is false (used for multi-year past-paper matching across ALL subjects); if \`is_supported_doc\` is false and no printed questions exist, return the first 15 visible words; otherwise return "".
 
 # Output Schema
-{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"needs_latex_ocr":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
+{"visual_observations":string,"is_acceptable_quality":boolean,"rejection_reason":string,"photo_quality_issues":string[],"is_two_page_spread":boolean,"page_layout":"1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas","unsupported_layout_reason":string,"is_marking_scheme":boolean,"document_role":"student_paper"|"mark_scheme"|"examiner_report"|"source_insert"|"non_academic","is_supported_doc":boolean,"detected_subject":"MATHS"|"ENGLISH_LANGUAGE"|"ENGLISH_LITERATURE"|"UNSUPPORTED_SUBJECT"|"NON_ACADEMIC","unsupported_subject_name":string,"exam_board":string,"paper_code_hint":string,"exam_series":string,"paper_total_marks_hint":number|null,"is_cover_page":boolean,"is_reference_insert":boolean,"has_handwriting":boolean,"has_printed_questions":boolean,"needs_latex_ocr":boolean,"booklet_page_number":number|null,"first_question_number":number|null,"is_unofficial_or_practice_paper":boolean,"unofficial_reason":string,"evidence_text_snippet":string}`;
     }
 
     /**
@@ -381,6 +406,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
                         ? Boolean(raw.ok)
                         : true,
             rejection_reason: raw.rejection_reason !== undefined ? raw.rejection_reason : (raw.rr ?? ''),
+            photo_quality_issues: sanitizePhotoQualityTags(raw.photo_quality_issues ?? raw.iq),
             is_two_page_spread:
                 raw.is_two_page_spread !== undefined ? Boolean(raw.is_two_page_spread) : Boolean(raw.sp),
             page_layout: (raw.page_layout !== undefined ? raw.page_layout : (raw.ly ?? '1x1')) as PageLayoutType,
@@ -546,6 +572,7 @@ Analyze the image and return ONLY valid JSON matching the schema below.
         return {
             is_acceptable_quality: Boolean(parsed.is_acceptable_quality),
             rejection_reason: resolvedRejectionReason || undefined,
+            photo_quality_issues: sanitizePhotoQualityTags(parsed.photo_quality_issues),
             needs_rotation: 0, // Rotation is handled by Vision now
             is_two_page_spread: resolvedIsTwoPageSpread,
             page_layout: resolvedPageLayout,
@@ -665,6 +692,7 @@ Evaluate EACH image independently according to ALL Field Rules above and return 
 Use ONLY these compact keys (and **OMIT** any key equal to its default to save tokens):
 - ok: boolean (is_acceptable_quality, default true)
 - rr: string (rejection_reason, default "")
+- iq: string[] (photo_quality_issues: subset of ["angled","blurry","dim_lighting","shadow_or_glare","curved_page"], OMIT when empty or digital PDF)
 - sp: boolean (is_two_page_spread, default false)
 - ly: "1x1"|"1x2"|"2x1"|"2x2"|"unsupported_canvas" (page_layout, default "1x1")
 - ur: string (unsupported_layout_reason, default "")

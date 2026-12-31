@@ -44,7 +44,12 @@ import {
   calculateQuestionFirstPageScores,
   calculatePerPageScores,
   getQuestionSortValue,
+  isGenericVisualDiagramMcq,
+  extractStudentSelectedMcqLetter,
 } from '../services/marking/MarkingHelpers.js';
+import { SecondPassVerifier } from '../services/marking/verification/SecondPassVerifier.js';
+import { PhotoQualityService } from '../services/marking/PhotoQualityService.js';
+import { ImageGeometryService } from '../services/marking/ImageGeometryService.js';
 import { MarkingZoneService } from '../services/marking/MarkingZoneService.js';
 import { ZoneArchitect } from '../services/marking/core/ZoneArchitect.js';
 import { AnnotationLinker } from '../services/marking/core/AnnotationLinker.js';
@@ -4288,6 +4293,278 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
           stdPage: { pageIndex: 0 },
         })?.has_handwriting
       ).toBe(true);
+    });
+
+    it('Test 13T: Generic visual-diagram MCQs are isolated from POINT-BATCH and verified blindly via ULTRA_HIGH 2nd-pass', async () => {
+      const q10Text = 'Two forces F_1 and F_2 act on an object, as shown. Which of the following is a correctly drawn scaled vector diagram for the resultant R of the forces F_1 and F_2? (Total for Question 10 = 1 mark)';
+      const q10OcrBlocks = [
+        { id: 'p0_ocr_0', text: '[QT Q10]' },
+        { id: 'p0_ocr_2', text: 'A' },
+        { id: 'p0_ocr_4', text: 'B' },
+        { id: 'p0_ocr_6', text: 'C' },
+        { id: 'p0_ocr_8', text: 'D' },
+        { id: 'p0_ocr_9', text: 'TOTAL FOR SECTION A = 10 MARKS' },
+      ];
+      const q1Text = 'Which of the following is a scalar quantity? (Total for Question 1 = 1 mark)';
+      const q1OcrBlocks = [
+        { id: 'p0_ocr_5', text: '[QT Q1]' },
+        { id: 'p0_ocr_7', text: 'A weight' },
+        { id: 'p0_ocr_9', text: 'B momentum' },
+        { id: 'p0_ocr_11', text: 'C terminal velocity' },
+        { id: 'p0_ocr_13', text: 'D kinetic energy' },
+      ];
+
+      // Detection matrix
+      expect(
+        isGenericVisualDiagramMcq({
+          isGeneric: true,
+          totalMarks: 1,
+          subQuestionCount: 0,
+          questionText: q10Text,
+          studentWorkText: '[ID: p0_q10_line_1] [selected] C',
+          rawOcrBlocks: q10OcrBlocks,
+        })
+      ).toBe(true);
+      expect(
+        isGenericVisualDiagramMcq({
+          isGeneric: false,
+          totalMarks: 1,
+          subQuestionCount: 0,
+          questionText: q10Text,
+          studentWorkText: '[ID: p0_q10_line_1] [selected] C',
+          rawOcrBlocks: q10OcrBlocks,
+        })
+      ).toBe(false);
+      expect(
+        isGenericVisualDiagramMcq({
+          isGeneric: true,
+          totalMarks: 1,
+          subQuestionCount: 0,
+          questionText: q1Text,
+          studentWorkText: '[ID: p0_q1_line_1] [selected] D: kinetic energy',
+          rawOcrBlocks: q1OcrBlocks,
+        })
+      ).toBe(false);
+      expect(
+        isGenericVisualDiagramMcq({
+          isGeneric: true,
+          totalMarks: 6,
+          subQuestionCount: 3,
+          questionText: 'A diagram is shown.',
+          studentWorkText: 'working',
+        })
+      ).toBe(false);
+
+      // Selected letter extraction (ignores crossed out, rejects multi-select)
+      expect(extractStudentSelectedMcqLetter('[ID: p0_q10_line_1] [selected] C')).toBe('C');
+      expect(extractStudentSelectedMcqLetter('[crossed out] A: 1\n[selected] B: 2')).toBe('B');
+      expect(extractStudentSelectedMcqLetter('[selected] A\n[selected] C')).toBeNull();
+      expect(extractStudentSelectedMcqLetter('no option chosen')).toBeNull();
+
+      // POINT-BATCH isolation: Q10 excluded, Q1 stays eligible
+      const makeTask = (qNum: string, qText: string, work: string, blocks: any[]) => ({
+        questionNumber: qNum,
+        questionText: qText,
+        sourcePages: [0],
+        imageData: 'data:image/jpeg;base64,fake',
+        images: ['data:image/jpeg;base64,fake'],
+        classificationStudentWork: work,
+        mathBlocks: blocks,
+        markingScheme: {
+          questionNumber: qNum,
+          totalMarks: 1,
+          isGeneric: true,
+          subject: 'Physics',
+          marks: [{ mark: 'B1', answer: 'generic' }],
+        },
+      });
+      expect(
+        MarkingExecutorModule.isEligiblePointBasedBatchTask(
+          makeTask('10', q10Text, '[ID: p0_q10_line_1] [selected] C', q10OcrBlocks) as any
+        )
+      ).toBe(false);
+      expect(
+        MarkingExecutorModule.isEligiblePointBasedBatchTask(
+          makeTask('1', q1Text, '[ID: p0_q1_line_1] [selected] D: kinetic energy', q1OcrBlocks) as any
+        )
+      ).toBe(true);
+
+      // SecondPassVerifier trigger logic
+      expect(
+        SecondPassVerifier.shouldTrigger({
+          questionId: '10',
+          isLoRQuestion: false,
+          totalMarks: 1,
+          firstPassAwardedMarks: 0,
+          isGenericVisualDiagramMcq: true,
+          studentSelectedOption: 'C',
+          forceEnableInTest: true,
+        })
+      ).toEqual({ trigger: true, reason: 'generic_visual_mcq_disagreement' });
+
+      expect(
+        SecondPassVerifier.shouldTrigger({
+          questionId: '10',
+          isLoRQuestion: false,
+          totalMarks: 1,
+          firstPassAwardedMarks: 1,
+          isGenericVisualDiagramMcq: true,
+          studentSelectedOption: 'C',
+          forceEnableInTest: true,
+        })
+      ).toEqual({ trigger: false });
+
+      expect(
+        SecondPassVerifier.shouldTrigger({
+          questionId: '1',
+          isLoRQuestion: false,
+          totalMarks: 1,
+          firstPassAwardedMarks: 0,
+          isGenericVisualDiagramMcq: false,
+          studentSelectedOption: 'C',
+          forceEnableInTest: true,
+        })
+      ).toEqual({ trigger: false });
+
+      // Blind 2nd-pass overturn (Pass 1 wrong 0/1 -> blind solve confirms C -> 1/1)
+      const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValueOnce({
+        content: JSON.stringify({
+          correctOption: 'C',
+          confidence: 'high',
+          stemSummary: 'F1 right, F2 down-left',
+          optionCheck: { A: 'closed loop', B: 'wrong length', C: 'tip-to-tail R down-right', D: 'wrong tail' },
+          shortReason: 'Tip-to-tail resultant R points down-right',
+        }),
+        usageTokens: 1200,
+      });
+
+      const overturn = await SecondPassVerifier.verifyIfEligible({
+        questionId: '10',
+        isLoRQuestion: false,
+        totalMarks: 1,
+        firstPassAwardedMarks: 0,
+        isGenericVisualDiagramMcq: true,
+        studentSelectedOption: 'C',
+        zoomedDiagramImage: 'data:image/webp;base64,zoomedcrop',
+        pageImages: ['data:image/webp;base64,fullpage'],
+        questionText: q10Text,
+        studentWorkText: '[selected] C',
+        firstPassFeedback: 'Resultant arrow reversed; correct diagram is A',
+        forceEnableInTest: true,
+      });
+
+      expect(chatSpy).toHaveBeenCalledTimes(1);
+      const [, userPromptArg, imagesArg, , , , , thinkingArg, callOptsArg] = chatSpy.mock.calls[0];
+      expect(userPromptArg).not.toContain('[selected]');
+      expect(userPromptArg).not.toContain('Resultant arrow reversed');
+      expect(userPromptArg).not.toContain('Option C');
+      expect(imagesArg).toEqual(['data:image/webp;base64,zoomedcrop', 'data:image/webp;base64,fullpage']);
+      expect(thinkingArg).toBe('HIGH');
+      expect(callOptsArg?.imageMediaResolutions).toEqual(['ULTRA_HIGH', 'ULTRA_HIGH']);
+      expect(overturn.adjusted).toBe(true);
+      expect(overturn.awardedMarks).toBe(1);
+      expect(overturn.scoreText).toBe('1/1');
+      expect(overturn.verifiedCorrectOption).toBe('C');
+
+      // Blind 2nd-pass confirms student wrong (returns A != C -> stays 0/1)
+      chatSpy.mockResolvedValueOnce({
+        content: JSON.stringify({
+          correctOption: 'A',
+          confidence: 'high',
+          stemSummary: 'F1 right, F2 down-left',
+          optionCheck: { A: 'tip-to-tail correct', C: 'reversed arrow' },
+          shortReason: 'Option A shows the correct resultant',
+        }),
+        usageTokens: 1100,
+      });
+      const confirmedWrong = await SecondPassVerifier.verifyIfEligible({
+        questionId: '10',
+        isLoRQuestion: false,
+        totalMarks: 1,
+        firstPassAwardedMarks: 0,
+        isGenericVisualDiagramMcq: true,
+        studentSelectedOption: 'C',
+        pageImages: ['data:image/webp;base64,fullpage'],
+        questionText: q10Text,
+        studentWorkText: '[selected] C',
+        forceEnableInTest: true,
+      });
+      expect(confirmedWrong.adjusted).toBe(false);
+      expect(confirmedWrong.awardedMarks).toBe(0);
+      expect(confirmedWrong.scoreText).toBe('0/1');
+      chatSpy.mockRestore();
+
+      // Physics calibration pack registered
+      const physicsPack = SubjectProfilesModule.resolveSubjectCalibrationPack('Physics');
+      expect(physicsPack).not.toBeNull();
+      expect(physicsPack!.subjectKey).toBe('PHYSICS');
+      expect(physicsPack!.promptAddendum).toMatch(/vector/i);
+    });
+
+    it('Test 13U: ImageGeometryService compact key iq preserves pq and PhotoQualityService rates camera photos vs digital PDFs', () => {
+      const expanded = ImageGeometryService.expandCompactGeometryItem({
+        ok: true,
+        s: 'US',
+        sn: 'Physics',
+        hw: true,
+        pq: true,
+        iq: ['angled', 'dim_lighting', 'invalid_tag_should_strip'],
+      });
+      expect(expanded.has_printed_questions).toBe(true);
+      expect(expanded.photo_quality_issues).toEqual(['angled', 'dim_lighting']);
+
+      const emptyExpanded = ImageGeometryService.expandCompactGeometryItem({
+        ok: true,
+        s: 'US',
+        pq: true,
+      });
+      expect(emptyExpanded.has_printed_questions).toBe(true);
+      expect(emptyExpanded.photo_quality_issues).toEqual([]);
+
+      // Digital PDF must always return isDigitalPdf=true, rating='good', issues=[]
+      const digitalPdfRes = PhotoQualityService.analyze({
+        isDigitalPdf: true,
+        geometryResults: [{ is_acceptable_quality: true, photo_quality_issues: ['angled'] }],
+        standardizedPages: [{ pageIndex: 0, width: 700, height: 900, captureMetrics: { width: 700, height: 900, meanLuminance: 100, contrastStdDev: 20 } }],
+        allQuestionResults: [{ questionNumber: '10', pageIndex: 0 }],
+      });
+      expect(digitalPdfRes.isDigitalPdf).toBe(true);
+      expect(digitalPdfRes.rating).toBe('good');
+      expect(digitalPdfRes.issues).toEqual([]);
+
+      // Angled / dim smartphone photo flagged as 'fair' with Page 7 · Q10
+      const cameraRes = PhotoQualityService.analyze({
+        isDigitalPdf: false,
+        geometryResults: [
+          { is_acceptable_quality: true, photo_quality_issues: [] },
+          { is_acceptable_quality: true, photo_quality_issues: ['angled'] },
+        ],
+        standardizedPages: [
+          { pageIndex: 0, width: 1500, height: 2000, captureMetrics: { width: 1500, height: 2000, meanLuminance: 220, contrastStdDev: 35 } },
+          { pageIndex: 6, width: 1500, height: 2000, captureMetrics: { width: 1500, height: 2000, meanLuminance: 130, contrastStdDev: 32 } },
+        ],
+        allQuestionResults: [
+          { questionNumber: '1', pageIndex: 0 },
+          { questionNumber: '10', pageIndex: 6 },
+        ],
+      });
+      expect(cameraRes.isDigitalPdf).toBe(false);
+      expect(cameraRes.rating).toBe('fair');
+      expect(cameraRes.affectedPageCount).toBe(1);
+      expect(cameraRes.issues[0].pageNumber).toBe(7);
+      expect(cameraRes.issues[0].questions).toEqual(['10']);
+      expect(cameraRes.issues[0].reasons).toEqual(expect.arrayContaining(['angled', 'dim_lighting']));
+      expect(cameraRes.tip).not.toMatch(/\brubric\b/i);
+
+      // Clean bright flat photos -> 'good'
+      const cleanCameraRes = PhotoQualityService.analyze({
+        isDigitalPdf: false,
+        geometryResults: [{ is_acceptable_quality: true, photo_quality_issues: [] }],
+        standardizedPages: [{ pageIndex: 0, width: 1500, height: 2000, captureMetrics: { width: 1500, height: 2000, meanLuminance: 230, contrastStdDev: 30 } }],
+        allQuestionResults: [{ questionNumber: '1', pageIndex: 0 }],
+      });
+      expect(cleanCameraRes.rating).toBe('good');
+      expect(cleanCameraRes.affectedPageCount).toBe(0);
     });
   });
 });

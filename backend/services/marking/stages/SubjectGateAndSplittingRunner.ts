@@ -1487,10 +1487,13 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     // Update image data and dimensions directly from single-pass Sharp output (avoids decoding 24 WebPs a second time)
     for (let i = 0; i < standardizedPages.length; i++) {
         const page = standardizedPages[i];
-        const { imageData: displayImageData, ocrImageData, width: newW, height: newH } = preprocessedResults[i];
+        const { imageData: displayImageData, ocrImageData, width: newW, height: newH, captureMetrics } = preprocessedResults[i];
         page.imageData = displayImageData;
         if (ocrImageData) {
             (page as any).ocrImageData = ocrImageData;
+        }
+        if (captureMetrics) {
+            (page as any).captureMetrics = captureMetrics;
         }
         if (newW && newH) {
             if (page.width !== newW || page.height !== newH) {

@@ -1268,6 +1268,7 @@ export class MarkingInstructionService {
           const visionResult = await ModelProvider.callOpenAIChat(systemPrompt, userPrompt, imageData, openaiModel, true, tracker, 'marking');
           res = { content: visionResult.content, usageTokens: visionResult.usageTokens, inputTokens: visionResult.inputTokens, outputTokens: visionResult.outputTokens };
         } else {
+          const { isGenericVisualDiagramMcq } = await import('./MarkingHelpers.js');
           const rawImageList = (images && images.length > 0) ? images : [imageData];
           const schemeBudgetMarks = Number(normalizedScheme?.totalMarks || normalizedScheme?.parentQuestionMarks || 0);
           const isSingleMarkTextOptionMcq =
@@ -1279,17 +1280,34 @@ export class MarkingInstructionService {
           const hasStudentDrawingTag =
             Boolean(promptStudentWork && promptStudentWork.includes('[DRAWING]')) ||
             /\bp\d+_visual_drawing_/.test(userPrompt);
+          const subQuestionCountForMcq = Object.entries(normalizedScheme?.subQuestionMaxScores || {}).filter(([k, v]) => {
+            const ck = String(k || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+            const baseCk = String(currentQNum || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+            return ck && ck !== baseCk && Number(v) > 0;
+          }).length;
+          const isGenericVisualMcq = isGenericVisualDiagramMcq({
+            isGeneric: Boolean(normalizedScheme?.isGeneric),
+            totalMarks: schemeBudgetMarks,
+            subQuestionCount: subQuestionCountForMcq,
+            questionText: diagramCheckText,
+            studentWorkText: promptStudentWork,
+            rawOcrBlocks: sanitizedBlocks,
+          });
           const needsVisualDiagramThinking =
-            !isSingleMarkTextOptionMcq && (
-              hasStudentDrawingTag ||
-              /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(diagramCheckText) ||
-              /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(diagramCheckText)
+            isGenericVisualMcq || (
+              !isSingleMarkTextOptionMcq && (
+                hasStudentDrawingTag ||
+                /\bwhich\s+(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|line|box|picture|image)\b/i.test(diagramCheckText) ||
+                /\bdraw\s+(?:one\s+)?(?:straight\s+)?line\b/i.test(diagramCheckText)
+              )
             );
 
           // Adaptive image sizing: preserve full-res images for relative pages containing [DRAWING]/diagrams,
           // and downscale pure-prose / checkbox pages to crisp 1200px WebP (~50% fewer vision tile tokens, 0 index shift).
           const drawingRelPageSet = new Set<number>();
-          if (needsVisualDiagramThinking) {
+          if (isGenericVisualMcq) {
+            drawingRelPageSet.add(0);
+          } else if (needsVisualDiagramThinking) {
             const drawRegex = /\bp(\d+)_visual_drawing_/g;
             let dm: RegExpExecArray | null;
             while ((dm = drawRegex.exec(userPrompt)) !== null) {
@@ -1302,7 +1320,7 @@ export class MarkingInstructionService {
           const isTestEnv = process.env.NODE_ENV === 'test';
           const { ImageUtils } = await import('../../utils/ImageUtils.js');
           const optimizedImageList = isTestEnv
-            ? rawImageList
+            ? [...rawImageList]
             : await Promise.all(
                 rawImageList.map(async (img, relIdx) => {
                   if (!img || drawingRelPageSet.has(relIdx)) return img;
@@ -1310,18 +1328,40 @@ export class MarkingInstructionService {
                   return ImageUtils.createLightweightCopy(img, targetMaxDim).catch(() => img);
                 })
               );
-          const imageInput = (images && images.length > 0) ? optimizedImageList : optimizedImageList[0];
 
-          // Per-page Gemini 4 mediaResolution: keep HIGH (1,120 tok/page) for [DRAWING] pages, visual tick-box MCQs,
-          // and pages without clean OCR text; use MEDIUM (560 tok/page) on OCR-backed prose/handwriting pages.
+          // Per-page Gemini 4 mediaResolution: keep ULTRA_HIGH for solo Generic visual-diagram MCQs,
+          // HIGH (1,120 tok/page) for [DRAWING] pages/visual tick-box MCQs/pages without clean OCR text,
+          // and MEDIUM (560 tok/page) on OCR-backed prose/handwriting pages.
           const hasExtractedTranscript =
             (Array.isArray(cleanStudentWorkSteps) && cleanStudentWorkSteps.length > 0) ||
             Boolean(classificationStudentWork && classificationStudentWork.trim().length > 20);
-          const imageMediaResolutions: Array<'MEDIUM' | 'HIGH'> = optimizedImageList.map((_, relIdx) =>
-            drawingRelPageSet.has(relIdx) || isSingleMarkTextOptionMcq || !hasExtractedTranscript ? 'HIGH' : 'MEDIUM'
+          const imageMediaResolutions: Array<'MEDIUM' | 'HIGH' | 'ULTRA_HIGH'> = optimizedImageList.map((_, relIdx) =>
+            isGenericVisualMcq && relIdx === 0
+              ? 'ULTRA_HIGH'
+              : (drawingRelPageSet.has(relIdx) || isSingleMarkTextOptionMcq || !hasExtractedTranscript ? 'HIGH' : 'MEDIUM')
           );
 
+          // Zoomed diagram crop attachment (cassette-safe in tests unless FORCE_VISUAL_MCQ_CROP=true)
+          let effectiveUserPrompt = userPrompt;
+          if (
+            isGenericVisualMcq &&
+            rawImageList.length === 1 &&
+            (!isTestEnv || process.env.FORCE_VISUAL_MCQ_CROP === 'true')
+          ) {
+            const zoomedCrop = await ImageUtils.cropQuestionBand(rawImageList[0], sanitizedBlocks);
+            if (zoomedCrop) {
+              optimizedImageList.push(zoomedCrop);
+              imageMediaResolutions.push('ULTRA_HIGH');
+              effectiveUserPrompt += `\n\n[ZOOMED DIAGRAM CLOSE-UP]: Attached Image 2 is a zoomed-in close-up of Question ${currentQNum}'s diagram and options. Inspect it closely to verify exact arrowhead directions, labels, curves, and symbols; keep all output pageIndex: 0 and p0_... IDs.`;
+              console.log(`🔬 [VISUAL-MCQ-ZOOM] Q${currentQNum}: Attached zoomed diagram crop with ULTRA_HIGH resolution & MEDIUM thinking.`);
+            }
+          }
+          const imageInput = optimizedImageList.length === 1 && !(images && images.length > 0)
+            ? optimizedImageList[0]
+            : optimizedImageList;
+
           // Adaptive Marking thinking budget (accuracy-first):
+          // - Generic visual-diagram MCQs use MEDIUM thinking (ModelProvider rank guard preserves HIGH on thinking/pro).
           // - On fast / gemini-helium, reserve forced MINIMAL thinking strictly for trivial <= 2 mark official-MS items.
           // - 3m+ multi-step, Generic no-MS, LoR essays, diagrams, and proofs keep LOW (and pro/thinking keep HIGH).
           const modelStrLower = String(model || '').toLowerCase();
@@ -1335,14 +1375,16 @@ export class MarkingInstructionService {
             schemeBudgetMarks > 0 &&
             schemeBudgetMarks <= 2 &&
             !/\b(show\s+that|prove\s+that|hence\s+show|derive|sketch\s+the\s+graph)\b/i.test(diagramCheckText);
-          const resolvedThinkingOverride = (needsLoRThinking || needsVisualDiagramThinking)
-            ? 'LOW'
-            : isRoutineOfficialShortAnswer
-              ? 'MINIMAL'
-              : undefined;
+          const resolvedThinkingOverride = isGenericVisualMcq
+            ? 'MEDIUM'
+            : (needsLoRThinking || needsVisualDiagramThinking)
+              ? 'LOW'
+              : isRoutineOfficialShortAnswer
+                ? 'MINIMAL'
+                : undefined;
           let visionResult = await ModelProvider.callGeminiChat(
             systemPrompt,
-            userPrompt,
+            effectiveUserPrompt,
             imageInput,
             model,
             true,
@@ -1363,7 +1405,7 @@ export class MarkingInstructionService {
             const retryThinkingOverride = isRoutineOfficialShortAnswer ? 'LOW' : undefined;
             const retryResult = await ModelProvider.callGeminiChat(
               systemPrompt,
-              userPrompt,
+              effectiveUserPrompt,
               imageInput,
               model,
               true,

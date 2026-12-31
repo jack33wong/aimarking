@@ -356,8 +356,8 @@ export class ModelProvider {
     callOptions?: {
       maxOutputTokensOverride?: number;
       forceThinkingLevel?: boolean;
-      imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH'>;
-      defaultMediaResolution?: 'LOW' | 'MEDIUM' | 'HIGH';
+      imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA_HIGH'>;
+      defaultMediaResolution?: 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA_HIGH';
     }
   ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
@@ -378,7 +378,7 @@ export class ModelProvider {
       
       const images = (Array.isArray(imageData) ? imageData : imageData ? [imageData] : [])
         .filter((img): img is string => typeof img === 'string' && img.length > 0);
-      const resolvePartRes = (level?: 'LOW' | 'MEDIUM' | 'HIGH') => {
+      const resolvePartRes = (level?: 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA_HIGH') => {
         if (!level || !PartMediaResolutionLevel || process.env.DISABLE_PART_MEDIA_RESOLUTION === 'true') return undefined;
         if (level === 'LOW' && PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW) {
           return { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW };
@@ -388,6 +388,10 @@ export class ModelProvider {
         }
         if (level === 'HIGH' && PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH) {
           return { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH };
+        }
+        if (level === 'ULTRA_HIGH') {
+          const ultra = PartMediaResolutionLevel.MEDIA_RESOLUTION_ULTRA_HIGH || PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH;
+          return ultra ? { level: ultra } : undefined;
         }
         return undefined;
       };
@@ -543,7 +547,7 @@ export class ModelProvider {
     userPrompt: string,
     imageData?: string | string[],
     modelName: string = 'gemini-helium',
-    imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH'>
+    imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA_HIGH'>
   ): Promise<{ totalTokens: number }> {
     const { GoogleGenAI, PartMediaResolutionLevel } = await import('@google/genai');
     const ai = new GoogleGenAI({});
@@ -561,7 +565,9 @@ export class ModelProvider {
             ? { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM }
             : lvl === 'HIGH' && PartMediaResolutionLevel?.MEDIA_RESOLUTION_HIGH
               ? { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH }
-              : undefined;
+              : lvl === 'ULTRA_HIGH'
+                ? { level: PartMediaResolutionLevel?.MEDIA_RESOLUTION_ULTRA_HIGH || PartMediaResolutionLevel?.MEDIA_RESOLUTION_HIGH }
+                : undefined;
       return {
         inlineData: {
           mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg',

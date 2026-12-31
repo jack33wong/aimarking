@@ -898,4 +898,118 @@ describe('PerformanceSummaryPanel 3-tier layout & provenance', () => {
     expect(sumAwarded).toBe(54);
     expect(sumTotal).toBe(80);
   });
+
+  it('renders smaller Photo quality sub-line inside Handwriting clarity card and expands Photo & Scan Quality details', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'ALEVEL',
+      headline: 'Solid attempt on Physics Unit 1.',
+      score: {
+        awardedMarks: 33,
+        totalMarks: 80,
+        percentage: 41,
+        questionsTotal: 18,
+        questionsFullMarks: 4,
+        questionsAttempted: 18,
+      },
+      radar: [
+        { axis: 'Mechanics', score: 39, awarded: 7, total: 18, assessed: true },
+        { axis: 'Materials', score: 13, awarded: 2, total: 15, assessed: true },
+      ],
+      mastered: [{ q: 'Q1', text: 'Scalar quantities' }],
+      focusNext: [{ q: 'Q17', marksLost: 11, text: 'Young modulus and pulleys' }],
+      handwriting: {
+        rating: 'clear',
+        label: 'Clear',
+        tip: 'Clean, legible handwriting.',
+        source: 'vision_llm',
+        issues: [],
+      },
+      photoQuality: {
+        rating: 'fair',
+        label: 'Fair',
+        tip: 'Some pages were photographed at an angle or in dim light — shooting flat from directly above in bright, even light helps read small diagrams and symbols more accurately.',
+        isDigitalPdf: false,
+        affectedPageCount: 4,
+        totalPageCount: 21,
+        topReasons: ['angled', 'dim_lighting'],
+        issues: [
+          {
+            pageIndex: 6,
+            pageNumber: 7,
+            questions: ['10'],
+            reasons: ['angled', 'dim_lighting'],
+          },
+        ],
+      },
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    const photoSubline = screen.getByText(/Photo:\s*Fair\s*\(4p\)/i);
+    const cardButton = photoSubline.closest('button')!;
+    expect(cardButton).toHaveTextContent('Clear');
+    expect(cardButton).toHaveTextContent('Handwriting clarity');
+    expect(cardButton).toHaveTextContent('Photo: Fair (4p)');
+
+    fireEvent.click(cardButton);
+    expect(screen.getByText('Photo & Scan Quality')).toBeInTheDocument();
+    expect(screen.getByText(/Page 7/i)).toBeInTheDocument();
+    expect(screen.getByText(/Q10/i)).toBeInTheDocument();
+    expect(screen.getByText('Angled')).toBeInTheDocument();
+    expect(screen.getByText('Dim light')).toBeInTheDocument();
+  });
+
+  it('hides Photo quality sub-line inside Handwriting clarity card for digital PDFs', () => {
+    const payload = {
+      _type: 'AI_SUMMARY_V2',
+      level: 'GCSE',
+      headline: 'Clean digital submission.',
+      score: {
+        awardedMarks: 70,
+        totalMarks: 80,
+        percentage: 88,
+        questionsTotal: 10,
+        questionsFullMarks: 7,
+        questionsAttempted: 10,
+      },
+      radar: [
+        { axis: 'Algebra', score: 90, awarded: 18, total: 20, assessed: true },
+      ],
+      mastered: [],
+      focusNext: [],
+      handwriting: {
+        rating: 'clear',
+        label: 'Clear',
+        tip: 'Clean, legible handwriting.',
+        source: 'vision_llm',
+        issues: [],
+      },
+      photoQuality: {
+        rating: 'good',
+        label: 'Good',
+        tip: '',
+        isDigitalPdf: true,
+        affectedPageCount: 0,
+        totalPageCount: 10,
+        topReasons: [],
+        issues: [],
+      },
+    };
+
+    render(
+      <PerformanceSummaryPanel
+        rawSummary={JSON.stringify(payload)}
+        MarkdownMathRenderer={MockMarkdown}
+      />
+    );
+
+    expect(screen.getByText('Handwriting clarity')).toBeInTheDocument();
+    expect(screen.queryByText(/Photo:/i)).not.toBeInTheDocument();
+  });
 });

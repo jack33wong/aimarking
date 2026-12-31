@@ -73,7 +73,13 @@ export class ImageUtils {
   static async preProcessWithMetadata(
     imageData: string,
     options?: { skipOcrVariant?: boolean }
-  ): Promise<{ imageData: string; ocrImageData?: string; width?: number; height?: number }> {
+  ): Promise<{
+    imageData: string;
+    ocrImageData?: string;
+    width?: number;
+    height?: number;
+    captureMetrics?: { width: number; height: number; meanLuminance: number; contrastStdDev: number };
+  }> {
     try {
       let imageBuffer: Buffer;
       if (imageData.startsWith('data:')) {
@@ -84,6 +90,24 @@ export class ImageUtils {
         imageBuffer = Buffer.from(imageData, 'base64');
       }
 
+      const computeCaptureMetrics = async (buf: Buffer, width?: number, height?: number) => {
+        if (!width || !height) return undefined;
+        try {
+          const stats = await sharp(buf).stats();
+          const rgbChannels = (stats.channels || []).slice(0, 3);
+          if (rgbChannels.length === 0) return undefined;
+          const meanLuminance = Math.round(
+            rgbChannels.reduce((s, c) => s + Number(c.mean || 0), 0) / rgbChannels.length
+          );
+          const contrastStdDev = Math.round(
+            rgbChannels.reduce((s, c) => s + Number(c.stdev || 0), 0) / rgbChannels.length
+          );
+          return { width, height, meanLuminance, contrastStdDev };
+        } catch {
+          return undefined;
+        }
+      };
+
       // Fast single-pass display-only path for non-handwritten pages (saves ~60% CPU/RAM on blank/cover/meta pages)
       if (options?.skipOcrVariant) {
         const { data: displayBuffer, info } = await sharp(imageBuffer)
@@ -91,10 +115,12 @@ export class ImageUtils {
           .webp({ quality: 88 })
           .toBuffer({ resolveWithObject: true });
 
+        const captureMetrics = await computeCaptureMetrics(displayBuffer, info.width, info.height);
         return {
           imageData: `data:image/webp;base64,${displayBuffer.toString('base64')}`,
           width: info.width,
-          height: info.height
+          height: info.height,
+          captureMetrics
         };
       }
 
@@ -103,7 +129,7 @@ export class ImageUtils {
         .resize({ width: 2000, withoutEnlargement: true })
         .toBuffer({ resolveWithObject: true });
 
-      const [displayBuffer, ocrBuffer] = await Promise.all([
+      const [displayBuffer, ocrBuffer, captureMetrics] = await Promise.all([
         sharp(resizedBuffer)
           .webp({ quality: 90 })
           .toBuffer(),
@@ -112,14 +138,16 @@ export class ImageUtils {
           .normalize() // Forces background to pure white and text to pure black
           .sharpen() // Hardens the edges of faint decimal points for Mathpix
           .webp({ quality: 90 })
-          .toBuffer()
+          .toBuffer(),
+        computeCaptureMetrics(resizedBuffer, info.width, info.height)
       ]);
 
       return {
         imageData: `data:image/webp;base64,${displayBuffer.toString('base64')}`,
         ocrImageData: `data:image/webp;base64,${ocrBuffer.toString('base64')}`,
         width: info.width,
-        height: info.height
+        height: info.height,
+        captureMetrics
       };
     } catch (error) {
       console.error('❌ [IMAGE UTILS] Error enhancing image, returning original:', error);
@@ -443,6 +471,100 @@ export class ImageUtils {
     } catch (error) {
       console.error(`❌ [IMAGE UTILS] Error creating lightweight copy, falling back to original:`, error);
       return imageData;
+    }
+  }
+
+  /**
+   * Crops a crisp, generously padded close-up band around a question's OCR blocks
+   * so small printed diagram arrows/labels occupy 2-3x more pixels during visual-MCQ grading.
+   * Returns null if bounds are missing, too small, or already cover >= 75% of the page.
+   */
+  static async cropQuestionBand(
+    imageData: string,
+    mathBlocks: any[],
+    pageDimensions?: { width?: number; height?: number }
+  ): Promise<string | null> {
+    try {
+      if (!imageData || !Array.isArray(mathBlocks) || mathBlocks.length === 0) return null;
+      const base64Data = imageData.includes('base64,') ? imageData.split('base64,')[1] : imageData;
+      if (!base64Data) return null;
+      const imageBuffer = Buffer.from(base64Data, 'base64');
+      const meta = await sharp(imageBuffer).metadata();
+      const imgW = meta.width || pageDimensions?.width || 0;
+      const imgH = meta.height || pageDimensions?.height || 0;
+      if (imgW < 200 || imgH < 200) return null;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let validCount = 0;
+
+      for (const blk of mathBlocks) {
+        if (!blk || typeof blk !== 'object') continue;
+        let x: number | undefined;
+        let y: number | undefined;
+        let w: number | undefined;
+        let h: number | undefined;
+        if (Array.isArray(blk.bbox) && blk.bbox.length === 4) {
+          [x, y, w, h] = blk.bbox.map(Number);
+        } else if (Array.isArray(blk.coordinates) && blk.coordinates.length === 4) {
+          [x, y, w, h] = blk.coordinates.map(Number);
+        } else if (blk.boundingBox && typeof blk.boundingBox === 'object') {
+          x = Number(blk.boundingBox.x ?? blk.boundingBox.left);
+          y = Number(blk.boundingBox.y ?? blk.boundingBox.top);
+          w = Number(blk.boundingBox.width ?? blk.boundingBox.w ?? 0);
+          h = Number(blk.boundingBox.height ?? blk.boundingBox.h ?? 0);
+        } else if (typeof blk.x === 'number' && typeof blk.y === 'number') {
+          x = Number(blk.x);
+          y = Number(blk.y);
+          w = Number(blk.width ?? blk.w ?? 0);
+          h = Number(blk.height ?? blk.h ?? 0);
+        }
+        if (![x, y, w, h].every(v => typeof v === 'number' && Number.isFinite(v))) continue;
+        if ((w as number) < 0 || (h as number) < 0) continue;
+
+        // Detect normalized 0-100 percentage coordinates vs pixel coordinates
+        const isPercent =
+          (blk.bboxUnit === 'percentage') ||
+          ((x as number) <= 100 && (y as number) <= 100 && (x as number) + (w as number) <= 100.5 && (y as number) + (h as number) <= 100.5 && imgW > 200);
+        const pxX = isPercent ? ((x as number) / 100) * imgW : (x as number);
+        const pxY = isPercent ? ((y as number) / 100) * imgH : (y as number);
+        const pxW = isPercent ? ((w as number) / 100) * imgW : (w as number);
+        const pxH = isPercent ? ((h as number) / 100) * imgH : (h as number);
+
+        minX = Math.min(minX, pxX);
+        minY = Math.min(minY, pxY);
+        maxX = Math.max(maxX, pxX + pxW);
+        maxY = Math.max(maxY, pxY + pxH);
+        validCount++;
+      }
+
+      if (validCount === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+
+      const padTop = Math.max(Math.round(imgH * 0.08), 120);
+      const padBottom = Math.max(Math.round(imgH * 0.08), 220);
+      const rawWidth = maxX - minX;
+      const useFullWidth = rawWidth < imgW * 0.6;
+      const left = useFullWidth ? Math.max(0, Math.round(imgW * 0.04)) : Math.max(0, Math.round(minX - imgW * 0.1));
+      const right = useFullWidth ? Math.min(imgW, Math.round(imgW * 0.96)) : Math.min(imgW, Math.round(maxX + imgW * 0.2));
+      const top = Math.max(0, Math.round(minY - padTop));
+      const bottom = Math.min(imgH, Math.round(maxY + padBottom));
+
+      const cropW = right - left;
+      const cropH = bottom - top;
+      if (cropW < 180 || cropH < 180) return null;
+      if (cropW * cropH >= imgW * imgH * 0.75) return null;
+
+      let pipeline = sharp(imageBuffer).extract({ left, top, width: cropW, height: cropH });
+      const targetWidth = Math.min(1800, Math.max(cropW, 1200));
+      if (targetWidth !== cropW) {
+        pipeline = pipeline.resize({ width: targetWidth });
+      }
+      const outBuf = await pipeline.webp({ quality: 92 }).toBuffer();
+      return `data:image/webp;base64,${outBuf.toString('base64')}`;
+    } catch {
+      return null;
     }
   }
 }

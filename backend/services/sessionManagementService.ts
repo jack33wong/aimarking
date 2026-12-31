@@ -1573,7 +1573,8 @@ export class SessionManagementService {
       uncoveredQuestions?: string[];
     },
     handwritingAnalysis?: import('./marking/HandwritingQualityService.js').HandwritingAnalysisResult | null,
-    customText?: string
+    customText?: string,
+    photoQuality?: import('./marking/PhotoQualityService.js').PhotoQualitySummaryPayload | null
   ): Promise<string | undefined> {
     if (!allQuestionResults || allQuestionResults.length === 0) return undefined;
 
@@ -1893,7 +1894,8 @@ export class SessionManagementService {
         mastered: [],
         focusNext: [],
         questionCoaching: coaching.length > 0 ? coaching : undefined,
-        ...(handwritingAnalysis?.summary ? { handwriting: handwritingAnalysis.summary } : {})
+        ...(handwritingAnalysis?.summary ? { handwriting: handwritingAnalysis.summary } : {}),
+        ...(photoQuality && !photoQuality.isDigitalPdf ? { photoQuality } : {})
       };
 
       return JSON.stringify(summaryPayload);
@@ -2424,7 +2426,8 @@ export class SessionManagementService {
         mastered: Array.isArray(aiParsed.mastered) ? aiParsed.mastered.slice(0, 3) : [],
         focusNext: enrichedFocusNext,
         questionCoaching: questionCoaching.length > 0 ? questionCoaching : undefined,
-        ...(resolvedHandwriting ? { handwriting: resolvedHandwriting } : {})
+        ...(resolvedHandwriting ? { handwriting: resolvedHandwriting } : {}),
+        ...(photoQuality && !photoQuality.isDigitalPdf ? { photoQuality } : {})
       };
 
       return JSON.stringify(summaryPayload);

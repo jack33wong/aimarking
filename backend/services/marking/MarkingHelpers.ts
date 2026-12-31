@@ -417,6 +417,75 @@ export function areSubjectsCompatible(subjectA?: string | null, subjectB?: strin
   return collapseCompatibleSubjectAliases([a, b]).length === 1;
 }
 
+const VISUAL_DIAGRAM_MCQ_STEM_RE =
+  /\b(?:as\s+shown|which\s+(?:of\s+the\s+following\s+)?(?:is\s+a\s+)?(?:correctly\s+drawn\s+)?(?:scaled\s+)?(?:vector\s+)?(?:diagram|graph|drawing|figure|sketch|arrow|circuit|wave|ray|line|box|picture|image|plot|curve|shape|symbol)|vector\s+diagram|ray\s+diagram|circuit\s+diagram|free[- ]body|velocity[- ]time|acceleration[- ]time|stress[- ]strain|force[- ]extension|point\s+[A-Z]\s+represent)\b/i;
+
+/**
+ * Detects single-part Generic-Mode MCQs (<= 2 marks) whose answer depends on inspecting a printed
+ * visual diagram, graph, vector, circuit, or figure directly on the page image (e.g. bare A/B/C/D options).
+ */
+export function isGenericVisualDiagramMcq(params: {
+  isGeneric?: boolean;
+  totalMarks?: number;
+  subQuestionCount?: number;
+  questionText?: string;
+  studentWorkText?: string;
+  aiSegmentationResults?: Array<{ content?: string; line_id?: string; blockId?: string }>;
+  rawOcrBlocks?: Array<{ text?: string; mathpixLatex?: string; latex?: string; content?: string }>;
+}): boolean {
+  if (params.isGeneric !== true) return false;
+  const totalMarks = Number(params.totalMarks || 0);
+  if (totalMarks <= 0 || totalMarks > 2) return false;
+  if ((params.subQuestionCount ?? 0) > 0) return false;
+
+  const workStr = String(params.studentWorkText || '');
+  const segHasDrawing = Array.isArray(params.aiSegmentationResults) && params.aiSegmentationResults.some(r =>
+    String(r?.content || '').includes('[DRAWING]') || /visual_drawing_/.test(String(r?.line_id || r?.blockId || ''))
+  );
+  if (segHasDrawing || workStr.includes('[DRAWING]') || /\bp\d+_visual_drawing_/.test(workStr)) {
+    return true;
+  }
+
+  const qText = String(params.questionText || '');
+  if (qText && VISUAL_DIAGRAM_MCQ_STEM_RE.test(qText)) {
+    return true;
+  }
+
+  if (Array.isArray(params.rawOcrBlocks) && params.rawOcrBlocks.length > 0) {
+    const bareLetters = new Set<string>();
+    for (const b of params.rawOcrBlocks) {
+      const txt = String(b?.text || b?.mathpixLatex || b?.latex || b?.content || '').trim();
+      if (/^[A-D]$/.test(txt)) {
+        bareLetters.add(txt);
+      }
+    }
+    if (bareLetters.size >= 3) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Extracts a single unambiguous selected MCQ option letter (A-H) from cleaned student work text.
+ * Ignores `[crossed out]` lines and returns null if none or multiple distinct letters are selected.
+ */
+export function extractStudentSelectedMcqLetter(studentWorkText?: string): string | null {
+  const raw = String(studentWorkText || '').trim();
+  if (!raw) return null;
+  const selectedLetters = new Set<string>();
+  const lines = raw.split(/\r?\n/);
+  for (const line of lines) {
+    if (/\[crossed\s+out\]/i.test(line)) continue;
+    const match = line.match(/\[selected\]\s*(?:option\s+)?([A-H])(?:\b|[:.)\s]|$)/i);
+    if (match) {
+      selectedLetters.add(match[1].toUpperCase());
+    }
+  }
+  return selectedLetters.size === 1 ? Array.from(selectedLetters)[0] : null;
+}
+
 // Re-exported from TextNormalizationUtils (single source of truth).
 // Previously `if (p === b) return p;` collapsed AQA-style "1.1", "2.2", "3.3"... into "1", "2", "3",
 // which dropped those sub-questions from auto-persisted fullExamPapers.

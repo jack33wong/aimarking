@@ -12,6 +12,7 @@ import {
   ChevronRight,
   BookOpen,
   Pencil,
+  Camera,
   Loader2,
   X
 } from 'lucide-react';
@@ -107,6 +108,35 @@ interface HandwritingSummary {
   source?: 'vision_llm';
 }
 
+type PhotoQualityIssueType = 'angled' | 'blurry' | 'dim_lighting' | 'shadow_or_glare' | 'curved_page' | 'low_res';
+
+interface PhotoQualityPageIssue {
+  pageIndex: number;
+  pageNumber: number;
+  questions: string[];
+  reasons: PhotoQualityIssueType[];
+}
+
+interface PhotoQualitySummary {
+  rating: 'good' | 'fair' | 'poor';
+  label: 'Good' | 'Fair' | 'Poor';
+  tip: string;
+  isDigitalPdf: boolean;
+  affectedPageCount: number;
+  totalPageCount: number;
+  topReasons: PhotoQualityIssueType[];
+  issues: PhotoQualityPageIssue[];
+}
+
+const PHOTO_QUALITY_REASON_LABELS: Record<string, string> = {
+  angled: 'Angled',
+  blurry: 'Blurry',
+  dim_lighting: 'Dim light',
+  shadow_or_glare: 'Shadow / glare',
+  curved_page: 'Curved page',
+  low_res: 'Low resolution',
+};
+
 interface SummaryV2Payload {
   _type: 'AI_SUMMARY_V2';
   level: 'GCSE' | 'ALEVEL' | string;
@@ -174,6 +204,7 @@ interface SummaryV2Payload {
   focusNext: Array<{ q?: string; text: string; marksLost?: number }>;
   questionCoaching?: QuestionCoachingItem[];
   handwriting?: HandwritingSummary | null;
+  photoQuality?: PhotoQualitySummary | null;
   hasCombinedOverview?: boolean;
   paperSummaries?: Array<{
     label: string;
@@ -1441,7 +1472,8 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
     headline,
     tooDenseWarning,
     questionCoaching,
-    handwriting
+    handwriting,
+    photoQuality
   } = activeV2;
 
   const showHandwritingCard = Boolean(handwriting && !handwriting.isTyped);
@@ -1451,9 +1483,18 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
     handwriting &&
     (handwritingIssues.length > 0 || (handwriting.rating !== 'clear' && handwriting.tip))
   );
+  const showPhotoQualitySubline = Boolean(photoQuality && !photoQuality.isDigitalPdf);
+  const photoQualityIssues = Array.isArray(photoQuality?.issues) ? photoQuality!.issues : [];
+  const hasPhotoQualityIssues = Boolean(
+    showPhotoQualitySubline &&
+    photoQuality &&
+    (photoQuality.rating !== 'good' || photoQualityIssues.length > 0)
+  );
+  const hasClarityCardDetails = Boolean(hasHandwritingDetails || hasPhotoQualityIssues);
+  const showClarityCard = Boolean(showHandwritingCard || hasPhotoQualityIssues);
 
   const toggleHandwritingPanel = () => {
-    if (!hasHandwritingDetails) return;
+    if (!hasClarityCardDetails) return;
     setIsHandwritingExpanded(prev => {
       const next = !prev;
       if (next) {
@@ -2011,39 +2052,74 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                 </div>
               )}
 
-              {showHandwritingCard && handwriting ? (
-                hasHandwritingDetails ? (
+              {showClarityCard ? (
+                hasClarityCardDetails ? (
                   <button
                     type="button"
-                    className={`tmua-stat-card tmua-stat-card-clickable rating-${handwriting.rating} ${isHandwritingExpanded ? 'expanded' : ''}`}
+                    className={`tmua-stat-card tmua-stat-card-clickable rating-${showHandwritingCard && handwriting ? handwriting.rating : 'clear'} ${isHandwritingExpanded ? 'expanded' : ''}`}
                     onClick={toggleHandwritingPanel}
                     aria-expanded={isHandwritingExpanded}
-                    title={handwriting.tip || 'Click to view handwriting clarity details'}
+                    title={
+                      (showHandwritingCard && handwriting?.tip) ||
+                      photoQuality?.tip ||
+                      'Click to view clarity details'
+                    }
                   >
-                    <div className={`tmua-stat-value rating-${handwriting.rating}`}>
-                      {handwriting.label}
-                    </div>
-                    <div className="tmua-stat-label">Handwriting clarity</div>
+                    {showHandwritingCard && handwriting ? (
+                      <>
+                        <div className={`tmua-stat-value rating-${handwriting.rating}`}>
+                          {handwriting.label}
+                        </div>
+                        <div className="tmua-stat-label">Handwriting clarity</div>
+                      </>
+                    ) : (
+                      <>
+                        <div className={`tmua-stat-value pq-${photoQuality?.rating || 'fair'}`}>
+                          {photoQuality?.label || 'Fair'}
+                        </div>
+                        <div className="tmua-stat-label">Photo quality</div>
+                      </>
+                    )}
+                    {showPhotoQualitySubline && photoQuality && showHandwritingCard && (
+                      <div className={`tmua-stat-photo-subline pq-${photoQuality.rating}`}>
+                        <span className="tmua-stat-photo-dot" aria-hidden="true" />
+                        <span>
+                          Photo: {photoQuality.label}
+                          {photoQuality.affectedPageCount > 0 ? ` (${photoQuality.affectedPageCount}p)` : ''}
+                        </span>
+                      </div>
+                    )}
                     <div className="tmua-stat-action-cue">
                       <span>
-                        {handwritingIssues.length > 0
+                        {handwritingIssues.length > 0 && handwriting
                           ? handwriting.rating === 'clear'
                             ? `${handwritingIssues.length} exam ${handwritingIssues.length === 1 ? 'tip' : 'tips'}`
                             : `${handwritingIssues.length} ${handwritingIssues.length === 1 ? 'note' : 'notes'}`
-                          : 'View tip'}
+                          : hasPhotoQualityIssues
+                            ? 'Photo tip'
+                            : 'View tip'}
                       </span>
                       {isHandwritingExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                     </div>
                   </button>
                 ) : (
                   <div
-                    className={`tmua-stat-card rating-${handwriting.rating}`}
-                    title={handwriting.tip || 'Clean, legible handwriting'}
+                    className={`tmua-stat-card rating-${handwriting?.rating || 'clear'}`}
+                    title={handwriting?.tip || 'Clean, legible handwriting'}
                   >
-                    <div className={`tmua-stat-value rating-${handwriting.rating}`}>
-                      {handwriting.label}
+                    <div className={`tmua-stat-value rating-${handwriting?.rating || 'clear'}`}>
+                      {handwriting?.label || 'Clear'}
                     </div>
                     <div className="tmua-stat-label">Handwriting clarity</div>
+                    {showPhotoQualitySubline && photoQuality && (
+                      <div className={`tmua-stat-photo-subline pq-${photoQuality.rating}`}>
+                        <span className="tmua-stat-photo-dot" aria-hidden="true" />
+                        <span>
+                          Photo: {photoQuality.label}
+                          {photoQuality.affectedPageCount > 0 ? ` (${photoQuality.affectedPageCount}p)` : ''}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )
               ) : (
@@ -2061,18 +2137,26 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
             </div>
           )}
 
-          {/* Compact / Standard Tier Handwriting Strip (shown only when rating is not Clear) */}
-          {summaryTier !== 'full' && hasHandwritingDetails && handwriting && (
+          {/* Compact / Standard Tier Handwriting & Photo Quality Strip */}
+          {summaryTier !== 'full' && hasClarityCardDetails && (
             <button
               type="button"
-              className={`tmua-handwriting-strip rating-${handwriting.rating} ${isHandwritingExpanded ? 'expanded' : ''}`}
+              className={`tmua-handwriting-strip rating-${hasHandwritingDetails && handwriting ? handwriting.rating : 'fair'} ${isHandwritingExpanded ? 'expanded' : ''}`}
               onClick={toggleHandwritingPanel}
               aria-expanded={isHandwritingExpanded}
             >
               <span className="tmua-hw-strip-left">
-                <Pencil size={13} />
-                <span className="tmua-hw-strip-title">Handwriting: {handwriting.label}</span>
-                {handwriting.tip && <span className="tmua-hw-strip-tip">— {handwriting.tip}</span>}
+                {hasHandwritingDetails && handwriting ? <Pencil size={13} /> : <Camera size={13} />}
+                <span className="tmua-hw-strip-title">
+                  {hasHandwritingDetails && handwriting
+                    ? `Handwriting: ${handwriting.label}`
+                    : `Photo: ${photoQuality?.label || 'Fair'}`}
+                </span>
+                {(hasHandwritingDetails && handwriting?.tip) ? (
+                  <span className="tmua-hw-strip-tip">— {handwriting.tip}</span>
+                ) : photoQuality?.tip ? (
+                  <span className="tmua-hw-strip-tip">— {photoQuality.tip}</span>
+                ) : null}
               </span>
               <span className="tmua-hw-strip-toggle">
                 {isHandwritingExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -2080,26 +2164,28 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
             </button>
           )}
 
-          {/* Expandable Handwriting Details Drawer (Option A) */}
-          {isHandwritingExpanded && hasHandwritingDetails && handwriting && (
-            <div className={`tmua-handwriting-drawer rating-${handwriting.rating}`}>
-              <div className="tmua-hw-drawer-header">
-                <div className="tmua-hw-drawer-title">
-                  <Pencil size={13} />
-                  <span>Handwriting Review</span>
-                  <span className={`tmua-hw-rating-pill rating-${handwriting.rating}`}>
-                    {handwriting.label}
-                  </span>
-                </div>
-                {handwriting.tip && (
-                  <p className="tmua-hw-drawer-tip">{handwriting.tip}</p>
-                )}
-                {handwritingIssues.length > 0 && (
-                  <p className="tmua-hw-drawer-subnote">
-                    Real exam papers are scanned in greyscale before marking — fixing these prevents losing marks you earned.
-                  </p>
-                )}
-              </div>
+          {/* Expandable Handwriting & Photo Quality Details Drawer */}
+          {isHandwritingExpanded && hasClarityCardDetails && (
+            <div className={`tmua-handwriting-drawer rating-${hasHandwritingDetails && handwriting ? handwriting.rating : (photoQuality?.rating === 'poor' ? 'needs_care' : 'fair')}`}>
+              {hasHandwritingDetails && handwriting && (
+                <>
+                  <div className="tmua-hw-drawer-header">
+                    <div className="tmua-hw-drawer-title">
+                      <Pencil size={13} />
+                      <span>Handwriting Review</span>
+                      <span className={`tmua-hw-rating-pill rating-${handwriting.rating}`}>
+                        {handwriting.label}
+                      </span>
+                    </div>
+                    {handwriting.tip && (
+                      <p className="tmua-hw-drawer-tip">{handwriting.tip}</p>
+                    )}
+                    {handwritingIssues.length > 0 && (
+                      <p className="tmua-hw-drawer-subnote">
+                        Real exam papers are scanned in greyscale before marking — fixing these prevents losing marks you earned.
+                      </p>
+                    )}
+                  </div>
 
               {handwritingIssues.length > 0 && (
                 <div className="tmua-hw-issue-list">
@@ -2211,6 +2297,60 @@ export const PerformanceSummaryPanel: React.FC<PerformanceSummaryPanelProps> = (
                       </div>
                     );
                   })}
+                </div>
+              )}
+                </>
+              )}
+
+              {hasPhotoQualityIssues && photoQuality && (
+                <div className={`tmua-photo-drawer-section ${hasHandwritingDetails ? 'with-divider' : ''}`}>
+                  <div className="tmua-hw-drawer-header">
+                    <div className="tmua-hw-drawer-title">
+                      <Camera size={13} />
+                      <span>Photo & Scan Quality</span>
+                      <span className={`tmua-hw-rating-pill pq-${photoQuality.rating}`}>
+                        {photoQuality.label}
+                      </span>
+                    </div>
+                    {photoQuality.tip && (
+                      <p className="tmua-hw-drawer-tip">{photoQuality.tip}</p>
+                    )}
+                  </div>
+
+                  {photoQualityIssues.length > 0 && (
+                    <div className="tmua-photo-page-list">
+                      {photoQualityIssues.map((pIssue, idx) => {
+                        const firstQ = pIssue.questions?.[0] || '';
+                        return (
+                          <div key={idx} className="tmua-photo-page-item">
+                            <div className="tmua-photo-page-meta">
+                              <span className="tmua-hw-issue-q">
+                                Page {pIssue.pageNumber}
+                                {pIssue.questions && pIssue.questions.length > 0
+                                  ? ` · ${pIssue.questions.map(q => formatSummaryQuestionChip(q)).join(', ')}`
+                                  : ''}
+                              </span>
+                              <div className="tmua-photo-page-chips">
+                                {pIssue.reasons.map((reason) => (
+                                  <span key={reason} className={`tmua-hw-category-pill pq-reason-${photoQuality.rating}`}>
+                                    {PHOTO_QUALITY_REASON_LABELS[reason] || reason}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="tmua-insight-chip mastered tmua-hw-jump-btn"
+                              onClick={() => onQuestionClick?.(firstQ, pIssue.pageIndex)}
+                            >
+                              <span>View page</span>
+                              <ArrowRight size={11} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

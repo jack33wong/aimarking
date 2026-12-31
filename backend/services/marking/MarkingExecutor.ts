@@ -19,7 +19,12 @@ import {
 
 // Utils
 import { enrichAnnotationsWithPositions } from './AnnotationEnrichmentService.js';
-import { sanitizeAiLineId, getQuestionSortValue } from './MarkingHelpers.js';
+import {
+  sanitizeAiLineId,
+  getQuestionSortValue,
+  isGenericVisualDiagramMcq,
+  extractStudentSelectedMcqLetter,
+} from './MarkingHelpers.js';
 import {
   combineQuestionAndPart,
   extractQuestionScopePrefix,
@@ -1273,6 +1278,41 @@ export async function executeMarkingForQuestion(
         : (task.imageData ? [task.imageData] : [])
     ).filter((img): img is string => typeof img === 'string' && img.trim().length > 0).slice(0, 2);
 
+    const normalizedForVerifier = normalizeMarkingScheme(task.markingScheme);
+    const subCountForVerifier = Object.entries(normalizedForVerifier?.subQuestionMaxScores || {}).filter(([k, v]) => {
+      const ck = String(k || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+      const baseCk = String(questionId || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+      return ck && ck !== baseCk && Number(v) > 0;
+    }).length;
+    const isGenVisualMcq = isGenericVisualDiagramMcq({
+      isGeneric: Boolean(normalizedForVerifier?.isGeneric || (task.markingScheme as any)?.isGeneric),
+      totalMarks: parsedScore.totalMarks,
+      subQuestionCount: subCountForVerifier,
+      questionText: sanitizedQuestionText,
+      studentWorkText: ocrTextForPrompt || task.classificationStudentWork || rawOcrText,
+      aiSegmentationResults: task.aiSegmentationResults,
+      rawOcrBlocks,
+    });
+    const studentSelectedOption = isGenVisualMcq
+      ? extractStudentSelectedMcqLetter(ocrTextForPrompt || task.classificationStudentWork || rawOcrText)
+      : null;
+
+    let zoomedDiagramImage: string | null = null;
+    if (
+      isGenVisualMcq &&
+      parsedScore.awardedMarks === 0 &&
+      studentSelectedOption &&
+      verifierImages[0] &&
+      (process.env.NODE_ENV !== 'test' || process.env.FORCE_VISUAL_MCQ_CROP === 'true')
+    ) {
+      try {
+        const { ImageUtils } = await import('../../utils/ImageUtils.js');
+        zoomedDiagramImage = await ImageUtils.cropQuestionBand(verifierImages[0], rawOcrBlocks);
+      } catch {
+        zoomedDiagramImage = null;
+      }
+    }
+
     const secondPassResult = await SecondPassVerifier.verifyIfEligible({
       questionId,
       isLoRQuestion,
@@ -1291,6 +1331,9 @@ export async function executeMarkingForQuestion(
       pageImages: verifierImages,
       model,
       tracker,
+      isGenericVisualDiagramMcq: isGenVisualMcq,
+      studentSelectedOption,
+      zoomedDiagramImage,
     });
     if (secondPassResult.subQuestionRubrics) {
       (markingResult as any).subQuestionRubrics = secondPassResult.subQuestionRubrics;
@@ -1301,7 +1344,28 @@ export async function executeMarkingForQuestion(
       if (secondPassResult.rubricEvaluation) {
         reconciledRubricEval = secondPassResult.rubricEvaluation;
       }
-      if (!isLoRQuestion) {
+      if (secondPassResult.reason === 'generic_visual_mcq_disagreement') {
+        if (secondPassResult.verifiedFeedback) {
+          (markingResult as any).overallFeedback = secondPassResult.verifiedFeedback;
+          (markingResult as any).overallPerformanceSummary = secondPassResult.verifiedFeedback;
+        }
+        let flipped = false;
+        finalAnnotationsForSorting = finalAnnotationsForSorting.map((a: any) => {
+          if (!flipped && a && (a.action === 'cross' || a.a === 'cross')) {
+            flipped = true;
+            return {
+              ...a,
+              a: 'tick',
+              t: `+${secondPassResult.awardedMarks}`,
+              action: 'tick',
+              text: `+${secondPassResult.awardedMarks}`,
+              r: secondPassResult.verifiedAnnotationReasoning || 'Correct diagram selected',
+              reasoning: secondPassResult.verifiedAnnotationReasoning || 'Correct diagram selected',
+            };
+          }
+          return a;
+        });
+      } else if (!isLoRQuestion) {
         finalAnnotationsForSorting = reconcileAnnotationsWithVerifiedScore(
           finalAnnotationsForSorting,
           enrichedAnnotations,
@@ -2457,14 +2521,27 @@ export function isEligiblePointBasedBatchTask(task: MarkingTask, alreadyPrecompu
   if (effectiveBudget > maxAllowedMarks) return false;
 
   // Exclude standalone Generic-Mode discursive LoR essays (e.g. Business Studies 6m Discuss / 12m Evaluate)
-  // so they route through solo LEVEL_OF_RESPONSE marking instead of additive +1 POINT-BATCH ticks.
+  // AND Generic-Mode visual-diagram MCQs (so they run solo with ULTRA_HIGH resolution, zoomed crop & blind 2nd-pass).
   const isGenericTask = Boolean(normalized.isGeneric || rawScheme?.isGeneric);
+  const baseKeyForChildCount = String(task.questionNumber || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+  const distinctChildCount = Object.entries(normalized.subQuestionMaxScores || {}).filter(([k, v]) => {
+    const ck = String(k || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
+    return ck && ck !== baseKeyForChildCount && Number(v) > 0;
+  }).length;
+  if (
+    isGenericVisualDiagramMcq({
+      isGeneric: isGenericTask,
+      totalMarks: effectiveBudget,
+      subQuestionCount: distinctChildCount,
+      questionText: `${task.questionText || ''}\n${subTextCorpus}`,
+      studentWorkText: task.classificationStudentWork,
+      aiSegmentationResults: task.aiSegmentationResults,
+      rawOcrBlocks: task.mathBlocks,
+    })
+  ) {
+    return false;
+  }
   if (isGenericTask && effectiveBudget >= 6) {
-    const baseKey = String(task.questionNumber || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
-    const distinctChildCount = Object.entries(normalized.subQuestionMaxScores || {}).filter(([k, v]) => {
-      const ck = String(k || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
-      return ck && ck !== baseKey && Number(v) > 0;
-    }).length;
     if (distinctChildCount < 2) {
       const hasDiscursiveCommand = /\b(?:evaluate|assess|discuss|examine|justify|to\s+what\s+extent|how\s+far\s+do\s+you\s+agree|analyse\s+how|critically\s+analyse)\b/i.test(
         `${task.questionText || ''}\n${subTextCorpus}`

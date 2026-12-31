@@ -104,7 +104,7 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep,
         userId, isAuthenticated, inputMarkingScheme,
-        isPdf, isMultiplePdfs, isMixedUpload, preFlightBucket,
+        isPdf, isMultiplePdfs, isMixedUpload, preFlightBucket, intakePdfArtifacts,
         standardizedPages, geometryResults, interceptedSchemeImages, interceptedSchemeMeta, deferredSchemePdfFiles,
         pagesEjected, preUploadedOriginalFilesPromise,
         allPagesOcrData, markingTasks, pdfContext,
@@ -307,6 +307,24 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
                 console.log('✏️ [HANDWRITING] skipped (no student work signals)');
             }
 
+            const { PhotoQualityService } = await import('../PhotoQualityService.js');
+            const isDigitalPdfForQuality = Boolean(
+                (isPdf || isMultiplePdfs) &&
+                !isMixedUpload &&
+                intakePdfArtifacts &&
+                intakePdfArtifacts.size > 0 &&
+                Array.from(intakePdfArtifacts.values()).some((a: any) => a?.hasDigitalTextLayer || a?.isDigitalTextRich)
+            );
+            const photoQuality = PhotoQualityService.analyze({
+                geometryResults,
+                standardizedPages: standardizedPages as any[],
+                allQuestionResults: allQuestionResults as any[],
+                isDigitalPdf: isDigitalPdfForQuality
+            });
+            console.log(
+                `📷 [PHOTO-QUALITY] rating=${photoQuality.rating} | isDigitalPdf=${photoQuality.isDigitalPdf} | affected=${photoQuality.affectedPageCount}/${photoQuality.totalPageCount} | reasons=${photoQuality.topReasons.join(',') || 'none'}`
+            );
+
             const summary = await SessionManagementService.generateMasterPerformanceSummary(
                 allQuestionResults,
                 actualModel,
@@ -318,7 +336,8 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
                 examInfo,
                 markingSource,
                 handwritingAnalysis,
-                options.customText
+                options.customText,
+                photoQuality
             );
             return { summary, durationMs: Date.now() - summaryStart, startTime: summaryStart };
         } catch (err) {
