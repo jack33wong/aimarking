@@ -266,12 +266,16 @@ export class MarkingZoneService {
             pageList.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
             for (let i = 0; i < pageList.length - 1; i++) {
                 const current = pageList[i];
-                const next = pageList[i + 1];
                 const sameRowTolerance = Math.max(40, Math.round((current.origH || 2400) * 0.02));
-
-                if (next.startY < current.endY && (next.startY - current.startY) >= sameRowTolerance) {
-                    console.log(` ⚖️ [ZONE-TIGHTEN] Pulling Q${current.label} endY from ${current.endY} up to Q${next.label} startY (${next.startY})`);
-                    current.endY = next.startY;
+                for (let j = i + 1; j < pageList.length; j++) {
+                    const next = pageList[j];
+                    if ((next.startY - current.startY) >= sameRowTolerance) {
+                        if (next.startY < current.endY) {
+                            console.log(` ⚖️ [ZONE-TIGHTEN] Pulling Q${current.label} endY from ${current.endY} up to Q${next.label} startY (${next.startY})`);
+                            current.endY = next.startY;
+                        }
+                        break;
+                    }
                 }
             }
         });

@@ -37,7 +37,7 @@ export interface GoldenFolderSpec {
 }
 
 /**
- * Canonical manifest for all 15 golden regression fixture folders under
+ * Canonical manifest for all 16 golden regression fixture folders under
  * `backend/tests/fixtures/golden/`. Binary PDFs/images may be gitignored in
  * minimal CI clones; tests check `fs.existsSync(...)` before reading media.
  */
@@ -365,6 +365,34 @@ export const GOLDEN_FOLDER_MANIFEST: GoldenFolderSpec[] = [
     keyInvariants: [
       'Teacher-marked script pages vetoed by MarkSchemePageDetector',
       'Loose images keep canonical page ordering',
+    ],
+  },
+  {
+    id: 'edexcel-wph11-physics-separate-answer',
+    dir: 'edexcel-wph11-physics-separate-answer',
+    files: [
+      { diskName: 'IMG_20261231_160704_page_1.jpg', originalName: 'IMG_20261231_160704.jpg', mimetype: 'image/jpeg', roleHint: 'student_paper' },
+      { diskName: 'IMG_20261231_160722_page_2.jpg', originalName: 'IMG_20261231_160722.jpg', mimetype: 'image/jpeg', roleHint: 'student_paper' },
+      { diskName: 'IMG_20261231_160729_page_3.jpg', originalName: 'IMG_20261231_160729.jpg', mimetype: 'image/jpeg', roleHint: 'student_paper' },
+      { diskName: 'IMG_20261231_160739_page_4.jpg', originalName: 'IMG_20261231_160739.jpg', mimetype: 'image/jpeg', roleHint: 'student_paper' },
+      { diskName: 'pdf-1798721750814-ffjsop989.pdf', originalName: 'January 2020 (IAL) QP.pdf', mimetype: 'application/pdf', roleHint: 'question_paper' },
+      { diskName: 'pdf-1798721759082-ufhualnj1.pdf', originalName: 'January 2020 (IAL) MS.pdf', mimetype: 'application/pdf', roleHint: 'mark_scheme' },
+    ],
+    subject: 'Physics',
+    board: 'Pearson Edexcel',
+    paperCode: 'WPH11/01',
+    examSeries: 'January 2020',
+    expectedSchemeSource: 'user_uploaded',
+    expectedFullPaperTotalMarks: 80,
+    expectedAttemptedOnlyTotalMarks: 68,
+    pageOrderingMode: 'straighten_loose_images',
+    autoCatalogPolicy: 'eligible',
+    expectedQuestions: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19'],
+    keyInvariants: [
+      'SEPARATE-ANSWER DEMUX ejects 24-page blank Reference QP PDF after harvesting stems for 4 loose handwritten pages',
+      'Omitted compulsory Q13 (6m) and Q14 (6m) are synthesized at $0.00 so full paper totals 26/80 (zero BUDGET_MISMATCH) while Page 0 circle remains 14/21',
+      'User-uploaded digital MS PDF parsed via selective diagram rasterization (4/18 pages) and locked with resolvedMarkingSource.type === user_uploaded',
+      'Loose handwritten script anchoring prevents 6ηπvr from stealing [QT Q6] and prevents HEADER-DETACH from severing handwritten answers',
     ],
   },
 ];

@@ -63,6 +63,7 @@ import { verifySchemeAlignment } from '../services/marking/SchemeAlignmentVerifi
 import { ScoreAuditor } from '../services/marking/core/ScoreAuditor.js';
 import { detectMarkSchemePageFromText } from '../domain/marking/MarkSchemePageDetector.js';
 import { hasSufficientDigitalTextForPrintedPages } from '../services/marking/stages/ClassificationAndOcrRunner.js';
+import { resolvePreInspectCachedGeometryForPage } from '../services/marking/stages/IntakeRasterizationRunner.js';
 import {
   SLIM_NON_DB_QUESTION_TEXT_SYSTEM_RULE,
   SLIM_SCANNED_UPLOADED_MS_SYSTEM_RULE,
@@ -137,11 +138,11 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
   // =========================================================================
   // 0. Manifest & Real Golden Fixture Sanity
   // =========================================================================
-  describe('0. Golden Folder Manifest Coverage (All 15 Folders)', () => {
-    it('declares all 15 golden folders with unique IDs and valid files when present on disk', () => {
-      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(15);
+  describe('0. Golden Folder Manifest Coverage (All 16 Folders)', () => {
+    it('declares all 16 golden folders with unique IDs and valid files when present on disk', () => {
+      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(16);
       const ids = new Set(GOLDEN_FOLDER_MANIFEST.map((g) => g.id));
-      expect(ids.size).toBe(15);
+      expect(ids.size).toBe(16);
 
       for (const spec of GOLDEN_FOLDER_MANIFEST) {
         const folderPath = path.join(GOLDEN_ROOT, spec.dir);
@@ -4149,6 +4150,144 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(multiPage[0].studentWorkLines[0].position.y).toBeCloseTo(4.5, 2);
       expect(multiPage[1].studentWorkLines[0].position.y).toBeCloseTo(12, 2);
       expect(multiPage[1].studentWorkLines[1].position.y).toBeCloseTo(45, 2);
+    });
+
+    it('Test 13R: rejects out-of-scope linked_ocr_id in AnnotationLinker and tightens same-row zones to next row below', () => {
+      const pageDims = new Map<number, { width: number; height: number }>([[0, { width: 1814, height: 2500 }]]);
+
+      // (a) AnnotationLinker rejects out-of-scope linked_ocr_id ('p0_ocr_26') not present in allowed blocks on page 0
+      // while preserving visual_drawing_1 IDs and not_attempted annotations.
+      const linked = AnnotationLinker.resolveLinksWithZones(
+        [
+          {
+            action: 'tick',
+            text: '+1',
+            subQuestion: '6',
+            line_id: 'p0_q6_line_1',
+            linked_ocr_id: 'p0_ocr_26',
+            ocr_match_status: 'MATCHED',
+            pageIndex: 0,
+          },
+          {
+            action: 'tick',
+            text: '+1',
+            subQuestion: '6',
+            line_id: 'p0_q6_line_1',
+            linked_ocr_id: 'visual_drawing_1',
+            ocr_match_status: 'MATCHED',
+            pageIndex: 0,
+          },
+          {
+            action: 'not_attempted',
+            text: '0/1',
+            subQuestion: '6',
+            line_id: 'p0_q6_line_1',
+            linked_ocr_id: 'p0_ocr_99',
+            ocr_match_status: 'MATCHED',
+            pageIndex: 0,
+          },
+        ],
+        {
+          '6': [{ label: '6', pageIndex: 0, startY: 200, endY: 365 }],
+        },
+        [
+          {
+            id: 'p0_ocr_7',
+            text: '(6) A [QT Q6]',
+            pageIndex: 0,
+            isHandwritten: true,
+            coordinates: { x: 800, y: 260, width: 120, height: 40 },
+          },
+        ],
+        [],
+        '6',
+        [{ line_id: 'p0_q6_line_1', text: 'A', pageIndex: 0 }],
+        pageDims
+      );
+      expect(linked[0].ocr_match_status).toBe('UNMATCHED');
+      expect(linked[0].linked_ocr_id).toBeNull();
+      expect(linked[1].ocr_match_status).toBe('MATCHED');
+      expect(linked[1].linked_ocr_id).toBe('visual_drawing_1');
+      expect(linked[2].ocr_match_status).toBe('MATCHED');
+      expect(linked[2].linked_ocr_id).toBe('p0_ocr_99');
+
+      // (b) MarkingZoneService.refineZones tightens horizontal same-row zones (Q5, Q6, Q7)
+      // to the first subsequent zone strictly below (Q10 at y=365), not just immediate neighbor.
+      const refined = MarkingZoneService.refineZones({
+        '5': [{ label: '5', pageIndex: 0, startY: 260, endY: 2350, origH: 2500 }],
+        '6': [{ label: '6', pageIndex: 0, startY: 265, endY: 2350, origH: 2500 }],
+        '7': [{ label: '7', pageIndex: 0, startY: 260, endY: 2350, origH: 2500 }],
+        '10': [{ label: '10', pageIndex: 0, startY: 365, endY: 450, origH: 2500 }],
+      });
+      expect(refined['5'][0].endY).toBe(365);
+      expect(refined['6'][0].endY).toBe(365);
+      expect(refined['7'][0].endY).toBe(365);
+      expect(refined['10'][0].endY).toBe(450);
+    });
+
+    it('Test 13S: resolvePreInspectCachedGeometryForPage uses PDF-local _localPdfPageIndex without stealing wrong pages via global index', () => {
+      const reusedByFileAndPage = new Map<string, any>([
+        ['0:0', { is_acceptable_quality: true, has_handwriting: true, is_cover_page: false }],
+        ['4:0', { is_acceptable_quality: true, has_handwriting: false, is_cover_page: true }],
+        ['4:2', { is_acceptable_quality: true, has_handwriting: false, has_printed_questions: true, is_cover_page: false, is_marking_scheme: false }],
+        ['4:12', { is_acceptable_quality: true, has_handwriting: true, is_cover_page: false }],
+      ]);
+
+      // 1. Global idx=4 (_localPdfPageIndex=0) hits '4:0' (cover)
+      expect(
+        resolvePreInspectCachedGeometryForPage({
+          reusedByFileAndPage,
+          fileIdx: 4,
+          idx: 4,
+          isPdfSource: true,
+          stdPage: { pageIndex: 4, _rawPageIndex: 4, _localPdfPageIndex: 0 },
+        })?.is_cover_page
+      ).toBe(true);
+
+      // 2. Global idx=6 (_localPdfPageIndex=2) returns undefined because 96-DPI interior printed-question PDF
+      // pages with has_handwriting=false must be re-verified at 220 DPI (prevents dropping small MCQ ticks).
+      expect(
+        resolvePreInspectCachedGeometryForPage({
+          reusedByFileAndPage,
+          fileIdx: 4,
+          idx: 6,
+          isPdfSource: true,
+          stdPage: { pageIndex: 6, _rawPageIndex: 6, _localPdfPageIndex: 2 },
+        })
+      ).toBeUndefined();
+
+      // 3. Global idx=12 (_localPdfPageIndex=8) MUST return undefined (never steal '4:12'!)
+      expect(
+        resolvePreInspectCachedGeometryForPage({
+          reusedByFileAndPage,
+          fileIdx: 4,
+          idx: 12,
+          isPdfSource: true,
+          stdPage: { pageIndex: 12, _rawPageIndex: 12, _localPdfPageIndex: 8 },
+        })
+      ).toBeUndefined();
+
+      // 4. Global idx=16 (_localPdfPageIndex=12) hits '4:12' (has_handwriting: true)
+      expect(
+        resolvePreInspectCachedGeometryForPage({
+          reusedByFileAndPage,
+          fileIdx: 4,
+          idx: 16,
+          isPdfSource: true,
+          stdPage: { pageIndex: 16, _rawPageIndex: 16, _localPdfPageIndex: 12 },
+        })?.has_handwriting
+      ).toBe(true);
+
+      // 5. Loose image (isPdfSource=false, fileIdx=0, idx=0) still hits '0:0'
+      expect(
+        resolvePreInspectCachedGeometryForPage({
+          reusedByFileAndPage,
+          fileIdx: 0,
+          idx: 0,
+          isPdfSource: false,
+          stdPage: { pageIndex: 0 },
+        })?.has_handwriting
+      ).toBe(true);
     });
   });
 });

@@ -168,6 +168,42 @@ function assertSpecInvariants(
 
   // Universal cross-layer scoring invariants enforced on EVERY cassette replay
   const pageScores = calculateQuestionFirstPageScores(captured.allQuestionResults, null);
+
+  if (spec.id === 'edexcel-wph11-physics-separate-answer') {
+    const schemeSource =
+      captured.resolvedMarkingSource ||
+      result?.aiMessage?.schemeResolution ||
+      result?.schemeResolution;
+    expect(schemeSource?.type).toBe('user_uploaded');
+    expect(captured.overallScore).toBe(26);
+    expect(captured.totalPossibleScore).toBe(80);
+
+    for (const omittedQ of ['13', '14']) {
+      const q = results.find((r: any) => String(r?.questionNumber) === omittedQ);
+      expect(q).toBeDefined();
+      expect(Number(q?.score?.awardedMarks)).toBe(0);
+      expect(Number(q?.score?.totalMarks)).toBe(6);
+      expect(Number(q?.pageIndex)).toBe(-1);
+      expect(q?.isOmittedFromSeparateAnswer).toBe(true);
+    }
+
+    expect(latestHealthLine).not.toContain('BUDGET_MISMATCH');
+
+    // Off-page omitted Q13/Q14 must NOT pollute Page 0's top-right circle (14/21)
+    expect(pageScores.get(0)?.[0]?.awarded).toBe(14);
+    expect(pageScores.get(0)?.[0]?.total).toBe(21);
+
+    // Q6's annotation on Page 0 must NOT land on Q12b's Stokes' law equation near y=1735
+    const q6 = results.find((r: any) => String(r?.questionNumber) === '6');
+    const q6Annos = Array.isArray(q6?.annotations) ? q6.annotations : [];
+    for (const a of q6Annos) {
+      const yCoord = Number(a?.snappedBbox?.[1] ?? a?.bbox?.[1] ?? a?.y ?? a?.position?.y);
+      if (Number.isFinite(yCoord) && yCoord > 0) {
+        expect(yCoord).toBeLessThan(1200);
+      }
+    }
+  }
+
   const inv = validateAndAuditPaperScoringInvariants({
     allQuestionResults: captured.allQuestionResults,
     overallScore: captured.overallScore,
@@ -193,7 +229,7 @@ describe(
 
     if (!IS_RECORD_MODE && activeSpecs.length === 0) {
       it('has no recorded cassette.json files on disk yet (0 live calls made)', () => {
-        expect(GOLDEN_FOLDER_MANIFEST.length).toBe(15);
+        expect(GOLDEN_FOLDER_MANIFEST.length).toBe(16);
       });
       return;
     }

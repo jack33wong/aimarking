@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { ModelProvider } from '../utils/ModelProvider.js';
 import { GoogleVisionService } from '../services/ocr/GoogleVisionService.js';
@@ -854,6 +855,455 @@ describe('Passive Production Cassette Recorder & Alert Email Link ($0.00)', () =
       await expect(
         ModelProvider.callGeminiChat('sys', 'Evaluate Q99 on page 9', [macImg], 'fast', true, undefined, 'marking')
       ).rejects.toThrow('CASSETTE_MISS_EXTERNAL_API_BLOCKED');
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('backfills non-SHA-matched file indices from reusedByFileAndPage while preserving SHA-256 matches', async () => {
+    const pdfBuf = Buffer.from('%PDF-1.4 exact-matching-pdf');
+    const pdfSha256 = crypto.createHash('sha256').update(pdfBuf).digest('hex');
+    const reencodedJpg = Buffer.from('firebase-reencoded-jpg-bytes');
+    const origJpgSha256 = crypto.createHash('sha256').update(Buffer.from('raw-mobile-jpg-bytes')).digest('hex');
+
+    const pdfGeo = { is_acceptable_quality: true, is_cover_page: true, has_handwriting: false, paper_code_hint: 'WPH11/01' };
+    const jpgGeo = { is_acceptable_quality: true, is_cover_page: false, has_handwriting: true, paper_code_hint: 'WPH11/01' };
+
+    const cassetteObj = {
+      version: 1,
+      goldenId: 'partial-sha-backfill-test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recordedCostUsd: 0,
+      callCount: 0,
+      serviceCounts: {},
+      entries: [],
+      preInspectCache: {
+        consumedGeometry: {
+          reusedPageCount: 2,
+          reusedByFileSha256AndPage: {
+            [`${origJpgSha256}:0`]: jpgGeo,
+            [`${pdfSha256}:0`]: pdfGeo,
+          },
+          reusedByFileAndPage: {
+            '0:0': jpgGeo,
+            '1:0': { ...pdfGeo, paper_code_hint: 'SHOULD_NOT_OVERRIDE_SHA' },
+          },
+        },
+      },
+    };
+    fs.writeFileSync(cassettePath, JSON.stringify(cassetteObj), 'utf8');
+
+    const handle = installGoldenCassette({
+      goldenId: 'partial-sha-backfill-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const reused = PreInspectService.consumeCachedGeometry({
+        files: [{ buffer: reencodedJpg }, { buffer: pdfBuf }] as any,
+      });
+      expect(reused.reusedPageCount).toBe(2);
+      expect(reused.reusedByFileAndPage.get('0:0')?.has_handwriting).toBe(true);
+      expect(reused.reusedByFileAndPage.get('1:0')?.paper_code_hint).toBe('WPH11/01');
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('replays out-of-order mapper buckets in 2-image-hash overlap chain order across OS image drift', async () => {
+    const promptHash = crypto.createHash('sha256').update('map-prompt').digest('hex').slice(0, 10);
+    const b0Hashes = ['h0', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'h8', 'h9'];
+    const b1Hashes = ['h8', 'h9', 'h10', 'h11', 'h12', 'h13', 'h14', 'h15', 'h16', 'h17'];
+
+    const cassetteObj = {
+      version: 1,
+      goldenId: 'mapper-chain-order-test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recordedCostUsd: 0,
+      callCount: 2,
+      serviceCounts: { 'ModelProvider.callGeminiChat': 2 },
+      entries: [
+        {
+          seq: 0,
+          service: 'ModelProvider.callGeminiChat',
+          phase: 'mapper',
+          model: 'gemini-helium',
+          forceJson: true,
+          imageCount: 10,
+          imageHashes: b1Hashes,
+          exactKey: 'exact-b1',
+          structuralKey: `ModelProvider.callGeminiChat|mapper|gemini-helium|true|${b1Hashes.join(',')}|||${promptHash}`,
+          response: { content: '{"bucket":"B1"}', usageTokens: 10, inputTokens: 5, outputTokens: 5, finishReason: 'STOP' },
+          recordedAt: new Date().toISOString(),
+        },
+        {
+          seq: 1,
+          service: 'ModelProvider.callGeminiChat',
+          phase: 'mapper',
+          model: 'gemini-helium',
+          forceJson: true,
+          imageCount: 10,
+          imageHashes: b0Hashes,
+          exactKey: 'exact-b0',
+          structuralKey: `ModelProvider.callGeminiChat|mapper|gemini-helium|true|${b0Hashes.join(',')}|||${promptHash}`,
+          response: { content: '{"bucket":"B0"}', usageTokens: 10, inputTokens: 5, outputTokens: 5, finishReason: 'STOP' },
+          recordedAt: new Date().toISOString(),
+        },
+      ],
+    };
+
+    // Derive exact promptHash using the harness's own normalizer via record mode for the prompt text
+    let capturedPromptHash = '';
+    jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
+      content: '{"bucket":"probe"}',
+      usageTokens: 1,
+      inputTokens: 1,
+      outputTokens: 0,
+      finishReason: 'STOP',
+    });
+    const probePath = path.join(tmpDir, 'probe.json');
+    const probeRecorder = installGoldenCassette({
+      goldenId: 'probe',
+      cassettePath: probePath,
+      mode: 'record',
+    });
+    try {
+      await ModelProvider.callGeminiChat(
+        'sys',
+        'Map these 10 pages in exact order',
+        Array.from({ length: 10 }, (_, i) => `data:image/jpeg;base64,${Buffer.from(`mac-${i}`).toString('base64')}`),
+        'gemini-helium',
+        true,
+        undefined,
+        'mapper'
+      );
+    } finally {
+      probeRecorder.restore();
+    }
+    const probeData = JSON.parse(fs.readFileSync(probePath, 'utf8'));
+    capturedPromptHash = String(probeData.entries[0].structuralKey).split('|').pop() || '';
+    cassetteObj.entries[0].structuralKey = `ModelProvider.callGeminiChat|mapper|gemini-helium|true|${b1Hashes.join(',')}|||${capturedPromptHash}`;
+    cassetteObj.entries[1].structuralKey = `ModelProvider.callGeminiChat|mapper|gemini-helium|true|${b0Hashes.join(',')}|||${capturedPromptHash}`;
+    fs.writeFileSync(cassettePath, JSON.stringify(cassetteObj), 'utf8');
+
+    const handle = installGoldenCassette({
+      goldenId: 'mapper-chain-order-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const macImgs = (offset: number) =>
+        Array.from({ length: 10 }, (_, i) => `data:image/jpeg;base64,${Buffer.from(`drift-${offset}-${i}`).toString('base64')}`);
+      const first = await ModelProvider.callGeminiChat('sys', 'Map these 10 pages in exact order', macImgs(0), 'gemini-helium', true, undefined, 'mapper');
+      const second = await ModelProvider.callGeminiChat('sys', 'Map these 10 pages in exact order', macImgs(1), 'gemini-helium', true, undefined, 'mapper');
+      expect(JSON.parse(first.content).bucket).toBe('B0');
+      expect(JSON.parse(second.content).bucket).toBe('B1');
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('prefers local sequence window (+/-8) for Vision OCR and uses image dimensions for Mathpix replay', async () => {
+    // Capture optionsTag for Vision detectText and Mathpix processImage via dummy probe record
+    jest.spyOn(GoogleVisionService, 'detectText').mockResolvedValue({ fullTextAnnotation: { text: 'probe' } });
+    jest.spyOn(MathpixService, 'processImage').mockResolvedValue({ text: 'probe' } as any);
+    const probePath = path.join(tmpDir, 'bin-probe.json');
+    const probeRec = installGoldenCassette({ goldenId: 'bin-probe', cassettePath: probePath, mode: 'record' });
+    const visDummy = Buffer.alloc(1000, 0x01);
+    const mpDummy = Buffer.alloc(1000, 0x02);
+    try {
+      await GoogleVisionService.detectText(visDummy);
+      await MathpixService.processImage(mpDummy, {});
+    } finally {
+      probeRec.restore();
+    }
+    const probeEntries = JSON.parse(fs.readFileSync(probePath, 'utf8')).entries;
+    const visOptTag = String(probeEntries[0].structuralKey).split('|')[1];
+    const mpOptTag = String(probeEntries[1].structuralKey).split('|')[1];
+
+    // Build 21 Vision entries: ordinal 0 (size 1010, label='BATCH0'), ordinals 1..19 (size 5000), ordinal 20 (size 1001, label='BATCH2')
+    const visionEntries = Array.from({ length: 21 }, (_, idx) => ({
+      seq: idx,
+      service: 'GoogleVisionService.detectText',
+      bufferLength: idx === 0 ? 1010 : idx === 20 ? 1001 : 5000,
+      exactKey: `vis-exact-${idx}`,
+      structuralKey: `GoogleVisionService.detectText|${visOptTag}|${idx === 0 ? 1010 : idx === 20 ? 1001 : 5000}`,
+      response: {
+        fullTextAnnotation: {
+          text: idx === 0 ? 'BATCH0' : idx === 20 ? 'BATCH2' : `MID-${idx}`,
+          pages: [{ width: 100, height: 100 }],
+        },
+      },
+      recordedAt: new Date().toISOString(),
+    }));
+
+    // Build two Mathpix entries with close byte lengths (~2% apart) but distinct image_width x image_height
+    const mpImgA = await sharp({ create: { width: 40, height: 60, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+    const mpImgB = await sharp({ create: { width: 55, height: 60, channels: 3, background: { r: 240, g: 240, b: 240 } } }).jpeg().toBuffer();
+    const visQueryBuf = await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg().toBuffer();
+
+    const mathpixEntries = [
+      {
+        seq: 21,
+        service: 'MathpixService.processImage',
+        bufferLength: mpImgB.length, // Closer in byte length to mpImgA? Force exact tie/inversion:
+        exactKey: 'mp-exact-b',
+        structuralKey: `MathpixService.processImage|${mpOptTag}|${mpImgB.length}`,
+        response: { image_width: 55, image_height: 60, text: 'MP_B' },
+        recordedAt: new Date().toISOString(),
+      },
+      {
+        seq: 22,
+        service: 'MathpixService.processImage',
+        bufferLength: Math.round(mpImgA.length * 1.02),
+        exactKey: 'mp-exact-a',
+        structuralKey: `MathpixService.processImage|${mpOptTag}|${Math.round(mpImgA.length * 1.02)}`,
+        response: { image_width: 40, image_height: 60, text: 'MP_A' },
+        recordedAt: new Date().toISOString(),
+      },
+    ];
+    // Adjust vision query buffer size close to 1000 so ordinal 20 (1001) is closer globally than ordinal 0 (1010)
+    const paddedVisQuery = Buffer.concat([visQueryBuf, Buffer.alloc(Math.max(0, 1000 - visQueryBuf.length), 0)]);
+    const visBufferTarget0 = paddedVisQuery.length + 10; // 1.0% diff, inside +/-8 window
+    const visBufferTarget20 = paddedVisQuery.length + 1; // 0.1% diff, outside +/-8 window
+    visionEntries[0].bufferLength = visBufferTarget0;
+    visionEntries[0].structuralKey = `GoogleVisionService.detectText|${visOptTag}|${visBufferTarget0}`;
+    visionEntries[20].bufferLength = visBufferTarget20;
+    visionEntries[20].structuralKey = `GoogleVisionService.detectText|${visOptTag}|${visBufferTarget20}`;
+
+    // Simulate cross-OS JPEG byte drift: MP_B (55x60) is closer in byte length (+2B) than MP_A (40x60, +20B),
+    // so structuralKey does NOT match directly and replay MUST use image_width/image_height to pick MP_A.
+    mathpixEntries[0].bufferLength = mpImgA.length + 2;
+    mathpixEntries[0].structuralKey = `MathpixService.processImage|${mpOptTag}|${mpImgA.length + 2}`;
+    mathpixEntries[1].bufferLength = mpImgA.length + 20;
+    mathpixEntries[1].structuralKey = `MathpixService.processImage|${mpOptTag}|${mpImgA.length + 20}`;
+
+    const cassetteObj = {
+      version: 1,
+      goldenId: 'vision-window-and-mathpix-dims',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recordedCostUsd: 0,
+      callCount: visionEntries.length + mathpixEntries.length,
+      serviceCounts: {
+        'GoogleVisionService.detectText': visionEntries.length,
+        'MathpixService.processImage': mathpixEntries.length,
+      },
+      entries: [...visionEntries, ...mathpixEntries],
+    };
+    fs.writeFileSync(cassettePath, JSON.stringify(cassetteObj), 'utf8');
+
+    const handle = installGoldenCassette({
+      goldenId: 'vision-window-and-mathpix-dims',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      // First Vision call (ordinal 0) MUST pick BATCH0 (within +/-8), not closer-sized BATCH2 (ordinal 20)
+      const visRes = await GoogleVisionService.detectText(paddedVisQuery);
+      expect(visRes.fullTextAnnotation.text).toBe('BATCH0');
+
+      // Mathpix call with 40x60 image MUST pick MP_A (40x60), not exact-byte-length MP_B (55x60)
+      const mpRes = await MathpixService.processImage(mpImgA, {});
+      expect(mpRes.text).toBe('MP_A');
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('assembles shifted-batch preFlight pages accurately when PDF-local cache hits shrink batch sizes', async () => {
+    // Recorded as 2 batches of 4 images each (8 pages total), with hw=true at batch 0 [1]
+    // and ms=true at batch 1 [2]. Replay sends a single shifted batch of 6 images skipping
+    // two cached pages (cover + blank), so hw=true moves to [0] and ms=true moves to [4].
+    const makeImgs = (n: number, prefix: string) =>
+      Array.from({ length: n }, (_, i) => `data:image/jpeg;base64,${Buffer.from(`${prefix}-${i}`).toString('base64')}`);
+
+    const batch0Pages = [
+      { ok: true, s: 'US', sn: 'Physics', cov: true, ev: 'Edexcel Physics Cover Page' },
+      { ok: true, s: 'US', sn: 'Physics', hw: true, ev: 'SUVAT derivation velocity acceleration 9.81' },
+      { ok: true, s: 'US', sn: 'Physics', pq: true, ev: 'Vector diagram projectile trajectory angle' },
+      { ok: true, s: 'US', sn: 'Physics', pq: true, ev: 'Blank spacer sheet interior' },
+    ];
+    const batch1Pages = [
+      { ok: true, s: 'US', sn: 'Physics', pq: true, ev: 'Concrete stress crack formation capsules' },
+      { ok: true, s: 'US', sn: 'Physics', pq: true, ev: 'Elastic cord glider air track' },
+      { ok: true, s: 'US', sn: 'Physics', ms: true, ev: 'Indicative content mark scheme M1 A1' },
+      { ok: true, s: 'US', sn: 'Physics', pq: true, ev: 'Data formulae relationships sheet' },
+    ];
+
+    const probePath = path.join(tmpDir, 'pf-probe.json');
+    jest.spyOn(ModelProvider, 'callGeminiChat').mockResolvedValue({
+      content: JSON.stringify({ pages: batch0Pages }),
+      usageTokens: 10,
+      inputTokens: 5,
+      outputTokens: 5,
+      finishReason: 'STOP',
+    });
+    const probeRec = installGoldenCassette({ goldenId: 'pf-probe', cassettePath: probePath, mode: 'record' });
+    try {
+      await ModelProvider.callGeminiChat('sys', 'Analyze all 4 attached page images', makeImgs(4, 'rec0'), 'lite', true, undefined, 'preFlight');
+    } finally {
+      probeRec.restore();
+    }
+    const probeSk = String(JSON.parse(fs.readFileSync(probePath, 'utf8')).entries[0].structuralKey);
+    const promptHash = probeSk.split('|').pop() || '';
+
+    const cassetteObj = {
+      version: 1,
+      goldenId: 'shifted-preflight-test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recordedCostUsd: 0,
+      callCount: 2,
+      serviceCounts: { 'ModelProvider.callGeminiChat': 2 },
+      preInspectCache: {
+        consumedGeometry: {
+          reusedPageCount: 2,
+          reusedByFileAndPage: { '0:0': { is_cover_page: true }, '0:3': { is_acceptable_quality: true } },
+        },
+      },
+      entries: [
+        {
+          seq: 0,
+          service: 'ModelProvider.callGeminiChat',
+          phase: 'preFlight',
+          model: 'lite',
+          forceJson: true,
+          imageCount: 4,
+          imageHashes: ['rh0', 'rh1', 'rh2', 'rh3'],
+          exactKey: 'pf-exact-0',
+          structuralKey: `ModelProvider.callGeminiChat|preFlight|lite|true|rh0,rh1,rh2,rh3|||${promptHash}`,
+          response: { content: JSON.stringify({ pages: batch0Pages }), inputTokens: 10, outputTokens: 5, usageTokens: 15, finishReason: 'STOP' },
+          recordedAt: new Date().toISOString(),
+        },
+        {
+          seq: 1,
+          service: 'ModelProvider.callGeminiChat',
+          phase: 'preFlight',
+          model: 'lite',
+          forceJson: true,
+          imageCount: 4,
+          imageHashes: ['rh4', 'rh5', 'rh6', 'rh7'],
+          exactKey: 'pf-exact-1',
+          structuralKey: `ModelProvider.callGeminiChat|preFlight|lite|true|rh4,rh5,rh6,rh7|||${promptHash}`,
+          response: { content: JSON.stringify({ pages: batch1Pages }), inputTokens: 10, outputTokens: 5, usageTokens: 15, finishReason: 'STOP' },
+          recordedAt: new Date().toISOString(),
+        },
+      ],
+    };
+    fs.writeFileSync(cassettePath, JSON.stringify(cassetteObj), 'utf8');
+
+    const handle = installGoldenCassette({
+      goldenId: 'shifted-preflight-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const shiftedPrompt = [
+        'Analyze all 6 attached page images in order.',
+        'Image 1 OCR excerpt (for text legibility): """SUVAT derivation velocity acceleration 9.81"""',
+        'Image 2 OCR excerpt (for text legibility): """Vector diagram projectile trajectory angle"""',
+        'Image 3 OCR excerpt (for text legibility): """Concrete stress crack formation capsules"""',
+        'Image 4 OCR excerpt (for text legibility): """Elastic cord glider air track"""',
+        'Image 5 OCR excerpt (for text legibility): """Indicative content mark scheme M1 A1"""',
+        'Image 6 OCR excerpt (for text legibility): """Data formulae relationships sheet"""',
+      ].join('\n');
+      const res = await ModelProvider.callGeminiChat('sys', shiftedPrompt, makeImgs(6, 'rep'), 'lite', true, undefined, 'preFlight');
+      const parsed = JSON.parse(res.content);
+      expect(parsed.pages).toHaveLength(6);
+      expect(parsed.pages[0].hw).toBe(true);
+      expect(parsed.pages[1].ev).toContain('Vector diagram');
+      expect(parsed.pages[2].ev).toContain('Concrete stress');
+      expect(parsed.pages[3].ev).toContain('Elastic cord');
+      expect(parsed.pages[4].ms).toBe(true);
+      expect(parsed.pages[5].ev).toContain('Data formulae');
+    } finally {
+      handle.restore();
+    }
+  });
+
+  it('slices subset-page classification responses from larger recorded classification entries and rejects missing pages', async () => {
+    const cassetteObj = {
+      version: 1,
+      goldenId: 'subset-classification-test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      recordedCostUsd: 0,
+      callCount: 1,
+      serviceCounts: { 'ModelProvider.callGeminiChat': 1 },
+      entries: [
+        {
+          seq: 0,
+          service: 'ModelProvider.callGeminiChat',
+          phase: 'classification',
+          model: 'gemini-helium',
+          forceJson: true,
+          imageCount: 3,
+          imageHashes: ['h16', 'h17', 'h22'],
+          exactKey: 'cls-exact-0',
+          structuralKey: 'ModelProvider.callGeminiChat|classification|gemini-helium|true|h16,h17,h22|4|p16,p17,p22|abc1234567',
+          response: {
+            content: JSON.stringify({
+              pages: [
+                { c: 'questionAnswer', qs: [{ qn: '8' }] },
+                { c: 'questionAnswer', qs: [{ qn: '9' }] },
+                { c: 'questionOnly', qs: [{ qn: 'S2-8' }] },
+              ],
+            }),
+            inputTokens: 100,
+            outputTokens: 50,
+            usageTokens: 150,
+            finishReason: 'STOP',
+          },
+          recordedAt: new Date().toISOString(),
+        },
+      ],
+    };
+    fs.writeFileSync(cassettePath, JSON.stringify(cassetteObj), 'utf8');
+
+    const handle = installGoldenCassette({
+      goldenId: 'subset-classification-test',
+      cassettePath,
+      mode: 'replay',
+      budgetUsd: 0,
+    });
+    try {
+      const imgs = (n: number) =>
+        Array.from({ length: n }, (_, i) => `data:image/jpeg;base64,${Buffer.from(`img-${i}`).toString('base64')}`);
+
+      // Missing page p99 MUST fail closed before consuming the recorded entry
+      await expect(
+        ModelProvider.callGeminiChat(
+          'sys',
+          'Image 1 (Page 16, pages[0]): [8]\nImage 2 (Page 99, pages[1]): [9]',
+          imgs(2),
+          'gemini-helium',
+          true,
+          undefined,
+          'classification'
+        )
+      ).rejects.toThrow('CASSETTE_MISS_EXTERNAL_API_BLOCKED');
+
+      // Valid subset p16,p17 MUST slice cleanly from recorded p16,p17,p22
+      const res = await ModelProvider.callGeminiChat(
+        'sys',
+        'Image 1 (Page 16, pages[0]): [8]\nImage 2 (Page 17, pages[1]): [9]',
+        imgs(2),
+        'gemini-helium',
+        true,
+        undefined,
+        'classification'
+      );
+      const parsed = JSON.parse(res.content);
+      expect(parsed.pages).toHaveLength(2);
+      expect(parsed.pages[0].qs[0].qn).toBe('8');
+      expect(parsed.pages[1].qs[0].qn).toBe('9');
     } finally {
       handle.restore();
     }

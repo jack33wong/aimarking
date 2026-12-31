@@ -24,6 +24,41 @@ import { compileMarkingPolicy } from './PolicyCompiler.js';
 import { ingestUploadedDocuments, prependRecoveredDocuments } from './DocumentIngestor.js';
 import { filterPagesBySelectedRawIndices, buildPreRasterizationPlan, buildRawCombinedPageLimitError, planPreRasterFreeMultiPdfScope } from './PipelineQuotaHelpers.js';
 
+export function resolvePreInspectCachedGeometryForPage(params: {
+    reusedByFileAndPage: Map<string, GeometryAnalysisResult>;
+    fileIdx: number;
+    idx: number;
+    isPdfSource: boolean;
+    stdPage: any;
+}): GeometryAnalysisResult | undefined {
+    const { reusedByFileAndPage, fileIdx, idx, isPdfSource, stdPage } = params;
+    let cached: GeometryAnalysisResult | undefined;
+    if (isPdfSource && stdPage?._localPdfPageIndex !== undefined) {
+        cached = reusedByFileAndPage.get(`${fileIdx}:${stdPage._localPdfPageIndex}`);
+    } else {
+        const localRawPageIdx = isPdfSource
+            ? (stdPage?.pageIndex ?? idx)
+            : 0;
+        const globalRawPageIdx = stdPage?._rawPageIndex ?? stdPage?.pageIndex ?? idx;
+        cached =
+            reusedByFileAndPage.get(`${fileIdx}:${localRawPageIdx}`) ||
+            reusedByFileAndPage.get(`${fileIdx}:${globalRawPageIdx}`);
+    }
+    // Safety guard: Pre-Inspect samples PDFs at 96 DPI, which can miss small pencil MCQ ticks on
+    // interior printed-question pages (e.g. WEC13 Q4/Q5). Re-verify at 220 DPI unless cover/MS/hw=true/no-printed-Q.
+    if (
+        cached &&
+        isPdfSource &&
+        cached.has_handwriting !== true &&
+        !cached.is_cover_page &&
+        !cached.is_marking_scheme &&
+        cached.has_printed_questions !== false
+    ) {
+        return undefined;
+    }
+    return cached;
+}
+
 export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let { req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep } = ctx;
     // Determine authentication status early
@@ -1223,13 +1258,13 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
             const isPdfSource =
                 (sourceFile?.mimetype === 'application/pdf' || /\.pdf$/i.test(stdPage?.originalFileName || '')) &&
                 stdPage?._sourceIndex !== undefined;
-            const localRawPageIdx = isPdfSource
-                ? (stdPage?.pageIndex ?? idx)
-                : 0;
-            const globalRawPageIdx = stdPage?._rawPageIndex ?? stdPage?.pageIndex ?? idx;
-            const cachedGeo =
-                preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${localRawPageIdx}`) ||
-                preInspectReuse.reusedByFileAndPage.get(`${fileIdx}:${globalRawPageIdx}`);
+            const cachedGeo = resolvePreInspectCachedGeometryForPage({
+                reusedByFileAndPage: preInspectReuse.reusedByFileAndPage,
+                fileIdx,
+                idx,
+                isPdfSource,
+                stdPage,
+            });
             if (cachedGeo && !cachedGeo._analysisFailed) {
                 const isPhysicallyLandscape = (page.width && page.height) ? (page.width > page.height * 1.05) : true;
                 resolvedGeoSlots[idx] = {

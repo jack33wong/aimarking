@@ -310,6 +310,14 @@ export class AnnotationLinker {
                             anno.linked_ocr_id = null;
                         }
                     }
+                } else if (
+                    !isNotAttempted &&
+                    !String(physicalId).includes('visual') &&
+                    allOcrBlocks.some(b => (b.pageIndex ?? primaryPage) === primaryPage)
+                ) {
+                    console.log(` ⚖️ [IRON-DOME-VETO] ${anno.subQuestion}: Out-of-scope OCR ID "${physicalId}" not in question's allowed blocks on page ${primaryPage} — rejecting.`);
+                    anno.ocr_match_status = "UNMATCHED";
+                    anno.linked_ocr_id = null;
                 }
             }
 
