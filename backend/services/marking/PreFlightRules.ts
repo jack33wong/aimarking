@@ -68,6 +68,21 @@ export function resolvePageLimits(userId?: string | null, userPlanRaw?: string |
 }
 
 /**
+ * Determines whether the pipeline should run the per-user credit gate (`checkCredits`).
+ * Returns false for anonymous/guest users and admin recovery re-marks so admin recovery
+ * never deducts credits, blocks on 0 balance, or reconciles/mutates the user's `planId`.
+ */
+export function shouldRunUserCreditGate(req: any, userId?: string | null): boolean {
+  if (!userId || userId === 'anonymous' || String(userId).startsWith('guest:')) {
+    return false;
+  }
+  if (req?.user?.role === 'admin_recovery' || req?.skipCreditCheck === true) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Deterministic check for raw combined page limit (default 100 pages for non-Pro/Ultra).
  */
 export function checkRawCombinedPageLimit(totalRawPages: number, limits: ResolvedPageLimits): PageLimitCheckResult {

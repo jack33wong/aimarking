@@ -5345,5 +5345,34 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       ];
       expect(extractOriginalUserPrompt(caseCBoilerplateUpload)).toBe('Uploaded document for analysis');
     });
+
+    it('Test 13Z: Admin Recovery bypasses user credit gate without mutating planId', async () => {
+      const preFlightRules: any = await import('../services/marking/PreFlightRules.js');
+      expect(typeof preFlightRules.shouldRunUserCreditGate).toBe('function');
+
+      expect(preFlightRules.shouldRunUserCreditGate({ user: { uid: 'u1', role: 'admin_recovery' } }, 'u1')).toBe(false);
+      expect(preFlightRules.shouldRunUserCreditGate({ skipCreditCheck: true, user: { uid: 'u1' } }, 'u1')).toBe(false);
+      expect(preFlightRules.shouldRunUserCreditGate({ user: { uid: 'anonymous' } }, 'anonymous')).toBe(false);
+      expect(preFlightRules.shouldRunUserCreditGate({}, 'guest:abc')).toBe(false);
+      expect(preFlightRules.shouldRunUserCreditGate({}, undefined)).toBe(false);
+      expect(preFlightRules.shouldRunUserCreditGate({ user: { uid: 'u1', role: 'user' } }, 'u1')).toBe(true);
+      expect(preFlightRules.shouldRunUserCreditGate({}, 'u1')).toBe(true);
+
+      const intakeSrc = fs.readFileSync(
+        path.resolve(__dirname, '../services/marking/stages/IntakeRasterizationRunner.ts'),
+        'utf8'
+      );
+      const subjectGateSrc = fs.readFileSync(
+        path.resolve(__dirname, '../services/marking/stages/SubjectGateAndSplittingRunner.ts'),
+        'utf8'
+      );
+      const adminSrc = fs.readFileSync(
+        path.resolve(__dirname, '../routes/admin.ts'),
+        'utf8'
+      );
+      expect(intakeSrc).toContain('shouldRunUserCreditGate(');
+      expect(subjectGateSrc).toContain('shouldRunUserCreditGate(');
+      expect(adminSrc).toContain('skipCreditCheck: true');
+    });
   });
 });

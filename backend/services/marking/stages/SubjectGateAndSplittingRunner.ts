@@ -1,7 +1,7 @@
 import { ImageUtils } from '../../../utils/ImageUtils.js';
 import { MarkingPersistenceService } from '../MarkingPersistenceService.js';
 import { isRecognizedAcademicSubject, type PageLayoutType } from '../ImageGeometryService.js';
-import { filterAcademicUnsupportedPages, extractDistinctUnsupportedSubjects, findDistinctFullPaperCodes, lookupCatalogedOfficialSchemeIfEligible, rescueMinorityUnsupportedPagesInSupportedBatch } from '../PreFlightRules.js';
+import { filterAcademicUnsupportedPages, extractDistinctUnsupportedSubjects, findDistinctFullPaperCodes, lookupCatalogedOfficialSchemeIfEligible, rescueMinorityUnsupportedPagesInSupportedBatch, shouldRunUserCreditGate } from '../PreFlightRules.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
 import { UserFacingError } from '../../../utils/UserFacingError.js';
 import type { MarkingSessionContext } from '../../../types/sessionManagement.js';
@@ -1291,7 +1291,7 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     }
 
     // 2. Check Financial Limits (only charge estimated cost for student/question pages, never Mark Scheme pages)
-    if (userId && userId !== 'anonymous') {
+    if (shouldRunUserCreditGate(req, userId)) {
         const exactEstimatedCost = studentRawPageCount * 0.020; // $0.02 per student page (Mathpix + Gemini tokens)
         const creditCheck = await checkCredits(userId, exactEstimatedCost, userPlan);
 

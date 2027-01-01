@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { ImageUtils } from '../../../utils/ImageUtils.js';
 import { ImageGeometryService, type GeometryAnalysisResult, type PdfDocumentRoleResult } from '../ImageGeometryService.js';
 import { detectMarkSchemePageFromText, extractTextFromVisionAnnotation } from '../../../domain/marking/MarkSchemePageDetector.js';
-import { resolveDocumentLayoutPolicy, formatUnsupportedLayoutMessage, hasOneNotePrintoutSignature, resolvePageLimits, type UserConfirmedPaperPayload } from '../PreFlightRules.js';
+import { resolveDocumentLayoutPolicy, formatUnsupportedLayoutMessage, hasOneNotePrintoutSignature, resolvePageLimits, shouldRunUserCreditGate, type UserConfirmedPaperPayload } from '../PreFlightRules.js';
 import { PreInspectService } from '../PreInspectService.js';
 import { createProgressData } from '../../../utils/sseUtils.js';
 import axios from 'axios';
@@ -177,7 +177,7 @@ export async function runIntakeRasterizationStage(ctx: PipelineExecutionContext)
     const preFlightBucket = (options as any)?._preFlightPaperBucket;
 
     // --- Fast Pre-Rasterization Credit Balance Gate (10ms fail-fast if balance <= 0) ---
-    if (!preFlightBucket && userId && userId !== 'anonymous') {
+    if (!preFlightBucket && shouldRunUserCreditGate(req, userId)) {
         const preFlightCreditCheck = await checkCredits(userId, 0.020, userPlan);
         if (!preFlightCreditCheck.canProceed) {
             throw new Error(preFlightCreditCheck.warning);

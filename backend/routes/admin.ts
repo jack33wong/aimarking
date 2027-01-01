@@ -2236,7 +2236,8 @@ router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) =
         email: ownerEmail,
         role: 'admin_recovery'
       },
-      userPlan: 'pro', // Bypass free-tier page limits during admin recovery
+      skipCreditCheck: true,
+      userPlan: 'pro', // Bypass free-tier page limits during admin recovery (credit gate skipped via skipCreditCheck/admin_recovery)
       body: {
         sessionId,
         model: requestedModel,
