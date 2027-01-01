@@ -21,6 +21,12 @@ import { MarkingPipelineService } from '../services/marking/MarkingPipelineServi
 import { QuestionDetectionService } from '../services/marking/questionDetectionService.js';
 import { UsageTracker } from '../utils/UsageTracker.js';
 import { MODEL_TIER_DEFINITIONS } from '../config/aiModels.js';
+import {
+  parseValidTimestampMs,
+  isTimestampInFilterRange,
+  mergeLastActiveIso,
+  pickNewerEngagement
+} from '../utils/adminUsageHelpers.js';
 import axios from 'axios';
 const router = express.Router();
 
@@ -1385,17 +1391,14 @@ router.get('/usage', async (req: Request, res: Response) => {
       const tx = doc.data();
       const txTimestamp = tx.timestamp?.toDate ? tx.timestamp.toDate() : new Date();
       const txTime = txTimestamp.getTime();
+      const txInRange = isTimestampInFilterRange(txTime, filter, startTime, endTime);
+      const engLastViewedMs = parseValidTimestampMs(tx.engagement?.lastViewedAt);
+      const engInRange = isTimestampInFilterRange(engLastViewedMs, filter, startTime, endTime);
 
       // Apply in-memory date filter
-      if (filter !== 'all') {
-        if (txTime < startTime || txTime >= endTime) return;
-      }
+      if (!txInRange && !engInRange) return;
 
       const userId = tx.userId || 'guest';
-      const interactionCost = tx.totalCost || 0;
-      const interactionModelCost = tx.costBreakdown?.llmCost || 0;
-      const interactionMathpixCost = tx.costBreakdown?.mathpixCost || 0;
-      const txDateIso = txTimestamp.toISOString();
 
       if (!usersMap.has(userId)) {
         usersMap.set(userId, {
@@ -1409,7 +1412,7 @@ router.get('/usage', async (req: Request, res: Response) => {
           modelCounts: {} as Record<string, number>,
           sessionIds: new Set(),
           sessionEngagements: new Map<string, any>(),
-          lastActive: txDateIso,
+          lastActive: '',
           paywallHits: 0,
           pricingPageViews: 0,
           checkoutInitiated: 0,
@@ -1425,41 +1428,59 @@ router.get('/usage', async (req: Request, res: Response) => {
       }
 
       const userStats = usersMap.get(userId)!;
-      userStats.totalCost += interactionCost;
-      userStats.modelCost += interactionModelCost;
-      userStats.mathpixCost += interactionMathpixCost;
-      userStats.apiRequests += 1;
 
-      // Track models used (each transaction represents 1 API request)
-      const rawModel = tx.modelUsed || tx.model || tx.lastModelUsed || tx.selectedModel || tx.processingStats?.modelUsed;
-      let cleanM = '';
-      if (rawModel) {
-        const m = Array.isArray(rawModel) ? rawModel[0] : rawModel;
-        if (typeof m === 'string' && m.trim() && m.trim().toLowerCase() !== 'unknown') {
-          cleanM = m.trim();
+      if (txInRange) {
+        const interactionCost = tx.totalCost || 0;
+        const interactionModelCost = tx.costBreakdown?.llmCost || 0;
+        const interactionMathpixCost = tx.costBreakdown?.mathpixCost || 0;
+
+        userStats.totalCost += interactionCost;
+        userStats.modelCost += interactionModelCost;
+        userStats.mathpixCost += interactionMathpixCost;
+        userStats.apiRequests += 1;
+
+        // Track models used (each transaction represents 1 API request)
+        const rawModel = tx.modelUsed || tx.model || tx.lastModelUsed || tx.selectedModel || tx.processingStats?.modelUsed;
+        let cleanM = '';
+        if (rawModel) {
+          const m = Array.isArray(rawModel) ? rawModel[0] : rawModel;
+          if (typeof m === 'string' && m.trim() && m.trim().toLowerCase() !== 'unknown') {
+            cleanM = m.trim();
+          }
+        }
+        if (!cleanM) {
+          cleanM = MODEL_TIER_DEFINITIONS.fast.modelId;
+        }
+        userStats.modelsUsed.add(cleanM);
+        userStats.modelCounts[cleanM] = (userStats.modelCounts[cleanM] || 0) + 1;
+        if (tx.sessionId) {
+          userStats.sessionIds.add(tx.sessionId);
+          if (tx.engagement) {
+            userStats.sessionEngagements.set(
+              tx.sessionId,
+              pickNewerEngagement(userStats.sessionEngagements.get(tx.sessionId), tx.engagement)
+            );
+          }
+        }
+
+        userStats.lastActive = mergeLastActiveIso(userStats.lastActive, txTime, filter, startTime, endTime);
+
+        // Update global totals
+        totalCost += interactionCost;
+        totalModelCost += interactionModelCost;
+        totalMathpixCost += interactionMathpixCost;
+        totalApiRequests += 1;
+      }
+
+      if (engInRange) {
+        userStats.lastActive = mergeLastActiveIso(userStats.lastActive, engLastViewedMs, filter, startTime, endTime);
+        if (tx.sessionId && tx.engagement) {
+          userStats.sessionEngagements.set(
+            tx.sessionId,
+            pickNewerEngagement(userStats.sessionEngagements.get(tx.sessionId), tx.engagement)
+          );
         }
       }
-      if (!cleanM) {
-        cleanM = MODEL_TIER_DEFINITIONS.fast.modelId;
-      }
-      userStats.modelsUsed.add(cleanM);
-      userStats.modelCounts[cleanM] = (userStats.modelCounts[cleanM] || 0) + 1;
-      if (tx.sessionId) {
-        userStats.sessionIds.add(tx.sessionId);
-        if (tx.engagement && !userStats.sessionEngagements.has(tx.sessionId)) {
-          userStats.sessionEngagements.set(tx.sessionId, tx.engagement);
-        }
-      }
-
-      if (new Date(txDateIso) > new Date(userStats.lastActive)) {
-          userStats.lastActive = txDateIso;
-      }
-
-      // Update global totals
-      totalCost += interactionCost;
-      totalModelCost += interactionModelCost;
-      totalMathpixCost += interactionMathpixCost;
-      totalApiRequests += 1;
     });
 
     // Fetch Telemetry to map drop-offs (with time boundaries)
@@ -1618,8 +1639,11 @@ router.get('/usage', async (req: Request, res: Response) => {
             const uid = missingSessionToUser.get(d.id);
             if (uid && usersMap.has(uid)) {
               const u = usersMap.get(uid)!;
-              if (eng && !u.sessionEngagements.has(d.id)) {
-                u.sessionEngagements.set(d.id, eng);
+              if (eng) {
+                u.sessionEngagements.set(
+                  d.id,
+                  pickNewerEngagement(u.sessionEngagements.get(d.id), eng)
+                );
               }
               const sModel = data?.sessionStats?.lastModelUsed || data?.sessionStats?.modelUsed || data?.selectedModel || data?.model;
               if (sModel && typeof sModel === 'string' && sModel.trim() && sModel.trim().toLowerCase() !== 'unknown') {
@@ -1687,6 +1711,9 @@ router.get('/usage', async (req: Request, res: Response) => {
           const mergedDwell: Record<string, number> = {};
 
           engEntries.forEach(([, eng], idx) => {
+            const engLastViewedMs = parseValidTimestampMs(eng?.lastViewedAt);
+            u.lastActive = mergeLastActiveIso(u.lastActive, engLastViewedMs, filter, startTime, endTime);
+
             totalActiveSec += Number(eng.totalActiveSec) || 0;
             uniquePagesViewed += Number(eng.uniquePagesViewed) || 0;
             const sessTotalPages = Math.max(1, Number(eng.totalPages) || 0);
@@ -1786,8 +1813,8 @@ router.get('/usage', async (req: Request, res: Response) => {
 
     // Sort by date descending (newest first)
     usageData.sort((a, b) => {
-      const dateA = new Date(a.lastActive).getTime();
-      const dateB = new Date(b.lastActive).getTime();
+      const dateA = parseValidTimestampMs(a.lastActive) ?? 0;
+      const dateB = parseValidTimestampMs(b.lastActive) ?? 0;
       return dateB - dateA;
     });
 
