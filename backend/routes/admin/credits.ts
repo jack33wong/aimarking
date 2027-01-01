@@ -3,13 +3,20 @@
  */
 
 import express from 'express';
-import { adminResetCredits, adminAdjustCredits } from '../../services/creditService.js';
+import { adminResetCredits, adminAdjustCredits, resolveUserId } from '../../services/creditService.js';
 
 const router = express.Router();
 
 router.post('/:userId/reset', async (req, res) => {
     try {
-        const { userId } = req.params;
+        const rawUserId = req.params.userId;
+        const resolvedUserId = await resolveUserId(rawUserId);
+        if (!resolvedUserId) {
+            return res.status(404).json({
+                error: 'User not found',
+                details: `No user found for identifier: ${rawUserId}`
+            });
+        }
 
         // Import services dynamically to avoid circular dependencies if any
         const { default: SubscriptionService } = await import('../../services/subscriptionService.js');
@@ -17,10 +24,10 @@ router.post('/:userId/reset', async (req, res) => {
         const stripe = (await import('../../config/stripe.js')).default;
         const db = getFirestore();
 
-        console.log(`🔧 Admin: Performing HARD RESET for user ${userId}`);
+        console.log(`🔧 Admin: Performing HARD RESET for user ${resolvedUserId}`);
 
         // 1. Get current subscription
-        const currentSub = await SubscriptionService.getUserSubscription(userId);
+        const currentSub = await SubscriptionService.getUserSubscription(resolvedUserId);
 
         // 2. Cancel Stripe Subscription if active
         if (currentSub && currentSub.stripeSubscriptionId) {
@@ -46,23 +53,23 @@ router.post('/:userId/reset', async (req, res) => {
 
         // 3. Reset Firestore Subscription to FREE
         // First, cancel all existing active subscriptions in the CORRECT collection ('userSubscriptions')
-        await SubscriptionService.cancelAllActiveSubscriptions(userId);
+        await SubscriptionService.cancelAllActiveSubscriptions(resolvedUserId);
 
         // Clean up the erroneous document from previous failed attempt (if it exists)
         try {
-            await db.collection('subscriptions').doc(userId).delete();
+            await db.collection('subscriptions').doc(resolvedUserId).delete();
         } catch (e) { /* ignore */ }
 
         // Create a new 'Free' subscription record so the UI shows 'Current Plan' on Free
         const now = Date.now();
         await SubscriptionService.createOrUpdateSubscription({
-            userId,
+            userId: resolvedUserId,
             email: currentSub?.email || '',
             planId: 'free',
             billingCycle: 'monthly',
             amount: 0,
             currency: 'gbp',
-            stripeSubscriptionId: `free_${userId}_${now}`, // Dummy ID for internal tracking
+            stripeSubscriptionId: `free_${resolvedUserId}_${now}`, // Dummy ID for internal tracking
             stripeCustomerId: currentSub?.stripeCustomerId || '',
             status: 'active',
             currentPeriodStart: Math.floor(now / 1000),
@@ -70,8 +77,8 @@ router.post('/:userId/reset', async (req, res) => {
         });
 
         // 4. Reset Credits to 10 (Hard Reset)
-        await db.collection('userCredits').doc(userId).set({
-            userId,
+        await db.collection('userCredits').doc(resolvedUserId).set({
+            userId: resolvedUserId,
             planId: 'free',
             totalCredits: 10, // Explicitly 10 as requested
             usedCredits: 0,
@@ -81,7 +88,7 @@ router.post('/:userId/reset', async (req, res) => {
             createdAt: Date.now() // Reset creation date too essentially
         });
 
-        console.log(`✅ Hard reset complete for user ${userId}`);
+        console.log(`✅ Hard reset complete for user ${resolvedUserId}`);
 
         res.json({
             success: true,
@@ -103,18 +110,27 @@ router.post('/:userId/reset', async (req, res) => {
  */
 router.post('/:userId/adjust', async (req, res) => {
     try {
-        const { userId } = req.params;
+        const rawUserId = req.params.userId;
         const { adjustment } = req.body;
 
-        if (typeof adjustment !== 'number') {
-            return res.status(400).json({ error: 'Adjustment must be a number' });
+        if (typeof adjustment !== 'number' || !Number.isFinite(adjustment) || adjustment === 0) {
+            return res.status(400).json({ error: 'Adjustment must be a non-zero number' });
         }
 
-        await adminAdjustCredits(userId, adjustment);
+        const resolvedUserId = await resolveUserId(rawUserId);
+        if (!resolvedUserId) {
+            return res.status(404).json({
+                error: 'User not found',
+                details: `No user found for identifier: ${rawUserId}`
+            });
+        }
+
+        const updatedCredits = await adminAdjustCredits(resolvedUserId, adjustment);
 
         res.json({
             success: true,
-            message: `Credits adjusted by ${adjustment}`
+            message: `Credits adjusted by ${adjustment}`,
+            credits: updatedCredits
         });
     } catch (error) {
         console.error('Error adjusting credits:', error);

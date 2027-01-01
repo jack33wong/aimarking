@@ -3,7 +3,7 @@
  * Manages user credit allocation, consumption, and reset
  */
 
-import { getFirestore } from '../config/firebase.js';
+import { getFirestore, getFirebaseAuth } from '../config/firebase.js';
 import { CREDIT_CONFIG, costToCredits } from '../config/credit.config.js';
 import { AdminAlertService } from './AdminAlertService.js';
 
@@ -95,7 +95,7 @@ export function evaluateGraceFollowUpEligibility(params: {
     };
 }
 
-interface UserCredits {
+export interface UserCredits {
     userId: string;
     planId: 'free' | 'pro' | 'ultra' | 'admin_test';
     totalCredits: number;
@@ -104,6 +104,50 @@ interface UserCredits {
     resetDate: number;
     createdAt: number;
     updatedAt: number;
+}
+
+/**
+ * Resolve a user identifier (Firebase UID or email address) to a Firebase UID.
+ * Returns null if an email address cannot be matched in Firestore or Firebase Auth.
+ */
+export async function resolveUserId(userIdOrEmail: string): Promise<string | null> {
+    const trimmed = String(userIdOrEmail || '').trim();
+    if (!trimmed) {
+        return null;
+    }
+
+    if (!trimmed.includes('@')) {
+        return trimmed;
+    }
+
+    const normalizedEmail = trimmed.toLowerCase();
+
+    if (db) {
+        const snap = await db.collection('userSubscriptions')
+            .where('email', '==', normalizedEmail)
+            .limit(1)
+            .get();
+        if (!snap.empty) {
+            const subData = snap.docs[0].data();
+            if (subData?.userId) {
+                return subData.userId;
+            }
+        }
+    }
+
+    const auth = getFirebaseAuth();
+    if (auth) {
+        try {
+            const user = await auth.getUserByEmail(normalizedEmail);
+            if (user?.uid) {
+                return user.uid;
+            }
+        } catch {
+            // Fall through to return null
+        }
+    }
+
+    return null;
 }
 
 /**
@@ -400,7 +444,11 @@ export async function adminResetCredits(userId: string): Promise<void> {
 /**
  * Admin: Adjust user credits by a specific amount (positive or negative)
  */
-export async function adminAdjustCredits(userId: string, adjustment: number): Promise<void> {
+export async function adminAdjustCredits(userId: string, adjustment: number): Promise<UserCredits> {
+    if (!Number.isFinite(adjustment)) {
+        throw new Error('Adjustment must be a finite number');
+    }
+
     const userCreditsRef = db.collection('userCredits').doc(userId);
     const doc = await userCreditsRef.get();
 
@@ -409,8 +457,8 @@ export async function adminAdjustCredits(userId: string, adjustment: number): Pr
     }
 
     const credits = doc.data() as UserCredits;
-    const newRemaining = Math.max(0, credits.remainingCredits + adjustment);
-    const newUsed = credits.totalCredits - newRemaining;
+    const newRemaining = Math.round(Math.max(0, credits.remainingCredits + adjustment) * 100) / 100;
+    const newUsed = Math.round((credits.totalCredits - newRemaining) * 100) / 100;
     const now = Date.now();
 
     await userCreditsRef.update({
@@ -420,9 +468,17 @@ export async function adminAdjustCredits(userId: string, adjustment: number): Pr
     });
 
     console.log(`🔧 Admin: Adjusted credits for user ${userId}: ${credits.remainingCredits} ${adjustment >= 0 ? '+' : ''}${adjustment} = ${newRemaining}`);
+
+    return {
+        ...credits,
+        usedCredits: newUsed,
+        remainingCredits: newRemaining,
+        updatedAt: now
+    };
 }
 
 export default {
+    resolveUserId,
     initializeUserCredits,
     getUserCredits,
     checkCredits,

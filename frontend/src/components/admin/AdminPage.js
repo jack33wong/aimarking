@@ -5980,7 +5980,9 @@ function AdminPage() {
             )}
 
             {/* Credit Management */}
-            {userCredits && (
+            {userCredits && (() => {
+              const targetUserId = userCredits?.userId || userSubscription?.userId || searchUserId.trim();
+              return (
               <div className="admin-credits-management">
                 <h3>Credit Management</h3>
                 <div className="admin-credits-display">
@@ -6005,7 +6007,7 @@ function AdminPage() {
                     type="button"
                     className="admin-btn admin-btn--secondary"
                     style={{ background: '#2563eb', color: '#fff', border: 'none', display: 'flex', alignItems: 'center', gap: '6px' }}
-                    onClick={() => handleVerifyStripeSync(userSubscription?.userId || searchUserId)}
+                    onClick={() => handleVerifyStripeSync(targetUserId)}
                     disabled={syncingStripe}
                   >
                     🔄 {syncingStripe ? 'Syncing with Stripe...' : 'Verify & Sync with Stripe'}
@@ -6013,34 +6015,24 @@ function AdminPage() {
                   <button
                     className="admin-btn admin-btn--danger"
                     onClick={async () => {
+                      if (!targetUserId) {
+                        alert('Missing user ID');
+                        return;
+                      }
                       if (!window.confirm('⚠️ WARNING: This is a HARD RESET.\n\nThis will:\n1. Cancel any active Stripe subscription/schedule\n2. Set plan to Free\n3. WIPE all credits to 10\n\nAre you sure completely reset this user?')) return;
                       try {
-                        const token = await getAuthToken();
-                        const response = await fetch(`http://localhost:5001/api/admin/credits/${searchUserId}/reset`, {
-                          method: 'POST',
-                          headers: {
-                            'Authorization': `Bearer ${token}`
-                          }
-                        });
-                        if (response.ok) {
-                          alert('User has been HARD RESET successfully.');
-                          // Refetch credits
-                          const creditsResponse = await fetch(`http://localhost:5001/api/credits/${searchUserId}`);
-                          if (creditsResponse.ok) {
-                            setUserCredits(await creditsResponse.json());
-                          }
-                          // Also refetch subscription if looking at it
-                          const subResponse = await fetch(`http://localhost:5001/api/payment/user-subscription/${searchUserId}`);
-                          if (subResponse.ok) {
-                            const subData = await subResponse.json();
-                            setUserSubscription(subData.subscription);
-                          }
-                        } else {
-                          alert('Failed to reset user');
-                        }
+                        await ApiClient.post(`/api/admin/credits/${encodeURIComponent(targetUserId)}/reset`);
+                        alert('User has been HARD RESET successfully.');
+                        // Refetch credits
+                        const creditsRes = await ApiClient.get(`/api/credits/${encodeURIComponent(targetUserId)}`);
+                        setUserCredits(creditsRes.data);
+                        // Also refetch subscription if looking at it
+                        const subRes = await ApiClient.get(`/api/payment/user-subscription/${encodeURIComponent(targetUserId)}`);
+                        setUserSubscription(subRes.data?.subscription || null);
                       } catch (error) {
                         console.error('Error resetting user:', error);
-                        alert('Error resetting user');
+                        const message = error.response?.data?.details || error.response?.data?.error || 'Failed to reset user';
+                        alert(message);
                       }
                     }}
                   >
@@ -6050,6 +6042,7 @@ function AdminPage() {
                   <div className="admin-adjust-credits">
                     <input
                       type="number"
+                      step="any"
                       placeholder="Adjustment amount (+/-)"
                       value={adjustmentAmount}
                       onChange={(e) => setAdjustmentAmount(e.target.value)}
@@ -6058,35 +6051,50 @@ function AdminPage() {
                     <button
                       className="admin-btn admin-btn--primary"
                       onClick={async () => {
-                        const amount = parseInt(adjustmentAmount);
-                        if (isNaN(amount) || amount === 0) {
-                          alert('Please enter a valid adjustment amount');
+                        if (!targetUserId) {
+                          alert('Missing user ID');
+                          return;
+                        }
+                        const amount = parseFloat(adjustmentAmount);
+                        if (!Number.isFinite(amount) || amount === 0) {
+                          alert('Please enter a valid non-zero adjustment amount');
                           return;
                         }
                         try {
-                          const token = await getAuthToken();
-                          const response = await fetch(`http://localhost:5001/api/admin/credits/${searchUserId}/adjust`, {
-                            method: 'POST',
-                            headers: {
-                              'Content-Type': 'application/json',
-                              'Authorization': `Bearer ${token}`
-                            },
-                            body: JSON.stringify({ adjustment: amount })
-                          });
-                          if (response.ok) {
-                            alert(`Credits adjusted by ${amount}!`);
-                            setAdjustmentAmount('');
-                            // Refetch credits
-                            const creditsResponse = await fetch(`http://localhost:5001/api/credits/${searchUserId}`);
-                            if (creditsResponse.ok) {
-                              setUserCredits(await creditsResponse.json());
-                            }
-                          } else {
-                            alert('Failed to adjust credits');
+                          const { data } = await ApiClient.post(
+                            `/api/admin/credits/${encodeURIComponent(targetUserId)}/adjust`,
+                            { adjustment: amount }
+                          );
+                          alert(`Credits adjusted by ${amount}!`);
+                          setAdjustmentAmount('');
+
+                          let updatedCredits = data?.credits;
+                          if (!updatedCredits) {
+                            const creditsRes = await ApiClient.get(`/api/credits/${encodeURIComponent(targetUserId)}`);
+                            updatedCredits = creditsRes.data;
+                          }
+                          if (updatedCredits) {
+                            setUserCredits(updatedCredits);
+                            setSubscriptionsList((prev) =>
+                              prev.map((sub) =>
+                                sub.userId === targetUserId
+                                  ? {
+                                      ...sub,
+                                      credits: {
+                                        ...(sub.credits || {}),
+                                        remainingCredits: updatedCredits.remainingCredits,
+                                        totalCredits: updatedCredits.totalCredits,
+                                        resetDate: updatedCredits.resetDate,
+                                      },
+                                    }
+                                  : sub
+                              )
+                            );
                           }
                         } catch (error) {
                           console.error('Error adjusting credits:', error);
-                          alert('Error adjusting credits');
+                          const message = error.response?.data?.details || error.response?.data?.error || 'Failed to adjust credits';
+                          alert(message);
                         }
                       }}
                       disabled={!adjustmentAmount}
@@ -6096,7 +6104,8 @@ function AdminPage() {
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {!userSubscription && !userCredits && !loadingSubscription && (
               <div className="admin-empty-state">
