@@ -5374,5 +5374,131 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(subjectGateSrc).toContain('shouldRunUserCreditGate(');
       expect(adminSrc).toContain('skipCreditCheck: true');
     });
+
+    it('Test 14A: Holistic Mapper BUCKET_SIZE=32, interleaved [IMAGE i] anchors, and sequential carry-forward for >32p uploads', async () => {
+      const modelProviderModule: any = await import('../utils/ModelProvider.js');
+      const mapperModule: any = await import('../services/marking/ClassificationMapper.js');
+      const { ModelProvider, buildOrderedGeminiChatContents } = modelProviderModule;
+      const { resolveMapperBucketConfig, buildCarryForwardContext, ClassificationMapper } = mapperModule;
+
+      expect(typeof buildOrderedGeminiChatContents).toBe('function');
+      expect(typeof resolveMapperBucketConfig).toBe('function');
+      expect(typeof buildCarryForwardContext).toBe('function');
+
+      // 1. Bucket config resolution & clamping
+      expect(resolveMapperBucketConfig({ NODE_ENV: 'production' })).toEqual({
+        bucketSize: 32,
+        overlap: 3,
+        sequentialCarryForward: true,
+        interleaveImageLabels: true,
+      });
+      expect(resolveMapperBucketConfig({ NODE_ENV: 'test' })).toEqual({
+        bucketSize: 10,
+        overlap: 2,
+        sequentialCarryForward: false,
+        interleaveImageLabels: false,
+      });
+      expect(resolveMapperBucketConfig({ NODE_ENV: 'test', FORCE_MAPPER_HOLISTIC_BUCKET: 'true' })).toEqual({
+        bucketSize: 32,
+        overlap: 3,
+        sequentialCarryForward: true,
+        interleaveImageLabels: true,
+      });
+      expect(resolveMapperBucketConfig({ NODE_ENV: 'production', MAPPER_BUCKET_SIZE: '24', MAPPER_BUCKET_OVERLAP: '4' })).toEqual({
+        bucketSize: 24,
+        overlap: 4,
+        sequentialCarryForward: true,
+        interleaveImageLabels: true,
+      });
+      expect(resolveMapperBucketConfig({ NODE_ENV: 'production', MAPPER_BUCKET_SIZE: '999' }).bucketSize).toBe(64);
+      expect(resolveMapperBucketConfig({ NODE_ENV: 'production', MAPPER_BUCKET_SIZE: '3' }).bucketSize).toBe(10);
+
+      // 2. Interleaved [IMAGE i] content ordering
+      const img0 = { inlineData: { mimeType: 'image/webp', data: 'a' } };
+      const img1 = { inlineData: { mimeType: 'image/webp', data: 'b' } };
+      const img2 = { inlineData: { mimeType: 'image/webp', data: 'c' } };
+      expect(buildOrderedGeminiChatContents('Prompt', [img0, img1, img2], true)).toEqual([
+        { text: 'Prompt' },
+        { text: '[IMAGE 0]' },
+        img0,
+        { text: '[IMAGE 1]' },
+        img1,
+        { text: '[IMAGE 2]' },
+        img2,
+      ]);
+      expect(buildOrderedGeminiChatContents('Prompt', [img0, img1, img2], false)).toEqual([
+        { text: 'Prompt' },
+        img0,
+        img1,
+        img2,
+      ]);
+      expect(buildOrderedGeminiChatContents('Prompt', [img0], true)).toEqual([
+        { text: 'Prompt' },
+        img0,
+      ]);
+
+      // 3. Carry-forward context builder
+      const tailContext = buildCarryForwardContext([
+        { pageIndex: 29, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['c'] }], flatQuestions: ['7c'] },
+        { pageIndex: 30, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['d'] }], flatQuestions: ['7d'] },
+        { pageIndex: 31, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['e'] }], flatQuestions: ['7e'] },
+      ]);
+      expect(tailContext).toContain('PREVIOUS CHUNK CONTEXT');
+      expect(tailContext).toContain('Page 29');
+      expect(tailContext).toContain('Page 30');
+      expect(tailContext).toContain('Page 31');
+      expect(tailContext).toContain('Active parent question entering this chunk: Q7');
+      expect(buildCarryForwardContext([])).toBe('');
+      expect(buildCarryForwardContext([{ pageIndex: 0, category: 'metadata', questions: [], flatQuestions: [] }])).toBe('');
+
+      // 4. End-to-end mapQuestionsToPages with holistic bucket enabled
+      const prevFlag = process.env.FORCE_MAPPER_HOLISTIC_BUCKET;
+      const calls: Array<{ userPrompt: string; imgCount: number; callOptions: any }> = [];
+      const chatSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(
+        async (_sys: any, userPrompt: any, imgs: any, _model: any, _json: any, _tracker: any, _phase: any, _think: any, callOptions: any) => {
+          const count = Array.isArray(imgs) ? imgs.length : 0;
+          calls.push({ userPrompt: String(userPrompt), imgCount: count, callOptions });
+          const pages = Array.from({ length: count }, (_, idx) => {
+            if (calls.length === 1 && idx >= 29) {
+              return { c: 'qa', q: [['7', [idx === 29 ? 'c' : idx === 30 ? 'd' : 'e']]] };
+            }
+            return { c: 'qa', q: ['1'] };
+          });
+          return { content: JSON.stringify({ p: pages }), usageTokens: 100 };
+        }
+      );
+
+      try {
+        process.env.FORCE_MAPPER_HOLISTIC_BUCKET = 'true';
+
+        // 18-page paper -> single holistic call
+        const pages18 = Array.from({ length: 18 }, (_, i) => ({ pageIndex: i, imageData: `img${i}` }));
+        const res18 = await ClassificationMapper.mapQuestionsToPages(pages18, undefined, 'fast', false);
+        expect(res18).toHaveLength(18);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].imgCount).toBe(18);
+        expect(calls[0].callOptions?.interleaveImageLabels).toBe(true);
+        expect(calls[0].userPrompt).toContain('[IMAGE 0]');
+        expect(calls[0].userPrompt).toContain('[IMAGE 17]');
+
+        // 36-page mega-upload -> 2 sequential calls (0..31 and 29..35) with carry-forward context
+        calls.length = 0;
+        const pages36 = Array.from({ length: 36 }, (_, i) => ({ pageIndex: i, imageData: `img${i}` }));
+        const res36 = await ClassificationMapper.mapQuestionsToPages(pages36, undefined, 'fast', false);
+        expect(res36).toHaveLength(36);
+        expect(calls).toHaveLength(2);
+        expect(calls[0].imgCount).toBe(32);
+        expect(calls[1].imgCount).toBe(7);
+        expect(calls[1].userPrompt).toContain('PREVIOUS CHUNK CONTEXT');
+        expect(calls[1].userPrompt).toContain('Active parent question entering this chunk: Q7');
+      } finally {
+        chatSpy.mockRestore();
+        if (prevFlag === undefined) {
+          delete process.env.FORCE_MAPPER_HOLISTIC_BUCKET;
+        } else {
+          process.env.FORCE_MAPPER_HOLISTIC_BUCKET = prevFlag;
+        }
+      }
+    });
   });
 });

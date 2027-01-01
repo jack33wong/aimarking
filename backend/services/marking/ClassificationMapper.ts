@@ -22,6 +22,78 @@ export interface PageMap {
     sourcePaperId?: string;
 }
 
+export interface MapperBucketConfig {
+    bucketSize: number;
+    overlap: number;
+    sequentialCarryForward: boolean;
+    interleaveImageLabels: boolean;
+}
+
+export function resolveMapperBucketConfig(env: NodeJS.ProcessEnv = process.env): MapperBucketConfig {
+    const explicitSizeRaw = env.MAPPER_BUCKET_SIZE ? parseInt(env.MAPPER_BUCKET_SIZE, 10) : NaN;
+    const explicitOverlapRaw = env.MAPPER_BUCKET_OVERLAP ? parseInt(env.MAPPER_BUCKET_OVERLAP, 10) : NaN;
+    const useLegacyTestBucket =
+        env.NODE_ENV === 'test' &&
+        env.FORCE_MAPPER_HOLISTIC_BUCKET !== 'true' &&
+        !Number.isFinite(explicitSizeRaw);
+
+    if (useLegacyTestBucket) {
+        return {
+            bucketSize: 10,
+            overlap: 2,
+            sequentialCarryForward: false,
+            interleaveImageLabels: false,
+        };
+    }
+
+    const bucketSize = Number.isFinite(explicitSizeRaw)
+        ? Math.max(10, Math.min(64, explicitSizeRaw))
+        : 32;
+    const defaultOverlap = 3;
+    const overlap = Number.isFinite(explicitOverlapRaw)
+        ? Math.max(1, Math.min(Math.min(6, bucketSize - 1), explicitOverlapRaw))
+        : Math.min(defaultOverlap, bucketSize - 1);
+
+    return {
+        bucketSize,
+        overlap,
+        sequentialCarryForward: true,
+        interleaveImageLabels: true,
+    };
+}
+
+export function buildCarryForwardContext(prevBucketResults: PageMap[], tailSize: number = 5): string {
+    if (!Array.isArray(prevBucketResults) || prevBucketResults.length === 0) {
+        return '';
+    }
+    let activeParent = '';
+    for (let i = prevBucketResults.length - 1; i >= 0; i--) {
+        const qs = prevBucketResults[i]?.questions;
+        if (Array.isArray(qs) && qs.length > 0) {
+            const lastQ = String(qs[qs.length - 1]?.questionNumber || '').trim();
+            if (lastQ) {
+                activeParent = lastQ;
+                break;
+            }
+        }
+    }
+    if (!activeParent) {
+        return '';
+    }
+    const tail = prevBucketResults.slice(-Math.max(1, tailSize));
+    const lines = tail.map((p) => {
+        const qDesc = (p.flatQuestions && p.flatQuestions.length > 0)
+            ? p.flatQuestions.join(', ')
+            : `Empty/Meta (${p.category || 'metadata'})`;
+        return `- Page ${p.pageIndex}: ${qDesc} [${p.category || 'metadata'}]`;
+    });
+    return (
+        `[PREVIOUS CHUNK CONTEXT — DO NOT GUESS A DIFFERENT PARENT QUESTION FOR OVERLAPPING/CONTINUATION PAGES]:\n` +
+        `${lines.join('\n')}\n` +
+        `Active parent question entering this chunk: Q${activeParent}.`
+    );
+}
+
 export function detectChoiceBoxCandidateQuestions(pageText: string): string[] {
     if (!pageText) return [];
     const promptRegex =
@@ -60,14 +132,26 @@ export class ClassificationMapper {
         console.log(`[MAPPER] Starting Map Pass for ${images.length} pages...`);
         const startTime = Date.now(); // Track performance
 
+        const bucketConfig = resolveMapperBucketConfig();
+
         // SINGLE BATCH HELPER: Process a subset of pages
-        const processAllPages = async (imagesToProcess: typeof images, debugLog: boolean = false): Promise<PageMap[]> => {
+        const processAllPages = async (
+            imagesToProcess: typeof images,
+            debugLog: boolean = false,
+            carryForwardContext?: string
+        ): Promise<PageMap[]> => {
             const systemPrompt = getPrompt('classification.mapper.system', imagesToProcess.length);
             const baseUserPrompt = getPrompt('classification.mapper.user', imagesToProcess.length);
             const trimmedScope = typeof markingScopeLabel === 'string' ? markingScopeLabel.trim() : '';
-            const userPrompt = trimmedScope
+            let userPrompt = trimmedScope
                 ? `${baseUserPrompt}\n\n[STUDENT SCOPE HINT]: The student indicated they want to mark: ${trimmedScope}. Use this ONLY to disambiguate unclear/messy handwritten question numbers on loose answer pages (for example, handwritten "12e)" misread as "2e", or handwritten "14)" misread as "1e"). Do NOT invent questions that are not actually written on a page; if an unnumbered handwritten page continues the previous answer, keep the same question label.`
                 : baseUserPrompt;
+            if (bucketConfig.interleaveImageLabels && imagesToProcess.length > 1) {
+                userPrompt += `\n\nEach image below is preceded by its exact 0-based index label [IMAGE 0] through [IMAGE ${imagesToProcess.length - 1}]; entry i of "p" MUST correspond to [IMAGE i].`;
+            }
+            if (carryForwardContext && carryForwardContext.trim().length > 0) {
+                userPrompt += `\n\n${carryForwardContext.trim()}`;
+            }
 
             const isOpenAI = String(MAPPING_MODEL).startsWith('openai-');
             let content: string;
@@ -85,6 +169,13 @@ export class ClassificationMapper {
                 );
                 content = aiResponse.content;
             } else {
+                const chatCallOptions =
+                    (process.env.NODE_ENV !== 'test' || bucketConfig.interleaveImageLabels)
+                        ? {
+                            ...(process.env.NODE_ENV !== 'test' ? { defaultMediaResolution: 'MEDIUM' as const } : {}),
+                            ...(bucketConfig.interleaveImageLabels ? { interleaveImageLabels: true } : {}),
+                        }
+                        : undefined;
                 const aiResponse = await ModelProvider.callGeminiChat(
                     systemPrompt,
                     userPrompt,
@@ -94,7 +185,7 @@ export class ClassificationMapper {
                     tracker,
                     'mapper',
                     'MINIMAL',
-                    process.env.NODE_ENV !== 'test' ? { defaultMediaResolution: 'MEDIUM' } : undefined
+                    chatCallOptions
                 );
                 content = aiResponse.content;
             }
@@ -314,15 +405,15 @@ export class ClassificationMapper {
             return results;
         };
 
-        // OVERLAPPING BUCKETS: Process large documents in chunks to avoid AI response truncation
-        // We use an overlap (e.g. 2 pages) so that a question split across buckets is caught by both.
-        const BUCKET_SIZE = 10;
-        const OVERLAP = 2;
+        // OVERLAPPING BUCKETS: Holistic single-call up to BUCKET_SIZE (32 in prod),
+        // with sequential carry-forward only for mega-uploads exceeding BUCKET_SIZE.
+        const BUCKET_SIZE = bucketConfig.bucketSize;
+        const OVERLAP = bucketConfig.overlap;
         const results: PageMap[] = [];
         const processedPageIndices = new Set<number>();
 
         try {
-            const bucketPromises: Promise<PageMap[]>[] = [];
+            const buckets: Array<{ start: number; end: number; images: typeof images }> = [];
 
             for (let start = 0; start < images.length; start += (BUCKET_SIZE - OVERLAP)) {
                 const end = Math.min(start + BUCKET_SIZE, images.length);
@@ -330,14 +421,30 @@ export class ClassificationMapper {
 
                 if (bucket.length === 0) break;
 
-                console.log(`   📦 [MAPPER-BUCKET] Queueing pages ${start} to ${end - 1}...`);
-                bucketPromises.push(processAllPages(bucket, !!debug));
+                buckets.push({ start, end, images: bucket });
 
                 if (end === images.length) break; // Finished all images
             }
 
-            // Wait for all chunks to finish concurrently
-            const allBucketResults = await Promise.all(bucketPromises);
+            let allBucketResults: PageMap[][];
+            if (bucketConfig.sequentialCarryForward && buckets.length > 1) {
+                allBucketResults = [];
+                for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
+                    const b = buckets[bIdx];
+                    const carryForward = bIdx > 0
+                        ? buildCarryForwardContext(allBucketResults[bIdx - 1], OVERLAP + 2)
+                        : undefined;
+                    console.log(`   📦 [MAPPER-BUCKET] Processing pages ${b.start} to ${b.end - 1} (${bIdx + 1}/${buckets.length}${carryForward ? ', with carry-forward' : ''})...`);
+                    allBucketResults.push(await processAllPages(b.images, !!debug, carryForward));
+                }
+            } else {
+                allBucketResults = await Promise.all(
+                    buckets.map(b => {
+                        console.log(`   📦 [MAPPER-BUCKET] Queueing pages ${b.start} to ${b.end - 1}...`);
+                        return processAllPages(b.images, !!debug);
+                    })
+                );
+            }
 
             // Reconcile single-label handwriting misreads across bucket overlaps (e.g. Batch 4 read "12e"
             // on Global[32..33] while Batch 5 read "2e" on Global[32..34]) before union-merging.

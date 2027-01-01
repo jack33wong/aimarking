@@ -11,6 +11,22 @@ interface PromptCacheEntry {
   unsupported?: boolean;
 }
 
+export function buildOrderedGeminiChatContents(
+  userPrompt: string,
+  imageParts: any[],
+  interleaveImageLabels?: boolean
+): any[] {
+  if (interleaveImageLabels && imageParts.length > 1) {
+    const parts: any[] = [{ text: userPrompt }];
+    imageParts.forEach((imgPart, idx) => {
+      parts.push({ text: `[IMAGE ${idx}]` });
+      parts.push(imgPart);
+    });
+    return parts;
+  }
+  return [{ text: userPrompt }, ...imageParts];
+}
+
 export class ModelProvider {
   private static systemPromptCache = new Map<string, PromptCacheEntry>();
   private static pendingPromptCaches = new Map<string, Promise<string | null>>();
@@ -358,6 +374,7 @@ export class ModelProvider {
       forceThinkingLevel?: boolean;
       imageMediaResolutions?: Array<'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA_HIGH'>;
       defaultMediaResolution?: 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA_HIGH';
+      interleaveImageLabels?: boolean;
     }
   ): Promise<{ content: string; usageTokens: number; inputTokens?: number; outputTokens?: number; finishReason?: string }> {
     return this.withRetry(async () => {
@@ -445,10 +462,11 @@ export class ModelProvider {
 
       let response: any;
       // Place text prompt BEFORE per-question images so `systemInstruction + userPrompt header` maximizes Gemini Implicit Prefix Caching!
-      const orderedContents = [
-        { text: userPrompt },
-        ...imageParts
-      ] as any;
+      const orderedContents = buildOrderedGeminiChatContents(
+        userPrompt,
+        imageParts,
+        callOptions?.interleaveImageLabels
+      ) as any;
       try {
         response = await ai.models.generateContent({
           model: modelName,
