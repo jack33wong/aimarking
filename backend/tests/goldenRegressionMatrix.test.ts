@@ -5020,5 +5020,330 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(refined.coverMeta.subject).toBe('Economics');
       expect(refined.subjectGate.confident).toBe(false);
     });
+
+    it('Test 13X: enforces sliding-window Mapper parent authority, scheme-verified sub-question rehoming, and remark scope/instruction/page-rescue invariants', () => {
+      // Pillar 1: ClassificationMapper.reconcileBucketOverlaps (7c/7d vs 6c/6d/6e/6e)
+      const bucket1: any[] = [
+        { pageIndex: 5, category: 'questionAnswer', questions: [{ questionNumber: '6' }], flatQuestions: ['6'] },
+        { pageIndex: 6, category: 'questionOnly', questions: [{ questionNumber: '7', subQuestions: ['a', 'b', 'c', 'd', 'e'] }], flatQuestions: ['7a', '7b', '7c', '7d', '7e'] },
+        { pageIndex: 7, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['a', 'b'] }], flatQuestions: ['7a', '7b'] },
+        { pageIndex: 8, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['c'] }], flatQuestions: ['7c'] },
+        { pageIndex: 9, category: 'questionAnswer', questions: [{ questionNumber: '7', subQuestions: ['d'] }], flatQuestions: ['7d'] },
+      ];
+      const bucket2: any[] = [
+        { pageIndex: 8, category: 'questionAnswer', questions: [{ questionNumber: '6', subQuestions: ['c'] }], flatQuestions: ['6c'] },
+        { pageIndex: 9, category: 'questionAnswer', questions: [{ questionNumber: '6', subQuestions: ['d'] }], flatQuestions: ['6d'] },
+        { pageIndex: 10, category: 'questionAnswer', questions: [{ questionNumber: '6', subQuestions: ['e'] }], flatQuestions: ['6e'] },
+        { pageIndex: 11, category: 'questionAnswer', questions: [{ questionNumber: '6', subQuestions: ['e'] }], flatQuestions: ['6e'] },
+        { pageIndex: 12, category: 'questionOnly', questions: [{ questionNumber: '8' }, { questionNumber: '9' }, { questionNumber: '10' }], flatQuestions: ['8', '9', '10'] },
+        { pageIndex: 13, category: 'questionAnswer', questions: [{ questionNumber: '8' }], flatQuestions: ['8'] },
+      ];
+      ClassificationMapper.reconcileBucketOverlaps([bucket1, bucket2]);
+      expect(bucket2[0].flatQuestions).toEqual(['7c']);
+      expect(bucket2[0].questions).toEqual([{ questionNumber: '7', subQuestions: ['c'] }]);
+      expect(bucket2[1].flatQuestions).toEqual(['7d']);
+      expect(bucket2[2].flatQuestions).toEqual(['7e']);
+      expect(bucket2[3].flatQuestions).toEqual(['7e']);
+      // Later Q8/Q9/Q10 untouched
+      expect(bucket2[4].flatQuestions).toEqual(['8', '9', '10']);
+      expect(bucket2[5].flatQuestions).toEqual(['8']);
+
+      // Digit-drop regression check (12e vs 2e) still works
+      const dd1: any[] = [
+        { pageIndex: 32, category: 'questionAnswer', questions: [{ questionNumber: '12', subQuestions: ['e'] }], flatQuestions: ['12e'] },
+        { pageIndex: 33, category: 'questionAnswer', questions: [{ questionNumber: '12', subQuestions: ['e'] }], flatQuestions: ['12e'] },
+      ];
+      const dd2: any[] = [
+        { pageIndex: 32, category: 'questionAnswer', questions: [{ questionNumber: '2', subQuestions: ['e'] }], flatQuestions: ['2e'] },
+        { pageIndex: 33, category: 'questionAnswer', questions: [{ questionNumber: '2', subQuestions: ['e'] }], flatQuestions: ['2e'] },
+        { pageIndex: 34, category: 'questionAnswer', questions: [{ questionNumber: '2', subQuestions: ['e'] }], flatQuestions: ['2e'] },
+      ];
+      ClassificationMapper.reconcileBucketOverlaps([dd1, dd2]);
+      expect(dd2.map((p) => p.flatQuestions)).toEqual([['12e'], ['12e'], ['12e']]);
+
+      // Pillar 2: rehomeMisplacedSubQuestions
+      const rehomeFn = (ClassificationMappingStageModule as any).rehomeMisplacedSubQuestions;
+      expect(typeof rehomeFn).toBe('function');
+
+      // Case A: With Official / Uploaded Marking Scheme (exact sub-1798806483575-bjjxt4 shape)
+      const msQuestions: any[] = [
+        {
+          questionNumber: '6',
+          text: 'Long-run equilibrium in perfectly competitive market (1 mark)',
+          sourceImageIndex: 5,
+          sourceImageIndices: [5, 8, 9, 10, 11],
+          studentWorkLines: [{ text: '[selected] D: Yes, Normal', pageIndex: 5 }],
+          subQuestions: [
+            {
+              part: '6c',
+              text: 'Analyse two barriers Stellantis faces increasing China market share (6)',
+              pageIndex: 8,
+              sourceImageIndices: [8],
+              studentWorkLines: [{ text: 'The two barriers that Stellantis may face...', pageIndex: 8 }],
+            },
+            {
+              part: '6d',
+              text: 'Examine impact of US car sales increase on Stellantis profits (8)',
+              pageIndex: 9,
+              sourceImageIndices: [9],
+              hasStudentDrawing: true,
+              studentWorkLines: [{ text: 'Supernormal profit increases from P2eFC2 to P1abC1', pageIndex: 9 }],
+            },
+            {
+              part: '6e',
+              text: 'Discuss impact of PSA-Fiat Chrysler merger on workers, consumers (14)',
+              pageIndex: 10,
+              sourceImageIndices: [10, 11],
+              hasStudentDrawing: true,
+              studentWorkLines: [
+                { text: 'The merger impact on consumers may be negative', pageIndex: 10 },
+                { text: '3000 Vauxhall employees may face occupational immobility', pageIndex: 11 },
+              ],
+            },
+          ],
+        },
+        {
+          questionNumber: '7',
+          text: 'US car market concentration and integration',
+          sourceImageIndex: 6,
+          sourceImageIndices: [6, 7],
+          subQuestions: [
+            { part: '7a', text: 'Calculate four-firm concentration ratio (2)', pageIndex: 7, studentWorkLines: [{ text: '57.9%', pageIndex: 7 }] },
+            { part: '7b', text: 'Explain horizontal integration (4)', pageIndex: 7, studentWorkLines: [{ text: 'Same stage of production', pageIndex: 7 }] },
+            { part: '7c', text: 'Analyse two barriers Stellantis face in China (6)', pageIndex: 6, studentWorkLines: [] },
+            { part: '7d', text: 'Examine impact of US car sales increase on profits (8)', pageIndex: 6, studentWorkLines: [] },
+            { part: '7e', text: 'Discuss merger impact on workers and consumers (14)', pageIndex: 6, studentWorkLines: [] },
+          ],
+        },
+      ];
+      const schemeObj = {
+        questions: {
+          '6': { totalMarks: 1 },
+          '7a': { totalMarks: 2 },
+          '7b': { totalMarks: 4 },
+          '7c': { totalMarks: 6 },
+          '7d': { totalMarks: 8 },
+          '7e': { totalMarks: 14 },
+        },
+      };
+      const rehomeRes = rehomeFn({ questions: msQuestions, markingScheme: schemeObj });
+      expect(rehomeRes.rehomedCount).toBe(3);
+      expect(msQuestions[0].subQuestions).toHaveLength(0);
+      expect(msQuestions[0].sourceImageIndices).toEqual([5]);
+      expect(msQuestions[0].studentWorkLines[0].text).toContain('D: Yes, Normal');
+      expect(msQuestions[1].sourceImageIndices).toEqual([6, 7, 8, 9, 10, 11]);
+      const q7c = msQuestions[1].subQuestions.find((s: any) => s.part === '7c');
+      const q7d = msQuestions[1].subQuestions.find((s: any) => s.part === '7d');
+      const q7e = msQuestions[1].subQuestions.find((s: any) => s.part === '7e');
+      expect(q7c.studentWorkLines.length).toBe(1);
+      expect(q7d.hasStudentDrawing).toBe(true);
+      expect(q7d.studentWorkLines.length).toBe(1);
+      expect(q7e.hasStudentDrawing).toBe(true);
+      expect(q7e.studentWorkLines.length).toBe(2);
+
+      // Case B: Generic Mode / no MS (duplicate prompt overlap)
+      const genericQuestions: any[] = [
+        {
+          questionNumber: '6',
+          text: 'MCQ question (1 mark)',
+          sourceImageIndex: 5,
+          sourceImageIndices: [5, 8],
+          subQuestions: [
+            {
+              part: '6c',
+              text: 'Analyse two barriers Stellantis faces increasing China market share (6)',
+              pageIndex: 8,
+              sourceImageIndices: [8],
+              studentWorkLines: [{ text: 'Barriers include R&D funds', pageIndex: 8 }],
+            },
+          ],
+        },
+        {
+          questionNumber: '7',
+          text: 'US car market',
+          sourceImageIndex: 6,
+          sourceImageIndices: [6],
+          subQuestions: [
+            { part: '7c', text: 'Analyse two barriers Stellantis face in China (6)', pageIndex: 6, studentWorkLines: [] },
+          ],
+        },
+      ];
+      const genericRehome = rehomeFn({ questions: genericQuestions });
+      expect(genericRehome.rehomedCount).toBe(1);
+      expect(genericQuestions[0].subQuestions).toHaveLength(0);
+      expect(genericQuestions[1].subQuestions[0].studentWorkLines.length).toBe(1);
+
+      // Case C: Zero-false-positive guard (genuine multi-part Q6 + Q7)
+      const legitMultiPart: any[] = [
+        {
+          questionNumber: '6',
+          text: 'Question 6',
+          sourceImageIndex: 5,
+          sourceImageIndices: [5],
+          subQuestions: [
+            { part: '6a', text: 'Define inflation (2)', pageIndex: 5, studentWorkLines: [{ text: 'Rise in prices', pageIndex: 5 }] },
+            { part: '6b', text: 'Explain CPI (4)', pageIndex: 5, studentWorkLines: [{ text: 'Basket of goods', pageIndex: 5 }] },
+            { part: '6c', text: 'Analyse monetary policy (6)', pageIndex: 5, studentWorkLines: [{ text: 'Interest rates', pageIndex: 5 }] },
+          ],
+        },
+        {
+          questionNumber: '7',
+          text: 'Question 7',
+          sourceImageIndex: 6,
+          sourceImageIndices: [6],
+          subQuestions: [
+            { part: '7a', text: 'Define GDP (2)', pageIndex: 6, studentWorkLines: [] },
+            { part: '7b', text: 'Explain multiplier (4)', pageIndex: 6, studentWorkLines: [] },
+            { part: '7c', text: 'Analyse fiscal policy (6)', pageIndex: 6, studentWorkLines: [] },
+          ],
+        },
+      ];
+      const legitScheme = {
+        questions: {
+          '6a': { totalMarks: 2 }, '6b': { totalMarks: 4 }, '6c': { totalMarks: 6 },
+          '7a': { totalMarks: 2 }, '7b': { totalMarks: 4 }, '7c': { totalMarks: 6 },
+        },
+      };
+      expect(rehomeFn({ questions: legitMultiPart, markingScheme: legitScheme }).rehomedCount).toBe(0);
+
+      // Pillar 3A: resolveRemarkEffectiveScope
+      const resolveScopeFn = (RemarkPipelineServiceModule as any).resolveRemarkEffectiveScope;
+      expect(typeof resolveScopeFn).toBe('function');
+      const trickyIncomingScope = parseMarkingScope(
+        'Re-check the entire uploaded PDF (including pages attached to Q6) to locate and mark 7(c), 7(d), and 7(e)'
+      );
+      expect(
+        resolveScopeFn({
+          remarkTargetAction: 'PATCH_QUESTION',
+          incomingScope: trickyIncomingScope,
+          cachedScope: null,
+        })
+      ).toBeNull();
+      expect(
+        resolveScopeFn({
+          remarkTargetAction: 'PATCH_QUESTION',
+          incomingScope: trickyIncomingScope,
+          cachedScope: { type: 'attempted_only', label: 'Attempted only' },
+        })
+      ).toEqual({ type: 'attempted_only', label: 'Attempted only' });
+      expect(
+        resolveScopeFn({
+          remarkTargetAction: 'PATCH_QUESTION',
+          incomingScope: { type: 'attempted_only', label: 'Attempted only' },
+          cachedScope: null,
+        })
+      ).toEqual({ type: 'attempted_only', label: 'Attempted only' });
+
+      // Pillar 3B: compileMarkingPolicy instruction deduplication (no recursive nesting)
+      const instr = 'Re-check the entire uploaded PDF (including pages attached to Q6) to locate and mark 7(c), 7(d), and 7(e).';
+      const p1 = compileMarkingPolicy({ customText: instr });
+      const p2 = compileMarkingPolicy({ customText: instr, priorCustomText: p1.sanitizedInstruction });
+      const p3 = compileMarkingPolicy({ customText: instr, priorCustomText: p2.sanitizedInstruction });
+      expect(p3.sanitizedInstruction).toBe(instr);
+      expect(p3.sanitizedInstruction).not.toContain('Earlier session instruction');
+
+      // Pillar 3C: resolveRemarkTaskPagesForTargetQuestion composite missing-sub-part page rescue
+      const compositeTask: any = {
+        questionNumber: '7',
+        sourcePages: [6, 7],
+        pageIndex: 6,
+        images: ['img6', 'img7'],
+        mathBlocks: [],
+        classificationStudentWork: '[SUB-QUESTION 7a]\n57.9%\n[SUB-QUESTION 7b]\nHorizontal integration',
+        aiSegmentationResults: [
+          { subQuestionLabel: '7a', content: '57.9%', pageIndex: 7 },
+          { subQuestionLabel: '7b', content: 'Horizontal integration', pageIndex: 7 },
+        ],
+        subQuestionPageMap: { '7a': [7], '7b': [7], '7c': [6], '7d': [6], '7e': [6] },
+        markingScheme: {
+          subQuestionMaxScores: { '7a': 2, '7b': 4, '7c': 6, '7d': 8, '7e': 14 },
+        },
+      };
+      const allOcrPages: any[] = [
+        { pageIndex: 6, ocrData: { text: 'Question 7 US car market concentration (a) (b) (c) (d) (e) total 34 marks', mathBlocks: [] } },
+        { pageIndex: 7, ocrData: { text: '16.9% + 14.0% + 14.0% + 13% = 57.9% horizontal integration PSA Fiat Chrysler', mathBlocks: [] } },
+        { pageIndex: 8, ocrData: { text: '(c) With reference to Extract A analyse two barriers Stellantis face in China (6) The two barriers that Stellantis may face is R&D costs.', mathBlocks: [{ text: 'barriers' }] } },
+        { pageIndex: 9, ocrData: { text: '(d) Examine impact of US car sales increase on profits (8) Supernormal profit increases from P2eFC2 to P1abC1.', mathBlocks: [{ text: 'profits' }] } },
+        { pageIndex: 10, ocrData: { text: '(e) Discuss possible impact of the merger on workers and consumers (14) The merger impact on consumers may be negative.', mathBlocks: [{ text: 'consumers' }] } },
+        { pageIndex: 11, ocrData: { text: 'However Stellantis may cut costs so 3000 Vauxhall employees face occupational immobility of labour.', mathBlocks: [{ text: 'Vauxhall' }] } },
+        { pageIndex: 12, ocrData: { text: 'Question 8 In 2020 three pharmaceutical firms Lexon King Pharmaceuticals colluded. Evaluate benefits of collusive behaviour (20)', mathBlocks: [] } },
+      ];
+      const stdPages = allOcrPages.map((p) => ({ pageIndex: p.pageIndex, imageData: `img${p.pageIndex}` }));
+      const rescued = RemarkPipelineServiceModule.resolveRemarkTaskPagesForTargetQuestion({
+        task: compositeTask,
+        targetQNum: '7',
+        allPagesOcrData: allOcrPages,
+        standardizedPages: stdPages,
+        customText: 'Re-check the entire uploaded PDF (including pages attached to Q6) for 7(c), 7(d), and 7(e).',
+      } as any);
+      expect(rescued).toBe(true);
+      expect(compositeTask.sourcePages).toEqual([6, 7, 8, 9, 10, 11]);
+      expect(compositeTask.subQuestionPageMap['7c']).toEqual([8]);
+      expect(compositeTask.subQuestionPageMap['7d']).toEqual([9]);
+      expect(compositeTask.subQuestionPageMap['7e']).toEqual(expect.arrayContaining([10, 11]));
+      expect(compositeTask.sourcePages).not.toContain(12);
+    });
+
+    it('Test 13Y: Admin Re-mark extractOriginalUserPrompt ignores follow-up chat complaints', async () => {
+      const { extractOriginalUserPrompt } = await import('../routes/admin.js');
+
+      // Case A: reproduces sub-1798806483575-bjjxt4 where upload had default label and user later complained in chat
+      const caseAMessages = [
+        {
+          role: 'user',
+          content: 'Uploaded document for analysis',
+          pdfContexts: [
+            { url: 'https://storage.example/student.pdf', originalFileName: 'student.pdf' },
+            { url: 'https://storage.example/ms.pdf', originalFileName: 'MS.pdf' },
+          ],
+        },
+        { role: 'assistant', content: 'Marking completed' },
+        { role: 'user', content: "u didn't mark c and d the 8 marker and 14" },
+        { role: 'user', content: "bro what ru doing , u didn't mark my 6 marker, 8 marker or my 14 marker please MARK IT" },
+      ];
+      expect(extractOriginalUserPrompt(caseAMessages)).toBe('Uploaded document for analysis');
+
+      // Case B: preserves real user instruction attached to the upload message, ignoring later follow-up chat
+      const caseBMessages = [
+        {
+          role: 'user',
+          content: 'Only mark attempted questions',
+          pdfContexts: [{ url: 'https://storage.example/student.pdf', originalFileName: 'student.pdf' }],
+        },
+        { role: 'user', content: 'why did I lose marks on Q3?' },
+      ];
+      expect(extractOriginalUserPrompt(caseBMessages)).toBe('Only mark attempted questions');
+
+      // Case C: handles imageDataArray / imageLink uploads with custom text, and ignores boilerplate on upload followed by text-only chat
+      const caseCImageCustom = [
+        {
+          role: 'user',
+          content: 'Mark strictly using Edexcel scheme',
+          imageDataArray: [{ url: 'https://storage.example/page1.jpg', originalFileName: 'page1.jpg' }],
+        },
+        { role: 'user', content: 'please recheck q2' },
+      ];
+      expect(extractOriginalUserPrompt(caseCImageCustom)).toBe('Mark strictly using Edexcel scheme');
+
+      const caseCImageLinkCustom = [
+        {
+          role: 'user',
+          content: 'Ignore teacher red ink',
+          imageLink: 'https://storage.example/page1.jpg',
+        },
+        { role: 'user', content: 'why is my score so low?' },
+      ];
+      expect(extractOriginalUserPrompt(caseCImageLinkCustom)).toBe('Ignore teacher red ink');
+
+      const caseCBoilerplateUpload = [
+        {
+          role: 'user',
+          content: 'I have uploaded 2 file(s) for analysis.',
+          pdfContexts: [{ url: 'https://storage.example/a.pdf', originalFileName: 'a.pdf' }],
+        },
+        { role: 'user', content: 'you missed page 4!' },
+      ];
+      expect(extractOriginalUserPrompt(caseCBoilerplateUpload)).toBe('Uploaded document for analysis');
+    });
   });
 });

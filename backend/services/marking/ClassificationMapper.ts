@@ -651,6 +651,76 @@ export class ClassificationMapper {
             return m[2] ? { questionNumber: m[1], subQuestions: [m[2]] } : { questionNumber: m[1] };
         };
 
+        const parseBaseAndPart = (label: string): { base: string; part: string } | null => {
+            const cleaned = String(label || '').trim().replace(/^0+(?=\d)/, '');
+            const m = cleaned.match(/^(\d+)([a-z][a-z0-9]*|\.\d+[a-z0-9]*)?$/i);
+            if (!m) return null;
+            return { base: m[1], part: (m[2] || '').toLowerCase() };
+        };
+
+        const bucketHasEarlierOpeningForBase = (
+            bucket: PageMap[],
+            base: string,
+            beforePageIndex: number
+        ): boolean => {
+            for (const p of bucket) {
+                if (p.pageIndex >= beforePageIndex) continue;
+                if (p.category === 'metadata' || p.category === 'frontPage' || p.category === 'markScheme') continue;
+                const matchesQ = (p.questions || []).some(q => {
+                    const qb = String(q?.questionNumber || '').trim().replace(/^0+(?=\d)/, '');
+                    return qb === base;
+                });
+                if (matchesQ) return true;
+            }
+            return false;
+        };
+
+        const getSingleBaseOnPage = (page: PageMap): string | null => {
+            if (!page || !Array.isArray(page.questions) || page.questions.length === 0) return null;
+            const bases = new Set<string>();
+            for (const q of page.questions) {
+                const qb = String(q?.questionNumber || '').trim().replace(/^0+(?=\d)/, '');
+                if (!/^\d+$/.test(qb)) return null;
+                bases.add(qb);
+            }
+            return bases.size === 1 ? Array.from(bases)[0] : null;
+        };
+
+        const pageStartsOpeningSubPart = (page: PageMap): boolean => {
+            const firstQ = page.questions?.[0];
+            const firstSub = String(firstQ?.subQuestions?.[0] || '').trim().replace(/[().\s]/g, '').toLowerCase();
+            return firstSub === 'a' || firstSub === 'ai';
+        };
+
+        const remapPageBase = (page: PageMap, oldBase: string, newBase: string): boolean => {
+            if (!page || !Array.isArray(page.questions)) return false;
+            let didChange = false;
+            const nextQuestions = page.questions.map(q => {
+                const qb = String(q?.questionNumber || '').trim().replace(/^0+(?=\d)/, '');
+                if (qb === oldBase) {
+                    didChange = true;
+                    return { ...q, questionNumber: newBase };
+                }
+                return q;
+            });
+            if (!didChange) return false;
+            page.questions = nextQuestions;
+            const nextFlat: string[] = [];
+            for (const q of nextQuestions) {
+                const base = String(q.questionNumber || '').trim();
+                const subs = Array.isArray(q.subQuestions) ? q.subQuestions : [];
+                if (subs.length > 0) {
+                    for (const sq of subs) {
+                        nextFlat.push(combineQuestionAndPart(base, String(sq)));
+                    }
+                } else if (base) {
+                    nextFlat.push(base);
+                }
+            }
+            page.flatQuestions = nextFlat;
+            return true;
+        };
+
         const remapPage = (page: PageMap, canonicalLabel: string) => {
             page.flatQuestions = [canonicalLabel];
             page.questions = [toStructuredQuestion(canonicalLabel)];
@@ -687,48 +757,105 @@ export class ClassificationMapper {
                 const currInScope = matchesScope(currLabel);
                 const hasScopeDisambiguation = prevInScope !== currInScope;
 
-                if (!isDigitDropVariant && !hasScopeDisambiguation) continue;
+                if (isDigitDropVariant || hasScopeDisambiguation) {
+                    let canonicalLabel: string;
+                    let loserBucket: PageMap[];
+                    let loserStartIdx: number;
+                    let loserLabel: string;
+                    let stepDir: 1 | -1;
 
-                let canonicalLabel: string;
-                let loserBucket: PageMap[];
-                let loserStartIdx: number;
-                let loserLabel: string;
-                let stepDir: 1 | -1;
+                    if (hasScopeDisambiguation ? prevInScope : prevLabel.length >= currLabel.length) {
+                        canonicalLabel = prevLabel;
+                        loserBucket = currBucket;
+                        loserStartIdx = idx;
+                        loserLabel = currLabel;
+                        stepDir = 1;
+                    } else {
+                        canonicalLabel = currLabel;
+                        loserBucket = prevBucket;
+                        loserStartIdx = prevBucket.findIndex(p => p.pageIndex === prevPage.pageIndex);
+                        loserLabel = prevLabel;
+                        stepDir = -1;
+                    }
 
-                if (hasScopeDisambiguation ? prevInScope : prevLabel.length >= currLabel.length) {
-                    canonicalLabel = prevLabel;
-                    loserBucket = currBucket;
-                    loserStartIdx = idx;
-                    loserLabel = currLabel;
-                    stepDir = 1;
-                } else {
-                    canonicalLabel = currLabel;
-                    loserBucket = prevBucket;
-                    loserStartIdx = prevBucket.findIndex(p => p.pageIndex === prevPage.pageIndex);
-                    loserLabel = prevLabel;
-                    stepDir = -1;
+                    // Remap the overlap page + contiguous continuation pages carrying the exact same misread label
+                    let remappedCount = 0;
+                    for (
+                        let k = loserStartIdx;
+                        k >= 0 && k < loserBucket.length;
+                        k += stepDir
+                    ) {
+                        const p = loserBucket[k];
+                        const pf = p.flatQuestions || [];
+                        if (pf.length === 1 && pf[0].toLowerCase() === loserLabel.toLowerCase()) {
+                            remapPage(p, canonicalLabel);
+                            remappedCount++;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    if (remappedCount > 0) {
+                        console.log(
+                            `   🔗 [MAPPER OVERLAP-RECONCILE] Remapped "${loserLabel}" -> "${canonicalLabel}" across ${remappedCount} contiguous page(s) starting at Global[${currPage.pageIndex}]`
+                        );
+                    }
+                    continue;
                 }
 
-                // Remap the overlap page + contiguous continuation pages carrying the exact same misread label
+                // Sliding-window parent authority conflict (e.g. Bucket 1 saw Q7a,7b -> 7c,7d while
+                // Bucket 2 started blind at (c) and guessed 6c,6d,6e,6e before Q8).
+                const prevParsed = parseBaseAndPart(prevLabel);
+                const currParsed = parseBaseAndPart(currLabel);
+                const isSameSubPartBaseConflict = Boolean(
+                    prevParsed &&
+                    currParsed &&
+                    prevParsed.part &&
+                    currParsed.part &&
+                    prevParsed.part === currParsed.part &&
+                    prevParsed.base !== currParsed.base
+                );
+                if (!isSameSubPartBaseConflict || !prevParsed || !currParsed) continue;
+
+                const prevHasOpening = bucketHasEarlierOpeningForBase(prevBucket, prevParsed.base, currPage.pageIndex);
+                const currHasOpening = bucketHasEarlierOpeningForBase(currBucket, currParsed.base, currPage.pageIndex);
+
+                let canonicalBase: string;
+                let loserBase: string;
+                let loserBucket: PageMap[];
+                let loserStartIdx: number;
+                let stepDir: 1 | -1;
+
+                if (currHasOpening && !prevHasOpening) {
+                    canonicalBase = currParsed.base;
+                    loserBase = prevParsed.base;
+                    loserBucket = prevBucket;
+                    loserStartIdx = prevBucket.findIndex(p => p.pageIndex === prevPage.pageIndex);
+                    stepDir = -1;
+                } else {
+                    canonicalBase = prevParsed.base;
+                    loserBase = currParsed.base;
+                    loserBucket = currBucket;
+                    loserStartIdx = idx;
+                    stepDir = 1;
+                }
+
                 let remappedCount = 0;
-                for (
-                    let k = loserStartIdx;
-                    k >= 0 && k < loserBucket.length;
-                    k += stepDir
-                ) {
+                for (let k = loserStartIdx; k >= 0 && k < loserBucket.length; k += stepDir) {
                     const p = loserBucket[k];
-                    const pf = p.flatQuestions || [];
-                    if (pf.length === 1 && pf[0].toLowerCase() === loserLabel.toLowerCase()) {
-                        remapPage(p, canonicalLabel);
-                        remappedCount++;
-                    } else {
+                    if (p.category !== 'questionAnswer' && p.category !== 'questionOnly') break;
+                    if (getSingleBaseOnPage(p) !== loserBase) break;
+                    if (stepDir === 1 && k > loserStartIdx && currParsed.part !== 'a' && pageStartsOpeningSubPart(p)) {
                         break;
+                    }
+                    if (remapPageBase(p, loserBase, canonicalBase)) {
+                        remappedCount++;
                     }
                 }
 
                 if (remappedCount > 0) {
                     console.log(
-                        `   🔗 [MAPPER OVERLAP-RECONCILE] Remapped "${loserLabel}" -> "${canonicalLabel}" across ${remappedCount} contiguous page(s) starting at Global[${currPage.pageIndex}]`
+                        `   🔗 [MAPPER OVERLAP-BASE-RECONCILE] Remapped base "${loserBase}*" -> "${canonicalBase}*" across ${remappedCount} contiguous page(s) starting at Global[${currPage.pageIndex}]`
                     );
                 }
             }

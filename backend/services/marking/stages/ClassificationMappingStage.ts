@@ -1215,3 +1215,298 @@ export function reconcileOrphanSubQuestionSplits(
 
   return { mergedCount, reboundCount };
 }
+
+function hasNodeStudentWork(node: any): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (node.hasStudentDrawing === true) return true;
+  if (Array.isArray(node.studentWorkLines) && node.studentWorkLines.length > 0) return true;
+  if (typeof node.studentWork === 'string') {
+    const t = node.studentWork.trim();
+    if (t.length > 0 && t.toLowerCase() !== 'null') return true;
+  }
+  return false;
+}
+
+const PROMPT_STOP_WORDS = new Set([
+  'that', 'this', 'with', 'from', 'they', 'them', 'their', 'have', 'will', 'would', 'could',
+  'about', 'which', 'there', 'because', 'more', 'most', 'also', 'into', 'than', 'then', 'when',
+  'where', 'what', 'been', 'were', 'being', 'some', 'such', 'other', 'using', 'reference', 'extract',
+  'information', 'provided', 'answer', 'question', 'marks', 'mark', 'likely', 'possible',
+]);
+
+function computePromptOverlap(textA: string, textB: string): number {
+  const tokenize = (s: string) =>
+    new Set(
+      String(s || '')
+        .toLowerCase()
+        .replace(/[^a-z\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !PROMPT_STOP_WORDS.has(w))
+    );
+  const setA = tokenize(textA);
+  const setB = tokenize(textB);
+  if (setA.size < 2 || setB.size < 2) return 0;
+  let overlap = 0;
+  setA.forEach((tok) => {
+    if (setB.has(tok)) overlap++;
+  });
+  return overlap / Math.min(setA.size, setB.size);
+}
+
+interface SchemeSubPartIndexEntry {
+  exists: boolean;
+  totalMarks: number;
+  subParts: Set<string>;
+  textByPart: Map<string, string>;
+}
+
+function buildSchemeSubPartIndex(markingScheme: any): Map<string, SchemeSubPartIndexEntry> {
+  const index = new Map<string, SchemeSubPartIndexEntry>();
+  if (!markingScheme) return index;
+
+  const ensure = (base: string): SchemeSubPartIndexEntry => {
+    if (!index.has(base)) {
+      index.set(base, { exists: true, totalMarks: 0, subParts: new Set(), textByPart: new Map() });
+    }
+    return index.get(base)!;
+  };
+
+  const registerKey = (rawKey: string, val: any) => {
+    const cleanKey = String(rawKey || '').trim().replace(/^q/i, '').replace(/^0+(?=\d)/, '');
+    const base = getScopedBaseQuestionNumber(cleanKey);
+    if (!base) return;
+    const entry = ensure(base);
+    const relPart = normalizeRelativeSubPart(cleanKey, base);
+    const marksVal = Number(val?.totalMarks ?? val?.maxMarks ?? val?.marks ?? (typeof val === 'number' ? val : 0)) || 0;
+    if (relPart) {
+      entry.subParts.add(relPart);
+      const qText = String(val?.questionText ?? val?.text ?? val?.question ?? '').trim();
+      if (qText && !entry.textByPart.has(relPart)) {
+        entry.textByPart.set(relPart, qText);
+      }
+    } else if (marksVal > entry.totalMarks) {
+      entry.totalMarks = marksVal;
+    }
+  };
+
+  if (markingScheme instanceof Map) {
+    for (const [mapKey, entryObj] of markingScheme.entries()) {
+      if (!entryObj || typeof entryObj !== 'object' || entryObj.isGeneric) continue;
+      const baseFromKey = getScopedBaseQuestionNumber(String(entryObj.questionNumber || String(mapKey).split('_')[0] || ''));
+      if (!baseFromKey) continue;
+      const info = ensure(baseFromKey);
+      const tMarks = Number(entryObj.totalMarks ?? entryObj.maxMarks ?? 0) || 0;
+      if (tMarks > info.totalMarks) info.totalMarks = tMarks;
+      const subNums = Array.isArray(entryObj.subQuestionNumbers) ? entryObj.subQuestionNumbers : [];
+      for (const sn of subNums) registerKey(String(sn), null);
+      if (entryObj.subQuestionMaxScores && typeof entryObj.subQuestionMaxScores === 'object') {
+        for (const [sk, sv] of Object.entries(entryObj.subQuestionMaxScores)) registerKey(sk, sv);
+      }
+      if (entryObj.questionMarks?.subQuestionMarks && typeof entryObj.questionMarks.subQuestionMarks === 'object') {
+        for (const [sk, sv] of Object.entries(entryObj.questionMarks.subQuestionMarks)) registerKey(sk, sv);
+      }
+      if (entryObj.subQuestionTexts && typeof entryObj.subQuestionTexts === 'object') {
+        for (const [sk, sv] of Object.entries(entryObj.subQuestionTexts)) {
+          const rel = normalizeRelativeSubPart(sk, baseFromKey);
+          if (rel && typeof sv === 'string' && sv.trim()) info.textByPart.set(rel, sv.trim());
+        }
+      }
+    }
+    return index;
+  }
+
+  const rawQs = markingScheme?.questions;
+  if (rawQs && typeof rawQs === 'object') {
+    if (Array.isArray(rawQs)) {
+      for (const qObj of rawQs) {
+        const qn = String(qObj?.questionNumber ?? qObj?.question_number ?? qObj?.number ?? '').trim();
+        if (qn) registerKey(qn, qObj);
+      }
+    } else {
+      for (const [k, v] of Object.entries(rawQs)) {
+        registerKey(k, v);
+      }
+    }
+  }
+  if (markingScheme?.subQuestionMaxScores && typeof markingScheme.subQuestionMaxScores === 'object') {
+    for (const [k, v] of Object.entries(markingScheme.subQuestionMaxScores)) {
+      registerKey(k, v);
+    }
+  }
+  return index;
+}
+
+/**
+ * Deterministic sub-question ownership gate:
+ * Re-homes misplaced student-work sub-questions (e.g. `6c/6d/6e` attached to 1-mark MCQ `Q6`
+ * after a Mapper sliding-window conflict) back onto their rightful owner (`7c/7d/7e`).
+ * Supports both scheme-backed matching (official/uploaded MS) and prompt-backed matching (Generic Mode).
+ */
+export function rehomeMisplacedSubQuestions(params: {
+  questions: any[];
+  markingScheme?: any;
+}): { rehomedCount: number; moves: Array<{ from: string; to: string; part: string; pages: number[] }> } {
+  const questions = params.questions;
+  const moves: Array<{ from: string; to: string; part: string; pages: number[] }> = [];
+  if (!Array.isArray(questions) || questions.length < 2) {
+    return { rehomedCount: 0, moves };
+  }
+
+  const schemeIndex = buildSchemeSubPartIndex(params.markingScheme);
+  const donorBaseDirty = new Set<any>();
+
+  for (const donorQ of questions) {
+    if (!donorQ || !Array.isArray(donorQ.subQuestions) || donorQ.subQuestions.length === 0) continue;
+    const baseDonor = getScopedBaseQuestionNumber(String(donorQ.questionNumber || ''));
+    if (!baseDonor) continue;
+    const donorScheme = schemeIndex.get(baseDonor);
+    const removeIndices = new Set<number>();
+
+    for (let si = 0; si < donorQ.subQuestions.length; si++) {
+      const sq = donorQ.subQuestions[si];
+      if (!sq || typeof sq !== 'object') continue;
+      const relPart = normalizeRelativeSubPart(sq.part || sq.questionNumber, baseDonor);
+      if (!relPart || !/^[a-z](?:i{1,3}|iv)?$/i.test(relPart)) continue;
+      if (!hasNodeStudentWork(sq)) continue;
+
+      // Never move a sub-question that IS legitimately present in the donor's marking scheme
+      if (donorScheme?.exists && donorScheme.subParts.has(relPart)) continue;
+      const isInvalidInDonorScheme = Boolean(donorScheme?.exists && !donorScheme.subParts.has(relPart));
+
+      let bestCandidate: {
+        targetQ: any;
+        baseTarget: string;
+        targetSq: any | null;
+        overlap: number;
+        schemeBacked: boolean;
+      } | null = null;
+
+      for (const targetQ of questions) {
+        if (!targetQ || targetQ === donorQ) continue;
+        const baseTarget = getScopedBaseQuestionNumber(String(targetQ.questionNumber || ''));
+        if (!baseTarget || baseTarget === baseDonor) continue;
+
+        const targetSubs = Array.isArray(targetQ.subQuestions) ? targetQ.subQuestions : [];
+        const targetSq = targetSubs.find((ts: any) => normalizeRelativeSubPart(ts?.part || ts?.questionNumber, baseTarget) === relPart) || null;
+
+        // Never overwrite a sub-question that already has student work
+        if (targetSq && hasNodeStudentWork(targetSq)) continue;
+
+        const targetScheme = schemeIndex.get(baseTarget);
+        const overlap = Math.max(
+          computePromptOverlap(sq.text || '', targetSq?.text || ''),
+          computePromptOverlap(sq.text || '', targetScheme?.textByPart.get(relPart) || '')
+        );
+        const targetHasPartInScheme = Boolean(targetScheme?.subParts.has(relPart));
+
+        const donorNum = parseInt(baseDonor.replace(/^[ps]\d+[·\-]/i, ''), 10);
+        const targetNum = parseInt(baseTarget.replace(/^[ps]\d+[·\-]/i, ''), 10);
+        const isAdjacent = Number.isInteger(donorNum) && Number.isInteger(targetNum) && Math.abs(targetNum - donorNum) <= 2;
+
+        const schemeBackedMatch =
+          isInvalidInDonorScheme &&
+          targetHasPartInScheme &&
+          (overlap >= 0.30 || (isAdjacent && Boolean(targetSq)));
+        const promptBackedMatch =
+          !donorScheme?.subParts.has(relPart) &&
+          Boolean(targetSq) &&
+          overlap >= 0.45;
+
+        if (!schemeBackedMatch && !promptBackedMatch) continue;
+
+        const cand = { targetQ, baseTarget, targetSq, overlap, schemeBacked: schemeBackedMatch };
+        if (
+          !bestCandidate ||
+          (cand.schemeBacked && !bestCandidate.schemeBacked) ||
+          (cand.schemeBacked === bestCandidate.schemeBacked && cand.overlap > bestCandidate.overlap)
+        ) {
+          bestCandidate = cand;
+        }
+      }
+
+      if (!bestCandidate) continue;
+
+      const sqPages = collectQuestionPageIndices(sq, donorQ.sourceImageIndex ?? 0);
+      if (bestCandidate.targetSq) {
+        const dest = bestCandidate.targetSq;
+        if (Array.isArray(sq.studentWorkLines) && sq.studentWorkLines.length > 0) {
+          dest.studentWorkLines = [
+            ...(Array.isArray(dest.studentWorkLines) ? dest.studentWorkLines : []),
+            ...sq.studentWorkLines,
+          ];
+        }
+        if (typeof sq.studentWork === 'string' && sq.studentWork.trim()) {
+          dest.studentWork = dest.studentWork && String(dest.studentWork).trim()
+            ? `${String(dest.studentWork).trim()}\n${sq.studentWork.trim()}`
+            : sq.studentWork.trim();
+        }
+        if (sq.hasStudentDrawing) {
+          dest.hasStudentDrawing = true;
+          if (!dest.studentDrawingPosition && sq.studentDrawingPosition) {
+            dest.studentDrawingPosition = sq.studentDrawingPosition;
+          }
+          if (Array.isArray(sq.studentDrawingPages) && sq.studentDrawingPages.length > 0) {
+            dest.studentDrawingPages = [
+              ...(Array.isArray(dest.studentDrawingPages) ? dest.studentDrawingPages : []),
+              ...sq.studentDrawingPages,
+            ];
+          }
+        }
+        if (!dest.text && sq.text) dest.text = sq.text;
+        dest.sourceImageIndices = Array.from(new Set([...collectQuestionPageIndices(dest, sqPages[0]), ...sqPages])).sort((a, b) => a - b);
+        dest.pageIndex = sqPages[0];
+      } else {
+        if (!Array.isArray(bestCandidate.targetQ.subQuestions)) {
+          bestCandidate.targetQ.subQuestions = [];
+        }
+        bestCandidate.targetQ.subQuestions.push({
+          ...sq,
+          part: `${bestCandidate.baseTarget}${relPart}`,
+          sourceImageIndices: sqPages,
+          pageIndex: sqPages[0],
+        });
+      }
+
+      const targetPages = collectQuestionPageIndices(bestCandidate.targetQ, sqPages[0]);
+      bestCandidate.targetQ.sourceImageIndices = Array.from(new Set([...targetPages, ...sqPages])).sort((a, b) => a - b);
+      bestCandidate.targetQ.sourceImageIndex = bestCandidate.targetQ.sourceImageIndices[0];
+
+      moves.push({ from: `${baseDonor}${relPart}`, to: `${bestCandidate.baseTarget}${relPart}`, part: relPart, pages: sqPages });
+      removeIndices.add(si);
+      donorBaseDirty.add(donorQ);
+    }
+
+    if (removeIndices.size > 0) {
+      donorQ.subQuestions = donorQ.subQuestions.filter((_: any, idx: number) => !removeIndices.has(idx));
+    }
+  }
+
+  // Recompute sourceImageIndices for any donor whose misplaced sub-questions were removed
+  for (const donorQ of donorBaseDirty) {
+    const remainingPages = new Set<number>();
+    if (Array.isArray(donorQ.studentWorkLines)) {
+      for (const l of donorQ.studentWorkLines) {
+        if (typeof l?.pageIndex === 'number' && Number.isFinite(l.pageIndex)) {
+          remainingPages.add(l.pageIndex);
+        }
+      }
+    }
+    if (Array.isArray(donorQ.subQuestions)) {
+      for (const sq of donorQ.subQuestions) {
+        collectQuestionPageIndices(sq, -1).forEach((p) => {
+          if (p >= 0) remainingPages.add(p);
+        });
+      }
+    }
+    if (remainingPages.size === 0) {
+      const oldPages = collectQuestionPageIndices(donorQ, 0);
+      remainingPages.add(oldPages[0]);
+    }
+    const sorted = Array.from(remainingPages).sort((a, b) => a - b);
+    donorQ.sourceImageIndices = sorted;
+    donorQ.sourceImageIndex = sorted[0];
+    donorQ.pageIndex = sorted[0];
+  }
+
+  return { rehomedCount: moves.length, moves };
+}

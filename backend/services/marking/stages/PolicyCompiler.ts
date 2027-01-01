@@ -46,6 +46,19 @@ function mergeFocusAreas(
   return merged.size > 0 ? Array.from(merged) : undefined;
 }
 
+export function mergeInstructionHistory(incoming: string, prior: string): string {
+  const inc = String(incoming || '').trim();
+  const pri = String(prior || '').trim();
+  if (!inc) return pri;
+  if (!pri) return inc;
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const priorPrimary = pri.replace(/\s*\(Earlier session instruction:[\s\S]*$/i, '').trim();
+  if (norm(pri).includes(norm(inc))) return pri;
+  if (priorPrimary && norm(inc).includes(norm(priorPrimary))) return inc;
+  if (!priorPrimary || norm(priorPrimary) === norm(inc)) return inc;
+  return `${inc}\n(Earlier session instruction: ${priorPrimary})`;
+}
+
 /**
  * Stage 0: Compiles raw request instructions, prior session instructions, cached profile,
  * file role overrides, and control flags into a single immutable `MarkingPolicy`.
@@ -74,11 +87,7 @@ export function compileMarkingPolicy(params: CompileMarkingPolicyParams): Markin
 
   const focusAreas = mergeFocusAreas(cached.focusAreas, priorDet.focusAreas, incomingDet.focusAreas);
 
-  const sanitizedInstruction = effectiveIncoming
-    ? (effectivePrior && effectivePrior !== effectiveIncoming
-        ? `${effectiveIncoming}\n(Earlier session instruction: ${effectivePrior})`
-        : effectiveIncoming)
-    : effectivePrior;
+  const sanitizedInstruction = mergeInstructionHistory(effectiveIncoming, effectivePrior);
 
   const profile: UserInstructionProfile = {
     ...cached,

@@ -12,7 +12,7 @@ import { hasSeriesConflict } from '../questionDetectionService.js';
 import { getBaseQuestionNumber } from '../../../utils/TextNormalizationUtils.js';
 import { resolvePaperIdentity, extractQualTierAndPaperNumberFromGeometry } from '../../../domain/curriculum/index.js';
 import { extractCoverPaperMetadata, detectIsFrontCover, hasVerifiedFrontCoverEvidence, demoteSpuriousFrontCovers, resolveCoverPriorityPaperTotal, isSourceBookletOrInsertText } from './IntakePreFlightStage.js';
-import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight, reconcileOrphanSubQuestionSplits } from './ClassificationMappingStage.js';
+import { isContinuationHeaderOnly, extractBookletPageNumber, comparePageSortEntries, anchorUnresolvedMetaPagesByBooklet, computeIsScrambledPdf, resolvePageMinSortWeight, reconcileOrphanSubQuestionSplits, rehomeMisplacedSubQuestions } from './ClassificationMappingStage.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 import { resolveArtifactForFile as resolveSharedArtifactForFile } from './DocumentIngestor.js';
 import { backfillSchemeExamDetailsFromCover, resolveSchemeResolution, attachExaminerReportInsights, formatUploadedSchemeFileNames } from './SchemeResolver.js';
@@ -295,22 +295,38 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         coverMeta = refined.coverMeta;
     }
 
-    // Reconcile any cached/upstream orphan sub-question split (e.g. Q1[1e] + Q7[7e continued] or lone Q1[1e] vs MS Q7e)
-    if (
-        inputMarkingScheme &&
-        !inputMarkingSchemeCameFromDb &&
-        typeof inputMarkingScheme === 'object' &&
-        (inputMarkingScheme as any)?.questions &&
-        Array.isArray(allQuestions) &&
-        allQuestions.length > 0
-    ) {
-        const postSchemeReconcile = reconcileOrphanSubQuestionSplits(allQuestions, {
-            uploadedSchemeQuestions: (inputMarkingScheme as any).questions,
+    // Reconcile any cached/upstream orphan sub-question split AND re-home misplaced sub-questions
+    // (e.g. Q6[6c,6d,6e] -> Q7[7c,7d,7e] when Q6 is a 1-mark MCQ and Q7 has empty 7c/7d/7e).
+    if (Array.isArray(allQuestions) && allQuestions.length > 0) {
+        let didMutateQuestions = false;
+        const hasUploadedQs = Boolean(
+            inputMarkingScheme &&
+            !inputMarkingSchemeCameFromDb &&
+            typeof inputMarkingScheme === 'object' &&
+            (inputMarkingScheme as any)?.questions
+        );
+        if (hasUploadedQs) {
+            const postSchemeReconcile = reconcileOrphanSubQuestionSplits(allQuestions, {
+                uploadedSchemeQuestions: (inputMarkingScheme as any).questions,
+            });
+            if (postSchemeReconcile.mergedCount > 0 || postSchemeReconcile.reboundCount > 0) {
+                console.log(
+                    `🔗 [POST-SCHEME-RECONCILE] Merged ${postSchemeReconcile.mergedCount} split orphan sub-question(s), rebound ${postSchemeReconcile.reboundCount} against uploaded marking scheme.`
+                );
+                didMutateQuestions = true;
+            }
+        }
+        const rehomeRes = rehomeMisplacedSubQuestions({
+            questions: allQuestions,
+            markingScheme: hasUploadedQs ? inputMarkingScheme : undefined,
         });
-        if (postSchemeReconcile.mergedCount > 0 || postSchemeReconcile.reboundCount > 0) {
+        if (rehomeRes.rehomedCount > 0) {
             console.log(
-                `🔗 [POST-SCHEME-RECONCILE] Merged ${postSchemeReconcile.mergedCount} split orphan sub-question(s), rebound ${postSchemeReconcile.reboundCount} against uploaded marking scheme.`
+                `🔀 [SUBQ-REHOME] Re-homed ${rehomeRes.rehomedCount} misplaced sub-question(s): ${rehomeRes.moves.map(m => `${m.from}->${m.to}(p${m.pages.join(',')})`).join(', ')}`
             );
+            didMutateQuestions = true;
+        }
+        if (didMutateQuestions) {
             classificationResult.questions = allQuestions;
             individualQuestions = extractQuestionsFromClassification(classificationResult, standardizedPages[0]?.originalFileName);
         }

@@ -2034,15 +2034,27 @@ function extractSessionFileRefs(session: any): Array<{ url: string; fileName: st
   return refs;
 }
 
-function extractOriginalUserPrompt(messages: any[]): string {
+function hasUploadAttachment(m: any): boolean {
+  if (!m || typeof m !== 'object') return false;
+  return Boolean(
+    (Array.isArray(m.pdfContexts) && m.pdfContexts.length > 0) ||
+    m.originalPdfLink ||
+    (Array.isArray(m.imageDataArray) && m.imageDataArray.length > 0) ||
+    m.imageLink ||
+    m.imageData ||
+    m.imageUrl
+  );
+}
+
+export function extractOriginalUserPrompt(messages: any[]): string {
   if (!Array.isArray(messages) || messages.length === 0) {
     return 'Uploaded document for analysis';
   }
   const boilerplateRegex =
-    /^(?:Retrying upload\.?|Marking with AI (?:using General Rubric|Mark Scheme)\b.*|Mark Paper Anyway\.?|Uploaded document for analysis|I have uploaded \d+ file\(s\) for analysis\.?)$/i;
+    /^(?:Retrying upload\.?|Marking with AI (?:using General Rubric|Mark Scheme)\b.*|Mark Paper Anyway\.?|Uploaded\s+(?:document|file|image|pdf)\b.*|I have uploaded \d+ file\(s\) for analysis\.?)$/i;
 
-  for (const m of messages) {
-    if (m?.role !== 'user') continue;
+  const uploadUserMsgs = messages.filter((m: any) => m?.role === 'user' && hasUploadAttachment(m));
+  for (const m of uploadUserMsgs) {
     const text = String(m?.content || '').trim();
     if (text && !boilerplateRegex.test(text)) {
       return text;
@@ -2203,7 +2215,7 @@ router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) =
     }
 
     // 2. Preserve original user prompt (do NOT wipe old messages before pipeline succeeds!)
-    const originalUserPrompt = extractOriginalUserPrompt(session.messages || []);
+    const originalUserPrompt = extractOriginalUserPrompt(getSessionMessages(session));
 
     // 3. Resolve owner identity so the persisted session stays owned by the original user (0 credits deducted!)
     const ownerUid = session.userId || 'anonymous';
@@ -2263,8 +2275,8 @@ router.post('/sessions/:sessionId/remark', async (req: Request, res: Response) =
     // so clicking Re-mark multiple times is 100% idempotent and never stacks duplicate results or retries.
     let updatedSession = await FirestoreService.getUnifiedSession(sessionId);
     let cleanedMessagesRemoved = 0;
-    if (shouldCleanup && updatedSession && Array.isArray(updatedSession.messages) && updatedSession.messages.length > 2) {
-      const msgs = updatedSession.messages;
+    const msgs = updatedSession ? getSessionMessages(updatedSession) : [];
+    if (shouldCleanup && updatedSession && msgs.length > 2) {
       const lastAiIdx = [...msgs].map((m: any, idx: number) => ({ m, idx })).reverse().find(({ m }) => m?.role === 'assistant')?.idx ?? -1;
       const matchingUserIdx = lastAiIdx > 0
         ? [...msgs.slice(0, lastAiIdx)].map((m: any, idx: number) => ({ m, idx })).reverse().find(({ m }) => m?.role === 'user')?.idx ?? -1

@@ -24,13 +24,31 @@ import { compileMarkingPolicy } from './stages/PolicyCompiler.js';
 import { parseUploadedMarkScheme, resolveSchemeResolution, attachExaminerReportInsights } from './stages/SchemeResolver.js';
 import { executeMarkingTasksBatch } from './stages/TaskAndMarkingRunner.js';
 import { updatePipelineCacheAfterRemark } from './MarkingPersistenceService.js';
-import { isPageInScope, isQuestionInScope, isSystemGeneratedCustomText } from './MarkingScopeUtils.js';
+import { isPageInScope, isQuestionInScope, isSystemGeneratedCustomText, parseMarkingScope, type MarkingScope } from './MarkingScopeUtils.js';
+import { rehomeMisplacedSubQuestions } from './stages/ClassificationMappingStage.js';
 import { verifySchemeAlignment } from './SchemeAlignmentVerifier.js';
 import { reconcileAndValidatePaperBudgets } from '../../domain/marking/QuestionBudgetResolver.js';
 import { normalizeFullPaperCode } from '../../domain/curriculum/index.js';
 import { dispatchAutoCatalogJob } from './catalog/AutoCatalogEngine.js';
 
 export type RemarkTargetAction = 'FULL_PAPER_REMARK' | 'PATCH_QUESTION' | 'RELABEL_SINGLE_QUESTION';
+
+/**
+ * Prevents conversational instructions inside a targeted `PATCH_QUESTION` remark
+ * (e.g. "including pages attached to Q6") from creating a paper-wide `Q1–Q6` scope
+ * or triggering `SCOPED-DENOMINATOR` stripping of unattempted sub-parts.
+ */
+export function resolveRemarkEffectiveScope(params: {
+    remarkTargetAction: RemarkTargetAction;
+    incomingScope: MarkingScope | null;
+    cachedScope: MarkingScope | null;
+}): MarkingScope | null {
+    if (params.remarkTargetAction === 'PATCH_QUESTION') {
+        if (params.incomingScope?.type === 'attempted_only') return params.incomingScope;
+        return params.cachedScope?.type === 'attempted_only' ? params.cachedScope : null;
+    }
+    return params.incomingScope || params.cachedScope || null;
+}
 
 /**
  * Recovers prior sibling question results for a surgical `PATCH_QUESTION` remark even when
@@ -79,12 +97,14 @@ export function resolveRemarkTaskPagesForTargetQuestion(params: {
     targetQNum: string;
     allPagesOcrData: Array<{ pageIndex?: number; ocrData?: { text?: string; mathBlocks?: any[] } }>;
     standardizedPages: Array<{ pageIndex?: number; imageData?: string }>;
+    customText?: string;
 }): boolean {
     const { task, targetQNum, allPagesOcrData = [], standardizedPages = [] } = params;
     const cleanTarget = String(targetQNum || '').trim().replace(/^Q/i, '').replace(/^0+(?=\d)/, '');
     if (!task || !cleanTarget || !Array.isArray(allPagesOcrData) || allPagesOcrData.length === 0) {
         return false;
     }
+    const targetBase = getBaseQuestionNumber(cleanTarget) || cleanTarget;
     const escaped = cleanTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const explicitQRegex = new RegExp(
         `total\\s+for\\s+question\\s+0*${escaped}(?:\\b|=)|\\bquestion\\s+0*${escaped}\\b`,
@@ -109,29 +129,124 @@ export function resolveRemarkTaskPagesForTargetQuestion(params: {
             return blankFillerRegex.test(text) || text.length < 40;
         });
 
-    if (!currentLooksBlankOrWrong) return false;
+    if (currentLooksBlankOrWrong) {
+        const matchedOcr = allPagesOcrData.find((p, i) => {
+            const pIdx = Number(p?.pageIndex ?? i);
+            const text = String(p?.ocrData?.text || '').trim();
+            if (!text || blankFillerRegex.test(text)) return false;
+            if (/\bplease\s+check\s+the\s+examination\s+details\b/i.test(text)) return false;
+            return explicitQRegex.test(text) && pIdx >= 0 && pIdx < standardizedPages.length;
+        });
+        if (!matchedOcr) return false;
 
-    const matchedOcr = allPagesOcrData.find((p, i) => {
-        const pIdx = Number(p?.pageIndex ?? i);
-        const text = String(p?.ocrData?.text || '').trim();
-        if (!text || blankFillerRegex.test(text)) return false;
-        if (/\bplease\s+check\s+the\s+examination\s+details\b/i.test(text)) return false;
-        return explicitQRegex.test(text) && pIdx >= 0 && pIdx < standardizedPages.length;
+        const matchedPageIdx = Number(matchedOcr.pageIndex ?? allPagesOcrData.indexOf(matchedOcr));
+        const matchedStd = standardizedPages.find((p, i) => Number(p?.pageIndex ?? i) === matchedPageIdx) || standardizedPages[matchedPageIdx];
+        if (!matchedStd) return false;
+
+        task.sourcePages = [matchedPageIdx];
+        task.pageIndex = matchedPageIdx;
+        task.images = matchedStd.imageData ? [matchedStd.imageData] : [];
+        task.imageData = matchedStd.imageData || '';
+        task.mathBlocks = Array.isArray(matchedOcr.ocrData?.mathBlocks) ? matchedOcr.ocrData!.mathBlocks : [];
+        task.subQuestionPageMap = { [cleanTarget]: [matchedPageIdx] };
+        console.log(
+            `🩹 [REMARK-PAGE-REPAIR] Re-targeted Q${cleanTarget} from [${currentPages.join(', ')}] (blank/filler) to page index ${matchedPageIdx}.`
+        );
+        return true;
+    }
+
+    // Composite missing-sub-part page rescue:
+    // If a composite question (e.g. Q7 with 7a..7e) already has some work on its current pages
+    // (e.g. 7a/7b) but other sub-parts (e.g. 7c/7d/7e) have zero student work, scan forward
+    // through contiguous non-blank pages (stopping before Question N+1) and attach any pages
+    // matching the missing sub-part headers or continuations.
+    const subKeys = Array.from(
+        new Set([
+            ...Object.keys(task.markingScheme?.subQuestionMaxScores || {}),
+            ...Object.keys(task.subQuestionPageMap || {}),
+        ])
+    )
+        .map((k) => String(k || '').trim())
+        .filter((k) => k && k !== targetBase && k.startsWith(targetBase) && /^[a-z]/i.test(k.slice(targetBase.length)));
+    if (subKeys.length < 2) return false;
+
+    const segResults: any[] = Array.isArray(task.aiSegmentationResults) ? task.aiSegmentationResults : [];
+    const missingSubs = subKeys.filter((sk) => {
+        const partSuffix = sk.slice(targetBase.length).toLowerCase();
+        const hasSeg = segResults.some((s) => {
+            const lbl = String(s?.subQuestionLabel || '').trim().toLowerCase();
+            return (lbl === sk.toLowerCase() || lbl === partSuffix) && String(s?.content || '').trim().length > 0;
+        });
+        if (hasSeg) return false;
+        const workStr = String(task.classificationStudentWork || '');
+        const sectionRe = new RegExp(`\\[SUB-QUESTION\\s+${sk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]([\\s\\S]*?)(?=\\[SUB-QUESTION|$)`, 'i');
+        const m = workStr.match(sectionRe);
+        return !(m && m[1] && m[1].trim().length > 10);
     });
-    if (!matchedOcr) return false;
+    if (missingSubs.length === 0) return false;
 
-    const matchedPageIdx = Number(matchedOcr.pageIndex ?? allPagesOcrData.indexOf(matchedOcr));
-    const matchedStd = standardizedPages.find((p, i) => Number(p?.pageIndex ?? i) === matchedPageIdx) || standardizedPages[matchedPageIdx];
-    if (!matchedStd) return false;
+    const maxCurrentPage = Math.max(...currentPages);
+    const nextBaseNum = parseInt(targetBase, 10) + 1;
+    const nextQuestionHeaderRe = Number.isInteger(nextBaseNum)
+        ? new RegExp(`(?:^|\\n)\\s*(?:question\\s+${nextBaseNum}\\b|q\\.?\\s*${nextBaseNum}\\b|${nextBaseNum}\\s+[A-Z])`, 'i')
+        : null;
 
-    task.sourcePages = [matchedPageIdx];
-    task.pageIndex = matchedPageIdx;
-    task.images = matchedStd.imageData ? [matchedStd.imageData] : [];
-    task.imageData = matchedStd.imageData || '';
-    task.mathBlocks = Array.isArray(matchedOcr.ocrData?.mathBlocks) ? matchedOcr.ocrData!.mathBlocks : [];
-    task.subQuestionPageMap = { [cleanTarget]: [matchedPageIdx] };
+    const currentSet = new Set(currentPages);
+    const addedPages: number[] = [];
+    const hasStdPage = (pIdx: number): boolean =>
+        standardizedPages.some((sp, idx) => Number(sp?.pageIndex ?? idx) === pIdx);
+    const sortedOcr = [...allPagesOcrData]
+        .map((p, i) => ({ p, pageIndex: Number(p?.pageIndex ?? i) }))
+        .filter((x) => Number.isFinite(x.pageIndex) && x.pageIndex >= 0 && hasStdPage(x.pageIndex))
+        .sort((a, b) => a.pageIndex - b.pageIndex);
+
+    const assignedSubMap: Record<string, number[]> = { ...(task.subQuestionPageMap || {}) };
+    let lastMatchedMissingSub: string | null = null;
+    for (const { p, pageIndex } of sortedOcr) {
+        if (pageIndex <= maxCurrentPage || currentSet.has(pageIndex)) continue;
+        const text = String(p?.ocrData?.text || '').trim();
+        if (blankFillerRegex.test(text) || /\bplease\s+check\s+the\s+examination\s+details\b/i.test(text)) continue;
+        if (nextQuestionHeaderRe && nextQuestionHeaderRe.test(text)) break;
+        if (text.length < 60) continue;
+
+        let matchedSubOnPage: string | null = null;
+        for (const sk of missingSubs) {
+            const suffix = sk.slice(targetBase.length).toLowerCase();
+            const subHeaderRe = new RegExp(`\\(\\s*${suffix}\\s*\\)|\\b${targetBase}\\s*\\(?\\s*${suffix}\\s*\\)?\\b`, 'i');
+            if (subHeaderRe.test(text)) {
+                matchedSubOnPage = sk;
+                break;
+            }
+        }
+        if (matchedSubOnPage) {
+            lastMatchedMissingSub = matchedSubOnPage;
+            addedPages.push(pageIndex);
+            assignedSubMap[matchedSubOnPage] = Array.from(
+                new Set([...(assignedSubMap[matchedSubOnPage] || []).filter((px) => !currentSet.has(px)), pageIndex])
+            ).sort((a, b) => a - b);
+        } else if (lastMatchedMissingSub && pageIndex === (addedPages[addedPages.length - 1] ?? maxCurrentPage) + 1) {
+            // Contiguous continuation page of the previous rescued sub-part (e.g. Q7e page 2)
+            addedPages.push(pageIndex);
+            assignedSubMap[lastMatchedMissingSub] = Array.from(
+                new Set([...(assignedSubMap[lastMatchedMissingSub] || []).filter((px) => !currentSet.has(px)), pageIndex])
+            ).sort((a, b) => a - b);
+        }
+    }
+
+    if (addedPages.length === 0) return false;
+
+    const mergedPages = Array.from(new Set([...currentPages, ...addedPages])).sort((a, b) => a - b);
+    task.sourcePages = mergedPages;
+    task.images = mergedPages
+        .map((pIdx) => (standardizedPages.find((sp, i) => Number(sp?.pageIndex ?? i) === pIdx) || standardizedPages[pIdx])?.imageData)
+        .filter(Boolean);
+    task.mathBlocks = mergedPages.flatMap((pIdx) => {
+        const entry = allPagesOcrData.find((p, i) => Number(p?.pageIndex ?? i) === pIdx);
+        return Array.isArray(entry?.ocrData?.mathBlocks) ? entry!.ocrData!.mathBlocks : [];
+    });
+    task.subQuestionPageMap = assignedSubMap;
     console.log(
-        `🩹 [REMARK-PAGE-REPAIR] Re-targeted Q${cleanTarget} from [${currentPages.join(', ')}] (blank/filler) to page index ${matchedPageIdx}.`
+        `🩹 [REMARK-COMPOSITE-RESCUE] Expanded Q${cleanTarget} pages [${currentPages.join(', ')}] -> [${mergedPages.join(', ')}] for missing sub-part(s) [${missingSubs.join(', ')}].`
     );
     return true;
 }
@@ -522,7 +637,7 @@ export class RemarkPipelineService {
         const remarkInstructionProfile = resolvedCustomText
             ? remarkPolicy.profile
             : (cacheData?.userInstructionProfile || null);
-        const remarkScope = remarkPolicy.scope;
+        let remarkScope = remarkPolicy.scope;
 
         // 2. Resolve Target Rubric: Either Custom Uploaded Mark Scheme OR Official Past Paper
         progressCallback(createProgressData(1, 'Fetching & validating mark scheme...', REMARK_STEPS));
@@ -652,6 +767,11 @@ export class RemarkPipelineService {
             targetQNum,
             existingQuestions: preRemarkExtractedQuestions,
             paperTitle: options.paperTitle
+        });
+        remarkScope = resolveRemarkEffectiveScope({
+            remarkTargetAction,
+            incomingScope: incomingRemarkInstruction ? parseMarkingScope(incomingRemarkInstruction) : null,
+            cachedScope: cacheData?.userInstructionProfile?.scope || null,
         });
 
         if (targetQNum && remarkTargetAction === 'RELABEL_SINGLE_QUESTION') {
@@ -874,6 +994,19 @@ export class RemarkPipelineService {
             }
         });
 
+        // Self-heal any misplaced sub-questions from earlier cached classification (e.g. 6c/6d/6e -> 7c/7d/7e)
+        if (Array.isArray(classificationResult?.questions) && classificationResult.questions.length >= 2) {
+            const rehomeRes = rehomeMisplacedSubQuestions({
+                questions: classificationResult.questions,
+                markingScheme: effectiveCustomScheme || markingSchemesMap,
+            });
+            if (rehomeRes.rehomedCount > 0) {
+                console.log(
+                    `🔀 [REMARK-SUBQ-REHOME] Re-homed ${rehomeRes.rehomedCount} misplaced sub-question(s): ${rehomeRes.moves.map(m => `${m.from}->${m.to}(p${m.pages.join(',')})`).join(', ')}`
+                );
+            }
+        }
+
         let markingTasks = createMarkingTasksFromClassification(
             classificationResult,
             allPagesOcrData,
@@ -900,6 +1033,7 @@ export class RemarkPipelineService {
                         targetQNum,
                         allPagesOcrData,
                         standardizedPages,
+                        customText: incomingRemarkInstruction,
                     });
                 });
                 markingTasks = patchedTasks;
