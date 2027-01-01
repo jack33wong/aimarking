@@ -168,9 +168,19 @@ export class AnnotationLinker {
                 const targetText = this.normalizeForRescue(rescueSource);
                 const isTooShort = targetText.length < 2;
                 const isRiskOfFalsePositive = !isMcqSelection && targetText.length < 4 && /^[a-z]?[0-9]+$/.test(targetText);
+                const linePageMatch = typeof lineId === 'string' ? lineId.match(/^p(\d+)_/) : null;
+                const expectedPageIndex = linePageMatch
+                    ? parseInt(linePageMatch[1], 10)
+                    : (sourceStep?.pageIndex !== undefined ? Number(sourceStep.pageIndex) : primaryPage);
 
                 if (!isTooShort && !isRiskOfFalsePositive) {
                     const candidates = allOcrBlocks.filter(b => {
+                        const bPageMatch = typeof b.id === 'string' ? b.id.match(/^p(\d+)_/) : null;
+                        const bPage = b.pageIndex !== undefined
+                            ? Number(b.pageIndex)
+                            : (bPageMatch ? parseInt(bPageMatch[1], 10) : 0);
+                        if (bPage !== expectedPageIndex) return false;
+
                         const bY = b.coordinates?.y ?? b.bbox?.[1];
                         if (bY === undefined || !ZoneUtils.isPointInZone(bY, zoneData, 0)) return false;
                         if ((b.text || '').includes('[PRINTED_INSTRUCTION')) return false;
@@ -188,10 +198,7 @@ export class AnnotationLinker {
                             }
                         }
 
-                        const bText = this.normalizeForRescue(b.text || "");
-                        const ocrContainsStudent = bText.includes(targetText);
-                        const studentContainsOcr = targetText.includes(bText) && bText.length > 3;
-                        return ocrContainsStudent || studentContainsOcr;
+                        return this.isValidLinkerRescueMatch(rescueSource, b.text || "", isMcqSelection);
                     });
 
                     if (candidates.length > 0) {
@@ -631,6 +638,50 @@ export class AnnotationLinker {
     public static normalizeForRescue(text: string): string {
         if (!text) return "";
         return text.toLowerCase().replace(/\s+/g, '').replace(/\\times/g, 'x').replace(/×/g, 'x').replace(/\*/g, 'x').replace(/[^a-z0-9.]/g, '');
+    }
+
+    /**
+     * Guards LINKER-RESCUE against false single-word substring snaps (e.g. a 9-word sentence
+     * "Price discrimination occurs when consumers pay different prices" snapping to "prices").
+     */
+    public static isValidLinkerRescueMatch(studentText: string, ocrText: string, isMcqSelection: boolean): boolean {
+        const targetText = this.normalizeForRescue(studentText);
+        const bText = this.normalizeForRescue(ocrText);
+        if (!targetText || !bText) return false;
+
+        if (bText.includes(targetText)) return true;
+        if (!(targetText.includes(bText) && bText.length > 3)) return false;
+
+        if (!isMcqSelection) {
+            const studentWords = String(studentText || '').toLowerCase().match(/[a-z0-9]{2,}/g) || [];
+            if (studentWords.length >= 4) {
+                const stopwords = new Set([
+                    'the', 'and', 'for', 'that', 'with', 'this', 'from', 'have', 'will', 'into',
+                    'than', 'then', 'they', 'them', 'their', 'there', 'when', 'what', 'which',
+                    'where', 'while', 'also', 'such', 'only', 'more', 'most', 'some', 'many',
+                    'very', 'could', 'would', 'should', 'because', 'since', 'these', 'those',
+                    'about', 'other', 'being', 'been', 'were', 'does', 'can', 'may', 'are',
+                    'was', 'has', 'had', 'not', 'but', 'all', 'any', 'one', 'two', 'its', 'our',
+                    'who', 'how',
+                ]);
+                const extractSubstantive = (txt: string) =>
+                    new Set(
+                        (String(txt || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter(
+                            w => !stopwords.has(w)
+                        )
+                    );
+                const studentSubstantive = extractSubstantive(studentText);
+                const ocrSubstantive = extractSubstantive(ocrText);
+                let sharedCount = 0;
+                for (const tok of ocrSubstantive) {
+                    if (studentSubstantive.has(tok)) sharedCount++;
+                }
+                const overlapRatio = sharedCount / Math.max(1, studentSubstantive.size);
+                const charRatio = bText.length / Math.max(1, targetText.length);
+                return sharedCount >= 2 || overlapRatio >= 0.35 || charRatio >= 0.35;
+            }
+        }
+        return true;
     }
 
     public static getEffectiveZone(subQuestion: string, zonesMap: any, pageIndex: number) {

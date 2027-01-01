@@ -537,7 +537,11 @@ ${subQBreakdown}`;
             return `  [Additional Examiner Guidance]:\n` + lines.map(l => `  * ${l}`).join('\n') + '\n';
         };
 
-        const formatLevelsAndIndicative = (levels?: any[], indicativeContent?: any[]): string => {
+        const formatLevelsAndIndicative = (
+            levels?: any[],
+            indicativeContent?: any[],
+            extra?: { indicativeStandard?: string; aoContentBullets?: any; dualAoBreakdown?: any }
+        ): string => {
             let block = '';
             if (Array.isArray(levels) && levels.length > 0) {
                 block += `  [LEVEL DESCRIPTORS]\n`;
@@ -560,6 +564,24 @@ ${subQBreakdown}`;
                 indicativeContent.forEach((pt: any) => {
                     block += `  * ${typeof pt === 'string' ? pt : JSON.stringify(pt)}\n`;
                 });
+            }
+            if (extra?.indicativeStandard && String(extra.indicativeStandard).trim()) {
+                block += `  [INDICATIVE STANDARD]\n  * ${String(extra.indicativeStandard).trim()}\n`;
+            }
+            if (Array.isArray(extra?.aoContentBullets) && extra.aoContentBullets.length > 0) {
+                block += `  [AO CONTENT BULLETS]\n`;
+                extra.aoContentBullets.forEach((pt: any) => {
+                    block += `  * ${typeof pt === 'string' ? pt : JSON.stringify(pt)}\n`;
+                });
+            }
+            if (extra?.dualAoBreakdown && typeof extra.dualAoBreakdown === 'object') {
+                const entries = Object.entries(extra.dualAoBreakdown).filter(([, v]) => v !== undefined && v !== null);
+                if (entries.length > 0) {
+                    block += `  [AO BREAKDOWN]\n`;
+                    entries.forEach(([k, v]) => {
+                        block += `  * ${k}: ${typeof v === 'string' || typeof v === 'number' ? v : JSON.stringify(v)}\n`;
+                    });
+                }
             }
             return block;
         };
@@ -611,6 +633,22 @@ ${subQBreakdown}`;
                     (!Array.isArray(rawSubEntry) && rawSubEntry?.guidance ? rawSubEntry.guidance : undefined) ||
                     subMeta.guidance;
 
+                const isSingleSelfKey =
+                    subQuestions.length === 1 &&
+                    cleanSubKey(subQuestions[0]) === cleanSubKey(String(normalizedScheme.questionNumber || ''));
+                const topLevels = anyScheme.levels || anyScheme.levelDescriptors || anyScheme.bands;
+                const effectiveSubLevels = (Array.isArray(subMeta.levels) && subMeta.levels.length > 0)
+                    ? subMeta.levels
+                    : (isSingleSelfKey ? topLevels : undefined);
+                const effectiveSubIndicative = subMeta.indicativeContent || (isSingleSelfKey ? anyScheme.indicativeContent : undefined);
+                const effectiveSubParadigm = subMeta.paradigm || (isSingleSelfKey ? anyScheme.paradigm : undefined);
+                const effectiveSubGuidance = subGuidance || (isSingleSelfKey ? anyScheme.guidance : undefined);
+                const effectiveSubExtra = {
+                    indicativeStandard: subMeta.indicativeStandard || (isSingleSelfKey ? anyScheme.indicativeStandard : undefined),
+                    aoContentBullets: subMeta.aoContentBullets || (isSingleSelfKey ? anyScheme.aoContentBullets : undefined),
+                    dualAoBreakdown: subMeta.dualAoBreakdown || (isSingleSelfKey ? anyScheme.dualAoBreakdown : undefined),
+                };
+
                 output += `[${displaySubQ}]`;
                 const spagMax = Number(subMeta.spagMaxMarks || (!Array.isArray(rawSubEntry) ? rawSubEntry?.spagMaxMarks : 0) || 0);
                 const contentMax = Number(subMeta.contentMaxMarks || (!Array.isArray(rawSubEntry) ? rawSubEntry?.contentMaxMarks : 0) || 0);
@@ -619,12 +657,18 @@ ${subQBreakdown}`;
                 } else if (maxScore) {
                     output += ` [MAX SCORE: ${maxScore}]`;
                 }
-                if (subMeta.paradigm) output += ` [PARADIGM: ${subMeta.paradigm}]`;
+                if (effectiveSubParadigm) output += ` [PARADIGM: ${effectiveSubParadigm}]`;
                 output += '\n';
 
-                const hasLevels = Array.isArray(subMeta.levels) && subMeta.levels.length > 0;
-                if (hasLevels || subMeta.indicativeContent) {
-                    output += formatLevelsAndIndicative(subMeta.levels, subMeta.indicativeContent);
+                const hasLevels = Array.isArray(effectiveSubLevels) && effectiveSubLevels.length > 0;
+                if (
+                    hasLevels ||
+                    effectiveSubIndicative ||
+                    effectiveSubExtra.indicativeStandard ||
+                    (Array.isArray(effectiveSubExtra.aoContentBullets) && effectiveSubExtra.aoContentBullets.length > 0) ||
+                    effectiveSubExtra.dualAoBreakdown
+                ) {
+                    output += formatLevelsAndIndicative(effectiveSubLevels, effectiveSubIndicative, effectiveSubExtra);
                 }
 
                 if (spagMax > 0) {
@@ -650,8 +694,8 @@ ${subQBreakdown}`;
                     }
                 }
 
-                if (subGuidance) {
-                    output += formatGuidanceBlock(subGuidance);
+                if (effectiveSubGuidance) {
+                    output += formatGuidanceBlock(effectiveSubGuidance);
                 }
 
                 output += '\n';
@@ -668,9 +712,21 @@ ${subQBreakdown}`;
             if (anyScheme.paradigm) output += ` [PARADIGM: ${anyScheme.paradigm}]`;
             output += '\n';
 
-            const hasStandaloneLevels = Array.isArray(anyScheme.levels) && anyScheme.levels.length > 0;
-            if (hasStandaloneLevels || anyScheme.indicativeContent) {
-                output += formatLevelsAndIndicative(anyScheme.levels, anyScheme.indicativeContent);
+            const standaloneLevels = anyScheme.levels || anyScheme.levelDescriptors || anyScheme.bands;
+            const hasStandaloneLevels = Array.isArray(standaloneLevels) && standaloneLevels.length > 0;
+            const standaloneExtra = {
+                indicativeStandard: anyScheme.indicativeStandard,
+                aoContentBullets: anyScheme.aoContentBullets,
+                dualAoBreakdown: anyScheme.dualAoBreakdown,
+            };
+            if (
+                hasStandaloneLevels ||
+                anyScheme.indicativeContent ||
+                standaloneExtra.indicativeStandard ||
+                (Array.isArray(standaloneExtra.aoContentBullets) && standaloneExtra.aoContentBullets.length > 0) ||
+                standaloneExtra.dualAoBreakdown
+            ) {
+                output += formatLevelsAndIndicative(standaloneLevels, anyScheme.indicativeContent, standaloneExtra);
             }
 
             if (standaloneSpagMax > 0) {
@@ -730,6 +786,22 @@ ${subQBreakdown}`;
             output.includes('[LEVEL DESCRIPTORS]') ||
             Boolean((normalizedScheme as any)?.levels);
         const totalSchemeMarks = Number(normalizedScheme.totalMarks || 0);
+        const hasFormattedCriteria =
+            output.includes('[LEVEL DESCRIPTORS]') ||
+            output.includes('[INDICATIVE CONTENT]') ||
+            output.includes('[INDICATIVE STANDARD]') ||
+            output.includes('[AO CONTENT BULLETS]') ||
+            output.includes('[AO BREAKDOWN]') ||
+            output.includes('[MARK POINTS') ||
+            output.includes('[Additional Examiner Guidance]') ||
+            output.includes('[SPaG RUBRIC') ||
+            output.includes('FINAL ANSWER:') ||
+            /^\s*-\s+\S/m.test(output);
+        if (!normalizedScheme.isGeneric && totalSchemeMarks > 0 && !hasFormattedCriteria) {
+            console.warn(
+                `⚠️ [MS-FORMAT-EMPTY] Q${normalizedScheme.questionNumber} (max=${totalSchemeMarks}) rendered 0 criteria lines in [OFFICIAL SCHEME]. Keys: ${Object.keys(anyScheme || {}).join(', ')}`
+            );
+        }
 
         if (options?.omitOfficialInstructions) {
             return `[OFFICIAL SCHEME]\n${output.trim()}`.trim();

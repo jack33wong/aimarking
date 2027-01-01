@@ -193,7 +193,8 @@ export function normalizeMarkingScheme(input: any): NormalizedMarkingScheme | nu
       guidance: input.guidance || questionMarksData?.guidance,
       subQuestionGuidanceMap: input.subQuestionGuidanceMap || questionMarksData?.subQuestionGuidanceMap,
       scoringType: input.scoringType || questionMarksData?.scoringType,
-      levels: input.levels || questionMarksData?.levels || questionMarksData?.levelDescriptors,
+      paradigm: input.paradigm || questionMarksData?.paradigm,
+      levels: input.levels || questionMarksData?.levels || questionMarksData?.levelDescriptors || questionMarksData?.bands,
       indicativeContent: input.indicativeContent || questionMarksData?.indicativeContent,
       indicativeStandard: input.indicativeStandard || questionMarksData?.indicativeStandard,
       aoContentBullets: input.aoContentBullets || questionMarksData?.aoContentBullets,
@@ -220,7 +221,17 @@ export function normalizeMarkingScheme(input: any): NormalizedMarkingScheme | nu
       totalMarks: input.match.marks || 0,
       questionNumber: input.match.questionNumber || '1',
       questionLevelAnswer: input.answer || input.match.answer || input.match.markingScheme.answer,
-      parentQuestionMarks: input.match.parentQuestionMarks || input.match.marks
+      parentQuestionMarks: input.match.parentQuestionMarks || input.match.marks,
+      subQuestionMetadata: input.subQuestionMetadata || input.match.subQuestionMetadata,
+      subQuestionGuidanceMap: input.subQuestionGuidanceMap || input.match.subQuestionGuidanceMap,
+      guidance: input.guidance || input.match.guidance,
+      scoringType: input.scoringType || input.match.scoringType,
+      paradigm: input.paradigm || input.match.paradigm,
+      levels: input.levels || input.match.levels || input.match.levelDescriptors || input.match.bands,
+      indicativeContent: input.indicativeContent || input.match.indicativeContent,
+      indicativeStandard: input.indicativeStandard || input.match.indicativeStandard,
+      aoContentBullets: input.aoContentBullets || input.match.aoContentBullets,
+      dualAoBreakdown: input.dualAoBreakdown || input.match.dualAoBreakdown,
     };
     return expandMarkingScheme(normalized);
   }
@@ -234,7 +245,17 @@ export function normalizeMarkingScheme(input: any): NormalizedMarkingScheme | nu
       subQuestionMarks: input.subQuestionMarks,
       subQuestionMaxScores: input.subQuestionMaxScores,
       subQuestionAnswersMap: input.subQuestionAnswersMap,
-      parentQuestionMarks: input.parentQuestionMarks || input.totalMarks
+      parentQuestionMarks: input.parentQuestionMarks || input.totalMarks,
+      subQuestionMetadata: input.subQuestionMetadata,
+      subQuestionGuidanceMap: input.subQuestionGuidanceMap,
+      guidance: input.guidance,
+      scoringType: input.scoringType,
+      paradigm: input.paradigm,
+      levels: input.levels || input.levelDescriptors || input.bands,
+      indicativeContent: input.indicativeContent,
+      indicativeStandard: input.indicativeStandard,
+      aoContentBullets: input.aoContentBullets,
+      dualAoBreakdown: input.dualAoBreakdown,
     };
     return expandMarkingScheme(normalized);
   }
@@ -471,6 +492,7 @@ export class MarkingInstructionService {
 
     // 2. Establish Per-Page Spatial Fences (The "Iron Dome" for Text)
     const pageFences = new Map<number, { minValidY: number; maxValidY: number }>();
+    const targetHeaderYByPage = new Map<number, number>();
     let hasSeenBaseQ = false;
 
     if (normalizedTargetBase) {
@@ -486,8 +508,13 @@ export class MarkingInstructionService {
             hasSeenBaseQ = true;
             const startY = Math.max(0, b._y - 5);
             fence.minValidY = fence.minValidY === 0 ? startY : Math.min(fence.minValidY, startY);
+            if (!targetHeaderYByPage.has(pageIdx) || b._y < targetHeaderYByPage.get(pageIdx)!) {
+              targetHeaderYByPage.set(pageIdx, b._y);
+            }
           } else if (hasSeenBaseQ && b._y > fence.minValidY) {
-            if (b._y < fence.maxValidY) {
+            const targetHeaderY = targetHeaderYByPage.get(pageIdx);
+            const isSameRowChoiceBoxPeer = targetHeaderY !== undefined && (b._y - targetHeaderY) < 150;
+            if (!isSameRowChoiceBoxPeer && b._y < fence.maxValidY) {
               fence.maxValidY = b._y;
             }
           }
@@ -527,6 +554,45 @@ export class MarkingInstructionService {
     if (result.length === 0 && sortedBlocks.length > 0) {
       console.warn(`⚠️ [SANITIZE-OCR] Fence pass eliminated all ${sortedBlocks.length} blocks for Q${normalizedTargetBase || baseQNum || 'Unknown'} — falling back to unfenced pass.`);
       result = filterPass(false);
+    } else if (sortedBlocks.length > 0 && normalizedTargetBase) {
+      // Per-page fail-safe: if fencing wiped all non-instruction content blocks on a page that
+      // originally had content (e.g. choice-box header collision), restore that page unfenced.
+      const unfenced = filterPass(false);
+      const isNonInstr = (b: any) => !String(b?.text || '').includes('[PRINTED_INSTRUCTION');
+      const fencedByPage = new Map<number, any[]>();
+      const unfencedByPage = new Map<number, any[]>();
+      for (const b of result) {
+        const pIdx = Number((b as any)?.pageIndex ?? 0);
+        if (!fencedByPage.has(pIdx)) fencedByPage.set(pIdx, []);
+        fencedByPage.get(pIdx)!.push(b);
+      }
+      for (const b of unfenced) {
+        const pIdx = Number((b as any)?.pageIndex ?? 0);
+        if (!unfencedByPage.has(pIdx)) unfencedByPage.set(pIdx, []);
+        unfencedByPage.get(pIdx)!.push(b);
+      }
+      const rescuedPages = new Set<number>();
+      for (const [pIdx, pUnfenced] of unfencedByPage.entries()) {
+        const unfencedContentCount = pUnfenced.filter(isNonInstr).length;
+        const fencedContentCount = (fencedByPage.get(pIdx) || []).filter(isNonInstr).length;
+        if (unfencedContentCount > 0 && fencedContentCount === 0) {
+          rescuedPages.add(pIdx);
+          console.warn(
+            `⚠️ [SANITIZE-OCR] Per-page fence eliminated all content blocks on page ${pIdx} for Q${normalizedTargetBase || baseQNum || 'Unknown'} — restoring page unfenced.`
+          );
+        }
+      }
+      if (rescuedPages.size > 0) {
+        const merged: any[] = [];
+        const allPages = Array.from(new Set([...fencedByPage.keys(), ...unfencedByPage.keys()])).sort((a, b) => a - b);
+        for (const pIdx of allPages) {
+          const pageBlocks = rescuedPages.has(pIdx)
+            ? (unfencedByPage.get(pIdx) || [])
+            : (fencedByPage.get(pIdx) || []);
+          merged.push(...pageBlocks);
+        }
+        result = merged;
+      }
     }
 
     return result;

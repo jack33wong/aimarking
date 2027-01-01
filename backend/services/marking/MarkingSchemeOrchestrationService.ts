@@ -106,6 +106,108 @@ export function parseExamPaperHint(examPaperHint?: string): { paperCode?: string
   return parseExamPaperHintCanonical(examPaperHint);
 }
 
+const UNNUMBERED_MS_STOPWORDS = new Set([
+  'the', 'and', 'for', 'that', 'with', 'this', 'from', 'have', 'will', 'into', 'than', 'then',
+  'they', 'them', 'their', 'there', 'when', 'what', 'which', 'where', 'while', 'also', 'such',
+  'only', 'more', 'most', 'some', 'many', 'very', 'could', 'would', 'should', 'because', 'since',
+  'these', 'those', 'about', 'other', 'being', 'been', 'were', 'does', 'both', 'each', 'over',
+  'under', 'between', 'after', 'before', 'high', 'higher', 'low', 'lower', 'question', 'answer',
+  'marks', 'mark', 'level', 'candidate', 'response', 'students', 'student', 'explain', 'evaluate',
+  'discuss', 'analyse', 'analyze', 'credit', 'award', 'points', 'point', 'content', 'indicative',
+]);
+
+function extractSubstantiveTokens(text: string): Set<string> {
+  const tokens = new Set<string>();
+  const matches = String(text || '').toLowerCase().match(/[a-z0-9]{4,}/g) || [];
+  for (const tok of matches) {
+    if (!UNNUMBERED_MS_STOPWORDS.has(tok)) {
+      tokens.add(tok);
+    }
+  }
+  return tokens;
+}
+
+function collectSchemeEntryText(qObj: any): string {
+  if (!qObj || typeof qObj !== 'object') return '';
+  const parts: string[] = [];
+  const pushText = (val: any) => {
+    if (typeof val === 'string' && val.trim()) parts.push(val);
+    else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string' && item.trim()) parts.push(item);
+        else if (item && typeof item === 'object') {
+          if (item.answer) parts.push(String(item.answer));
+          if (item.comments) parts.push(String(item.comments));
+          if (item.guidance) parts.push(String(item.guidance));
+          if (item.descriptor) parts.push(String(item.descriptor));
+          if (item.description) parts.push(String(item.description));
+          if (Array.isArray(item.descriptors)) parts.push(item.descriptors.join(' '));
+        }
+      }
+    }
+  };
+  pushText(qObj.questionText);
+  pushText(qObj.indicativeContent);
+  pushText(qObj.indicativeStandard);
+  pushText(qObj.aoContentBullets);
+  pushText(qObj.marks);
+  pushText(qObj.answer);
+  pushText(qObj.guidance);
+  pushText(qObj.levels);
+  pushText(qObj.levelDescriptors);
+  pushText(qObj.bands);
+  return parts.join(' ');
+}
+
+export function matchUnnumberedUploadedSchemeKeyByContent(params: {
+  allQuestions: Record<string, any>;
+  studentContextText: string;
+  alreadyNumberMatchedKeys?: Set<string>;
+  studentMarksHint?: number;
+}): string | null {
+  const { allQuestions, studentContextText, alreadyNumberMatchedKeys, studentMarksHint } = params;
+  if (!allQuestions || typeof allQuestions !== 'object') return null;
+
+  const studentTokens = extractSubstantiveTokens(studentContextText);
+  if (studentTokens.size < 6) return null;
+
+  let bestKey: string | null = null;
+  let bestShared = 0;
+  let runnerUpShared = 0;
+
+  for (const [rawKey, qObj] of Object.entries(allQuestions)) {
+    if (alreadyNumberMatchedKeys?.has(rawKey)) continue;
+    if (!qObj || typeof qObj !== 'object') continue;
+    const candidateTotal = Number(qObj.totalMarks || qObj.maxMarks || 0);
+    if (studentMarksHint && studentMarksHint <= 2 && candidateTotal >= 8) continue;
+
+    const entryTokens = extractSubstantiveTokens(collectSchemeEntryText(qObj));
+    if (entryTokens.size === 0) continue;
+
+    let shared = 0;
+    for (const tok of studentTokens) {
+      if (entryTokens.has(tok)) shared++;
+    }
+
+    if (shared > bestShared) {
+      runnerUpShared = bestShared;
+      bestShared = shared;
+      bestKey = rawKey;
+    } else if (shared > runnerUpShared) {
+      runnerUpShared = shared;
+    }
+  }
+
+  if (
+    bestKey &&
+    bestShared >= 4 &&
+    (runnerUpShared === 0 || bestShared >= runnerUpShared * 2 || bestShared - runnerUpShared >= 3)
+  ) {
+    return bestKey;
+  }
+  return null;
+}
+
 export class MarkingSchemeOrchestrationService {
 
   // [HELPER] Smart Estimate from Text (Supports Edexcel "(3 marks)" / "(5)", AQA "[3 marks]", WJEC/OCR/CIE "[3]", and US "(5 pts)"/"[4 points]")
@@ -462,7 +564,50 @@ export class MarkingSchemeOrchestrationService {
           )
         );
 
-        if (!hasMatchingSchemeKey && !isSoleHolistic) {
+        let contentMatchedKey: string | null = null;
+        if (!hasMatchingSchemeKey && !isSoleHolistic && allQKeys.length >= 1) {
+          const alreadyNumberMatchedKeys = new Set<string>();
+          for (const otherBaseNum of questionGroups.keys()) {
+            if (otherBaseNum === baseNum) continue;
+            const otherUnscoped = stripQuestionScopePrefix(otherBaseNum);
+            for (const key of allQKeys) {
+              const keyBase = getScopedBaseQuestionNumber(key) || key.match(/^0*(\d+)/)?.[1] || key.replace(/\D/g, '');
+              if (keyBase === otherBaseNum || (!msHasScopedKeys && otherUnscoped && keyBase === otherUnscoped)) {
+                alreadyNumberMatchedKeys.add(key);
+              }
+            }
+          }
+          const contextParts: string[] = [];
+          let studentMarksHint = 0;
+          for (const qItem of group) {
+            if (qItem.text) contextParts.push(String(qItem.text));
+            if ((qItem as any).studentWork) contextParts.push(String((qItem as any).studentWork));
+            if ((qItem as any).ocrText) contextParts.push(String((qItem as any).ocrText));
+            if (Array.isArray((qItem as any).subQuestions)) {
+              for (const sq of (qItem as any).subQuestions) {
+                if (sq?.text) contextParts.push(String(sq.text));
+                if (sq?.studentWork) contextParts.push(String(sq.studentWork));
+              }
+            }
+            const m = Number((qItem as any).marks || (qItem as any).maxMarks || 0);
+            if (m > studentMarksHint) studentMarksHint = m;
+          }
+          contentMatchedKey = matchUnnumberedUploadedSchemeKeyByContent({
+            allQuestions: inputMarkingScheme.questions,
+            studentContextText: contextParts.join(' '),
+            alreadyNumberMatchedKeys,
+            studentMarksHint: studentMarksHint > 0 ? studentMarksHint : undefined,
+          });
+          if (contentMatchedKey) {
+            console.log(`🔗 [USER-MS-CONTENT-MATCH] Matched unnumbered/cropped scheme key "${contentMatchedKey}" to Q${baseNum} via topic keyword overlap.`);
+          }
+        }
+
+        const matchedSchemeKey = isSoleHolistic
+          ? soleKey
+          : (contentMatchedKey || undefined);
+
+        if (!hasMatchingSchemeKey && !isSoleHolistic && !contentMatchedKey) {
           groupDetectionResult = {
             found: false,
             message: `Question ${baseNum} not found in uploaded marking scheme`
@@ -495,9 +640,11 @@ export class MarkingSchemeOrchestrationService {
           parentTotalMarks += Number(val);
         }
         // Standalone holistic rubric fallback: if the uploaded scheme has a single Level-of-Response rubric
-        // (e.g. IB Paper 1C / essay rubric table) and baseNum didn't match its key directly, reuse its max score.
-        if (parentTotalMarks === 0 && isSoleHolistic) {
-          parentTotalMarks = Number(subScores[soleKey] || soleObj?.totalMarks || soleObj?.maxMarks || 0);
+        // (e.g. IB Paper 1C / essay rubric table) or content-matched key, reuse its max score.
+        if (parentTotalMarks === 0 && (isSoleHolistic || contentMatchedKey)) {
+          const fallbackKey = contentMatchedKey || soleKey;
+          const fallbackObj = fallbackKey ? inputMarkingScheme.questions[fallbackKey] : soleObj;
+          parentTotalMarks = Number(subScores[fallbackKey] || fallbackObj?.totalMarks || fallbackObj?.maxMarks || 0);
         }
 
         const { subject: cleanSubj, qualification: cleanQual } = cleanSubjectAndQualification(
@@ -527,7 +674,9 @@ export class MarkingSchemeOrchestrationService {
             subQuestionTexts: Object.keys(extractedSubQuestionTexts).length > 0 ? extractedSubQuestionTexts : undefined,
             markingScheme: {
               allQuestions: inputMarkingScheme.questions, // Matches Database Payload mapping
-              generalMarkingGuidance: inputMarkingScheme.generalMarkingGuidance || ""
+              generalMarkingGuidance: inputMarkingScheme.generalMarkingGuidance || "",
+              ...(matchedSchemeKey ? { matchedSchemeKey } : {}),
+              ...(inputMarkingScheme.isHolisticRubric ? { isHolisticRubric: true } : {}),
             }
           }
         };
@@ -1293,71 +1442,99 @@ export class MarkingSchemeOrchestrationService {
         }
       }
       if (matchingPaperKeys.length === 0) {
-        const allKeys = Object.keys(allPaperQuestions);
-        if (allKeys.length === 1) {
-          const soleKeyStr = String(allKeys[0] || '').trim();
-          const soleObj = allPaperQuestions[allKeys[0]];
-          const soleKeyIsNumbered = /^\d+/.test(soleKeyStr);
-          const isSoleHolisticRubric = Boolean(
-            !soleKeyIsNumbered &&
-            soleObj && typeof soleObj === 'object' && (
-              String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
-              (Array.isArray(soleObj.levels) && soleObj.levels.length > 0)
-            )
-          );
-          if (isSoleHolisticRubric) {
-            matchingPaperKeys = [allKeys[0]];
+        const explicitMatchedKey = (masterMatch.markingScheme as any)?.matchedSchemeKey;
+        if (explicitMatchedKey && explicitMatchedKey in allPaperQuestions) {
+          matchingPaperKeys = [explicitMatchedKey];
+        } else {
+          const allKeys = Object.keys(allPaperQuestions);
+          if (allKeys.length === 1) {
+            const soleKeyStr = String(allKeys[0] || '').trim();
+            const soleObj = allPaperQuestions[allKeys[0]];
+            const soleKeyIsNumbered = /^\d+/.test(soleKeyStr);
+            const isHolisticFlag = Boolean((masterMatch.markingScheme as any)?.isHolisticRubric);
+            const isSoleHolisticRubric = Boolean(
+              (!soleKeyIsNumbered || questionGroups.size <= 1) &&
+              soleObj && typeof soleObj === 'object' && (
+                isHolisticFlag ||
+                String(soleObj.paradigm || '').toUpperCase() === 'LEVEL_OF_RESPONSE' ||
+                (Array.isArray(soleObj.levels) && soleObj.levels.length > 0) ||
+                (Array.isArray(soleObj.levelDescriptors) && soleObj.levelDescriptors.length > 0) ||
+                (Array.isArray(soleObj.bands) && soleObj.bands.length > 0)
+              )
+            );
+            if (isSoleHolisticRubric) {
+              matchingPaperKeys = [allKeys[0]];
+            }
           }
         }
       }
-      const hasChildPaperKeys = matchingPaperKeys.some(rawKey => rawKey.trim().replace(/^0+(?=\d)/, '') !== effectiveBaseForScheme);
+      const unscopedBaseCheck = stripQuestionScopePrefix(baseQuestionNumber);
+      const isSingleRemappedStandalone =
+        matchingPaperKeys.length === 1 &&
+        !baseNumRegex.test(matchingPaperKeys[0]) &&
+        !(
+          unscopedBaseCheck &&
+          new RegExp(`^0*${unscopedBaseCheck}([^0-9]|$)`, 'i').test(matchingPaperKeys[0])
+        );
+      const hasChildPaperKeys =
+        !isSingleRemappedStandalone &&
+        matchingPaperKeys.some(rawKey => rawKey.trim().replace(/^0+(?=\d)/, '') !== effectiveBaseForScheme);
 
       matchingPaperKeys.forEach(rawKey => {
         const key = rawKey.trim().replace(/^0+(?=\d)/, '');
         if (hasChildPaperKeys && key === effectiveBaseForScheme) {
           return;
         }
+        const targetKey = isSingleRemappedStandalone ? baseQuestionNumber : key;
         {
           const qObj = allPaperQuestions[rawKey];
           const partMarks = qObj?.marks || qObj;
-          subQuestionMarksMap[key] = partMarks;
+          subQuestionMarksMap[targetKey] = partMarks;
           if (qObj && typeof qObj === 'object' && !Array.isArray(qObj)) {
-            subQuestionMetadataMap[key] = {
+            subQuestionMetadataMap[targetKey] = {
               paradigm: qObj.paradigm,
-              levels: qObj.levels || qObj.levelDescriptors,
+              scoringType: qObj.scoringType,
+              levels: qObj.levels || qObj.levelDescriptors || qObj.bands,
               indicativeContent: qObj.indicativeContent,
+              indicativeStandard: qObj.indicativeStandard,
+              aoContentBullets: qObj.aoContentBullets,
+              dualAoBreakdown: qObj.dualAoBreakdown,
+              spagMaxMarks: qObj.spagMaxMarks,
+              contentMaxMarks: qObj.contentMaxMarks,
               answer: qObj.answer,
               guidance: qObj.guidance
             };
             if (Array.isArray(qObj.guidance) && qObj.guidance.length > 0) {
-              subQuestionGuidanceMap[key] = qObj.guidance;
-              const suffix = key.replace(/^\d+/, '');
-              if (suffix && suffix !== key) {
+              subQuestionGuidanceMap[targetKey] = qObj.guidance;
+              const suffix = targetKey.replace(/^\d+/, '');
+              if (suffix && suffix !== targetKey) {
                 subQuestionGuidanceMap[suffix] = qObj.guidance;
               }
             }
           }
-          subQuestionNumbers.push(key);
+          subQuestionNumbers.push(targetKey);
           const ans = qObj?.answer;
           if (ans) {
-            subQuestionAnswers.push(`(${key}) ${ans}`);
-            subQuestionAnswersMap[key] = ans;
+            subQuestionAnswers.push(`(${targetKey}) ${ans}`);
+            subQuestionAnswersMap[targetKey] = ans;
           }
 
           const strippedKey = key.replace(/^0+/, '');
           let dbScore =
             lookupCanonicalSubQuestionMark(effectiveBaseForScheme, key, masterMatch.subQuestionMaxScores) ??
             lookupCanonicalSubQuestionMark(effectiveBaseForScheme, rawKey, masterMatch.subQuestionMaxScores) ??
+            (typeof masterMatch.subQuestionMaxScores?.[rawKey] === 'number' ? masterMatch.subQuestionMaxScores[rawKey] : undefined) ??
+            (typeof masterMatch.subQuestionMaxScores?.[key] === 'number' ? masterMatch.subQuestionMaxScores[key] : undefined) ??
             (typeof qObj?.totalMarks === 'number' ? qObj.totalMarks : undefined) ??
             (typeof qObj?.maxMarks === 'number' ? qObj.maxMarks : undefined);
 
           // [TRUTH RECONCILIATION] 
-          if (strippedKey === effectiveBaseForScheme && masterMatch.marks !== undefined) {
+          if ((strippedKey === effectiveBaseForScheme || isSingleRemappedStandalone) && masterMatch.marks !== undefined) {
             dbScore = masterMatch.marks;
           }
 
           if (dbScore !== undefined) {
-            finalSubQuestionMaxScores[key] = dbScore;
+            finalSubQuestionMaxScores[targetKey] = dbScore;
 
             const isCalcPart = qObj?.paradigm === 'CALCULATION_STEP' || (
               Array.isArray(partMarks) &&
@@ -1478,6 +1655,33 @@ export class MarkingSchemeOrchestrationService {
       if (Object.keys(subQuestionMarksMap).length === 0) {
         subQuestionMarksMap[masterMatch.questionNumber] = parentScheme?.marks || parentScheme || [];
         subQuestionNumbers.push(masterMatch.questionNumber);
+        if (parentScheme && typeof parentScheme === 'object' && !Array.isArray(parentScheme)) {
+          const pLevels = parentScheme.levels || parentScheme.levelDescriptors || parentScheme.bands;
+          if (
+            parentScheme.paradigm ||
+            pLevels ||
+            parentScheme.indicativeContent ||
+            parentScheme.indicativeStandard ||
+            parentScheme.aoContentBullets ||
+            parentScheme.dualAoBreakdown ||
+            parentScheme.guidance ||
+            parentScheme.answer
+          ) {
+            subQuestionMetadataMap[masterMatch.questionNumber] = {
+              paradigm: parentScheme.paradigm,
+              scoringType: parentScheme.scoringType,
+              levels: pLevels,
+              indicativeContent: parentScheme.indicativeContent,
+              indicativeStandard: parentScheme.indicativeStandard,
+              aoContentBullets: parentScheme.aoContentBullets,
+              dualAoBreakdown: parentScheme.dualAoBreakdown,
+              spagMaxMarks: parentScheme.spagMaxMarks,
+              contentMaxMarks: parentScheme.contentMaxMarks,
+              answer: parentScheme.answer,
+              guidance: parentScheme.guidance,
+            };
+          }
+        }
 
         // 🔧 SIMPLE QUESTION FIX: Manually inject the max score for this flat question
         if (masterMatch.marks) {
@@ -1528,7 +1732,9 @@ export class MarkingSchemeOrchestrationService {
         guidance: parentScheme?.guidance || masterMatch.markingScheme?.guidance,
         isGeneric: false, generalMarkingGuidance: masterMatch.markingScheme?.generalMarkingGuidance, sourceImageIndex: groupSourceImageIndex,
         scoringType: parentScheme?.scoringType,
-        levels: parentScheme?.levels || parentScheme?.levelDescriptors,
+        paradigm: parentScheme?.paradigm,
+        levels: parentScheme?.levels || parentScheme?.levelDescriptors || parentScheme?.bands,
+        indicativeContent: parentScheme?.indicativeContent,
         indicativeStandard: parentScheme?.indicativeStandard,
         aoContentBullets: parentScheme?.aoContentBullets,
         dualAoBreakdown: parentScheme?.dualAoBreakdown,

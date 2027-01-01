@@ -5500,5 +5500,228 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
         }
       }
     });
+
+    it('Test 14B: Preserves tier3_vision cropped LoR schemes (single & multi-question), keeps [QT Q#]-page OCR blocks across choice-box headers, and enforces same-page + multi-token LINKER-RESCUE', async () => {
+      const orchModule: any = await import('../services/marking/MarkingSchemeOrchestrationService.js');
+      const promptModule: any = await import('../services/marking/MarkingPromptService.js');
+      const instrModule: any = await import('../services/marking/MarkingInstructionService.js');
+      const linkerModule: any = await import('../services/marking/core/AnnotationLinker.js');
+
+      const { MarkingSchemeOrchestrationService: OrchSvc } = orchModule;
+      const { MarkingPromptService: PromptSvc } = promptModule;
+      const { MarkingInstructionService: InstrSvc, normalizeMarkingScheme } = instrModule;
+      const { AnnotationLinker: Linker } = linkerModule;
+
+      const econProfile: any = {
+        key: 'UNIVERSAL_BYOMS',
+        displayName: 'Economics',
+        paradigm: 'POINT_BASED',
+        ocrStrategy: 'VISION_VERBATIM',
+        assessmentObjectives: ['AO1'],
+        radarAxes: [],
+        overflowBoilerplatePatterns: [],
+      };
+
+      // --- Sub-test 1A: Single-question cropped MS stored under key "1" for student Q9 (sub-1798826746760-uagsww) ---
+      const studentQ9: any[] = [
+        {
+          questionNumber: '9',
+          text: 'Second chosen question answer (selected Question 9)',
+          studentWork: 'Price discrimination occurs when consumers pay different prices. In 2025, a maximum fare of 20 baht for Thai citizens vs non-Thai citizens.',
+          marks: 20,
+          sourceImageIndex: 0,
+        },
+      ];
+      const croppedSingleMs = {
+        isHolisticRubric: true,
+        examDetails: { board: 'Pearson Edexcel', qualification: 'IAL', subject: 'Economics', paperCode: 'P81794A' },
+        questions: {
+          '1': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            totalMarks: 20,
+            levels: [
+              { level: 1, markRange: '1-3', descriptor: 'KAA L1 isolated knowledge' },
+              { level: 4, markRange: '10-12', descriptor: 'KAA L4 accurate analysis' },
+              { level: 3, markRange: '7-8', descriptor: 'Eval L3 informed judgement' },
+            ],
+            indicativeContent: [
+              'Price discrimination occurs when a business charges different prices to different groups of consumers',
+              'Thai citizens vs non-Thai citizens',
+              'NB: maximum of level 3 if no relevant diagram',
+            ],
+          },
+        },
+        subQuestionMaxScores: { '1': 20 },
+      };
+      const res1A = await OrchSvc.orchestrateMarkingSchemeLookup(
+        studentQ9,
+        { questions: studentQ9 } as any,
+        null,
+        croppedSingleMs,
+        true,
+        econProfile
+      );
+      const q9Scheme1A = Array.from(res1A.markingSchemesMap.values()).find((v: any) => String(v?.questionNumber) === '9');
+      expect(q9Scheme1A).toBeDefined();
+      const norm1A = normalizeMarkingScheme(q9Scheme1A);
+      const formatted1A = PromptSvc.formatMarkingSchemeForPrompt(norm1A);
+      expect(formatted1A).toContain('[9] [MAX SCORE: 20]');
+      expect(formatted1A).toContain('[PARADIGM: LEVEL_OF_RESPONSE]');
+      expect(formatted1A).toContain('[LEVEL DESCRIPTORS]');
+      expect(formatted1A).toContain('Level 4 (10-12 marks)');
+      expect(formatted1A).toContain('[INDICATIVE CONTENT]');
+      expect(formatted1A).toContain('Thai citizens vs non-Thai citizens');
+
+      // --- Sub-test 1B: Multi-question cropped MS without matching numbers (content-overlap binding) ---
+      expect(typeof orchModule.matchUnnumberedUploadedSchemeKeyByContent).toBe('function');
+      const multiCroppedMs = {
+        examDetails: { board: 'Pearson Edexcel', qualification: 'IAL', subject: 'Economics', paperCode: 'WEC13' },
+        questions: {
+          '1': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            totalMarks: 20,
+            levels: [{ level: 3, markRange: '7-9', descriptor: 'Collusion game theory analysis' }],
+            indicativeContent: [
+              'Collusive behaviour between Lexon and King Pharmaceuticals',
+              'Game theory payoff matrix showing Nash equilibrium',
+            ],
+          },
+          '2': {
+            paradigm: 'LEVEL_OF_RESPONSE',
+            totalMarks: 20,
+            levels: [{ level: 4, markRange: '10-12', descriptor: 'Price discrimination analysis' }],
+            indicativeContent: [
+              'Third-degree price discrimination for Thai citizens and tourists on BTS MRT',
+              'Supernormal profit and consumer surplus in elastic and inelastic sub-markets',
+            ],
+          },
+        },
+        subQuestionMaxScores: { '1': 20, '2': 20 },
+      };
+      const studentQ9Rich: any[] = [
+        {
+          questionNumber: '9',
+          text: 'Evaluate the benefits of price discrimination on Bangkok BTS MRT',
+          studentWork: 'Price discrimination for Thai citizens vs tourists on BTS and MRT raises supernormal profit and consumer surplus in inelastic and elastic markets.',
+          marks: 20,
+          sourceImageIndex: 0,
+        },
+      ];
+      const res1B = await OrchSvc.orchestrateMarkingSchemeLookup(
+        studentQ9Rich,
+        { questions: studentQ9Rich } as any,
+        null,
+        multiCroppedMs,
+        true,
+        econProfile
+      );
+      const q9Scheme1B = Array.from(res1B.markingSchemesMap.values()).find((v: any) => String(v?.questionNumber) === '9');
+      expect(q9Scheme1B).toBeDefined();
+      const norm1B = normalizeMarkingScheme(q9Scheme1B);
+      const formatted1B = PromptSvc.formatMarkingSchemeForPrompt(norm1B);
+      expect(formatted1B).toContain('[LEVEL DESCRIPTORS]');
+      expect(formatted1B).toContain('Price discrimination analysis');
+      expect(formatted1B).not.toContain('Collusion game theory analysis');
+      expect(formatted1B).toContain('Thai citizens and tourists');
+
+      // --- Sub-test 1C: [MS-FORMAT-EMPTY] warning guard ---
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        PromptSvc.formatMarkingSchemeForPrompt({
+          isGeneric: false,
+          questionNumber: '9',
+          totalMarks: 20,
+          marks: [],
+          subQuestionMarks: { '9': [] },
+          subQuestionMaxScores: { '9': 20 },
+        } as any);
+        expect(warnSpy.mock.calls.some((args) => String(args[0] || '').includes('[MS-FORMAT-EMPTY]'))).toBe(true);
+      } finally {
+        warnSpy.mockRestore();
+      }
+
+      // --- Sub-test 2: Page 0 choice-box header wipeout in sanitizeOcrBlocks ---
+      const choiceBoxOcrBlocks: any[] = [
+        { id: 'p0_ocr_0', pageIndex: 0, text: 'Question 8', coordinates: { x: 100, y: 348 }, isHandwritten: false },
+        { id: 'p0_ocr_1', pageIndex: 0, text: 'Question 9', coordinates: { x: 300, y: 350 }, _isInstruction: true, _associatedQuestion: '9', isHandwritten: false },
+        { id: 'p0_ocr_2', pageIndex: 0, text: 'Question 10', coordinates: { x: 500, y: 352 }, isHandwritten: false },
+        { id: 'p0_ocr_3', pageIndex: 0, text: 'Price discrimination occurs when consumers pay different prices', coordinates: { x: 100, y: 420 }, isHandwritten: true },
+        { id: 'p0_ocr_4', pageIndex: 0, text: 'In 2025, a maximum fare of 20 baht for Thai citizens', coordinates: { x: 100, y: 480 }, isHandwritten: true },
+        { id: 'p1_ocr_0', pageIndex: 1, text: 'Producers gain overall higher revenue and profit', coordinates: { x: 100, y: 200 }, isHandwritten: true },
+      ];
+      const sanitizedChoice = InstrSvc.sanitizeOcrBlocks(
+        choiceBoxOcrBlocks,
+        'Second chosen question answer (selected Question 9)',
+        '9'
+      );
+      const choiceTexts = sanitizedChoice.map((b: any) => String(b.text));
+      expect(choiceTexts.some((t: string) => t.includes('Price discrimination occurs when consumers pay different prices'))).toBe(true);
+      expect(choiceTexts.some((t: string) => t.includes('In 2025, a maximum fare of 20 baht for Thai citizens'))).toBe(true);
+      expect(choiceTexts.some((t: string) => t.includes('Producers gain overall higher revenue and profit'))).toBe(true);
+      expect(choiceTexts.some((t: string) => /^Question\s+(?:8|10)\b/i.test(t))).toBe(false);
+
+      // Normal multi-question page still excludes Q4 blocks when grading Q3
+      const multiQOcrBlocks: any[] = [
+        { id: 'p0_ocr_0', pageIndex: 0, text: 'Question 3', coordinates: { x: 100, y: 200 }, _isInstruction: true, _associatedQuestion: '3' },
+        { id: 'p0_ocr_1', pageIndex: 0, text: 'Answer for Q3', coordinates: { x: 100, y: 320 }, isHandwritten: true },
+        { id: 'p0_ocr_2', pageIndex: 0, text: 'Question 4', coordinates: { x: 100, y: 900 }, _isInstruction: true, _associatedQuestion: '4' },
+        { id: 'p0_ocr_3', pageIndex: 0, text: 'Answer for Q4', coordinates: { x: 100, y: 1020 }, isHandwritten: true },
+      ];
+      const sanitizedMulti = InstrSvc.sanitizeOcrBlocks(multiQOcrBlocks, 'Question 3', '3');
+      const multiTexts = sanitizedMulti.map((b: any) => String(b.text));
+      expect(multiTexts.some((t: string) => t.includes('Answer for Q3'))).toBe(true);
+      expect(multiTexts.some((t: string) => t.includes('Answer for Q4'))).toBe(false);
+
+      // --- Sub-test 3: Cross-page & single-word LINKER-RESCUE guard ---
+      const zones = {
+        '9': [
+          { pageIndex: 0, startY: 0, endY: 3000 },
+          { pageIndex: 3, startY: 0, endY: 3000 },
+        ],
+      };
+      const badCandidateBlocks = [
+        { id: 'p3_ocr_9', pageIndex: 3, text: 'prices', coordinates: { x: 200, y: 254 }, isHandwritten: true },
+        { id: 'p0_ocr_9', pageIndex: 0, text: 'prices', coordinates: { x: 200, y: 254 }, isHandwritten: true },
+      ];
+      const unmatchedAnnos = [
+        {
+          subQuestion: '9',
+          line_id: 'p0_q9_line_2',
+          pageIndex: 0,
+          ocr_match_status: 'UNMATCHED',
+          linked_ocr_id: null,
+          student_text: 'Price discrimination occurs when consumers pay different prices',
+          action: 'tick',
+          text: 'L3 Knowledge',
+        },
+      ];
+      const rescueRejected = Linker.resolveLinksWithZones(
+        JSON.parse(JSON.stringify(unmatchedAnnos)),
+        zones,
+        badCandidateBlocks,
+        [],
+        '9',
+        [{ id: 'p0_q9_line_2', pageIndex: 0, text: 'Price discrimination occurs when consumers pay different prices' }]
+      );
+      expect(rescueRejected[0].pageIndex).toBe(0);
+      expect(rescueRejected[0].linked_ocr_id).toBeFalsy();
+      expect(rescueRejected[0].ocr_match_status).toBe('UNMATCHED');
+
+      const goodCandidateBlocks = [
+        ...badCandidateBlocks,
+        { id: 'p0_ocr_2', pageIndex: 0, text: 'Price discrimination occurs when consumers pay', coordinates: { x: 100, y: 420 }, isHandwritten: true },
+      ];
+      const rescueAccepted = Linker.resolveLinksWithZones(
+        JSON.parse(JSON.stringify(unmatchedAnnos)),
+        zones,
+        goodCandidateBlocks,
+        [],
+        '9',
+        [{ id: 'p0_q9_line_2', pageIndex: 0, text: 'Price discrimination occurs when consumers pay different prices' }]
+      );
+      expect(rescueAccepted[0].pageIndex).toBe(0);
+      expect(rescueAccepted[0].linked_ocr_id).toBe('p0_ocr_2');
+      expect(rescueAccepted[0].ocr_match_status).toBe('MATCHED');
+    });
   });
 });
