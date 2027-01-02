@@ -766,7 +766,13 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
         !schemeRejectedByAlignmentGuard &&
         !schemeSeriesConflictsWithCover
     ) {
-        const paperStatedTotal = resolveCoverPriorityPaperTotal(geometryResults);
+        const paperStatedTotal =
+            resolveCoverPriorityPaperTotal([
+                ...(ctx.ejectedReferencePaperMeta?.ejectedGeometryResults || []),
+                ...(geometryResults || []),
+            ]) ||
+            ctx.ejectedReferencePaperMeta?.coverTotalMarks ||
+            null;
 
         const uploadEvidenceText = [
             ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),
@@ -868,7 +874,13 @@ export async function runSchemeAndReindexStage(ctx: PipelineExecutionContext): P
             uploadedFileNames: files?.map((f: any) => f.originalname).filter(Boolean) || [],
         });
 
-        const qpPaperStatedTotal = resolveCoverPriorityPaperTotal(geometryResults);
+        const qpPaperStatedTotal =
+            resolveCoverPriorityPaperTotal([
+                ...(ctx.ejectedReferencePaperMeta?.ejectedGeometryResults || []),
+                ...(geometryResults || []),
+            ]) ||
+            ctx.ejectedReferencePaperMeta?.coverTotalMarks ||
+            null;
 
         const qpUploadEvidenceText = [
             ...geometryResults.filter(g => !g?.is_marking_scheme).map(g => g?.paper_code_hint || ''),

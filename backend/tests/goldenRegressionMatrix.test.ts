@@ -6166,5 +6166,268 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(clsResultsForDowngrade[1].result.category).toBe('questionAnswer');
       expect(clsResultsForDowngrade[2].result.category).toBe('questionAnswer');
     });
+
+    it('Test 14D: Post-deploy blank_qp Stage-2 lock, blank lined QP skip, stimulus filtering, Q1a OCR fence, and JSON coord repair', async () => {
+      const DupMod = await import('../services/marking/DuplicateQuestionScopeService.js');
+      const RunnerMod = await import('../services/marking/stages/ClassificationAndOcrRunner.js');
+      const ChunkPlannerMod = await import('../domain/marking/MarkingChunkPlanner.js');
+
+      // 1. isBlankLinedReferenceQpPage: skips dotted/lined continuation pages, keeps question-stem pages
+      const isBlankLinedFn = (ClassificationServiceModule as any).isBlankLinedReferenceQpPage;
+      expect(typeof isBlankLinedFn).toBe('function');
+      expect(
+        isBlankLinedFn(
+          'PMT ............................... . . . . . . . . . . . . . . . . . . . . . . . . Continuation space for Question 6(b) 14 *P62360A01432* Turn over'
+        )
+      ).toBe(true);
+      expect(
+        isBlankLinedFn(
+          'PMT 6 (a) Refer to Figure 1. Explain the likely effect of the change in subsidy levels between 2017 and 2018 on rail fares. (5) ................'
+        )
+      ).toBe(false);
+      expect(isBlankLinedFn('')).toBe(false);
+
+      const realQpPdfPath = path.resolve(
+        process.cwd(),
+        'tests/fixtures/golden/edexcel-9ec0-econ-reverse-separate-pdf/pdf-1798840027131-yxwtk8xzd.pdf'
+      );
+      if (fs.existsSync(realQpPdfPath)) {
+        const { PdfProcessingService } = await import('../services/pdf/PdfProcessingService.js');
+        const extracted = await PdfProcessingService.extractPdfPagesText(fs.readFileSync(realQpPdfPath));
+        const pageTexts: string[] = (extracted?.pages || []).map((p: any) =>
+          typeof p === 'string' ? p : String(p?.text || '')
+        );
+        for (const skipIdx of [13, 15, 16, 18, 19, 21, 22, 23, 26, 27, 28, 29, 30, 31]) {
+          expect(isBlankLinedFn(pageTexts[skipIdx])).toBe(true);
+        }
+        for (const keepIdx of [1, 2, 3, 4, 5, 6, 10, 25]) {
+          expect(isBlankLinedFn(pageTexts[keepIdx])).toBe(false);
+        }
+      }
+
+      // 2. reconcileBlankReferenceQpPageMaps returns confirmedBlankReferenceDocKeys for 32p born-digital QP + 17p script,
+      //    and empty set for single-PDF exams
+      const reconcileFn = (DupMod as any).reconcileBlankReferenceQpPageMaps;
+      const qpAndScriptMaps: any[] = [
+        ...Array.from({ length: 32 }, (_, i) => ({
+          pageIndex: i,
+          sourceDocumentKey: 'pdf:0',
+          category: i === 0 ? 'frontPage' : i === 10 ? 'questionAnswer' : 'questionOnly',
+          questions: i === 0 ? [] : [{ questionNumber: i === 10 ? '6' : i < 10 ? '1' : '6' }],
+          flatQuestions: i === 0 ? [] : [i === 10 ? '6' : i < 10 ? '1' : '6'],
+        })),
+        ...['1', '2', '3', '4', '5', '6', '7'].map((q, i) => ({
+          pageIndex: 32 + i,
+          sourceDocumentKey: 'pdf:1',
+          category: 'questionAnswer',
+          pageRole: 'student_script',
+          questions: [{ questionNumber: q }],
+          flatQuestions: [q],
+        })),
+      ];
+      const qpAndScriptMeta = qpAndScriptMaps.map((pm) => ({
+        pageIndex: pm.pageIndex,
+        sourceDocumentKey: pm.sourceDocumentKey,
+        isBornDigital: pm.sourceDocumentKey === 'pdf:0',
+        hasPrintedQuestions: pm.sourceDocumentKey === 'pdf:0' && pm.pageIndex > 0,
+        hasHandwriting: pm.sourceDocumentKey === 'pdf:1' || pm.pageIndex === 10,
+      }));
+      const recMulti = reconcileFn(qpAndScriptMaps, qpAndScriptMeta);
+      expect(recMulti.confirmedBlankReferenceDocKeys).toEqual(['pdf:0']);
+
+      const singlePdfMaps: any[] = Array.from({ length: 6 }, (_, i) => ({
+        pageIndex: i,
+        sourceDocumentKey: 'pdf:0',
+        category: i === 0 ? 'frontPage' : i === 1 ? 'questionOnly' : 'questionAnswer',
+        questions: i === 0 ? [] : [{ questionNumber: String(i) }],
+        flatQuestions: i === 0 ? [] : [String(i)],
+      }));
+      const singlePdfMeta = singlePdfMaps.map((pm) => ({
+        pageIndex: pm.pageIndex,
+        sourceDocumentKey: 'pdf:0',
+        isBornDigital: true,
+        hasPrintedQuestions: pm.pageIndex > 0,
+        hasHandwriting: pm.pageIndex >= 2,
+      }));
+      const recSingle = reconcileFn(singlePdfMaps, singlePdfMeta);
+      expect(recSingle.confirmedBlankReferenceDocKeys).toEqual([]);
+
+      // 3. repairMalformedCoordinateTuples fixes Gemini stray-quote coordinate glitches
+      const repairCoordsFn = (ClassificationServiceModule as any).repairMalformedCoordinateTuples;
+      expect(typeof repairCoordsFn).toBe('function');
+      const brokenJson =
+        '{"w":[["kg, has been ... more than 20% ...","21,42,65,3],["External benefit is that ...","35",24,49,3],["ok",19,48,59,4]]}';
+      const repairedJson = repairCoordsFn(brokenJson);
+      expect(() => JSON.parse(repairedJson)).not.toThrow();
+      const parsedRepaired = JSON.parse(repairedJson);
+      expect(parsedRepaired.w[0]).toEqual(['kg, has been ... more than 20% ...', 21, 42, 65, 3]);
+      expect(parsedRepaired.w[1]).toEqual(['External benefit is that ...', 35, 24, 49, 3]);
+      expect(parsedRepaired.w[2]).toEqual(['ok', 19, 48, 59, 4]);
+
+      // 4. attachStimulusAndReferencePages & planAdaptiveMarkingChunks
+      const attachStimulusFn = (ChunkPlannerMod as any).attachStimulusAndReferencePages;
+      expect(typeof attachStimulusFn).toBe('function');
+      const q6Task: any = {
+        questionNumber: '6',
+        questionText:
+          '(a) Refer to Figure 1. (5) (b) With reference to Figure 2. (8) (c) Assess nationalisation. (10) (d) With reference to Extract A, paragraph 3. (12) (e) Price discrimination (Figure 3). (15)',
+        sourcePages: [0, 1, 2, 3, 4],
+        images: ['s0', 's1', 's2', 's3', 's4'],
+        imageData: 's0',
+        markingScheme: {
+          isGeneric: false,
+          totalMarks: 50,
+          subQuestionMaxScores: { '6a': 5, '6b': 8, '6c': 10, '6d': 12, '6e': 15 },
+          subQuestionTexts: {
+            '6a': 'Refer to Figure 1. Explain subsidy effect on rail fares. (5)',
+            '6b': 'With reference to Figure 2, examine two factors. (8)',
+            '6c': 'Assess whether complete nationalisation protects employees. (10)',
+            '6d': 'With reference to Extract A, paragraph 3, discuss natural monopoly. (12)',
+            '6e': 'Discuss price discrimination benefits using Figure 3. (15)',
+          },
+          subQuestionMarks: {
+            '6a': 'Figure 1 subsidy',
+            '6b': 'Figure 2 passenger km',
+            '6c': 'Employees pay',
+            '6d': 'Natural monopoly',
+            '6e': 'Price discrimination',
+          },
+        },
+        subQuestionPageMap: {
+          '6a': [0],
+          '6b': [1],
+          '6c': [2],
+          '6d': [3],
+          '6e': [4],
+        },
+        subQuestionMetadata: {
+          hasSubQuestions: true,
+          subQuestions: [
+            { part: 'a', text: 'Refer to Figure 1. (5)' },
+            { part: 'b', text: 'With reference to Figure 2. (8)' },
+            { part: 'c', text: 'Assess whether complete nationalisation protects employees. (10)' },
+            { part: 'd', text: 'With reference to Extract A, paragraph 3. (12)' },
+            { part: 'e', text: 'Discuss price discrimination benefits using Figure 3. (15)' },
+          ],
+        },
+      };
+      const q7Task: any = {
+        questionNumber: '7',
+        questionText:
+          'The International Energy Agency has predicted oil use will peak. (Source adapted from: https://www.thetimes.co.uk) Evaluate EV consequences. (25)',
+        sourcePages: [5, 6, 7],
+        images: ['s5', 's6', 's7'],
+        markingScheme: { isGeneric: false, totalMarks: 25, subQuestionTexts: {} },
+      };
+      const ejectedStimuli = [
+        {
+          pageIndex: 7,
+          text: 'SECTION B Read Figures 1, 2 and 3 and the following extracts (A and B) before answering Question 6. Figure 1: UK government subsidy. Figure 2: Rail passenger km. (Source adapted from: https://www.theyworkforyou.com)',
+          imageData: 'ref-p7-img',
+          isInsert: false,
+        },
+        {
+          pageIndex: 8,
+          text: 'Figure 3: Price of a single off-peak train journey. Extract A The case for nationalisation. (Source adapted from: https://www.ft.com)',
+          imageData: 'ref-p8-img',
+          isInsert: false,
+        },
+        {
+          pageIndex: 9,
+          text: 'Extract B Southern Rail boss paid £495 000. (Source adapted from: https://www.theguardian.com)',
+          imageData: 'ref-p9-img',
+          isInsert: false,
+        },
+      ];
+      // Note: standardizedPages only contains compacted student pages (0..7) — extraStimulusPages must NOT be skipped by taskPages collision!
+      attachStimulusFn({
+        tasks: [q6Task, q7Task],
+        standardizedPages: Array.from({ length: 8 }, (_, i) => ({ pageIndex: i, imageData: `s${i}` })),
+        extraStimulusPages: ejectedStimuli,
+      });
+      // Q7 MUST NOT match Rail extracts via "(Source adapted from: ...)"
+      expect(q7Task.markingScheme.sourceExtracts || []).toHaveLength(0);
+      expect(q7Task.referenceStimulusImages || []).toHaveLength(0);
+      // Q6 MUST receive all 3 ejected RefPages including companion Extract B despite pageIndex 7 colliding with student pages
+      const q6ExtractIds = (q6Task.markingScheme.sourceExtracts || []).map((e: any) => e.id);
+      expect(q6ExtractIds).toEqual(expect.arrayContaining(['RefPage_8', 'RefPage_9', 'RefPage_10']));
+      expect(q6Task.referenceStimulusImages).toEqual(expect.arrayContaining(['ref-p7-img', 'ref-p8-img']));
+
+      // Chunk planner keeps figure images on Figure-referencing chunks (6a, 6b, 6e) and drops redundant figure images on pure-text chunks (6c, 6d)
+      const q6Chunks = planMarkingChunksForTask(q6Task);
+      expect(q6Chunks.length).toBeGreaterThanOrEqual(3);
+      for (const ch of q6Chunks) {
+        const subKeys: string[] = (ch as any)._chunkSubQuestions || [];
+        const hasFigurePart = subKeys.some((k) => ['6a', '6b', '6e'].includes(k.toLowerCase()));
+        const isOnlyTextPart = subKeys.length > 0 && subKeys.every((k) => ['6c', '6d'].includes(k.toLowerCase()));
+        if (hasFigurePart) {
+          expect(((ch as any).referenceStimulusImages || []).length).toBeGreaterThan(0);
+        } else if (isOnlyTextPart) {
+          expect(((ch as any).referenceStimulusImages || []).length).toBe(0);
+          expect((ch.markingScheme?.sourceExtracts || []).length).toBeGreaterThanOrEqual(3);
+        }
+      }
+
+      // 5. sanitizeOcrBlocks preserves Q1a diagram blocks above non-first sub-question landmark [QT Q1b]
+      const q1Blocks = [
+        { id: 'p0_ocr_0', pageIndex: 0, text: 'Price', boundingBox: { y: 100 } },
+        { id: 'p0_ocr_1', pageIndex: 0, text: 'S+tax', boundingBox: { y: 200 } },
+        { id: 'p0_ocr_2', pageIndex: 0, text: 'P2', boundingBox: { y: 300 } },
+        { id: 'p0_ocr_3', pageIndex: 0, text: 'D', boundingBox: { y: 400 } },
+        { id: 'p0_ocr_4', pageIndex: 0, text: 'Quantity', boundingBox: { y: 550 } },
+        {
+          id: 'p0_ocr_10',
+          pageIndex: 0,
+          text: 'b)',
+          _isInstruction: true,
+          _associatedQuestion: '1b',
+          boundingBox: { y: 1200 },
+        },
+        { id: 'p0_ocr_11', pageIndex: 0, text: 'A', boundingBox: { y: 1300 } },
+      ];
+      const fencedQ1 = MarkingInstructionServiceModule.MarkingInstructionService.sanitizeOcrBlocks(
+        q1Blocks,
+        '1 (a) Draw a supply and demand diagram. (b) Which one of the following...',
+        '1'
+      );
+      const fencedIds = fencedQ1.map((b: any) => b.id);
+      expect(fencedIds).toEqual(expect.arrayContaining(['p0_ocr_0', 'p0_ocr_1', 'p0_ocr_2', 'p0_ocr_3', 'p0_ocr_4', 'p0_ocr_11']));
+
+      // 6. compactPipelineArraysAfterReferenceEjection compacts all arrays atomically while preserving cover total
+      const compactFn = (RunnerMod as any).compactPipelineArraysAfterReferenceEjection;
+      expect(typeof compactFn).toBe('function');
+      const ejectedSet = new Set<number>(Array.from({ length: 32 }, (_, i) => i));
+      const dimsMap = new Map<number, { width: number; height: number }>();
+      for (let i = 0; i < 49; i++) dimsMap.set(i, { width: 1000 + i, height: 2000 + i });
+      const compacted = compactFn({
+        ejectedRefPageIndices: ejectedSet,
+        standardizedPages: Array.from({ length: 49 }, (_, i) => ({ pageIndex: i, originalFileName: i < 32 ? 'qp.pdf' : 'script.pdf' })),
+        lightweightPages: Array.from({ length: 49 }, (_, i) => ({ pageIndex: i, tag: i < 32 ? 'qp' : 'script' })),
+        geometryResults: Array.from({ length: 49 }, (_, i) => ({
+          is_cover_page: i === 0,
+          paper_total_marks_hint: i === 0 ? 100 : undefined,
+        })),
+        allClassificationResults: Array.from({ length: 49 }, (_, i) => ({
+          pageIndex: i,
+          result: {
+            category: i < 32 ? 'questionOnly' : 'questionAnswer',
+            questions: i < 32 ? [] : [{ questionNumber: '1', pageIndex: i, studentWorkLines: [{ text: 'ans', pageIndex: i }] }],
+          },
+        })),
+        pageDimensionsMap: dimsMap,
+      });
+      expect(compacted.standardizedPages).toHaveLength(17);
+      expect(compacted.lightweightPages).toHaveLength(17);
+      expect(compacted.geometryResults).toHaveLength(17);
+      expect(compacted.allClassificationResults).toHaveLength(17);
+      expect(compacted.pageDimensionsMap.size).toBe(17);
+      expect(compacted.geometryResults[0].is_cover_page).toBe(false);
+      expect(compacted.pageDimensionsMap.get(0)).toEqual({ width: 1032, height: 2032 });
+      expect(compacted.ejectedGeometryResults).toHaveLength(32);
+      expect(compacted.ejectedGeometryResults[0].paper_total_marks_hint).toBe(100);
+      expect(compacted.allClassificationResults[0].pageIndex).toBe(0);
+      expect(compacted.allClassificationResults[0].result.questions[0].pageIndex).toBe(0);
+      expect(compacted.allClassificationResults[0].result.questions[0].studentWorkLines[0].pageIndex).toBe(0);
+    });
   });
 });

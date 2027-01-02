@@ -495,7 +495,8 @@ export async function runTaskAndMarkingStage(ctx: PipelineExecutionContext): Pro
         geometryResults,
         pageTextByPageIndex: stimulusPageTexts,
         pageSortMap,
-        oldToNewIndex
+        oldToNewIndex,
+        extraStimulusPages: ctx.ejectedReferencePaperMeta?.stimulusPages
     });
 
     // Call the refactored function for each task (works for 1 or many)

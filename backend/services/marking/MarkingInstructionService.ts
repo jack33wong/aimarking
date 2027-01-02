@@ -491,8 +491,25 @@ export class MarkingInstructionService {
       : '';
 
     // 2. Establish Per-Page Spatial Fences (The "Iron Dome" for Text)
+    const isNonFirstSubQuestionLandmark = (b: any, baseQ: string): boolean => {
+      if (!baseQ) return false;
+      const mPrinted = b._cleanText.match(printedInstrLandmarkRegex);
+      const rawTag = mPrinted
+        ? b._cleanText.match(/\[PRINTED_INSTRUCTION\s*\[Q([^\]]+)\]\]/i)?.[1]
+        : (b._isInstruction && b._associatedQuestion ? String(b._associatedQuestion) : '');
+      const cleanTag = String(rawTag || '').trim().replace(/^Q/i, '').replace(/[()\s]/g, '').toLowerCase();
+      if (!cleanTag || !cleanTag.startsWith(baseQ)) return false;
+      const suffix = cleanTag.slice(baseQ.length);
+      if (!suffix) return false;
+      // First sub-part (`a`, `i`, `1`, `ai`, `a1`, `.1`) may legitimately start at the top of the question
+      if (/^(?:a|i|1)(?![a-z0-9])/i.test(suffix) || /^\.1(?![0-9])/.test(suffix) || /^(?:a|i)[ivx0-9]/i.test(suffix)) {
+        return false;
+      }
+      return true;
+    };
     const pageFences = new Map<number, { minValidY: number; maxValidY: number }>();
     const targetHeaderYByPage = new Map<number, number>();
+    const hasSeenOtherBaseQOnPage = new Set<number>();
     let hasSeenBaseQ = false;
 
     if (normalizedTargetBase) {
@@ -506,16 +523,23 @@ export class MarkingInstructionService {
         if (foundNum) {
           if (foundNum === normalizedTargetBase) {
             hasSeenBaseQ = true;
-            const startY = Math.max(0, b._y - 5);
-            fence.minValidY = fence.minValidY === 0 ? startY : Math.min(fence.minValidY, startY);
-            if (!targetHeaderYByPage.has(pageIdx) || b._y < targetHeaderYByPage.get(pageIdx)!) {
-              targetHeaderYByPage.set(pageIdx, b._y);
+            // Do NOT advance minValidY to a non-first sub-question landmark (e.g. `[QT Q1b]`) when no other
+            // base question has appeared above it on this page — otherwise Q1a's unheaded diagram is cropped out!
+            if (!isNonFirstSubQuestionLandmark(b, normalizedTargetBase) || hasSeenOtherBaseQOnPage.has(pageIdx)) {
+              const startY = Math.max(0, b._y - 5);
+              fence.minValidY = fence.minValidY === 0 ? startY : Math.min(fence.minValidY, startY);
+              if (!targetHeaderYByPage.has(pageIdx) || b._y < targetHeaderYByPage.get(pageIdx)!) {
+                targetHeaderYByPage.set(pageIdx, b._y);
+              }
             }
-          } else if (hasSeenBaseQ && b._y > fence.minValidY) {
-            const targetHeaderY = targetHeaderYByPage.get(pageIdx);
-            const isSameRowChoiceBoxPeer = targetHeaderY !== undefined && (b._y - targetHeaderY) < 150;
-            if (!isSameRowChoiceBoxPeer && b._y < fence.maxValidY) {
-              fence.maxValidY = b._y;
+          } else {
+            hasSeenOtherBaseQOnPage.add(pageIdx);
+            if (hasSeenBaseQ && b._y > fence.minValidY) {
+              const targetHeaderY = targetHeaderYByPage.get(pageIdx);
+              const isSameRowChoiceBoxPeer = targetHeaderY !== undefined && (b._y - targetHeaderY) < 150;
+              if (!isSameRowChoiceBoxPeer && b._y < fence.maxValidY) {
+                fence.maxValidY = b._y;
+              }
             }
           }
         }

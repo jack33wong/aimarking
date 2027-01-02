@@ -749,6 +749,13 @@ export function reconcileAndValidatePaperBudgets(params: {
   };
 }
 
+export interface EjectedStimulusPage {
+  pageIndex: number;
+  text: string;
+  imageData?: string;
+  isInsert?: boolean;
+}
+
 export interface EjectedReferencePaperMeta {
   coverTotalMarks: number | null;
   questionsByBase: Map<string, {
@@ -758,6 +765,8 @@ export interface EjectedReferencePaperMeta {
     printedMarks?: number;
   }>;
   optionalGroups?: Array<{ choose: number; questions: string[] }>;
+  stimulusPages?: EjectedStimulusPage[];
+  ejectedGeometryResults?: any[];
 }
 
 /**

@@ -37,6 +37,8 @@ export interface DbSkipContext {
   isDigitalQp?: boolean;
   /** Optional map of pageIndex -> true if page originates from a born-digital PDF (prevents reversing digital PDFs) */
   isBornDigitalByPageIndex?: Map<number, boolean>;
+  /** Optional map of pageIndex -> embedded digital PDF page text (used to skip blank lined QP continuation pages) */
+  pageTextByPageIndex?: Map<number, string>;
   /** Optional callback to atomically reverse a scanned multi-page PDF segment [startPos..endPos] across all pipeline arrays */
   onReversePageSegment?: (startPos: number, endPos: number) => void;
   /** Optional injection for deterministic offline unit tests */

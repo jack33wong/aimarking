@@ -354,6 +354,124 @@ export function findLeakedMarkSchemePagesInOcr(
 }
 
 /**
+ * Atomically compacts all parallel pipeline arrays when ejecting a Reference Question Paper PDF
+ * during SEPARATE-ANSWER DEMUX, returning the compacted arrays alongside the ejected geometry entries
+ * so cover priority totals and paper codes remain available downstream.
+ */
+export function compactPipelineArraysAfterReferenceEjection<
+    TStd extends { pageIndex: number },
+    TLw extends { pageIndex: number },
+    TGeo,
+    TCls extends { pageIndex: number; result?: any }
+>(params: {
+    ejectedRefPageIndices: Set<number>;
+    standardizedPages: TStd[];
+    lightweightPages: TLw[];
+    geometryResults: TGeo[];
+    allClassificationResults: TCls[];
+    pageDimensionsMap?: Map<number, any>;
+}): {
+    standardizedPages: TStd[];
+    lightweightPages: TLw[];
+    geometryResults: TGeo[];
+    allClassificationResults: TCls[];
+    pageDimensionsMap: Map<number, any>;
+    ejectedGeometryResults: TGeo[];
+    oldToCompactedIdx: Map<number, number>;
+} {
+    const {
+        ejectedRefPageIndices,
+        standardizedPages,
+        lightweightPages,
+        geometryResults,
+        allClassificationResults,
+        pageDimensionsMap,
+    } = params;
+
+    const keptStandardized: TStd[] = [];
+    const keptLightweight: TLw[] = [];
+    const keptGeometry: TGeo[] = [];
+    const ejectedGeometryResults: TGeo[] = [];
+    const keptClassifications: TCls[] = [];
+    const oldToCompactedIdx = new Map<number, number>();
+    const newDimensionsMap = new Map<number, any>();
+
+    for (let i = 0; i < standardizedPages.length; i++) {
+        const page = standardizedPages[i];
+        const oldIdx = page.pageIndex;
+        const geo = geometryResults[oldIdx] ?? geometryResults[i];
+        if (ejectedRefPageIndices.has(oldIdx)) {
+            if (geo !== undefined) ejectedGeometryResults.push(geo);
+            continue;
+        }
+        const newIdx = keptStandardized.length;
+        oldToCompactedIdx.set(oldIdx, newIdx);
+        keptStandardized.push({ ...page, pageIndex: newIdx });
+        const lw = lightweightPages.find(p => p?.pageIndex === oldIdx) ?? lightweightPages[i];
+        if (lw) keptLightweight.push({ ...lw, pageIndex: newIdx });
+        if (geo !== undefined) keptGeometry.push(geo);
+        if (pageDimensionsMap instanceof Map && pageDimensionsMap.has(oldIdx)) {
+            newDimensionsMap.set(newIdx, pageDimensionsMap.get(oldIdx));
+        }
+    }
+
+    const remapNodePageIdx = (node: any, newIdx: number) => {
+        if (!node || typeof node !== 'object') return;
+        node.pageIndex = newIdx;
+        node.sourceImageIndex = newIdx;
+        node.sourceImageIndices = [newIdx];
+        if (Array.isArray(node.studentWorkLines)) {
+            node.studentWorkLines.forEach((l: any) => {
+                if (l && typeof l === 'object') {
+                    l.pageIndex = newIdx;
+                    if (l.position) l.position.pageIndex = newIdx;
+                }
+            });
+        }
+        if (Array.isArray(node.studentDrawingPages)) {
+            node.studentDrawingPages = node.studentDrawingPages
+                .map((d: any) => {
+                    if (!d || typeof d !== 'object') return null;
+                    return {
+                        ...d,
+                        pageIndex: newIdx,
+                        ...(d.position && typeof d.position === 'object' && typeof d.position.pageIndex === 'number'
+                            ? { position: { ...d.position, pageIndex: newIdx } }
+                            : {})
+                    };
+                })
+                .filter(Boolean);
+        }
+        if (Array.isArray(node.subQuestions)) {
+            node.subQuestions.forEach((sq: any) => remapNodePageIdx(sq, newIdx));
+        }
+    };
+
+    for (const cls of allClassificationResults) {
+        const newIdx = oldToCompactedIdx.get(cls.pageIndex);
+        if (newIdx !== undefined) {
+            if (Array.isArray(cls.result?.questions)) {
+                cls.result.questions.forEach((q: any) => remapNodePageIdx(q, newIdx));
+            }
+            keptClassifications.push({
+                ...cls,
+                pageIndex: newIdx,
+            });
+        }
+    }
+
+    return {
+        standardizedPages: keptStandardized,
+        lightweightPages: keptLightweight,
+        geometryResults: keptGeometry,
+        allClassificationResults: keptClassifications,
+        pageDimensionsMap: newDimensionsMap,
+        ejectedGeometryResults,
+        oldToCompactedIdx,
+    };
+}
+
+/**
  * Post-classification safety net: downgrades any `questionAnswer` page that has printed question text
  * (>= 10 chars) and ZERO student work lines and ZERO student drawings back to `questionOnly`, so a
  * single noisy Pre-Flight/Mapper flag on a blank Reference QP PDF cannot defeat SEPARATE-ANSWER DEMUX.
@@ -582,11 +700,19 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         return isDigitalPdfForAutoCatalog(art);
     });
     const isBornDigitalByPageIndex = new Map<number, boolean>();
+    const pageTextByPageIndex = new Map<number, string>();
     for (let i = 0; i < standardizedPages.length; i++) {
         const p: any = standardizedPages[i];
         const fileIdx = Number(p?._sourceIndex ?? p?._fileIndex ?? 0);
         const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
         isBornDigitalByPageIndex.set(i, Boolean(art?.isDigitalTextRich || art?.hasDigitalTextLayer));
+        if (art?.isDigitalTextRich && Array.isArray(art.pageTexts)) {
+            const localPdfIdx = Number(p?._localPdfPageIndex ?? p?.originalPageIndex ?? p?.pageIndex ?? i);
+            const txt = art.pageTexts[localPdfIdx];
+            if (typeof txt === 'string' && txt.length > 0) {
+                pageTextByPageIndex.set(i, txt);
+            }
+        }
     }
     const onReversePageSegment = (startPos: number, endPos: number) => {
         if (startPos < 0 || endPos <= startPos || endPos >= standardizedPages.length) return;
@@ -636,6 +762,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             hasUploadedMarkScheme: hasUploadedMarkSchemeForCls,
             isDigitalQp: isDigitalQpForCls,
             isBornDigitalByPageIndex,
+            pageTextByPageIndex,
             onReversePageSegment
         }
     );
@@ -847,12 +974,16 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         const getSourceFileKey = (p: StandardizedPage) =>
             `${(p as any)._sourceIndex ?? 'img'}_${p.originalFileName || 'default'}`;
 
-        const fileAnswerCounts = new Map<string, { total: number; answered: number; questionOnly: number; isPdf: boolean; hasHandwriting: boolean; name: string }>();
+        const fileAnswerCounts = new Map<string, { total: number; answered: number; questionOnly: number; isPdf: boolean; isBornDigital: boolean; hasHandwriting: boolean; name: string }>();
         for (const page of standardizedPages) {
             const key = getSourceFileKey(page);
             const isPdfFile = /\.pdf$/i.test(page.originalFileName || '');
-            const stat = fileAnswerCounts.get(key) || { total: 0, answered: 0, questionOnly: 0, isPdf: isPdfFile, hasHandwriting: false, name: page.originalFileName || 'default' };
+            const fileIdx = Number((page as any)?._sourceIndex ?? (page as any)?._fileIndex ?? 0);
+            const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
+            const isBornDigital = Boolean(art?.isDigitalTextRich || art?.hasDigitalTextLayer);
+            const stat = fileAnswerCounts.get(key) || { total: 0, answered: 0, questionOnly: 0, isPdf: isPdfFile, isBornDigital, hasHandwriting: false, name: page.originalFileName || 'default' };
             stat.total++;
+            if (isBornDigital) stat.isBornDigital = true;
             const geo = geometryResults[page.pageIndex];
             if (geo?.has_handwriting === true && !geo?.is_cover_page) {
                 stat.hasHandwriting = true;
@@ -866,23 +997,31 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             fileAnswerCounts.set(key, stat);
         }
 
-        const hasAnsweredFile = Array.from(fileAnswerCounts.values()).some(s => s.answered > 0);
+        const hasSubstantialAnsweredFile = Array.from(fileAnswerCounts.values()).some(
+            s => s.answered > 0 && (!s.isBornDigital || s.answered / Math.max(1, s.total) > 0.1)
+        );
         const pureReferenceFileKeys = new Set<string>();
-        if (hasAnsweredFile && fileAnswerCounts.size >= 2) {
+        if (hasSubstantialAnsweredFile && fileAnswerCounts.size >= 2) {
             fileAnswerCounts.forEach((stat, key) => {
                 // Only eject genuine reference question papers (must have questionOnly pages, and when a
                 // markingScope is active, either donated stems OR confirmed blank PDF with 0 handwriting
                 // so out-of-scope student-work images skipped by markingScope are kept unmarked in output).
+                // Allow <= 10% (max 2) noisy qa pages on a multi-page born-digital Reference QP PDF.
                 const isPureBlankReferencePdf = stat.isPdf && !stat.hasHandwriting;
+                const isResilientBlankDigitalRef =
+                    stat.isPdf &&
+                    stat.isBornDigital &&
+                    stat.total >= 4 &&
+                    stat.answered <= Math.min(2, Math.floor(stat.total * 0.1));
                 if (
-                    stat.answered === 0 &&
                     stat.total >= 2 &&
                     stat.questionOnly > 0 &&
+                    (stat.answered === 0 || isResilientBlankDigitalRef) &&
                     (!markingScope || donatedStemsByQNum.size > 0 || isPureBlankReferencePdf)
                 ) {
                     pureReferenceFileKeys.add(key);
                     console.log(
-                        `📑 [SEPARATE-ANSWER DEMUX] Ejecting Reference Question Paper "${stat.name}" (${stat.total} pages, 0 student work) after harvesting ${donatedStemsByQNum.size} question stem(s).`
+                        `📑 [SEPARATE-ANSWER DEMUX] Ejecting Reference Question Paper "${stat.name}" (${stat.total} pages, ${stat.answered} noisy qa) after harvesting ${donatedStemsByQNum.size} question stem(s).`
                     );
                 }
             });
@@ -1167,71 +1306,63 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                     entry.printedMarks = parsedPrinted;
                 }
             }
+            const ejectedGeometryResults = Array.from(ejectedRefPageIndices)
+                .sort((a, b) => a - b)
+                .map(idx => geometryResults?.[idx])
+                .filter(Boolean);
+
+            const stimulusHeadingRegex =
+                /\b(?:figure|table|graph|diagram|map)\s+\d+(?:\.\d+)?\b|\b(?:extract|source)\s+(?:[a-z]\b|\d{1,2}\b)\b/i;
+            const stimulusDirectiveOrLabelRegex =
+                /\b(?:figure|table|graph|diagram|map)\s+\d+(?:\.\d+)?\s*:|\b(?:extract|source)\s+(?:[a-z]\b|\d{1,2}\b)\b|\bread\s+(?:figures?|extracts?|sources?)\b/i;
+            const ejectedStimulusPages: Array<{ pageIndex: number; text: string; imageData?: string; isInsert?: boolean }> = [];
+            for (const page of standardizedPages) {
+                if (!ejectedRefPageIndices.has(page.pageIndex)) continue;
+                const geo = geometryResults?.[page.pageIndex];
+                const isInsert = Boolean(geo?.is_reference_insert);
+                if (geo?.is_cover_page && !isInsert) continue;
+                const fileIdx = Number((page as any)?._sourceIndex ?? (page as any)?._fileIndex ?? 0);
+                const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
+                const localPdfIdx = Number((page as any)?._localPdfPageIndex ?? page.originalPageIndex ?? page.pageIndex);
+                const rawText = art?.isDigitalTextRich && Array.isArray(art.pageTexts)
+                    ? String(art.pageTexts[localPdfIdx] || '').trim()
+                    : String(pageTextByPageIndex.get(page.pageIndex) || '').trim();
+                if (!rawText || !stimulusHeadingRegex.test(rawText)) continue;
+                const cls = allClassificationResults.find(r => r.pageIndex === page.pageIndex);
+                const isQuestionPromptPage =
+                    cls?.result?.category === 'questionOnly' &&
+                    !stimulusDirectiveOrLabelRegex.test(rawText);
+                const startsWithPartPrompt = /^\s*(?:PMT\s+)?\d+\s*\(?[a-z]\)?\s+(?:refer\s+to|with\s+reference\s+to)\b/i.test(rawText);
+                if (isQuestionPromptPage || (startsWithPartPrompt && !isInsert)) continue;
+                ejectedStimulusPages.push({
+                    pageIndex: page.pageIndex,
+                    text: rawText.length > 3500 ? `${rawText.slice(0, 3497).trimEnd()}...` : rawText,
+                    imageData: page.imageData,
+                    isInsert,
+                });
+            }
+
             ctx.ejectedReferencePaperMeta = {
                 coverTotalMarks: ejectedCoverTotal,
                 questionsByBase: ejectedQuestionsByBase,
                 optionalGroups: ejectedOptionalGroups,
+                stimulusPages: ejectedStimulusPages,
+                ejectedGeometryResults,
             };
 
-            const keptPages: StandardizedPage[] = [];
-            const keptClassifications: typeof allClassificationResults = [];
-            const oldToCompactedIdx = new Map<number, number>();
-
-            for (const page of standardizedPages) {
-                if (!pureReferenceFileKeys.has(getSourceFileKey(page))) {
-                    const newIdx = keptPages.length;
-                    oldToCompactedIdx.set(page.pageIndex, newIdx);
-                    keptPages.push({ ...page, pageIndex: newIdx });
-                }
-            }
-
-            const remapNodePageIdx = (node: any, newIdx: number) => {
-                if (!node || typeof node !== 'object') return;
-                node.pageIndex = newIdx;
-                node.sourceImageIndex = newIdx;
-                node.sourceImageIndices = [newIdx];
-                if (Array.isArray(node.studentWorkLines)) {
-                    node.studentWorkLines.forEach((l: any) => {
-                        if (l && typeof l === 'object') {
-                            l.pageIndex = newIdx;
-                            if (l.position) l.position.pageIndex = newIdx;
-                        }
-                    });
-                }
-                if (Array.isArray(node.studentDrawingPages)) {
-                    node.studentDrawingPages = node.studentDrawingPages
-                        .map((d: any) => {
-                            if (!d || typeof d !== 'object') return null;
-                            return {
-                                ...d,
-                                pageIndex: newIdx,
-                                ...(d.position && typeof d.position === 'object' && typeof d.position.pageIndex === 'number'
-                                    ? { position: { ...d.position, pageIndex: newIdx } }
-                                    : {})
-                            };
-                        })
-                        .filter(Boolean);
-                }
-                if (Array.isArray(node.subQuestions)) {
-                    node.subQuestions.forEach((sq: any) => remapNodePageIdx(sq, newIdx));
-                }
-            };
-
-            for (const cls of allClassificationResults) {
-                const newIdx = oldToCompactedIdx.get(cls.pageIndex);
-                if (newIdx !== undefined) {
-                    if (Array.isArray(cls.result?.questions)) {
-                        cls.result.questions.forEach((q: any) => remapNodePageIdx(q, newIdx));
-                    }
-                    keptClassifications.push({
-                        ...cls,
-                        pageIndex: newIdx
-                    });
-                }
-            }
-
-            standardizedPages = keptPages;
-            allClassificationResults = keptClassifications;
+            const compacted = compactPipelineArraysAfterReferenceEjection({
+                ejectedRefPageIndices,
+                standardizedPages,
+                lightweightPages,
+                geometryResults,
+                allClassificationResults,
+                pageDimensionsMap,
+            });
+            standardizedPages = compacted.standardizedPages;
+            lightweightPages = compacted.lightweightPages;
+            geometryResults = compacted.geometryResults;
+            allClassificationResults = compacted.allClassificationResults;
+            pageDimensionsMap = compacted.pageDimensionsMap;
             ejectedPureReferenceFiles = true;
         }
     }
@@ -1953,7 +2084,11 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
 
     // Extract cover/geometry & pre-inspect metadata (board, series, subject, paperCode, tier, paperNumber, qualification)
     // so DB-miss fallback titles stay meaningful (e.g. "AQA Chemistry 8462 · June 2023 Higher Q1–Q9")
-    const nonSchemeGeos = geometryResults.filter(g => g && !g.is_marking_scheme);
+    const allGeosForCover = [
+        ...(ctx.ejectedReferencePaperMeta?.ejectedGeometryResults || []),
+        ...(geometryResults || []),
+    ];
+    const nonSchemeGeos = allGeosForCover.filter(g => g && !g.is_marking_scheme);
     const coverTextOnly = nonSchemeGeos
         .map(g => `${g?.evidence_text_snippet || ''} ${g?.visual_observations || ''}`.trim())
         .filter(Boolean)
@@ -2025,7 +2160,7 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             geoSubjectLabel);
 
     const { qualification: geoQual, tier: geoTier, paperNumber: geoPaperNum } =
-        extractQualTierAndPaperNumberFromGeometry(geometryResults, coverPaperCode);
+        extractQualTierAndPaperNumberFromGeometry(allGeosForCover, coverPaperCode);
     const coverTier = geoTier || preInspectMeta?.tier;
     const coverPaperNumber = geoPaperNum || preInspectMeta?.paperNumber;
     const coverQualification = geoQual || preInspectMeta?.qualification || inferQualificationFromCode(coverPaperCode);

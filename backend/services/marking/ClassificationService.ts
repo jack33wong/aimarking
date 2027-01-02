@@ -29,6 +29,52 @@ export function isRecitationBlockError(error: any): boolean {
   return msg.includes('recitation') || msg.includes('promptfeedback') || msg.includes('blockreason');
 }
 
+/**
+ * Returns true ONLY when a born-digital Reference Question Paper page consists purely of
+ * dotted/lined answer-space filler, headers/footers, and continuation labels (no actual question prompt).
+ */
+export function isBlankLinedReferenceQpPage(digitalPageText: string | undefined): boolean {
+  if (!digitalPageText || typeof digitalPageText !== 'string') return false;
+  if (digitalPageText.trim().length === 0) return false;
+
+  const hasPromptSignal =
+    /\(\d{1,2}\)|\[\d{1,2}\s*marks?\]|\b(?:explain|discuss|assess|evaluate|calculate|draw|state|define|identify|outline|compare|examine|refer\s+to|with\s+reference\s+to|which\s+one\s+of\s+the\s+following)\b/i.test(
+      digitalPageText
+    );
+  if (hasPromptSignal) return false;
+
+  const stripped = digitalPageText
+    .replace(/\bPMT\b/gi, ' ')
+    .replace(/\*[A-Z]\d+[A-Z]\d+\*/gi, ' ')
+    .replace(/Turn\s+over/gi, ' ')
+    .replace(/BLANK\s+PAGE/gi, ' ')
+    .replace(/DO\s+NOT\s+WRITE\s+IN\s+THIS\s+AREA/gi, ' ')
+    .replace(/Continuation\s+space\s+for\s+Question\s+\d+[a-z()0-9.\s]*/gi, ' ')
+    .replace(/Question\s+\d+[a-z()0-9.\s]*continued/gi, ' ')
+    .replace(/\(?\s*Total\s+for\s+Question\s+\d+\s*=\s*\d+\s*marks?\s*\)?/gi, ' ')
+    .replace(/\(?\s*Total\s+for\s+Section\s+[A-Z0-9]+\s*=\s*\d+\s*marks?\s*\)?/gi, ' ')
+    .replace(/\(?\s*Total\s+for\s+Paper\s*=\s*\d+\s*marks?\s*\)?/gi, ' ')
+    .replace(/(?:\.\s*){2,}/g, ' ')
+    .replace(/_{2,}/g, ' ')
+    .replace(/\b\d{1,3}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return stripped.length < 40;
+}
+
+/**
+ * Repairs malformed Gemini coordinate tuples inside compact `"w"` arrays:
+ * - `["text","21,42,65,3]` -> `["text",21,42,65,3]`
+ * - `["text","35",24,49,3]` -> `["text",35,24,49,3]`
+ */
+export function repairMalformedCoordinateTuples(jsonStr: string): string {
+  if (!jsonStr || typeof jsonStr !== 'string') return jsonStr;
+  return jsonStr
+    .replace(/,"(\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3})\s*\]/g, ',$1]')
+    .replace(/,"(\d{1,3})"\s*,\s*(\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3})\s*\]/g, ',$1,$2]');
+}
+
 export function shouldUseDirectSmallBatchClassification(params: {
   imageCount: number;
   isMapperMocked: boolean;
@@ -465,6 +511,7 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         }
       }
 
+      const confirmedBlankRefPageIndices = new Set<number>();
       if (allowDuplicateQuestionScoping && Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0) {
         // Reconcile 1-2 noisy questionAnswer pages on a blank Reference QP PDF before duplicate scoping
         const { partitionImagesByDocumentBoundary } = await import('./ClassificationMapper.js');
@@ -488,7 +535,20 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
             hasPrintedQuestions: geo?.has_printed_questions === true,
           };
         });
-        reconcileBlankReferenceQpPageMaps(resolvedPageMaps as any, pageMeta);
+        const reconcileRes = reconcileBlankReferenceQpPageMaps(resolvedPageMaps as any, pageMeta);
+        const confirmedBlankRefDocKeys = new Set(reconcileRes.confirmedBlankReferenceDocKeys || []);
+        if (confirmedBlankRefDocKeys.size > 0) {
+          for (const pm of resolvedPageMaps as any[]) {
+            const docKey = pm?.sourceDocumentKey || docKeyByPageIdx.get(pm?.pageIndex);
+            if (
+              docKey &&
+              confirmedBlankRefDocKeys.has(docKey) &&
+              (pm.pageRole === 'blank_qp' || pm.category === 'questionOnly')
+            ) {
+              confirmedBlankRefPageIndices.add(pm.pageIndex);
+            }
+          }
+        }
 
         const scopedResult = scopeDuplicateMapperPages(resolvedPageMaps as any);
         if (scopedResult.didScope) {
@@ -678,6 +738,27 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
 
       // 1. Build tasks for 'questionAnswer' pages (Student work pages never merge with 'questionOnly' PDF pages)
       buildTasksForDomain(cat => cat !== 'questionOnly');
+
+      // ⚡ Skip Vision Classification on blank lined continuation pages inside a confirmed born-digital Reference QP ($0.00)
+      if (confirmedBlankRefPageIndices.size > 0 && dbSkipContext?.pageTextByPageIndex && dbSkipContext.pageTextByPageIndex.size > 0) {
+        const skippedBlankIndices: number[] = [];
+        for (const map of resolvedPageMaps as any[]) {
+          if (!confirmedBlankRefPageIndices.has(map.pageIndex)) continue;
+          if (map.category !== 'questionOnly') continue;
+          const digitalTxt = dbSkipContext.pageTextByPageIndex.get(map.pageIndex);
+          if (isBlankLinedReferenceQpPage(digitalTxt)) {
+            map.category = 'metadata';
+            pageCategoryMap.set(map.pageIndex, 'metadata');
+            skippedBlankIndices.push(map.pageIndex);
+          }
+        }
+        if (skippedBlankIndices.length > 0) {
+          console.log(
+            `⚡ [BLANK-QP-SKIP] Skipped ${skippedBlankIndices.length} blank lined continuation page(s) in born-digital Reference QP: [${skippedBlankIndices.join(', ')}]`
+          );
+        }
+      }
+
       // 2. Build tasks for remaining 'questionOnly' pages (Donor stem pages or pure Question Mode)
       buildTasksForDomain(cat => cat === 'questionOnly');
 
@@ -1450,7 +1531,21 @@ ${pageHints}
               selfHealPageIndices.push(globalPageIndex);
             }
           }
-          const hasHeliumStudentWork = safeProcessedQuestions.some((q: any) =>
+          const isConfirmedBlankRefPage = confirmedBlankRefPageIndices.has(globalPageIndex);
+          if (isConfirmedBlankRefPage && safeProcessedQuestions.length > 0) {
+            const stripHallucinatedStudentWork = (node: any) => {
+              if (!node || typeof node !== 'object') return;
+              node.studentWorkLines = [];
+              if ('studentWork' in node) node.studentWork = '';
+              if ('hasStudentDrawing' in node) node.hasStudentDrawing = false;
+              if ('studentDrawingPages' in node) node.studentDrawingPages = [];
+              if (Array.isArray(node.subQuestions)) {
+                node.subQuestions.forEach((sq: any) => stripHallucinatedStudentWork(sq));
+              }
+            };
+            safeProcessedQuestions.forEach((q: any) => stripHallucinatedStudentWork(q));
+          }
+          const hasHeliumStudentWork = !isConfirmedBlankRefPage && safeProcessedQuestions.some((q: any) =>
             Boolean(
               q?.hasStudentDrawing ||
               (Array.isArray(q?.studentWorkLines) && q.studentWorkLines.length > 0) ||
@@ -1466,16 +1561,20 @@ ${pageHints}
           );
           const heliumCategory = typeof pageResult.category === 'string' && pageResult.category ? pageResult.category : undefined;
           const isHeliumMarkScheme = heliumCategory === 'markScheme' && rawMapperCategory !== 'frontPage';
-          const baseCategory = (heliumCategory === 'questionAnswer' || hasHeliumStudentWork)
-            ? 'questionAnswer'
-            : rawMapperCategory;
-          const effectiveCategory = pageResult.classificationFailed
-            ? 'questionAnswer'
-            : isHeliumMarkScheme
-              ? 'markScheme'
-              : (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
-                ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
-                : baseCategory;
+          const baseCategory = isConfirmedBlankRefPage
+            ? 'questionOnly'
+            : (heliumCategory === 'questionAnswer' || hasHeliumStudentWork)
+              ? 'questionAnswer'
+              : rawMapperCategory;
+          const effectiveCategory = isConfirmedBlankRefPage
+            ? (safeProcessedQuestions.length > 0 ? 'questionOnly' : 'metadata')
+            : pageResult.classificationFailed
+              ? 'questionAnswer'
+              : isHeliumMarkScheme
+                ? 'markScheme'
+                : (safeProcessedQuestions.length === 0 && mapperHints.length === 0)
+                  ? (rawMapperCategory === 'frontPage' ? 'frontPage' : 'metadata')
+                  : baseCategory;
           const finalQuestions = isHeliumMarkScheme ? [] : safeProcessedQuestions;
 
           const normalizedOptionalGroups = normalizeOptionalGroups(pageResult.optionalGroups ?? pageResult.og);
@@ -2200,8 +2299,8 @@ ${pageHints}
    */
   private static parseJsonWithSanitization(jsonString: string, returnString: boolean = false): any {
     // Pre-normalize un-evaluated division/ternary expressions (e.g. `204.0 / 10` in `p` or `studentDrawingPosition`)
-    // BEFORE the first JSON.parse attempt so coordinate math never triggers a parse error.
-    const preNormalized = this.normalizeNumericMathExpressions(jsonString);
+    // and stray-quote coordinate tuples BEFORE the first JSON.parse attempt so coordinate glitches never trigger a retry.
+    const preNormalized = repairMalformedCoordinateTuples(this.normalizeNumericMathExpressions(jsonString));
 
     // First, try to parse directly (fast path for valid JSON)
     try {
@@ -2241,8 +2340,8 @@ ${pageHints}
       // Gemini sometimes appends `undefined` after numbers (e.g., 4.08undefined) or at the end of properties.
       sanitized = sanitized.replace(/undefined/gi, '');
 
-      // Re-run numeric math normalization in case stripping `undefined` exposed a math expression
-      sanitized = this.normalizeNumericMathExpressions(sanitized);
+      // Re-run numeric math & coordinate tuple normalization in case stripping `undefined` exposed a glitch
+      sanitized = repairMalformedCoordinateTuples(this.normalizeNumericMathExpressions(sanitized));
 
       // 🛡️ [TOXIC-UNDERSCORE FIX]: If the AI gets caught in a loop generating escaped underscores,
       // it causes MAX_TOKENS truncation. We must strip these massive strings before JSON parsing.

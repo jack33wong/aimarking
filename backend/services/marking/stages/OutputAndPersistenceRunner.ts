@@ -203,7 +203,16 @@ export async function runOutputAndPersistenceStage(ctx: PipelineExecutionContext
 
     // Derive authoritative printed paper total (front cover priority over interior section totals)
     // so full-paper scoring on multi-option papers (e.g., choose Q8 OR Q9) does not double-count optional sections.
-    const authoritativePaperTotalMarks = resolveAuthoritativePaperTotalMarks(geometryResults, inputMarkingScheme);
+    const authoritativePaperTotalMarks =
+        resolveAuthoritativePaperTotalMarks(
+            [
+                ...(ctx.ejectedReferencePaperMeta?.ejectedGeometryResults || []),
+                ...(geometryResults || []),
+            ],
+            inputMarkingScheme
+        ) ||
+        ctx.ejectedReferencePaperMeta?.coverTotalMarks ||
+        null;
     const classificationOptionalGroups = extractOptionalGroupsFromClassification(allClassificationResults);
     if (classificationOptionalGroups.length > 0) {
         console.log(

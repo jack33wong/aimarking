@@ -45,7 +45,10 @@ const BLANK_FILLER_TEXT_REGEX =
   /^\s*(?:blank\s+page|there\s+are\s+no\s+questions\s+printed\s+on\s+this\s+page|do\s+not\s+write\s+on\s+this\s+page|acknowledgements?)\b/i;
 
 const STIMULUS_REF_REGEX =
-  /\b(extract\s+[a-z0-9]+|source\s+[a-z0-9]+|figure\s+\d+(?:\.\d+)?|fig\.?\s*\d+(?:\.\d+)?|table\s+\d+(?:\.\d+)?|graph\s+\d+(?:\.\d+)?|diagram\s+\d+(?:\.\d+)?|map\s+\d+(?:\.\d+)?|source\s+booklet|insert)\b/gi;
+  /\b(extract\s+(?:[a-z]\b|\d{1,2}\b)|source\s+(?:[a-z]\b|\d{1,2}\b)|figure\s+\d+(?:\.\d+)?|fig\.?\s*\d+(?:\.\d+)?|table\s+\d+(?:\.\d+)?|graph\s+\d+(?:\.\d+)?|diagram\s+\d+(?:\.\d+)?|map\s+\d+(?:\.\d+)?|source\s+booklet|insert)\b/gi;
+
+const VISUAL_STIMULUS_TOKEN_REGEX = /^(?:figure|table|graph|diagram|map)\s+/i;
+const QUESTION_DIRECTIVE_REGEX = /\b(?:before\s+answering|for|with\s+reference\s+to)\s+question\s+(\d+)\b/gi;
 
 const SOURCE_BOOKLET_COVER_REGEX =
   /\b(?:do\s+not\s+return\s+this\s+(?:source\s+)?booklet|source\s+booklet\s+for\s+use\s+with)\b/i;
@@ -520,6 +523,18 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     return chunkIdx === ownerIdx;
   };
 
+  const parentRefImages: string[] = Array.isArray((task as any).referenceStimulusImages)
+    ? (task as any).referenceStimulusImages.filter((img: any) => typeof img === 'string' && img.trim().length > 0)
+    : [];
+  const parentStimulusEntries: Array<{ imageData: string; tokens: string[] }> = Array.isArray(
+    (task as any)._stimulusImageEntries
+  )
+    ? (task as any)._stimulusImageEntries
+    : [];
+  const parentHasVisualRef = extractStimulusRefsFromText(
+    [String(task.questionText || ''), ...Object.values(srcSubTexts || {}).map((v) => String(v || ''))].join('\n')
+  ).some((t) => VISUAL_STIMULUS_TOKEN_REGEX.test(t));
+
   const plannedChunks = groups.map((group, idx) => {
     const allowedNorms = new Set(group.map((s) => s.normalizedKey));
     const allowedKeys = group.map((s) => s.key);
@@ -650,11 +665,35 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
     const chunkSubPageMap =
       filterRecordByChunkKeys(task.subQuestionPageMap as any, baseQ, allowedNorms, explicitRelativeNumericParts) || {};
 
+    // Filter redundant visual stimulus images on pure-text chunks (e.g. 6c/6d) while keeping full sourceExtracts text
+    let chunkRefImages: string[] | undefined;
+    if (parentRefImages.length > 0) {
+      const chunkTextCorpus = [
+        ...Object.values(filteredSubTexts).map((v) => String(v || '')),
+        ...chunkSubMeta.map((sq: any) => String(sq?.text || '')),
+      ].join('\n');
+      const chunkVisualRefs = extractStimulusRefsFromText(chunkTextCorpus).filter((t) =>
+        VISUAL_STIMULUS_TOKEN_REGEX.test(t)
+      );
+      if (parentHasVisualRef && chunkVisualRefs.length === 0) {
+        chunkRefImages = [];
+      } else if (chunkVisualRefs.length > 0 && parentStimulusEntries.length > 0) {
+        const narrowed = parentStimulusEntries
+          .filter((entry) => entry.tokens.some((tok) => chunkVisualRefs.includes(tok)))
+          .map((entry) => entry.imageData)
+          .slice(0, 2);
+        chunkRefImages = narrowed.length > 0 ? narrowed : parentRefImages;
+      } else {
+        chunkRefImages = parentRefImages;
+      }
+    }
+
     return {
       ...task,
       sourcePages: chunkPages,
       images: effectiveImages,
       imageData: effectiveImages[0] || task.imageData,
+      ...(chunkRefImages !== undefined ? { referenceStimulusImages: chunkRefImages } : {}),
       mathBlocks: chunkMathBlocks,
       aiSegmentationResults: chunkSegResults,
       classificationBlocks: chunkClsBlocks,
@@ -726,6 +765,7 @@ export function attachStimulusAndReferencePages(params: {
   pageTextByPageIndex?: Map<number, string>;
   pageSortMap?: any[];
   oldToNewIndex?: Map<number, number>;
+  extraStimulusPages?: Array<{ pageIndex: number; text: string; imageData?: string; isInsert?: boolean }>;
 }): void {
   const {
     tasks,
@@ -735,8 +775,9 @@ export function attachStimulusAndReferencePages(params: {
     pageTextByPageIndex,
     pageSortMap = [],
     oldToNewIndex,
+    extraStimulusPages = [],
   } = params;
-  if (!Array.isArray(tasks) || tasks.length === 0 || standardizedPages.length === 0) return;
+  if (!Array.isArray(tasks) || tasks.length === 0 || (standardizedPages.length === 0 && extraStimulusPages.length === 0)) return;
 
   const metaPageSet = new Set<number>();
   for (const p of pageSortMap) {
@@ -752,6 +793,7 @@ export function attachStimulusAndReferencePages(params: {
     tokens: string[];
     imageData?: string;
     isInsert: boolean;
+    isFromEjectedRef?: boolean;
   }
 
   const candidatePages: CandidateStimulusPage[] = [];
@@ -786,6 +828,25 @@ export function attachStimulusAndReferencePages(params: {
       tokens,
       imageData: page?.imageData,
       isInsert,
+      isFromEjectedRef: false,
+    });
+  }
+
+  for (const extra of extraStimulusPages) {
+    const text = String(extra?.text || '').trim();
+    if (!text || BLANK_FILLER_TEXT_REGEX.test(text)) continue;
+    const tokens = extractStimulusRefsFromText(text);
+    const hasStandaloneHeading = hasSubstantiveStimulusToken(tokens);
+    const isInsert = Boolean(extra?.isInsert);
+    if (!hasStandaloneHeading) continue;
+    if (isInsert && SOURCE_BOOKLET_COVER_REGEX.test(text)) continue;
+    candidatePages.push({
+      pageIndex: Number(extra.pageIndex),
+      text: text.length > 3500 ? `${text.slice(0, 3497).trimEnd()}...` : text,
+      tokens,
+      imageData: extra.imageData,
+      isInsert,
+      isFromEjectedRef: true,
     });
   }
 
@@ -795,22 +856,56 @@ export function attachStimulusAndReferencePages(params: {
     const scheme: any = task.markingScheme;
     if (!scheme) continue;
 
+    const taskBaseQ = getBaseQuestionNumber(String(task.questionNumber || ''));
     const taskTextParts = [
       String(task.questionText || ''),
       ...Object.values(scheme.subQuestionTexts || {}).map((v) => String(v || '')),
     ];
     const refs = extractStimulusRefsFromText(taskTextParts.join('\n'));
-    if (refs.length === 0) continue;
 
     const taskPages = new Set<number>(task.sourcePages || []);
     const wantsFullInsert = refs.includes('source booklet') || refs.includes('insert');
 
+    const matchesQuestionDirective = (cpText: string): boolean => {
+      if (!taskBaseQ) return false;
+      QUESTION_DIRECTIVE_REGEX.lastIndex = 0;
+      let dm: RegExpExecArray | null;
+      while ((dm = QUESTION_DIRECTIVE_REGEX.exec(cpText || '')) !== null) {
+        if (dm[1] === taskBaseQ) return true;
+      }
+      return false;
+    };
+
     const matched = candidatePages.filter((cp) => {
-      if (taskPages.has(cp.pageIndex)) return false;
+      // Never apply compacted student taskPages collision filter to ejected Reference QP pages
+      if (!cp.isFromEjectedRef && taskPages.has(cp.pageIndex)) return false;
       if (wantsFullInsert && cp.isInsert && hasSubstantiveStimulusToken(cp.tokens)) return true;
-      return refs.some((r) => r !== 'source booklet' && r !== 'insert' && cp.tokens.includes(r));
+      if (refs.some((r) => r !== 'source booklet' && r !== 'insert' && cp.tokens.includes(r))) return true;
+      if (matchesQuestionDirective(cp.text)) return true;
+      return false;
     });
     if (matched.length === 0) continue;
+
+    // Companion extract inclusion: if a matched page has Extract A / Source A or mentions "extracts (A and B)",
+    // also include adjacent sibling Extract B / Source B pages (+1..+2) from the same origin.
+    const matchedSet = new Set<CandidateStimulusPage>(matched);
+    for (const m of [...matched]) {
+      const hasCompanionSignal =
+        m.tokens.some((t) => /^(?:extract|source)\s+a$/i.test(t)) ||
+        /\b(?:extracts?|sources?)\s*\(\s*a\s+and\s+b\s*\)/i.test(m.text);
+      if (!hasCompanionSignal) continue;
+      for (const cp of candidatePages) {
+        if (matchedSet.has(cp)) continue;
+        if (Boolean(cp.isFromEjectedRef) !== Boolean(m.isFromEjectedRef)) continue;
+        if (!cp.isFromEjectedRef && taskPages.has(cp.pageIndex)) continue;
+        if (cp.pageIndex > m.pageIndex && cp.pageIndex <= m.pageIndex + 2) {
+          if (cp.tokens.some((t) => /^(?:extract|source)\s+b$/i.test(t))) {
+            matched.push(cp);
+            matchedSet.add(cp);
+          }
+        }
+      }
+    }
 
     // Deduplicate and append read-only text extracts
     const existingExtracts: Array<{ id: string; title: string; fullText: string }> = Array.isArray(scheme.sourceExtracts)
@@ -824,6 +919,11 @@ export function attachStimulusAndReferencePages(params: {
       ? [...(task as any).referenceStimulusImages]
       : [];
     const seenImg = new Set(refImages);
+    const stimulusImageEntries: Array<{ imageData: string; tokens: string[] }> = Array.isArray(
+      (task as any)._stimulusImageEntries
+    )
+      ? [...(task as any)._stimulusImageEntries]
+      : [];
 
     for (const cp of matched) {
       const id = `RefPage_${cp.pageIndex + 1}`;
@@ -835,16 +935,18 @@ export function attachStimulusAndReferencePages(params: {
           fullText: cp.text,
         });
       }
-      const needsVisual = cp.tokens.some((t) => /^(?:figure|table|graph|diagram|map)\s+/i.test(t));
+      const needsVisual = cp.tokens.some((t) => VISUAL_STIMULUS_TOKEN_REGEX.test(t));
       if (needsVisual && cp.imageData && !seenImg.has(cp.imageData) && refImages.length < 2) {
         seenImg.add(cp.imageData);
         refImages.push(cp.imageData);
+        stimulusImageEntries.push({ imageData: cp.imageData, tokens: cp.tokens });
       }
     }
 
     scheme.sourceExtracts = existingExtracts;
     if (refImages.length > 0) {
       (task as any).referenceStimulusImages = refImages;
+      (task as any)._stimulusImageEntries = stimulusImageEntries;
     }
   }
 }

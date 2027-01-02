@@ -92,9 +92,9 @@ export interface BlankQpReconcileMeta {
 export function reconcileBlankReferenceQpPageMaps(
     pageMaps: PageMap[],
     pageMeta?: BlankQpReconcileMeta[]
-): { reconciledCount: number; downgradedPageIndices: number[] } {
+): { reconciledCount: number; downgradedPageIndices: number[]; confirmedBlankReferenceDocKeys: string[] } {
     if (!Array.isArray(pageMaps) || pageMaps.length < 4) {
-        return { reconciledCount: 0, downgradedPageIndices: [] };
+        return { reconciledCount: 0, downgradedPageIndices: [], confirmedBlankReferenceDocKeys: [] };
     }
 
     const metaByPage = new Map<number, BlankQpReconcileMeta>();
@@ -150,7 +150,7 @@ export function reconcileBlankReferenceQpPageMaps(
     }
 
     if (groups.size < 2) {
-        return { reconciledCount: 0, downgradedPageIndices: [] };
+        return { reconciledCount: 0, downgradedPageIndices: [], confirmedBlankReferenceDocKeys: [] };
     }
 
     const allGroups = Array.from(groups.values());
@@ -192,7 +192,24 @@ export function reconcileBlankReferenceQpPageMaps(
         }
     }
 
-    return { reconciledCount: downgradedPageIndices.length, downgradedPageIndices };
+    const confirmedBlankReferenceDocKeys: string[] = [];
+    for (const doc of allGroups) {
+        if (!doc.isBornDigital || doc.pages.length < 2 || doc.qoCount === 0) continue;
+        const remainingQaCount = doc.pages.filter(pm => pm.category === 'questionAnswer').length;
+        if (remainingQaCount > 0) continue;
+        const hasOtherQaDoc = allGroups.some(
+            other => other !== doc && other.pages.some(pm => pm.category === 'questionAnswer')
+        );
+        if (hasOtherQaDoc) {
+            confirmedBlankReferenceDocKeys.push(doc.docKey);
+        }
+    }
+
+    return {
+        reconciledCount: downgradedPageIndices.length,
+        downgradedPageIndices,
+        confirmedBlankReferenceDocKeys,
+    };
 }
 
 /**
