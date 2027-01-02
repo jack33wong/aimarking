@@ -64,6 +64,41 @@ export function isBlankLinedReferenceQpPage(digitalPageText: string | undefined)
 }
 
 /**
+ * Returns true ONLY for born-digital Reference QP answer-space pages that repeat a single
+ * sub-question prompt already covered by a non-dotted prompt sheet (e.g. P11 repeating 6a from P10)
+ * padded heavily with dots (> 50%). Never call on student scripts or single-PDF exams.
+ */
+export function isDuplicateDottedSubQuestionRefPage(params: {
+  digitalPageText: string | undefined;
+  mappedLabels: string[];
+  coveredLabelsByNonDottedPages: Set<string>;
+}): boolean {
+  const { digitalPageText, mappedLabels, coveredLabelsByNonDottedPages } = params;
+  if (!digitalPageText || typeof digitalPageText !== 'string') return false;
+  if (!Array.isArray(mappedLabels) || mappedLabels.length === 0) return false;
+  if (!coveredLabelsByNonDottedPages || coveredLabelsByNonDottedPages.size === 0) return false;
+
+  const len = digitalPageText.length;
+  if (len < 400) return false;
+  const dotCount = (digitalPageText.match(/\./g) || []).length;
+  if (dotCount / len <= 0.50) return false;
+
+  const stripped = digitalPageText
+    .replace(/(?:\.\s*){2,}/g, ' ')
+    .replace(/_{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped.length >= 350) return false;
+
+  const normalizeLbl = (s: string) => String(s || '').toLowerCase().replace(/[()\s]/g, '');
+  const coveredNorm = new Set<string>(Array.from(coveredLabelsByNonDottedPages).map(normalizeLbl));
+  return mappedLabels.every((lbl) => {
+    const n = normalizeLbl(lbl);
+    return n.length > 0 && coveredNorm.has(n);
+  });
+}
+
+/**
  * Repairs malformed Gemini coordinate tuples inside compact `"w"` arrays:
  * - `["text","21,42,65,3]` -> `["text",21,42,65,3]`
  * - `["text","35",24,49,3]` -> `["text",35,24,49,3]`
@@ -739,9 +774,46 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
       // 1. Build tasks for 'questionAnswer' pages (Student work pages never merge with 'questionOnly' PDF pages)
       buildTasksForDomain(cat => cat !== 'questionOnly');
 
-      // ⚡ Skip Vision Classification on blank lined continuation pages inside a confirmed born-digital Reference QP ($0.00)
+      // ⚡ Skip Vision Classification on blank lined continuation pages and duplicate dotted repeat prompt pages
+      // inside a confirmed born-digital Reference QP ($0.00)
       if (confirmedBlankRefPageIndices.size > 0 && dbSkipContext?.pageTextByPageIndex && dbSkipContext.pageTextByPageIndex.size > 0) {
+        const extractMapLabels = (map: any): string[] => {
+          const labels: string[] = [];
+          const qs = Array.isArray(map?.questions) ? map.questions : [];
+          for (const qObj of qs) {
+            if (typeof qObj === 'string') {
+              if (qObj.trim()) labels.push(qObj.trim());
+            } else if (qObj && qObj.questionNumber) {
+              const qn = String(qObj.questionNumber).trim();
+              if (Array.isArray(qObj.subQuestions) && qObj.subQuestions.length > 0) {
+                for (const s of qObj.subQuestions) {
+                  labels.push(combineQuestionAndPart(qn, String(s)));
+                }
+              } else {
+                labels.push(qn);
+              }
+            }
+          }
+          return labels;
+        };
+        const isDottedRefText = (txt: string | undefined): boolean => {
+          if (!txt || txt.length < 400) return false;
+          const dots = (txt.match(/\./g) || []).length;
+          return dots / txt.length > 0.50;
+        };
+        const coveredLabelsByNonDottedPages = new Set<string>();
+        for (const map of resolvedPageMaps as any[]) {
+          if (!confirmedBlankRefPageIndices.has(map.pageIndex)) continue;
+          if (map.category !== 'questionOnly') continue;
+          const digitalTxt = dbSkipContext.pageTextByPageIndex.get(map.pageIndex);
+          if (isDottedRefText(digitalTxt)) continue;
+          for (const lbl of extractMapLabels(map)) {
+            coveredLabelsByNonDottedPages.add(lbl);
+          }
+        }
+
         const skippedBlankIndices: number[] = [];
+        const skippedDottedRepeatIndices: number[] = [];
         for (const map of resolvedPageMaps as any[]) {
           if (!confirmedBlankRefPageIndices.has(map.pageIndex)) continue;
           if (map.category !== 'questionOnly') continue;
@@ -750,11 +822,26 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
             map.category = 'metadata';
             pageCategoryMap.set(map.pageIndex, 'metadata');
             skippedBlankIndices.push(map.pageIndex);
+          } else if (
+            isDuplicateDottedSubQuestionRefPage({
+              digitalPageText: digitalTxt,
+              mappedLabels: extractMapLabels(map),
+              coveredLabelsByNonDottedPages,
+            })
+          ) {
+            map.category = 'metadata';
+            pageCategoryMap.set(map.pageIndex, 'metadata');
+            skippedDottedRepeatIndices.push(map.pageIndex);
           }
         }
         if (skippedBlankIndices.length > 0) {
           console.log(
             `⚡ [BLANK-QP-SKIP] Skipped ${skippedBlankIndices.length} blank lined continuation page(s) in born-digital Reference QP: [${skippedBlankIndices.join(', ')}]`
+          );
+        }
+        if (skippedDottedRepeatIndices.length > 0) {
+          console.log(
+            `⚡ [DOTTED-QP-SKIP] Skipped ${skippedDottedRepeatIndices.length} duplicate dotted repeat prompt page(s) in born-digital Reference QP: [${skippedDottedRepeatIndices.join(', ')}]`
           );
         }
       }

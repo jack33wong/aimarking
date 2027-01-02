@@ -549,13 +549,24 @@ export function planMarkingChunksForTask(task: MarkingTask, opts?: ChunkPlannerO
       chunkPagesSet,
       (pIdx) => ownsOrphanPage(idx, pIdx)
     );
+    const workOnlyPages = new Set<number>();
     const linePageRegex = /\[ID:\s*p(\d+)_/gi;
     let linePageMatch: RegExpExecArray | null;
     while ((linePageMatch = linePageRegex.exec(chunkStudentWork)) !== null) {
       const pIdx = parseInt(linePageMatch[1], 10);
       if (Number.isFinite(pIdx) && parentSourcePageSet.has(pIdx)) {
         chunkPagesSet.add(pIdx);
+        workOnlyPages.add(pIdx);
       }
+    }
+    if (
+      chunkPagesSet.size >= parentSourcePages.length &&
+      parentSourcePages.length >= 5 &&
+      workOnlyPages.size > 0 &&
+      workOnlyPages.size < parentSourcePages.length
+    ) {
+      chunkPagesSet.clear();
+      for (const wp of workOnlyPages) chunkPagesSet.add(wp);
     }
 
     const chunkPages = chunkPagesSet.size > 0

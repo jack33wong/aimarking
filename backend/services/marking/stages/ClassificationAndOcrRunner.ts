@@ -45,6 +45,74 @@ import { hasSeriesConflict } from '../questionDetectionService.js';
 import { MULTI_IMAGE_STEPS, isDigitalPdfForAutoCatalog, type PipelineExecutionContext, type StageRunnerOutcome } from './PipelineTypes.js';
 
 /**
+ * Extracts a flat sub-question part label from a classification instance that was emitted without a
+ * structured `subQuestions` array (e.g. `{ questionNumber: '6', part: 'e' }` or `{ questionNumber: '6d' }`).
+ * Returns `null` for structured parent questions and standalone base/scoped questions (e.g. `7`, `10`, `P2-2`).
+ */
+export function extractFlatSubQuestionPart(question: any, baseQuestionNumber: string): string | null {
+    if (!question) return null;
+    if (Array.isArray(question.subQuestions) && question.subQuestions.length > 0) return null;
+
+    if (typeof question.part === 'string' && question.part.trim().length > 0) {
+        const cleanedPart = question.part.trim().replace(/[()\s]/g, '').toLowerCase();
+        if (cleanedPart.length > 0) return cleanedPart;
+    }
+
+    const rawQNum = String(question.questionNumber || '').trim();
+    const base = String(baseQuestionNumber || '').trim();
+    if (!rawQNum || !base || rawQNum.toLowerCase() === base.toLowerCase()) return null;
+
+    const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = rawQNum.match(new RegExp(`^${escapedBase}\\s*(?:\\(([a-z]|[ivx]+)\\)|([a-z]|[ivx]+))$`, 'i'));
+    if (!match) return null;
+    return String(match[1] || match[2] || '').toLowerCase() || null;
+}
+
+const EJECTED_STIMULUS_HEADING_REGEX =
+    /\b(?:figure|table|graph|diagram|map)\s+\d+(?:\.\d+)?\b|\b(?:extract|source)\s+(?:[a-z]\b|\d{1,2}\b)\b/i;
+const EJECTED_STIMULUS_DIRECTIVE_OR_LABEL_REGEX =
+    /\b(?:figure|table|graph|diagram|map)\s+\d+(?:\.\d+)?\s*:|\b(?:extract|source)\s+(?:[a-z]\b|\d{1,2}\b)\b|\bread\s+(?:figures?|extracts?|sources?)\b/i;
+const EJECTED_PART_PROMPT_START_REGEX =
+    /^\s*(?:PMT\s+)?(?:\d+\s*\(?(?:[a-z]|[ivx]+)\)?|\((?:[a-z]|[ivx]+)\))\s+(?:refer\s+to|with\s+reference\s+to)\b/i;
+
+/**
+ * Determines whether a born-digital Reference QP page contains genuine stimulus/extract/figure material
+ * worth carrying over after SEPARATE-ANSWER DEMUX. Rejects dotted answer-space prompt pages such as RefPage_18.
+ */
+export function isEligibleEjectedStimulusText(
+    rawText: string,
+    opts?: { isInsert?: boolean; category?: string }
+): boolean {
+    if (!rawText || typeof rawText !== 'string') return false;
+    const trimmed = rawText.trim();
+    if (!trimmed || !EJECTED_STIMULUS_HEADING_REGEX.test(trimmed)) return false;
+
+    const isInsert = Boolean(opts?.isInsert);
+    if (!isInsert) {
+        const dotCount = (trimmed.match(/\./g) || []).length;
+        if (trimmed.length >= 200 && dotCount / trimmed.length > 0.30) {
+            return false;
+        }
+        const stripped = trimmed
+            .replace(/(?:\.\s*){2,}/g, ' ')
+            .replace(/_{2,}/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (trimmed.length >= 400 && stripped.length < 350) {
+            return false;
+        }
+    }
+
+    const isQuestionPromptPage =
+        opts?.category === 'questionOnly' &&
+        !EJECTED_STIMULUS_DIRECTIVE_OR_LABEL_REGEX.test(trimmed);
+    const startsWithPartPrompt = EJECTED_PART_PROMPT_START_REGEX.test(trimmed);
+    if (isQuestionPromptPage || (startsWithPartPrompt && !isInsert)) return false;
+
+    return true;
+}
+
+/**
  * Vision-backed cross-check before trusting text-only `FAST-DIGITAL-MAPPER`.
  * Returns `false` when more than 25% of pages that Vision Pre-Flight flagged as containing
  * printed questions lack embedded PDF text (< 30 non-whitespace chars), indicating a hybrid
@@ -1311,10 +1379,6 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 .map(idx => geometryResults?.[idx])
                 .filter(Boolean);
 
-            const stimulusHeadingRegex =
-                /\b(?:figure|table|graph|diagram|map)\s+\d+(?:\.\d+)?\b|\b(?:extract|source)\s+(?:[a-z]\b|\d{1,2}\b)\b/i;
-            const stimulusDirectiveOrLabelRegex =
-                /\b(?:figure|table|graph|diagram|map)\s+\d+(?:\.\d+)?\s*:|\b(?:extract|source)\s+(?:[a-z]\b|\d{1,2}\b)\b|\bread\s+(?:figures?|extracts?|sources?)\b/i;
             const ejectedStimulusPages: Array<{ pageIndex: number; text: string; imageData?: string; isInsert?: boolean }> = [];
             for (const page of standardizedPages) {
                 if (!ejectedRefPageIndices.has(page.pageIndex)) continue;
@@ -1327,13 +1391,8 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 const rawText = art?.isDigitalTextRich && Array.isArray(art.pageTexts)
                     ? String(art.pageTexts[localPdfIdx] || '').trim()
                     : String(pageTextByPageIndex.get(page.pageIndex) || '').trim();
-                if (!rawText || !stimulusHeadingRegex.test(rawText)) continue;
                 const cls = allClassificationResults.find(r => r.pageIndex === page.pageIndex);
-                const isQuestionPromptPage =
-                    cls?.result?.category === 'questionOnly' &&
-                    !stimulusDirectiveOrLabelRegex.test(rawText);
-                const startsWithPartPrompt = /^\s*(?:PMT\s+)?\d+\s*\(?[a-z]\)?\s+(?:refer\s+to|with\s+reference\s+to)\b/i.test(rawText);
-                if (isQuestionPromptPage || (startsWithPartPrompt && !isInsert)) continue;
+                if (!isEligibleEjectedStimulusText(rawText, { isInsert, category: cls?.result?.category })) continue;
                 ejectedStimulusPages.push({
                     pageIndex: page.pageIndex,
                     text: rawText.length > 3500 ? `${rawText.slice(0, 3497).trimEnd()}...` : rawText,
@@ -1693,8 +1752,15 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
                 .filter(sw => sw && sw !== 'null' && sw.trim().length > 0)
                 .join('\n');
 
+            const hasAnyStructuredOrPartInstance = questionInstances.some(({ question }) =>
+                (Array.isArray(question.subQuestions) && question.subQuestions.length > 0) ||
+                Boolean(extractFlatSubQuestionPart(question, questionNumber))
+            );
             const combinedParentLines: any[] = [];
             questionInstances.forEach(({ question, pageIndex }) => {
+                if (hasAnyStructuredOrPartInstance && extractFlatSubQuestionPart(question, questionNumber)) {
+                    return;
+                }
                 if (question.studentWorkLines && Array.isArray(question.studentWorkLines)) {
                     question.studentWorkLines.forEach((line: any) => {
                         combinedParentLines.push({
@@ -1818,8 +1884,21 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             };
 
             questionInstances.forEach(({ question, pageIndex }) => {
-                if (question.subQuestions && Array.isArray(question.subQuestions)) {
+                if (question.subQuestions && Array.isArray(question.subQuestions) && question.subQuestions.length > 0) {
                     mergeSubQuestionsRecursive(mergedSubQuestionsMap, question.subQuestions, pageIndex);
+                    return;
+                }
+                const flatPart = extractFlatSubQuestionPart(question, questionNumber);
+                if (flatPart) {
+                    const syntheticSubQ: any = {
+                        part: flatPart,
+                        text: question.text,
+                        studentWork: question.studentWork,
+                        studentWorkLines: Array.isArray(question.studentWorkLines) ? question.studentWorkLines : [],
+                        hasStudentDrawing: question.hasStudentDrawing,
+                        studentDrawingPosition: question.studentDrawingPosition,
+                    };
+                    mergeSubQuestionsRecursive(mergedSubQuestionsMap, [syntheticSubQ], pageIndex);
                 }
             });
 

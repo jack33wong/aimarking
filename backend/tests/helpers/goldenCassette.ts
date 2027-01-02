@@ -1088,6 +1088,63 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
       const mqpKey = buildMarkingQuestionPromptKey(service, structuralKey, fallbackHints?.imageCount);
       if (mqpKey) {
         matched = takeUnused(markingQuestionPromptIndex.get(mqpKey));
+        // If a deterministic fix shrunk a bloated multi-page task (e.g. Q6d 12p -> 4p/5p),
+        // rebase relative `p{N}_` prefixes in recorded annotations onto the shrunk image range.
+        const reqImageCount = Number(fallbackHints?.imageCount || 0);
+        if (
+          matched &&
+          reqImageCount > 0 &&
+          Number(matched.imageCount || 0) > reqImageCount &&
+          matched.response?.content
+        ) {
+          try {
+            const parsed = JSON.parse(String(matched.response.content));
+            const annoList: any[] = Array.isArray(parsed?.an)
+              ? parsed.an
+              : Array.isArray(parsed?.annotations)
+                ? parsed.annotations
+                : [];
+            const idFields = ['l', 'o', 'line_id', 'linked_ocr_id', 'step_id'];
+            const relIndices: number[] = [];
+            for (const a of annoList) {
+              if (!a || typeof a !== 'object') continue;
+              for (const f of idFields) {
+                const v = a[f];
+                if (typeof v !== 'string') continue;
+                const m = v.match(/^p(\d+)_/);
+                if (m) relIndices.push(parseInt(m[1], 10));
+              }
+            }
+            if (relIndices.length > 0) {
+              const minRel = Math.min(...relIndices);
+              const maxRel = Math.max(...relIndices);
+              if (minRel > 0 && maxRel >= reqImageCount && (maxRel - minRel) < reqImageCount) {
+                const rebasedAnnos = annoList.map((a) => {
+                  if (!a || typeof a !== 'object') return a;
+                  const next: any = { ...a };
+                  for (const f of idFields) {
+                    const v = next[f];
+                    if (typeof v !== 'string') continue;
+                    next[f] = v.replace(/^p(\d+)_/, (_all, nStr) => `p${parseInt(nStr, 10) - minRel}_`);
+                  }
+                  return next;
+                });
+                const nextParsed = Array.isArray(parsed?.an)
+                  ? { ...parsed, an: rebasedAnnos }
+                  : { ...parsed, annotations: rebasedAnnos };
+                matched = {
+                  ...matched,
+                  response: {
+                    ...matched.response,
+                    content: JSON.stringify(nextParsed),
+                  },
+                };
+              }
+            }
+          } catch {
+            // Leave matched response untouched if non-JSON
+          }
+        }
       }
     }
 
@@ -1122,6 +1179,48 @@ export function installGoldenCassette(options: GoldenCassetteOptions): GoldenCas
           } catch {
             // skip unparseable entry
           }
+        }
+      }
+      // Stitched multi-entry classification replay fallback: when DOTTED-QP-SKIP removes repeat pages,
+      // previously separate classification calls (e.g. p7, p11+p12, p26) can re-pack into a single call
+      // (p7,p11,p26). Stitch exact matching recorded page slices when every requested page is present.
+      if (!matched && reqPages.length > 0 && reqPages.length === Number(fallbackHints?.imageCount || 0)) {
+        const pageSliceMap = new Map<string, { pageObj: any; entryIdx: number; entry: CassetteEntry }>();
+        for (let idx = 0; idx < cassetteData.entries.length; idx++) {
+          if (usedIndices.has(idx)) continue;
+          const entry = cassetteData.entries[idx];
+          if (entry.service !== service) continue;
+          const ep = String(entry.structuralKey || '').split('|');
+          if (ep[1] !== 'classification' || ep[2] !== structParts[2] || ep[3] !== structParts[3]) continue;
+          const recPages = (ep[6] || '').split(',').filter(Boolean);
+          if (recPages.length === 0) continue;
+          try {
+            const parsed = JSON.parse(String(entry.response?.content || '{}'));
+            if (!Array.isArray(parsed?.pages) || parsed.pages.length !== recPages.length) continue;
+            for (let ri = 0; ri < recPages.length; ri++) {
+              const rp = recPages[ri];
+              if (reqPages.includes(rp) && !pageSliceMap.has(rp)) {
+                pageSliceMap.set(rp, { pageObj: parsed.pages[ri], entryIdx: idx, entry });
+              }
+            }
+          } catch {
+            // skip unparseable entry
+          }
+        }
+        if (reqPages.every((p) => pageSliceMap.has(p))) {
+          const picked = reqPages.map((p) => pageSliceMap.get(p)!);
+          for (const item of picked) {
+            usedIndices.add(item.entryIdx);
+          }
+          const baseEntry = picked[0].entry;
+          matched = {
+            ...baseEntry,
+            imageCount: reqPages.length,
+            response: {
+              ...baseEntry.response,
+              content: JSON.stringify({ pages: picked.map((item) => item.pageObj) }),
+            },
+          };
         }
       }
     }

@@ -204,6 +204,36 @@ function assertSpecInvariants(
     }
   }
 
+  if (spec.id === 'edexcel-9ec0-econ-reverse-separate-pdf') {
+    const schemeSource =
+      captured.resolvedMarkingSource ||
+      result?.aiMessage?.schemeResolution ||
+      result?.schemeResolution;
+    expect(schemeSource?.type).toBe('user_uploaded');
+    expect(captured.totalPossibleScore).toBe(100);
+    expect(captured.overallScore).toBe(59);
+    expect((captured.standardizedPages || []).length).toBe(17);
+
+    // No duplicate S2-/S3-/S4- or unattempted optional Q8
+    expect(presentQuestions.has('8')).toBe(false);
+    for (const qn of presentQuestions) {
+      expect(/^S[234]-/i.test(String(qn))).toBe(false);
+    }
+
+    expect(latestHealthLine).not.toContain('BUDGET_MISMATCH');
+    expect(latestHealthLine).not.toContain('DENOMINATOR_ANOMALY');
+
+    const joinedLogs = capturedLogs.join('\n');
+    expect(joinedLogs).toContain('[EARLY-REVERSE-FIX]');
+    expect(joinedLogs).toContain('[BLANK-QP-RECONCILE]');
+    expect(joinedLogs).toContain('[SEPARATE-ANSWER DEMUX]');
+    expect(joinedLogs).toContain('[PDF INTEGRITY]');
+    expect(joinedLogs).not.toContain('### RefPage_18:');
+    expect(joinedLogs).not.toContain(
+      'Sub-question 6d: Page 1 (image index 0), Page 2 (image index 1), Page 3 (image index 2), Page 4 (image index 3), Page 5'
+    );
+  }
+
   const inv = validateAndAuditPaperScoringInvariants({
     allQuestionResults: captured.allQuestionResults,
     overallScore: captured.overallScore,
@@ -256,6 +286,12 @@ describe(
           capturedLogs.push(args.map((a) => String(a ?? '')).join(' '));
           origConsoleLog(...args);
         };
+        const prevForceMapperHolistic = process.env.FORCE_MAPPER_HOLISTIC_BUCKET;
+        const prevForceClassPacking = process.env.FORCE_CLASSIFICATION_PACKING;
+        if (spec.id === 'edexcel-9ec0-econ-reverse-separate-pdf') {
+          process.env.FORCE_MAPPER_HOLISTIC_BUCKET = 'true';
+          process.env.FORCE_CLASSIFICATION_PACKING = 'true';
+        }
         try {
           const usageTracker = new UsageTracker();
           const submissionId = `golden-cassette-${spec.id}`;
@@ -289,6 +325,12 @@ describe(
             );
           }
         } finally {
+          if (spec.id === 'edexcel-9ec0-econ-reverse-separate-pdf') {
+            if (prevForceMapperHolistic === undefined) delete process.env.FORCE_MAPPER_HOLISTIC_BUCKET;
+            else process.env.FORCE_MAPPER_HOLISTIC_BUCKET = prevForceMapperHolistic;
+            if (prevForceClassPacking === undefined) delete process.env.FORCE_CLASSIFICATION_PACKING;
+            else process.env.FORCE_CLASSIFICATION_PACKING = prevForceClassPacking;
+          }
           console.log = origConsoleLog;
           cassette.restore();
           sideEffects.restore();

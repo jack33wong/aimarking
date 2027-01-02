@@ -6429,5 +6429,156 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(compacted.allClassificationResults[0].result.questions[0].pageIndex).toBe(0);
       expect(compacted.allClassificationResults[0].result.questions[0].studentWorkLines[0].pageIndex).toBe(0);
     });
+
+    it('Test 14E: Flat sub-question multi-page merge, bloated chunk narrowing, dotted prompt stimulus block, and duplicate dotted QP skip', async () => {
+      const RunnerMod = await import('../services/marking/stages/ClassificationAndOcrRunner.js');
+
+      // 1. extractFlatSubQuestionPart: handles {questionNumber:'6', part:'e'} and {questionNumber:'6d'}
+      //    while ignoring structured subQuestions arrays and standalone base/scoped questions.
+      const extractFlatFn = (RunnerMod as any).extractFlatSubQuestionPart;
+      expect(typeof extractFlatFn).toBe('function');
+      expect(extractFlatFn({ questionNumber: '6', part: 'e' }, '6')).toBe('e');
+      expect(extractFlatFn({ questionNumber: '6d' }, '6')).toBe('d');
+      expect(extractFlatFn({ questionNumber: '6', subQuestions: [{ part: 'a' }] }, '6')).toBeNull();
+      expect(extractFlatFn({ questionNumber: '7' }, '7')).toBeNull();
+
+      // 2. isEligibleEjectedStimulusText: keeps Figures 1-3 & Extracts A-B, rejects dotted prompt pages like RefPage_18
+      const isStimulusFn = (RunnerMod as any).isEligibleEjectedStimulusText;
+      expect(typeof isStimulusFn).toBe('function');
+      expect(
+        isStimulusFn(
+          'SECTION B Read Figures 1, 2 and 3 and the following extracts (A and B) before answering Question 6. Figure 1: UK government subsidy. Figure 2: Rail passenger km.'
+        )
+      ).toBe(true);
+      expect(
+        isStimulusFn(
+          'Figure 3: Price of a single off-peak train journey. Extract A The case for nationalisation.'
+        )
+      ).toBe(true);
+      expect(
+        isStimulusFn(
+          'Extract B Southern Rail boss paid £495 000. The Chief Executive of Southern Rail spoke to reporters.'
+        )
+      ).toBe(true);
+      expect(
+        isStimulusFn(
+          `PMT (d) With reference to Extract A, paragraph 3, discuss whether the rail network can be considered to be a natural monopoly. (12) ${'. '.repeat(350)}`
+        )
+      ).toBe(false);
+
+      const realQpPdfPath = path.resolve(
+        process.cwd(),
+        'tests/fixtures/golden/edexcel-9ec0-econ-reverse-separate-pdf/pdf-1798840027131-yxwtk8xzd.pdf'
+      );
+      if (fs.existsSync(realQpPdfPath)) {
+        const { PdfProcessingService } = await import('../services/pdf/PdfProcessingService.js');
+        const extracted = await PdfProcessingService.extractPdfPagesText(fs.readFileSync(realQpPdfPath));
+        const pageTexts: string[] = (extracted?.pages || []).map((p: any) =>
+          typeof p === 'string' ? p : String(p?.text || '')
+        );
+        for (const stimIdx of [7, 8, 9]) {
+          expect(isStimulusFn(pageTexts[stimIdx])).toBe(true);
+        }
+        for (const nonStimIdx of [10, 11, 12, 14, 17, 20]) {
+          expect(isStimulusFn(pageTexts[nonStimIdx])).toBe(false);
+        }
+      }
+
+      // 3. isDuplicateDottedSubQuestionRefPage: skips dotted repeat prompt pages covered by non-dotted P10
+      const isDupDottedFn = (ClassificationServiceModule as any).isDuplicateDottedSubQuestionRefPage;
+      expect(typeof isDupDottedFn).toBe('function');
+      const covered = new Set<string>(['6', '6a', '6b', '6c', '6d', '6e']);
+      expect(
+        isDupDottedFn({
+          digitalPageText: `PMT 6 (a) Refer to Figure 1. Explain the likely effect of the change in subsidy levels on rail fares. (5) ${'.'.repeat(600)}`,
+          mappedLabels: ['6a'],
+          coveredLabelsByNonDottedPages: covered,
+        })
+      ).toBe(true);
+      expect(
+        isDupDottedFn({
+          digitalPageText:
+            'PMT 6 (a) Refer to Figure 1. Explain the likely effect. (5) (b) Figure 2. (8) (c) Nationalisation. (10) (d) Extract A. (12) (e) Price discrimination. (15)',
+          mappedLabels: ['6a', '6b', '6c', '6d', '6e'],
+          coveredLabelsByNonDottedPages: covered,
+        })
+      ).toBe(false);
+      expect(
+        isDupDottedFn({
+          digitalPageText: `PMT 9 (a) Unique new question not covered anywhere else. (12) ${'.'.repeat(600)}`,
+          mappedLabels: ['9a'],
+          coveredLabelsByNonDottedPages: covered,
+        })
+      ).toBe(false);
+
+      // 4. planMarkingChunksForTask narrows bloated 6d fallback [2..12] using work-only [ID: p{N}_...] tags
+      const bloatedQ6Task: any = {
+        questionNumber: '6',
+        questionText: '(a) Q6a (5) (b) Q6b (8) (c) Q6c (10) (d) Q6d (12) (e) Q6e (15)',
+        sourcePages: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        images: Array.from({ length: 11 }, (_, i) => `img-${2 + i}`),
+        imageData: 'img-2',
+        classificationStudentWork: [
+          '[SUB-QUESTION 6a]',
+          'Subsidy rose [ID: p2_ocr_1]',
+          '[SUB-QUESTION 6b]',
+          'Passenger demand [ID: p3_ocr_1]',
+          '[SUB-QUESTION 6c]',
+          'Nationalisation protects pay [ID: p4_ocr_1]',
+          '[SUB-QUESTION 6d]',
+          'Natural monopoly paragraph 1 [ID: p5_ocr_1]',
+          'Fixed costs paragraph 2 [ID: p6_ocr_1]',
+          'Economies of scale paragraph 3 [ID: p7_ocr_1]',
+          'Evaluation paragraph 4 [ID: p8_ocr_1]',
+          '[SUB-QUESTION 6e]',
+          'Price discrimination [ID: p9_ocr_1]',
+          'Continued diagram [ID: p10_ocr_1]',
+          'Final eval [ID: p11_ocr_1]',
+          'Conclusion [ID: p12_ocr_1]',
+        ].join('\n'),
+        markingScheme: {
+          isGeneric: false,
+          totalMarks: 50,
+          subQuestionMaxScores: { '6a': 5, '6b': 8, '6c': 10, '6d': 12, '6e': 15 },
+          subQuestionTexts: {
+            '6a': 'Q6a (5)',
+            '6b': 'Q6b (8)',
+            '6c': 'Q6c (10)',
+            '6d': 'Q6d (12)',
+            '6e': 'Q6e (15)',
+          },
+          subQuestionMarks: {
+            '6a': 'm',
+            '6b': 'm',
+            '6c': 'm',
+            '6d': 'm',
+            '6e': 'm',
+          },
+        },
+        subQuestionPageMap: {
+          '6a': [2],
+          '6b': [3],
+          '6c': [4],
+          '6d': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+          '6e': [9, 10, 11, 12],
+        },
+        subQuestionMetadata: {
+          hasSubQuestions: true,
+          subQuestions: [
+            { part: 'a', text: 'Q6a (5)' },
+            { part: 'b', text: 'Q6b (8)' },
+            { part: 'c', text: 'Q6c (10)' },
+            { part: 'd', text: 'Q6d (12)' },
+            { part: 'e', text: 'Q6e (15)' },
+          ],
+        },
+      };
+      const chunks = planMarkingChunksForTask(bloatedQ6Task);
+      const chunk6d = chunks.find((c: any) =>
+        (c._chunkSubQuestions || []).some((k: string) => k.toLowerCase() === '6d')
+      );
+      expect(chunk6d).toBeDefined();
+      expect(chunk6d!.sourcePages).toEqual([5, 6, 7, 8]);
+    });
   });
 });
