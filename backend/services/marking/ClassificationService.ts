@@ -6,7 +6,7 @@ import * as path from 'path';
 import { getModelConfig, validateModel } from '../../config/aiModels.js';
 import { ErrorHandler } from '../../utils/errorHandler.js';
 import { getBaseQuestionNumber, getScopedBaseQuestionNumber, extractQuestionScopePrefix, combineQuestionAndPart, mergeSubPartLabels } from '../../utils/TextNormalizationUtils.js';
-import { scopeDuplicateMapperPages, bindScopedQuestionNumbersOnPage } from './DuplicateQuestionScopeService.js';
+import { scopeDuplicateMapperPages, bindScopedQuestionNumbersOnPage, reconcileBlankReferenceQpPageMaps } from './DuplicateQuestionScopeService.js';
 import UsageTracker from '../../utils/UsageTracker.js';
 import { getFirestore } from '../../config/firebase.js';
 import { type MarkingScope, isPageInScope, isQuestionInScope } from './MarkingScopeUtils.js';
@@ -377,7 +377,11 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
         resolvedPageMaps = pageMaps;
       } else {
         // Fallback: Call mapper internally (backward compatibility)
-        const { ClassificationMapper } = await import('./ClassificationMapper.js');
+        const {
+          ClassificationMapper,
+          partitionImagesByDocumentBoundary,
+          detectReversedDocumentSegment,
+        } = await import('./ClassificationMapper.js');
         const mapperFn = ClassificationMapper.mapQuestionsToPages as any;
         const isMapperMocked = Boolean(mapperFn?._isMockFunction || mapperFn?.mock);
         const shouldSkipSmallUploadMapper = shouldUseDirectSmallBatchClassification({
@@ -401,10 +405,91 @@ ${images.map((_img, index) => `--- Page ${index + 1} ---`).join('\n')}`;
             debug,
             markingScope?.type === 'questions' ? markingScope.label : undefined
           );
+
+          // --- EARLY REVERSE-SCAN RECOVERY (pre-scoping & pre-classification) ---
+          if (Array.isArray(resolvedPageMaps) && resolvedPageMaps.length >= 4) {
+            const segments = partitionImagesByDocumentBoundary(images as any);
+            for (const seg of segments) {
+              if (!seg.isMultiPagePdf || seg.images.length < 4) continue;
+              const segPageIdxSet = new Set(seg.images.map((im: any) => im.pageIndex));
+              const segMaps = seg.images
+                .map((im: any) => resolvedPageMaps.find((pm: any) => pm?.pageIndex === im.pageIndex))
+                .filter(Boolean);
+              if (segMaps.length < 4) continue;
+
+              const isBornDigital = seg.images.some(
+                (im: any) => dbSkipContext?.isBornDigitalByPageIndex?.get(im.pageIndex) === true
+              );
+              const segGeos = Array.isArray(dbSkipContext?.geometryResults)
+                ? seg.images.map((im: any) => dbSkipContext!.geometryResults![im.pageIndex]).filter(Boolean)
+                : [];
+              const segPrintedPages = segGeos.filter(
+                (g: any) => g?.has_printed_questions === true && !g?.is_cover_page && !g?.is_marking_scheme && !g?.is_reference_insert
+              ).length;
+              const segHwPages = segGeos.filter(
+                (g: any) => g?.has_handwriting === true && !g?.is_cover_page && !g?.is_marking_scheme
+              ).length;
+              if (segPrintedPages >= 3 && segHwPages === 0) continue;
+
+              const revDet = detectReversedDocumentSegment(segMaps as any, { isBornDigital });
+              if (!revDet.isReversed) continue;
+
+              console.log(
+                `🔄 [EARLY-REVERSE-FIX] Detected reverse-scanned PDF segment "${seg.segmentKey}" (pages ${seg.startPos}..${seg.endPos}, desc=${revDet.descendingTransitions}, asc=${revDet.ascendingTransitions}). Reversing into forward reading order and re-mapping...`
+              );
+              if (dbSkipContext?.onReversePageSegment) {
+                dbSkipContext.onReversePageSegment(seg.startPos, seg.endPos);
+              } else {
+                const slice = images.slice(seg.startPos, seg.endPos + 1).reverse();
+                for (let k = 0; k < slice.length; k++) {
+                  const globalPos = seg.startPos + k;
+                  images[globalPos] = { ...slice[k], pageIndex: globalPos };
+                }
+              }
+
+              const remappedSlice = await ClassificationMapper.mapQuestionsToPages(
+                images.slice(seg.startPos, seg.endPos + 1) as Array<{ imageData: string; fileName?: string; pageIndex: number }>,
+                tracker,
+                model,
+                debug,
+                markingScope?.type === 'questions' ? markingScope.label : undefined
+              );
+              if (Array.isArray(remappedSlice) && remappedSlice.length > 0) {
+                const keptOther = resolvedPageMaps.filter((pm: any) => !segPageIdxSet.has(pm?.pageIndex));
+                resolvedPageMaps = [...keptOther, ...remappedSlice].sort(
+                  (a: any, b: any) => a.pageIndex - b.pageIndex
+                );
+              }
+            }
+          }
         }
       }
 
       if (allowDuplicateQuestionScoping && Array.isArray(resolvedPageMaps) && resolvedPageMaps.length > 0) {
+        // Reconcile 1-2 noisy questionAnswer pages on a blank Reference QP PDF before duplicate scoping
+        const { partitionImagesByDocumentBoundary } = await import('./ClassificationMapper.js');
+        const segsForMeta = partitionImagesByDocumentBoundary(images as any);
+        const docKeyByPageIdx = new Map<number, string>();
+        for (const seg of segsForMeta) {
+          for (const im of seg.images as any[]) {
+            if (typeof im?.pageIndex === 'number') {
+              docKeyByPageIdx.set(im.pageIndex, seg.segmentKey);
+            }
+          }
+        }
+        const pageMeta = (images as any[]).map((im, idx) => {
+          const pIdx = typeof im?.pageIndex === 'number' ? im.pageIndex : idx;
+          const geo = dbSkipContext?.geometryResults?.[pIdx];
+          return {
+            pageIndex: pIdx,
+            sourceDocumentKey: docKeyByPageIdx.get(pIdx),
+            isBornDigital: dbSkipContext?.isBornDigitalByPageIndex?.get(pIdx) === true,
+            hasHandwriting: geo?.has_handwriting === true,
+            hasPrintedQuestions: geo?.has_printed_questions === true,
+          };
+        });
+        reconcileBlankReferenceQpPageMaps(resolvedPageMaps as any, pageMeta);
+
         const scopedResult = scopeDuplicateMapperPages(resolvedPageMaps as any);
         if (scopedResult.didScope) {
           resolvedPageMaps = scopedResult.pageMaps as any;

@@ -1244,9 +1244,11 @@ export class PaperSplitterService {
         // (and mark scheme). Never split that into 2 student buckets (which breaks mark-scheme pairing and doubles page count).
         if (orderedEntries.length === 2) {
             const inspectPdfEntry = (entry: typeof orderedEntries[number]) => {
-                const hasHandwriting = entry.geo.some(
+                const handwrittenPageCount = entry.geo.filter(
                     g => g?.has_handwriting === true && !g?.is_cover_page && !g?.is_marking_scheme
-                );
+                ).length;
+                const hasHandwriting = handwrittenPageCount > 0;
+                const hwRatio = handwrittenPageCount / Math.max(1, entry.geo.length);
                 const printedQuestionPages = entry.geo.filter(
                     g => g?.has_printed_questions === true && !g?.is_cover_page && !g?.is_marking_scheme && !g?.is_reference_insert
                 ).length;
@@ -1257,13 +1259,16 @@ export class PaperSplitterService {
                         .map(g => String(g?.exam_series || '').match(/\b(20\d{2})\b/)?.[1])
                         .find(Boolean) || '';
                 const fileName = entry.std[0]?.originalFileName || 'document.pdf';
-                return { entry, hasHandwriting, printedQuestionPages, codeHint, subjHint, yearHint, fileName };
+                return { entry, handwrittenPageCount, hasHandwriting, hwRatio, printedQuestionPages, codeHint, subjHint, yearHint, fileName };
             };
 
             const [infoA, infoB] = orderedEntries.map(inspectPdfEntry);
-            const studentInfo = infoA.hasHandwriting && !infoB.hasHandwriting
+            const isCleanPair = (s: typeof infoA, b: typeof infoA) =>
+                (s.hasHandwriting && !b.hasHandwriting) ||
+                (s.hwRatio >= 0.5 && s.printedQuestionPages === 0 && b.printedQuestionPages >= 3 && b.handwrittenPageCount <= 2 && b.hwRatio <= 0.10);
+            const studentInfo = isCleanPair(infoA, infoB)
                 ? infoA
-                : infoB.hasHandwriting && !infoA.hasHandwriting
+                : isCleanPair(infoB, infoA)
                     ? infoB
                     : null;
             const blankQpInfo = studentInfo === infoA ? infoB : studentInfo === infoB ? infoA : null;
@@ -1297,7 +1302,9 @@ export class PaperSplitterService {
                             lightweightPages: studentInfo.entry.light.map((p, i) => ({ ...p, pageIndex: i })),
                             geometryResults: studentInfo.entry.geo,
                             interceptedSchemeImages: normalizedSchemes.map(s => s.imageData),
-                            deferredSchemePdfFiles
+                            deferredSchemePdfFiles,
+                            deferredExaminerReportPdfFiles,
+                            bucketFiles: params.files
                         }];
                     }
 
@@ -1317,7 +1324,9 @@ export class PaperSplitterService {
                         lightweightPages: mergedLight,
                         geometryResults: mergedGeo,
                         interceptedSchemeImages: normalizedSchemes.map(s => s.imageData),
-                        deferredSchemePdfFiles
+                        deferredSchemePdfFiles,
+                        deferredExaminerReportPdfFiles,
+                        bucketFiles: params.files
                     }];
                 }
             }

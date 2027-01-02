@@ -147,11 +147,11 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
   // =========================================================================
   // 0. Manifest & Real Golden Fixture Sanity
   // =========================================================================
-  describe('0. Golden Folder Manifest Coverage (All 16 Folders)', () => {
-    it('declares all 16 golden folders with unique IDs and valid files when present on disk', () => {
-      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(16);
+  describe('0. Golden Folder Manifest Coverage (All 17 Folders)', () => {
+    it('declares all 17 golden folders with unique IDs and valid files when present on disk', () => {
+      expect(GOLDEN_FOLDER_MANIFEST).toHaveLength(17);
       const ids = new Set(GOLDEN_FOLDER_MANIFEST.map((g) => g.id));
-      expect(ids.size).toBe(16);
+      expect(ids.size).toBe(17);
 
       for (const spec of GOLDEN_FOLDER_MANIFEST) {
         const folderPath = path.join(GOLDEN_ROOT, spec.dir);
@@ -5391,24 +5391,28 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
         overlap: 3,
         sequentialCarryForward: true,
         interleaveImageLabels: true,
+        respectDocumentBoundaries: true,
       });
       expect(resolveMapperBucketConfig({ NODE_ENV: 'test' })).toEqual({
         bucketSize: 10,
         overlap: 2,
         sequentialCarryForward: false,
         interleaveImageLabels: false,
+        respectDocumentBoundaries: false,
       });
       expect(resolveMapperBucketConfig({ NODE_ENV: 'test', FORCE_MAPPER_HOLISTIC_BUCKET: 'true' })).toEqual({
         bucketSize: 32,
         overlap: 3,
         sequentialCarryForward: true,
         interleaveImageLabels: true,
+        respectDocumentBoundaries: true,
       });
       expect(resolveMapperBucketConfig({ NODE_ENV: 'production', MAPPER_BUCKET_SIZE: '24', MAPPER_BUCKET_OVERLAP: '4' })).toEqual({
         bucketSize: 24,
         overlap: 4,
         sequentialCarryForward: true,
         interleaveImageLabels: true,
+        respectDocumentBoundaries: true,
       });
       expect(resolveMapperBucketConfig({ NODE_ENV: 'production', MAPPER_BUCKET_SIZE: '999' }).bucketSize).toBe(64);
       expect(resolveMapperBucketConfig({ NODE_ENV: 'production', MAPPER_BUCKET_SIZE: '3' }).bucketSize).toBe(10);
@@ -5722,6 +5726,445 @@ describe('Golden Regression Matrix (7 Requirements TDD Suite — $0.00 Offline)'
       expect(rescueAccepted[0].pageIndex).toBe(0);
       expect(rescueAccepted[0].linked_ocr_id).toBe('p0_ocr_2');
       expect(rescueAccepted[0].ocr_match_status).toBe('MATCHED');
+    });
+
+    it('Test 14C: narrows Pre-Flight authority, enforces Helium Mapper 7-role & PDF-boundary isolation, straightens reverse-scanned student scripts pre-classification, and reconciles noisy blank QP pages (sub-1798839983725-edwwjh)', async () => {
+      const MapperMod = await import('../services/marking/ClassificationMapper.js');
+      const DupMod = await import('../services/marking/DuplicateQuestionScopeService.js');
+      const RunnerMod = await import('../services/marking/stages/ClassificationAndOcrRunner.js');
+      const SplitRunnerMod = await import('../services/marking/stages/SubjectGateAndSplittingRunner.js');
+
+      // --- Sub-test 1: Narrowed Pre-Flight Guards ---
+      const shouldSkipOcr = (SplitRunnerMod as any).shouldSkipOcrVariantPreprocessing;
+      expect(typeof shouldSkipOcr).toBe('function');
+      // Born-digital PDF non-handwritten page skips OCR variant
+      expect(
+        shouldSkipOcr({
+          hasAnyHandwritingInDoc: true,
+          geo: { has_handwriting: false, is_marking_scheme: false, is_two_page_spread: false },
+          isBornDigitalPdfPage: true,
+        })
+      ).toBe(true);
+      // Camera photo / scanned PDF NEVER skips OCR variant even if flash-lite guesses has_handwriting=false
+      expect(
+        shouldSkipOcr({
+          hasAnyHandwritingInDoc: true,
+          geo: { has_handwriting: false, is_marking_scheme: false, is_two_page_spread: false },
+          isBornDigitalPdfPage: false,
+        })
+      ).toBe(false);
+
+      // computeSubjectGate must NOT lock on uncoded handwritten-only essays (e.g. yphxnk)
+      const uncodedHwGate = SubjectProfilesModule.computeSubjectGate({
+        geometryResults: [
+          { detected_subject: 'BUSINESS', has_printed_questions: false, has_handwriting: true, is_cover_page: false } as any,
+          { detected_subject: 'BUSINESS', has_printed_questions: false, has_handwriting: true, is_cover_page: false } as any,
+        ],
+        resolvedProfileKey: 'UNIVERSAL_BYOMS',
+        paperCodeHint: '',
+      });
+      expect(uncodedHwGate.confident).toBe(false);
+
+      // Printed exam paper STILL locks subject gate
+      const printedExamGate = SubjectProfilesModule.computeSubjectGate({
+        geometryResults: [
+          { detected_subject: 'ECONOMICS', has_printed_questions: true, has_handwriting: false, is_cover_page: false } as any,
+          { detected_subject: 'ECONOMICS', has_printed_questions: true, has_handwriting: true, is_cover_page: false } as any,
+        ],
+        resolvedProfileKey: 'UNIVERSAL_BYOMS',
+        paperCodeHint: '',
+      });
+      expect(printedExamGate.confident).toBe(true);
+
+      // --- Sub-test 2: Helium Mapper 7-role enum & PDF-boundary isolation ---
+      const partitionFn = (MapperMod as any).partitionImagesByDocumentBoundary;
+      expect(typeof partitionFn).toBe('function');
+
+      const looseImages = [0, 1, 2, 3].map((i) => ({
+        pageIndex: i,
+        fileName: `IMG_${7072 + i}.jpg`,
+        _sourceIndex: i,
+        imageData: `data:image/jpeg;base64,loose${i}`,
+      }));
+      const looseSegs = partitionFn(looseImages);
+      expect(looseSegs).toHaveLength(1);
+      expect(looseSegs[0].segmentKey).toBe('loose_images');
+      expect(looseSegs[0].isMultiPagePdf).toBe(false);
+
+      const multiPdfImages = [
+        ...Array.from({ length: 32 }, (_, i) => ({
+          pageIndex: i,
+          fileName: 'June 2020 QP.pdf',
+          _sourceIndex: 0,
+          imageData: `data:image/jpeg;base64,qp${i}`,
+        })),
+        ...Array.from({ length: 17 }, (_, i) => ({
+          pageIndex: 32 + i,
+          fileName: 'Economics paper 1 2020.pdf.pdf',
+          _sourceIndex: 1,
+          imageData: `data:image/jpeg;base64,ss${i}`,
+        })),
+      ];
+      const pdfSegs = partitionFn(multiPdfImages);
+      expect(pdfSegs).toHaveLength(2);
+      expect(pdfSegs[0].startPos).toBe(0);
+      expect(pdfSegs[0].endPos).toBe(31);
+      expect(pdfSegs[0].isMultiPagePdf).toBe(true);
+      expect(pdfSegs[1].startPos).toBe(32);
+      expect(pdfSegs[1].endPos).toBe(48);
+      expect(pdfSegs[1].isMultiPagePdf).toBe(true);
+
+      const prevForceBucket = process.env.FORCE_MAPPER_HOLISTIC_BUCKET;
+      process.env.FORCE_MAPPER_HOLISTIC_BUCKET = 'true';
+      const geminiSpy = jest.spyOn(ModelProvider, 'callGeminiChat');
+      const capturedMapperCalls: Array<{ imgCount: number; userPrompt: string }> = [];
+      try {
+        geminiSpy.mockImplementation(async (_sys, userPrompt, imgs) => {
+          const imgList = Array.isArray(imgs) ? imgs : [];
+          capturedMapperCalls.push({ imgCount: imgList.length, userPrompt: String(userPrompt) });
+          if (imgList.length === 32) {
+            const p = imgList.map((_, i) => {
+              if (i === 0) return { c: 'fp', q: [] };
+              if (i === 7) return { c: 'st', q: [] };
+              if (i === 25) return { c: 'qo', q: ['7', '8'] };
+              return { c: 'qo', q: ['6'] };
+            });
+            return { content: JSON.stringify({ p }), usage: { inputTokens: 1, outputTokens: 1 } } as any;
+          }
+          const p = imgList.map((_, i) => {
+            if (i === 0) return { c: 'ss', q: ['1'] };
+            if (i === 1) return { c: 'qw', q: ['2'] };
+            if (i === 2) return { c: 'qa', q: ['3'] };
+            if (i === 3) return { c: 'm', q: [] };
+            if (i === 4) return { c: 'ms', q: [] };
+            return { c: 'ss', q: ['4'] };
+          });
+          return { content: JSON.stringify({ p }), usage: { inputTokens: 1, outputTokens: 1 } } as any;
+        });
+
+        const mapped = await ClassificationMapper.mapQuestionsToPages(
+          multiPdfImages as any,
+          undefined,
+          'fast',
+          false
+        );
+
+        expect(capturedMapperCalls).toHaveLength(2);
+        expect(capturedMapperCalls[0].imgCount).toBe(32);
+        expect(capturedMapperCalls[1].imgCount).toBe(17);
+        expect(capturedMapperCalls[1].userPrompt).not.toContain('[PREVIOUS CHUNK CONTEXT');
+        expect(capturedMapperCalls[1].userPrompt).not.toContain('Q8');
+
+        expect(mapped[0].category).toBe('frontPage');
+        expect((mapped[0] as any).pageRole).toBe('front_page');
+        expect(mapped[7].category).toBe('metadata');
+        expect((mapped[7] as any).pageRole).toBe('stimulus');
+        expect(mapped[25].category).toBe('questionOnly');
+        expect((mapped[25] as any).pageRole).toBe('blank_qp');
+        expect(mapped[32].category).toBe('questionAnswer');
+        expect((mapped[32] as any).pageRole).toBe('student_script');
+        expect(mapped[33].category).toBe('questionAnswer');
+        expect((mapped[33] as any).pageRole).toBe('qp_with_work');
+        expect(mapped[34].category).toBe('questionAnswer');
+        expect((mapped[34] as any).pageRole).toBeUndefined();
+        expect(mapped[35].category).toBe('metadata');
+        expect((mapped[35] as any).pageRole).toBe('meta');
+        expect(mapped[36].category).toBe('markScheme');
+        expect((mapped[36] as any).pageRole).toBe('mark_scheme');
+      } finally {
+        if (prevForceBucket === undefined) delete process.env.FORCE_MAPPER_HOLISTIC_BUCKET;
+        else process.env.FORCE_MAPPER_HOLISTIC_BUCKET = prevForceBucket;
+        geminiSpy.mockRestore();
+      }
+
+      // applyContinuationInheritance must NEVER cross sourceDocumentKey or inherit blank_qp -> student_script
+      const guardedCont = ClassificationMapper.applyContinuationInheritance([
+        {
+          pageIndex: 31,
+          category: 'questionOnly',
+          pageRole: 'blank_qp',
+          sourceDocumentKey: 'pdf:0',
+          questions: [{ questionNumber: '8' }],
+          flatQuestions: ['8'],
+        } as any,
+        {
+          pageIndex: 32,
+          category: 'questionAnswer',
+          pageRole: 'student_script',
+          sourceDocumentKey: 'pdf:1',
+          questions: [],
+          flatQuestions: [],
+        } as any,
+      ]);
+      expect(guardedCont[1].questions).toHaveLength(0);
+
+      // --- Sub-test 3: Reverse-scanned PDF detection & early reversal hook ---
+      const detectReversedFn = (MapperMod as any).detectReversedDocumentSegment;
+      expect(typeof detectReversedFn).toBe('function');
+
+      const reverse17Maps: any[] = [
+        ['7'], ['7'], ['7'], ['7'],
+        ['6e'], ['6d'], ['6d'], ['6c', '6d'], ['6c'], ['6b'],
+        ['5a', '5b', '5c', '6a'],
+        ['2b', '3a', '3b', '4a', '4b', '4c'],
+        ['1a', '1b', '2'],
+      ].map((flatQuestions, idx) => ({
+        pageIndex: 32 + idx,
+        category: 'questionAnswer',
+        pageRole: 'student_script',
+        questions: flatQuestions.map((q) => ({ questionNumber: q })),
+        flatQuestions,
+      }));
+      const revRes = detectReversedFn(reverse17Maps, { isBornDigital: false });
+      expect(revRes.isReversed).toBe(true);
+      expect(revRes.descendingTransitions).toBeGreaterThanOrEqual(6);
+      expect(revRes.ascendingTransitions).toBe(0);
+
+      // Born-digital PDFs, forward exams, and topic packs must NOT trigger reversal
+      expect(detectReversedFn(reverse17Maps, { isBornDigital: true }).isReversed).toBe(false);
+      const forwardMaps: any[] = ['1', '2', '3', '4', '5', '6', '7', '8'].map((q, i) => ({
+        pageIndex: i,
+        category: 'questionAnswer',
+        questions: [{ questionNumber: q }],
+        flatQuestions: [q],
+      }));
+      expect(detectReversedFn(forwardMaps, { isBornDigital: false }).isReversed).toBe(false);
+      const topicPackMaps: any[] = ['1', '4', '1', '9', '1', '3'].map((q, i) => ({
+        pageIndex: i,
+        category: 'questionOnly',
+        questions: [{ questionNumber: q }],
+        flatQuestions: [q],
+      }));
+      expect(detectReversedFn(topicPackMaps, { isBornDigital: false }).isReversed).toBe(false);
+
+      // Early reversal hook in ClassificationService.classifyMultipleImages
+      const onReverseSpy = jest.fn();
+      const mapperSpy = jest.spyOn(ClassificationMapper, 'mapQuestionsToPages');
+      const clsImages = [
+        ...Array.from({ length: 32 }, (_, i) => ({
+          pageIndex: i,
+          fileName: 'June 2020 QP.pdf',
+          _sourceIndex: 0,
+          imageData: `data:image/jpeg;base64,cls_qp_${i}`,
+        })),
+        ...Array.from({ length: 13 }, (_, i) => ({
+          pageIndex: 32 + i,
+          fileName: 'Economics paper 1 2020.pdf.pdf',
+          _sourceIndex: 1,
+          imageData: `data:image/jpeg;base64,cls_ss_${i}`,
+        })),
+      ];
+      const geminiClsSpy = jest.spyOn(ModelProvider, 'callGeminiChat').mockImplementation(async () => ({
+        content: JSON.stringify({ p: [] }),
+        usage: { inputTokens: 1, outputTokens: 1 },
+      } as any));
+      try {
+        mapperSpy
+          .mockResolvedValueOnce([
+            ...Array.from({ length: 32 }, (_, i) => ({
+              pageIndex: i,
+              category: i === 0 ? 'frontPage' : 'questionOnly',
+              sourceDocumentKey: 'pdf:0',
+              questions: i === 0 ? [] : [{ questionNumber: String((i % 7) + 1) }],
+              flatQuestions: i === 0 ? [] : [String((i % 7) + 1)],
+            })),
+            ...reverse17Maps.map((m) => ({ ...m, sourceDocumentKey: 'pdf:1' })),
+          ] as any)
+          .mockResolvedValueOnce(
+            [...reverse17Maps].reverse().map((m, idx) => ({
+              ...m,
+              pageIndex: 32 + idx,
+              sourceDocumentKey: 'pdf:1',
+            })) as any
+          );
+
+        const isBornDigitalByPageIndex = new Map<number, boolean>();
+        for (let i = 0; i < 32; i++) isBornDigitalByPageIndex.set(i, true);
+        for (let i = 32; i < 45; i++) isBornDigitalByPageIndex.set(i, false);
+
+        await ClassificationService.classifyMultipleImages(
+          clsImages as any,
+          'fast',
+          false,
+          undefined,
+          false,
+          undefined,
+          null,
+          true,
+          undefined,
+          {
+            isBornDigitalByPageIndex,
+            onReversePageSegment: onReverseSpy,
+          } as any
+        );
+
+        expect(onReverseSpy).toHaveBeenCalledTimes(1);
+        expect(onReverseSpy).toHaveBeenCalledWith(32, 44);
+        expect(mapperSpy).toHaveBeenCalledTimes(2);
+        expect(mapperSpy.mock.calls[1][0]).toHaveLength(13);
+      } finally {
+        mapperSpy.mockRestore();
+        geminiClsSpy.mockRestore();
+      }
+
+      // --- Sub-test 4: Role-aware scoping, blank QP reconciliation, and zero-work downgrade ---
+      // Hybrid qp_with_work + student_script stays under Q6 (didScope === false)
+      const hybridScoped = scopeDuplicateMapperPages([
+        {
+          pageIndex: 0,
+          category: 'questionAnswer',
+          pageRole: 'qp_with_work',
+          questions: [{ questionNumber: '6', subQuestions: ['a', 'b'] }],
+          flatQuestions: ['6a', '6b'],
+        } as any,
+        {
+          pageIndex: 1,
+          category: 'questionAnswer',
+          pageRole: 'student_script',
+          questions: [{ questionNumber: '6', subQuestions: ['c', 'd', 'e'] }],
+          flatQuestions: ['6c', '6d', '6e'],
+        } as any,
+      ]);
+      expect(hybridScoped.didScope).toBe(false);
+
+      // Two separate qp_with_work papers repeating Q1..Q3 STILL scope to S2-
+      const trueDupScoped = scopeDuplicateMapperPages([
+        {
+          pageIndex: 0,
+          category: 'questionAnswer',
+          pageRole: 'qp_with_work',
+          questions: [{ questionNumber: '1' }, { questionNumber: '2' }],
+          flatQuestions: ['1', '2'],
+        } as any,
+        {
+          pageIndex: 1,
+          category: 'questionAnswer',
+          pageRole: 'qp_with_work',
+          questions: [{ questionNumber: '1' }, { questionNumber: '2' }],
+          flatQuestions: ['1', '2'],
+        } as any,
+      ]);
+      expect(trueDupScoped.didScope).toBe(true);
+      expect(trueDupScoped.pageMaps[1].questions[0].questionNumber).toBe('S2-1');
+
+      // reconcileBlankReferenceQpPageMaps downgrades 1 noisy Page 10 (1/32 = 3%) on blank digital QP
+      const reconcileFn = (DupMod as any).reconcileBlankReferenceQpPageMaps;
+      expect(typeof reconcileFn).toBe('function');
+
+      const noisyQpAndForwardScript: any[] = [
+        ...Array.from({ length: 32 }, (_, i) => {
+          const qNum =
+            i === 0
+              ? ''
+              : i === 10
+                ? '6'
+                : i < 10
+                  ? String(Math.min(5, Math.max(1, Math.ceil(i / 2))))
+                  : i <= 23
+                    ? '6'
+                    : '7';
+          return {
+            pageIndex: i,
+            sourceDocumentKey: 'pdf:0',
+            category: i === 0 ? 'frontPage' : i === 10 ? 'questionAnswer' : 'questionOnly',
+            questions:
+              i === 0
+                ? []
+                : i === 10
+                  ? [{ questionNumber: '6', subQuestions: ['a', 'b', 'c', 'd', 'e'] }]
+                  : [{ questionNumber: qNum }],
+            flatQuestions:
+              i === 0
+                ? []
+                : i === 10
+                  ? ['6a', '6b', '6c', '6d', '6e']
+                  : [qNum],
+          };
+        }),
+        ...['1', '2', '3', '4', '5', '6', '7'].map((q, i) => ({
+          pageIndex: 32 + i,
+          sourceDocumentKey: 'pdf:1',
+          category: 'questionAnswer',
+          pageRole: 'student_script',
+          questions: q === '6' ? [{ questionNumber: '6', subQuestions: ['a', 'b', 'c', 'd', 'e'] }] : [{ questionNumber: q }],
+          flatQuestions: q === '6' ? ['6a', '6b', '6c', '6d', '6e'] : [q],
+        })),
+      ];
+      const noisyMeta = noisyQpAndForwardScript.map((pm) => ({
+        pageIndex: pm.pageIndex,
+        sourceDocumentKey: pm.sourceDocumentKey,
+        isBornDigital: pm.sourceDocumentKey === 'pdf:0',
+        hasPrintedQuestions: pm.sourceDocumentKey === 'pdf:0' && pm.pageIndex > 0,
+        hasHandwriting: pm.sourceDocumentKey === 'pdf:1' || pm.pageIndex === 10,
+      }));
+      const recRes = reconcileFn(noisyQpAndForwardScript, noisyMeta);
+      expect(recRes.reconciledCount).toBe(1);
+      expect(recRes.downgradedPageIndices).toEqual([10]);
+      expect(noisyQpAndForwardScript[10].category).toBe('questionOnly');
+      expect(noisyQpAndForwardScript[10].pageRole).toBe('blank_qp');
+      expect(scopeDuplicateMapperPages(noisyQpAndForwardScript).didScope).toBe(false);
+
+      // Safety: do NOT downgrade if noisy page contains Q9 not answered in pdf:1
+      const unansweredQ9Maps: any[] = noisyQpAndForwardScript.map((pm) =>
+        pm.pageIndex === 10
+          ? { ...pm, category: 'questionAnswer', pageRole: 'qp_with_work', questions: [{ questionNumber: '9' }], flatQuestions: ['9'] }
+          : { ...pm }
+      );
+      expect(reconcileFn(unansweredQ9Maps, noisyMeta).reconciledCount).toBe(0);
+
+      // downgradeZeroStudentWorkPagesToQuestionOnly
+      const downgradeZeroWorkFn = (RunnerMod as any).downgradeZeroStudentWorkPagesToQuestionOnly;
+      expect(typeof downgradeZeroWorkFn).toBe('function');
+
+      const clsResultsForDowngrade: any[] = [
+        {
+          pageIndex: 10,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '6',
+                text: 'Refer to Figure 1. Explain the likely effect of subsidy changes on rail fares.',
+                studentWorkLines: [],
+                hasStudentDrawing: false,
+              },
+            ],
+          },
+        },
+        {
+          pageIndex: 32,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '1',
+                text: 'Define price elasticity of demand.',
+                studentWorkLines: [{ text: 'PED measures responsiveness of quantity demanded' }],
+                hasStudentDrawing: false,
+              },
+            ],
+          },
+        },
+        {
+          pageIndex: 33,
+          result: {
+            category: 'questionAnswer',
+            questions: [
+              {
+                questionNumber: '2',
+                text: 'Draw a supply and demand diagram.',
+                studentWorkLines: [],
+                hasStudentDrawing: true,
+              },
+            ],
+          },
+        },
+      ];
+      const downgraded = downgradeZeroWorkFn(clsResultsForDowngrade);
+      expect(downgraded).toEqual([10]);
+      expect(clsResultsForDowngrade[0].result.category).toBe('questionOnly');
+      expect(clsResultsForDowngrade[1].result.category).toBe('questionAnswer');
+      expect(clsResultsForDowngrade[2].result.category).toBe('questionAnswer');
     });
   });
 });

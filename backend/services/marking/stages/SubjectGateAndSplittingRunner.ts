@@ -20,6 +20,22 @@ import { refineMarkingPolicyWithIntent } from './PolicyCompiler.js';
 import { emitEarlyExit } from './PipelineExitService.js';
 import { MarkingPromptService } from '../MarkingPromptService.js';
 import { assertNoEarlyMultiCoverPdf, buildDetectedPaperGroupsHelper, buildFreePageLimitExceededMessage, buildOverdraftLimitExceededMessage } from './PipelineQuotaHelpers.js';
+import { resolveArtifactForFile } from './DocumentIngestor.js';
+
+export function shouldSkipOcrVariantPreprocessing(params: {
+    hasAnyHandwritingInDoc: boolean;
+    geo: { has_handwriting?: boolean; is_marking_scheme?: boolean; is_two_page_spread?: boolean } | null | undefined;
+    isBornDigitalPdfPage: boolean;
+}): boolean {
+    return Boolean(
+        params.isBornDigitalPdfPage &&
+        params.hasAnyHandwritingInDoc &&
+        params.geo &&
+        params.geo.has_handwriting === false &&
+        !params.geo.is_marking_scheme &&
+        !params.geo.is_two_page_spread
+    );
+}
 
 export function syncSinglePaperBucketState<TStd, TLight, TGeo>(params: {
     standardizedPages: TStd[];
@@ -1469,13 +1485,14 @@ export async function runSubjectGateAndSplittingStage(ctx: PipelineExecutionCont
     const preprocessedResults = await Promise.all(
         standardizedPages.map((page, idx) => {
             const geo = geometryResults[idx];
-            const skipOcrVariant = Boolean(
-                hasAnyHandwritingInDoc &&
-                geo &&
-                geo.has_handwriting === false &&
-                !geo.is_marking_scheme &&
-                !geo.is_two_page_spread
-            );
+            const fileIdx = Number((page as any)?._sourceIndex ?? (page as any)?._fileIndex ?? 0);
+            const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
+            const isBornDigitalPdfPage = Boolean(art?.isDigitalTextRich || art?.hasDigitalTextLayer);
+            const skipOcrVariant = shouldSkipOcrVariantPreprocessing({
+                hasAnyHandwritingInDoc,
+                geo,
+                isBornDigitalPdfPage
+            });
             if (skipOcrVariant) fastPreprocessCount++;
             return ImageUtils.preProcessWithMetadata(page.imageData, skipOcrVariant ? { skipOcrVariant: true } : undefined);
         })

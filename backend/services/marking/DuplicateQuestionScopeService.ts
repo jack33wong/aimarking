@@ -77,6 +77,124 @@ const isOpeningSubPart = (part?: string): boolean => {
     return clean === 'a' || clean === 'ai' || clean === 'i' || clean === '1';
 };
 
+export interface BlankQpReconcileMeta {
+    pageIndex: number;
+    sourceDocumentKey?: string;
+    isBornDigital?: boolean;
+    hasHandwriting?: boolean;
+    hasPrintedQuestions?: boolean;
+}
+
+/**
+ * Reconciles 1-2 noisy false-positive `questionAnswer` pages on a multi-page blank Reference QP PDF
+ * when a separate handwritten answer PDF covers the questions on those noisy pages.
+ */
+export function reconcileBlankReferenceQpPageMaps(
+    pageMaps: PageMap[],
+    pageMeta?: BlankQpReconcileMeta[]
+): { reconciledCount: number; downgradedPageIndices: number[] } {
+    if (!Array.isArray(pageMaps) || pageMaps.length < 4) {
+        return { reconciledCount: 0, downgradedPageIndices: [] };
+    }
+
+    const metaByPage = new Map<number, BlankQpReconcileMeta>();
+    for (const m of pageMeta || []) {
+        if (m && typeof m.pageIndex === 'number') {
+            metaByPage.set(m.pageIndex, m);
+        }
+    }
+
+    interface DocGroupStat {
+        docKey: string;
+        pages: PageMap[];
+        qaPages: PageMap[];
+        qoCount: number;
+        printedCount: number;
+        hwCount: number;
+        isBornDigital: boolean;
+        qaBaseQs: Set<string>;
+    }
+
+    const groups = new Map<string, DocGroupStat>();
+    for (const pm of pageMaps) {
+        if (!pm) continue;
+        const meta = metaByPage.get(pm.pageIndex);
+        const docKey = pm.sourceDocumentKey || meta?.sourceDocumentKey;
+        if (!docKey) continue;
+        let stat = groups.get(docKey);
+        if (!stat) {
+            stat = {
+                docKey,
+                pages: [],
+                qaPages: [],
+                qoCount: 0,
+                printedCount: 0,
+                hwCount: 0,
+                isBornDigital: false,
+                qaBaseQs: new Set<string>(),
+            };
+            groups.set(docKey, stat);
+        }
+        stat.pages.push(pm);
+        if (pm.category === 'questionAnswer') {
+            stat.qaPages.push(pm);
+            for (const q of pm.questions || []) {
+                const base = getBaseQuestionNumber(q.questionNumber);
+                if (base) stat.qaBaseQs.add(base);
+            }
+        }
+        if (pm.category === 'questionOnly' || pm.pageRole === 'blank_qp') stat.qoCount++;
+        if (meta?.hasPrintedQuestions === true || pm.category === 'questionOnly') stat.printedCount++;
+        if (meta?.hasHandwriting === true) stat.hwCount++;
+        if (meta?.isBornDigital === true) stat.isBornDigital = true;
+    }
+
+    if (groups.size < 2) {
+        return { reconciledCount: 0, downgradedPageIndices: [] };
+    }
+
+    const allGroups = Array.from(groups.values());
+    const downgradedPageIndices: number[] = [];
+
+    for (const docA of allGroups) {
+        const total = docA.pages.length;
+        if (total < 4) continue;
+        if (docA.qoCount < 3 && docA.printedCount < 3) continue;
+        if (docA.qaPages.length < 1 || docA.qaPages.length > 2) continue;
+        if (docA.qaPages.length / total > 0.10) continue;
+        if (!docA.isBornDigital && docA.hwCount / total > 0.10) continue;
+
+        const otherQaBaseQs = new Set<string>();
+        let hasSubstantialOtherAnswerDoc = false;
+        for (const docB of allGroups) {
+            if (docB === docA) continue;
+            if (docB.qaPages.length >= 2) {
+                hasSubstantialOtherAnswerDoc = true;
+                docB.qaBaseQs.forEach(q => otherQaBaseQs.add(q));
+            }
+        }
+        if (!hasSubstantialOtherAnswerDoc || otherQaBaseQs.size === 0) continue;
+
+        for (const noisyPage of docA.qaPages) {
+            const pageBases = Array.from(
+                new Set((noisyPage.questions || []).map(q => getBaseQuestionNumber(q.questionNumber)).filter(Boolean))
+            );
+            if (pageBases.length === 0) continue;
+            const covered = pageBases.filter(b => otherQaBaseQs.has(b)).length;
+            if (covered >= 1 && covered / pageBases.length >= 0.5) {
+                noisyPage.category = 'questionOnly';
+                noisyPage.pageRole = 'blank_qp';
+                downgradedPageIndices.push(noisyPage.pageIndex);
+                console.log(
+                    `🧹 [BLANK-QP-RECONCILE] Downgraded noisy Page ${noisyPage.pageIndex} in "${docA.docKey}" (${docA.qaPages.length}/${total} qa) to questionOnly/blank_qp (${covered}/${pageBases.length} Qs answered in separate script).`
+                );
+            }
+        }
+    }
+
+    return { reconciledCount: downgradedPageIndices.length, downgradedPageIndices };
+}
+
 /**
  * Phase 1 + Phase 2 (QP Side):
  * Deterministically assigns unique scoped question keys (e.g. "S2-4", "P4-2") to PageMap[]
@@ -190,7 +308,12 @@ export function scopeDuplicateMapperPages(
 
     for (const pm of pageMaps) {
         if (!Array.isArray(pm.questions) || pm.questions.length === 0) continue;
-        const catGroup = pm.category === 'questionOnly' ? 'questionOnly' : 'questionAnswer';
+        const catGroup =
+            pm.category === 'questionOnly' || pm.pageRole === 'blank_qp'
+                ? 'questionOnly'
+                : pm.pageRole === 'student_script'
+                    ? 'studentScript'
+                    : 'questionAnswer';
         if (!seenInCurrentSectionByCat.has(catGroup)) {
             seenInCurrentSectionByCat.set(catGroup, new Map());
         }

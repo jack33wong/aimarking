@@ -653,6 +653,7 @@ export function computeSubjectGate(params: {
   const counts = new Map<string, number>();
   const nameCounts = new Map<string, number>();
   let explicitVotes = 0;
+  let explicitlyHandwrittenOnlyVotes = 0;
   for (const g of params.geometryResults || []) {
     if (!g || g.is_marking_scheme) continue;
     // Skip pure blank filler pages (neither printed questions nor handwriting nor cover/insert)
@@ -668,6 +669,9 @@ export function computeSubjectGate(params: {
     const s = String(g.detected_subject || '').trim().toUpperCase();
     if (!s || s === 'NON_ACADEMIC') continue;
     explicitVotes++;
+    if (g.has_printed_questions === false && !g.is_cover_page) {
+      explicitlyHandwrittenOnlyVotes++;
+    }
     counts.set(s, (counts.get(s) || 0) + 1);
     if (g.detected_subject_name) {
       const cleanName = String(g.detected_subject_name).trim();
@@ -675,6 +679,13 @@ export function computeSubjectGate(params: {
     }
   }
   if (explicitVotes === 0) return notConfident('no explicit page subject votes');
+  if (!params.paperCodeHint && explicitlyHandwrittenOnlyVotes === explicitVotes) {
+    return notConfident(
+      'uncoded handwritten-only upload; deferring subject lock to downstream evidence',
+      explicitVotes,
+      0
+    );
+  }
 
   let topSubject = '';
   let topVotes = 0;

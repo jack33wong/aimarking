@@ -1,9 +1,18 @@
 import { ModelProvider } from '../../utils/ModelProvider.js';
 import { getPrompt } from '../../config/prompts.js';
 import UsageTracker from '../../utils/UsageTracker.js';
-import { combineQuestionAndPart } from './MarkingHelpers.js';
+import { combineQuestionAndPart, getQuestionSortValue } from './MarkingHelpers.js';
 import { compactDigitalPdfPageText } from '../../utils/TextNormalizationUtils.js';
 import { resolveModelTier, getModelDisplayName, resolveExecutionPlan } from '../../config/aiModels.js';
+
+export type MapperPageRole =
+    | 'blank_qp'
+    | 'qp_with_work'
+    | 'student_script'
+    | 'stimulus'
+    | 'front_page'
+    | 'meta'
+    | 'mark_scheme';
 
 export interface PageMap {
     pageIndex: number;
@@ -15,6 +24,8 @@ export interface PageMap {
         printedQuestionNumber?: string;
     }>;
     category?: "frontPage" | "questionAnswer" | "questionOnly" | "metadata" | "markScheme";
+    pageRole?: MapperPageRole;
+    sourceDocumentKey?: string;
     flatQuestions?: string[]; // For backward compatibility in Pass 2
     isStandaloneNewAnswer?: boolean; // True when an unnumbered questionAnswer page starts a fresh separate essay/question
     startsNewPaper?: boolean; // True when a compiled PDF starts a brand-new exam paper on this page
@@ -22,11 +33,167 @@ export interface PageMap {
     sourcePaperId?: string;
 }
 
+export interface DocumentSegment<T> {
+    segmentKey: string;
+    isMultiPagePdf: boolean;
+    startPos: number;
+    endPos: number;
+    images: T[];
+}
+
+export function partitionImagesByDocumentBoundary<
+    T extends { fileName?: string; originalFileName?: string; pageIndex: number; sourceIndex?: number; _sourceIndex?: number }
+>(images: T[]): DocumentSegment<T>[] {
+    if (!Array.isArray(images) || images.length === 0) return [];
+
+    const getRawSourceKey = (img: T): string => {
+        const srcIdx = img._sourceIndex ?? img.sourceIndex;
+        if (srcIdx !== undefined && srcIdx !== null && String(srcIdx).trim() !== '') {
+            return String(srcIdx).trim();
+        }
+        return String(img.originalFileName || img.fileName || '').trim();
+    };
+
+    const sourceCounts = new Map<string, number>();
+    for (const img of images) {
+        const key = getRawSourceKey(img);
+        if (key) {
+            sourceCounts.set(key, (sourceCounts.get(key) || 0) + 1);
+        }
+    }
+
+    const segments: DocumentSegment<T>[] = [];
+    for (let i = 0; i < images.length; i++) {
+        const img = images[i];
+        const fileName = String(img.originalFileName || img.fileName || '').trim();
+        const rawKey = getRawSourceKey(img);
+        const count = rawKey ? (sourceCounts.get(rawKey) || 0) : 0;
+        const isPdfName = /\.pdf$/i.test(fileName);
+        const isPdfDoc = isPdfName || count >= 2;
+        const segmentKey = isPdfDoc ? `pdf:${rawKey || 'default'}` : 'loose_images';
+        const isMultiPagePdf = isPdfDoc && (count >= 2 || isPdfName);
+
+        const prev = segments[segments.length - 1];
+        if (prev && prev.segmentKey === segmentKey) {
+            prev.endPos = i;
+            prev.images.push(img);
+            if (isMultiPagePdf) prev.isMultiPagePdf = true;
+        } else {
+            segments.push({
+                segmentKey,
+                isMultiPagePdf,
+                startPos: i,
+                endPos: i,
+                images: [img],
+            });
+        }
+    }
+
+    return segments;
+}
+
+export function detectReversedDocumentSegment(
+    segmentPageMaps: PageMap[],
+    options?: { isBornDigital?: boolean }
+): {
+    isReversed: boolean;
+    descendingTransitions: number;
+    ascendingTransitions: number;
+    distinctSteps: number;
+    firstWeight: number;
+    lastWeight: number;
+} {
+    const empty = {
+        isReversed: false,
+        descendingTransitions: 0,
+        ascendingTransitions: 0,
+        distinctSteps: 0,
+        firstWeight: 0,
+        lastWeight: 0,
+    };
+    if (options?.isBornDigital === true || !Array.isArray(segmentPageMaps) || segmentPageMaps.length < 4) {
+        return empty;
+    }
+
+    const rawWeights: number[] = [];
+    for (const pm of segmentPageMaps) {
+        if (!pm) continue;
+        if (
+            pm.category === 'metadata' ||
+            pm.category === 'frontPage' ||
+            pm.category === 'markScheme' ||
+            pm.pageRole === 'stimulus' ||
+            pm.pageRole === 'meta' ||
+            pm.pageRole === 'front_page' ||
+            pm.pageRole === 'mark_scheme'
+        ) {
+            continue;
+        }
+        const labels: string[] = [];
+        if (Array.isArray(pm.flatQuestions) && pm.flatQuestions.length > 0) {
+            labels.push(...pm.flatQuestions);
+        } else if (Array.isArray(pm.questions) && pm.questions.length > 0) {
+            for (const q of pm.questions) {
+                const qNum = String(q?.questionNumber || '').trim();
+                if (!qNum) continue;
+                if (Array.isArray(q.subQuestions) && q.subQuestions.length > 0) {
+                    for (const sq of q.subQuestions) {
+                        labels.push(combineQuestionAndPart(qNum, String(sq || '').trim()));
+                    }
+                } else {
+                    labels.push(qNum);
+                }
+            }
+        }
+        const weights = labels
+            .map((l) => getQuestionSortValue(l))
+            .filter((w) => Number.isFinite(w) && w < 999999);
+        if (weights.length > 0) {
+            rawWeights.push(Math.min(...weights));
+        }
+    }
+
+    const collapsed: number[] = [];
+    for (const w of rawWeights) {
+        if (collapsed.length === 0 || Math.abs(w - collapsed[collapsed.length - 1]) > 0.0001) {
+            collapsed.push(w);
+        }
+    }
+
+    let descendingTransitions = 0;
+    let ascendingTransitions = 0;
+    for (let i = 1; i < collapsed.length; i++) {
+        if (collapsed[i] < collapsed[i - 1] - 0.0001) {
+            descendingTransitions++;
+        } else if (collapsed[i] > collapsed[i - 1] + 0.0001) {
+            ascendingTransitions++;
+        }
+    }
+
+    const firstWeight = collapsed[0] ?? 0;
+    const lastWeight = collapsed[collapsed.length - 1] ?? 0;
+    const isReversed =
+        collapsed.length >= 4 &&
+        descendingTransitions >= 3 &&
+        descendingTransitions >= 3 * Math.max(1, ascendingTransitions) &&
+        firstWeight > lastWeight + 0.5;
+
+    return {
+        isReversed,
+        descendingTransitions,
+        ascendingTransitions,
+        distinctSteps: collapsed.length,
+        firstWeight,
+        lastWeight,
+    };
+}
+
 export interface MapperBucketConfig {
     bucketSize: number;
     overlap: number;
     sequentialCarryForward: boolean;
     interleaveImageLabels: boolean;
+    respectDocumentBoundaries: boolean;
 }
 
 export function resolveMapperBucketConfig(env: NodeJS.ProcessEnv = process.env): MapperBucketConfig {
@@ -43,6 +210,7 @@ export function resolveMapperBucketConfig(env: NodeJS.ProcessEnv = process.env):
             overlap: 2,
             sequentialCarryForward: false,
             interleaveImageLabels: false,
+            respectDocumentBoundaries: false,
         };
     }
 
@@ -59,6 +227,7 @@ export function resolveMapperBucketConfig(env: NodeJS.ProcessEnv = process.env):
         overlap,
         sequentialCarryForward: true,
         interleaveImageLabels: true,
+        respectDocumentBoundaries: true,
     };
 }
 
@@ -117,7 +286,7 @@ export class ClassificationMapper {
      * @returns Array of page maps
      */
     static async mapQuestionsToPages(
-        images: Array<{ imageData: string; fileName?: string; pageIndex: number }>,
+        images: Array<{ imageData: string; fileName?: string; originalFileName?: string; pageIndex: number; sourceIndex?: number; _sourceIndex?: number }>,
         tracker?: UsageTracker,  // UsageTracker (optional)
         model?: string,  // User-selected model (defaults to gemini-2.5-flash for backward compatibility)
         debug: boolean = false,
@@ -204,16 +373,32 @@ export class ClassificationMapper {
                 }
             }
 
-            const expandMapperCategory = (rawCat: any): PageMap['category'] => {
-                if (rawCat === 'qa') return 'questionAnswer';
-                if (rawCat === 'qo') return 'questionOnly';
-                if (rawCat === 'fp') return 'frontPage';
-                if (rawCat === 'ms' || rawCat === 'markScheme' || rawCat === 'mark_scheme') return 'markScheme';
-                if (rawCat === 'm' || rawCat === 'meta') return 'metadata';
-                if (rawCat === 'questionAnswer' || rawCat === 'questionOnly' || rawCat === 'frontPage' || rawCat === 'metadata' || rawCat === 'markScheme') {
-                    return rawCat;
+            const expandMapperCategoryAndRole = (rawCat: any): { category: PageMap['category']; pageRole?: MapperPageRole } => {
+                if (rawCat === 'qw' || rawCat === 'qp_with_work') {
+                    return { category: 'questionAnswer', pageRole: 'qp_with_work' };
                 }
-                return undefined;
+                if (rawCat === 'ss' || rawCat === 'student_script') {
+                    return { category: 'questionAnswer', pageRole: 'student_script' };
+                }
+                if (rawCat === 'qa' || rawCat === 'questionAnswer') {
+                    return { category: 'questionAnswer', pageRole: undefined };
+                }
+                if (rawCat === 'qo' || rawCat === 'blank_qp' || rawCat === 'questionOnly') {
+                    return { category: 'questionOnly', pageRole: 'blank_qp' };
+                }
+                if (rawCat === 'st' || rawCat === 'stimulus') {
+                    return { category: 'metadata', pageRole: 'stimulus' };
+                }
+                if (rawCat === 'fp' || rawCat === 'front_page' || rawCat === 'frontPage') {
+                    return { category: 'frontPage', pageRole: 'front_page' };
+                }
+                if (rawCat === 'ms' || rawCat === 'markScheme' || rawCat === 'mark_scheme') {
+                    return { category: 'markScheme', pageRole: 'mark_scheme' };
+                }
+                if (rawCat === 'm' || rawCat === 'meta' || rawCat === 'metadata') {
+                    return { category: 'metadata', pageRole: 'meta' };
+                }
+                return { category: undefined, pageRole: undefined };
             };
 
             const pages = Array.isArray(parsed?.p)
@@ -244,7 +429,7 @@ export class ClassificationMapper {
                     : Array.isArray(p.questions)
                         ? p.questions
                         : [];
-                const rawCategory = expandMapperCategory(p.c ?? p.category);
+                const { category: rawCategory, pageRole: rawPageRole } = expandMapperCategoryAndRole(p.c ?? p.category);
                 const structuredQuestions: PageMap['questions'] = [];
                 const flatQuestions: string[] = [];
                 const pagePackQ = typeof (p.pk ?? p.packQuestionNumber) === 'string'
@@ -369,8 +554,8 @@ export class ClassificationMapper {
                     }
                 });
 
-                // If Mapper detected a mark scheme page, drop any leaked question entries so it never routes to student work extraction.
-                if (rawCategory === 'markScheme') {
+                // If Mapper detected a mark scheme or pure stimulus page, drop any leaked question entries so it never routes to student work extraction.
+                if (rawCategory === 'markScheme' || rawPageRole === 'stimulus') {
                     structuredQuestions.length = 0;
                     flatQuestions.length = 0;
                 }
@@ -381,14 +566,24 @@ export class ClassificationMapper {
                 // or mistaken for an exam front cover and sorted before Q1.
                 const normalizedCategory = rawCategory === 'markScheme'
                     ? 'markScheme'
-                    : (flatQuestions.length === 0 && rawCategory === 'questionOnly')
+                    : rawPageRole === 'stimulus'
                         ? 'metadata'
-                        : rawCategory;
+                        : (flatQuestions.length === 0 && rawCategory === 'questionOnly')
+                            ? 'metadata'
+                            : rawCategory;
+                const normalizedPageRole: MapperPageRole | undefined = rawCategory === 'markScheme'
+                    ? 'mark_scheme'
+                    : rawPageRole === 'stimulus'
+                        ? 'stimulus'
+                        : (flatQuestions.length === 0 && rawCategory === 'questionOnly')
+                            ? 'meta'
+                            : rawPageRole;
 
                 const result: PageMap = {
                     pageIndex: img.pageIndex, // ✅ CORRECT: Global Index (e.g., 10)
                     questions: structuredQuestions,
                     category: normalizedCategory,
+                    ...(normalizedPageRole ? { pageRole: normalizedPageRole } : {}),
                     flatQuestions: flatQuestions,
                     ...((isStandaloneFlag || (sawSentinelUnnumbered && flatQuestions.length === 0)) ? { isStandaloneNewAnswer: true } : {}),
                     ...(startsNewPaperFlag ? { startsNewPaper: true } : {}),
@@ -413,42 +608,86 @@ export class ClassificationMapper {
         const processedPageIndices = new Set<number>();
 
         try {
-            const buckets: Array<{ start: number; end: number; images: typeof images }> = [];
-
-            for (let start = 0; start < images.length; start += (BUCKET_SIZE - OVERLAP)) {
-                const end = Math.min(start + BUCKET_SIZE, images.length);
-                const bucket = images.slice(start, end);
-
-                if (bucket.length === 0) break;
-
-                buckets.push({ start, end, images: bucket });
-
-                if (end === images.length) break; // Finished all images
-            }
-
             let allBucketResults: PageMap[][];
-            if (bucketConfig.sequentialCarryForward && buckets.length > 1) {
+            if (bucketConfig.respectDocumentBoundaries) {
+                const segments = partitionImagesByDocumentBoundary(images);
                 allBucketResults = [];
-                for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
-                    const b = buckets[bIdx];
-                    const carryForward = bIdx > 0
-                        ? buildCarryForwardContext(allBucketResults[bIdx - 1], OVERLAP + 2)
-                        : undefined;
-                    console.log(`   📦 [MAPPER-BUCKET] Processing pages ${b.start} to ${b.end - 1} (${bIdx + 1}/${buckets.length}${carryForward ? ', with carry-forward' : ''})...`);
-                    allBucketResults.push(await processAllPages(b.images, !!debug, carryForward));
+                for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+                    const seg = segments[sIdx];
+                    const segBuckets: Array<{ start: number; end: number; images: typeof images }> = [];
+                    for (let start = 0; start < seg.images.length; start += (BUCKET_SIZE - OVERLAP)) {
+                        const end = Math.min(start + BUCKET_SIZE, seg.images.length);
+                        const bucket = seg.images.slice(start, end);
+                        if (bucket.length === 0) break;
+                        segBuckets.push({ start, end, images: bucket });
+                        if (end === seg.images.length) break;
+                    }
+
+                    const segBucketResults: PageMap[][] = [];
+                    if (bucketConfig.sequentialCarryForward && segBuckets.length > 1) {
+                        for (let bIdx = 0; bIdx < segBuckets.length; bIdx++) {
+                            const b = segBuckets[bIdx];
+                            const carryForward = bIdx > 0
+                                ? buildCarryForwardContext(segBucketResults[bIdx - 1], OVERLAP + 2)
+                                : undefined;
+                            console.log(`   📦 [MAPPER-BUCKET] [${seg.segmentKey}] Processing pages ${b.images[0].pageIndex} to ${b.images[b.images.length - 1].pageIndex} (${bIdx + 1}/${segBuckets.length}${carryForward ? ', with carry-forward' : ''})...`);
+                            const mapped = await processAllPages(b.images, !!debug, carryForward);
+                            mapped.forEach(m => { m.sourceDocumentKey = seg.segmentKey; });
+                            segBucketResults.push(mapped);
+                        }
+                    } else {
+                        const mappedList = await Promise.all(
+                            segBuckets.map(async (b) => {
+                                console.log(`   📦 [MAPPER-BUCKET] [${seg.segmentKey}] Queueing pages ${b.images[0].pageIndex} to ${b.images[b.images.length - 1].pageIndex}...`);
+                                const mapped = await processAllPages(b.images, !!debug);
+                                mapped.forEach(m => { m.sourceDocumentKey = seg.segmentKey; });
+                                return mapped;
+                            })
+                        );
+                        segBucketResults.push(...mappedList);
+                    }
+
+                    // Reconcile overlaps strictly within this document segment (never across separate PDFs).
+                    ClassificationMapper.reconcileBucketOverlaps(segBucketResults, markingScopeLabel);
+                    allBucketResults.push(...segBucketResults);
                 }
             } else {
-                allBucketResults = await Promise.all(
-                    buckets.map(b => {
-                        console.log(`   📦 [MAPPER-BUCKET] Queueing pages ${b.start} to ${b.end - 1}...`);
-                        return processAllPages(b.images, !!debug);
-                    })
-                );
-            }
+                const buckets: Array<{ start: number; end: number; images: typeof images }> = [];
 
-            // Reconcile single-label handwriting misreads across bucket overlaps (e.g. Batch 4 read "12e"
-            // on Global[32..33] while Batch 5 read "2e" on Global[32..34]) before union-merging.
-            ClassificationMapper.reconcileBucketOverlaps(allBucketResults, markingScopeLabel);
+                for (let start = 0; start < images.length; start += (BUCKET_SIZE - OVERLAP)) {
+                    const end = Math.min(start + BUCKET_SIZE, images.length);
+                    const bucket = images.slice(start, end);
+
+                    if (bucket.length === 0) break;
+
+                    buckets.push({ start, end, images: bucket });
+
+                    if (end === images.length) break; // Finished all images
+                }
+
+                if (bucketConfig.sequentialCarryForward && buckets.length > 1) {
+                    allBucketResults = [];
+                    for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
+                        const b = buckets[bIdx];
+                        const carryForward = bIdx > 0
+                            ? buildCarryForwardContext(allBucketResults[bIdx - 1], OVERLAP + 2)
+                            : undefined;
+                        console.log(`   📦 [MAPPER-BUCKET] Processing pages ${b.start} to ${b.end - 1} (${bIdx + 1}/${buckets.length}${carryForward ? ', with carry-forward' : ''})...`);
+                        allBucketResults.push(await processAllPages(b.images, !!debug, carryForward));
+                    }
+                } else {
+                    allBucketResults = await Promise.all(
+                        buckets.map(b => {
+                            console.log(`   📦 [MAPPER-BUCKET] Queueing pages ${b.start} to ${b.end - 1}...`);
+                            return processAllPages(b.images, !!debug);
+                        })
+                    );
+                }
+
+                // Reconcile single-label handwriting misreads across bucket overlaps (e.g. Batch 4 read "12e"
+                // on Global[32..33] while Batch 5 read "2e" on Global[32..34]) before union-merging.
+                ClassificationMapper.reconcileBucketOverlaps(allBucketResults, markingScopeLabel);
+            }
 
             // Deterministic category priority for overlapping pages:
             // questionAnswer > questionOnly > metadata > frontPage
@@ -546,6 +785,23 @@ export class ClassificationMapper {
 
                         const mergedPackQ = existing.packQuestionNumber || res.packQuestionNumber;
                         const mergedSourcePaperId = existing.sourcePaperId || res.sourcePaperId;
+                        const mergedSourceDocumentKey = existing.sourceDocumentKey || res.sourceDocumentKey;
+                        const resolveOverlapRole = (
+                            roleA?: MapperPageRole,
+                            roleB?: MapperPageRole
+                        ): MapperPageRole | undefined => {
+                            const rank = (r?: MapperPageRole): number => {
+                                if (r === 'qp_with_work' || r === 'student_script') return 5;
+                                if (r === 'blank_qp') return 4;
+                                if (r === 'stimulus') return 3;
+                                if (r === 'meta') return 2;
+                                if (r === 'front_page') return 1;
+                                if (r === 'mark_scheme') return 6;
+                                return 0;
+                            };
+                            return rank(roleB) > rank(roleA) ? roleB : roleA;
+                        };
+                        const mergedPageRole = resolveOverlapRole(existing.pageRole, res.pageRole);
 
                         results[existingIdx] = {
                             pageIndex: existing.pageIndex,
@@ -557,6 +813,8 @@ export class ClassificationMapper {
                                 res.category,
                                 mergedFlat.length > 0
                             ),
+                            ...(mergedPageRole ? { pageRole: mergedPageRole } : {}),
+                            ...(mergedSourceDocumentKey ? { sourceDocumentKey: mergedSourceDocumentKey } : {}),
                             ...((existing.isStandaloneNewAnswer || res.isStandaloneNewAnswer) && mergedFlat.length === 0
                                 ? { isStandaloneNewAnswer: true }
                                 : {}),
@@ -648,15 +906,20 @@ export class ClassificationMapper {
                 i++;
                 continue;
             }
+            const segKey = sortedResults[i].sourceDocumentKey;
             let end = i;
             while (
                 end + 1 < sortedResults.length &&
                 !sortedResults[end + 1].isStandaloneNewAnswer &&
+                !(segKey && sortedResults[end + 1].sourceDocumentKey && sortedResults[end + 1].sourceDocumentKey !== segKey) &&
                 isPageBareSubPartOnly(sortedResults[end + 1]) === targetPart
             ) {
                 end++;
             }
-            if (end + 1 < sortedResults.length) {
+            const sameDocNext =
+                end + 1 < sortedResults.length &&
+                !(segKey && sortedResults[end + 1].sourceDocumentKey && sortedResults[end + 1].sourceDocumentKey !== segKey);
+            if (sameDocNext) {
                 const matchedBase = findMatchingNumberedBase(sortedResults[end + 1], targetPart);
                 if (matchedBase) {
                     for (let j = i; j <= end; j++) {
@@ -675,6 +938,13 @@ export class ClassificationMapper {
         for (let idx = 1; idx < sortedResults.length; idx++) {
             const curr = sortedResults[idx];
             if (curr.isStandaloneNewAnswer) continue;
+            if (
+                curr.sourceDocumentKey &&
+                sortedResults[idx - 1].sourceDocumentKey &&
+                curr.sourceDocumentKey !== sortedResults[idx - 1].sourceDocumentKey
+            ) {
+                continue;
+            }
             const targetPart = isPageBareSubPartOnly(curr);
             if (!targetPart) continue;
             const prevBase = findLastNumberedBase(sortedResults[idx - 1]);
@@ -702,6 +972,15 @@ export class ClassificationMapper {
         for (let i = 1; i < sortedResults.length; i++) {
             const current = sortedResults[i];
             const prev = sortedResults[i - 1];
+            const crossesDocumentBoundary = Boolean(
+                current.sourceDocumentKey &&
+                prev.sourceDocumentKey &&
+                current.sourceDocumentKey !== prev.sourceDocumentKey
+            );
+            const crossesBlankQpToAnswer =
+                current.category === 'questionAnswer' &&
+                (prev.category === 'questionOnly' || prev.pageRole === 'blank_qp');
+            if (crossesDocumentBoundary || crossesBlankQpToAnswer) continue;
             if (
                 current.category === 'questionAnswer' &&
                 !current.isStandaloneNewAnswer &&

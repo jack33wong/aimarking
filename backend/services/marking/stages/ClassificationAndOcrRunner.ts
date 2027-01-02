@@ -353,6 +353,62 @@ export function findLeakedMarkSchemePagesInOcr(
     return leaked;
 }
 
+/**
+ * Post-classification safety net: downgrades any `questionAnswer` page that has printed question text
+ * (>= 10 chars) and ZERO student work lines and ZERO student drawings back to `questionOnly`, so a
+ * single noisy Pre-Flight/Mapper flag on a blank Reference QP PDF cannot defeat SEPARATE-ANSWER DEMUX.
+ */
+export function downgradeZeroStudentWorkPagesToQuestionOnly(
+    allClassificationResults: Array<{ pageIndex: number; result?: any }>
+): number[] {
+    const nodeHasStudentWork = (node: any): boolean => {
+        if (!node || typeof node !== 'object') return false;
+        if (node.hasStudentDrawing === true) return true;
+        if (Array.isArray(node.studentDrawingPages) && node.studentDrawingPages.length > 0) return true;
+        if (Array.isArray(node.studentWorkLines)) {
+            const hasLine = node.studentWorkLines.some((l: any) => {
+                const txt = typeof l === 'string' ? l : (l?.text || '');
+                return String(txt || '').trim().length > 0;
+            });
+            if (hasLine) return true;
+        }
+        if (typeof node.studentWork === 'string') {
+            const sw = node.studentWork.trim();
+            if (sw.length > 0 && sw.toLowerCase() !== 'null') return true;
+        }
+        if (Array.isArray(node.subQuestions) && node.subQuestions.some(nodeHasStudentWork)) {
+            return true;
+        }
+        return false;
+    };
+
+    const nodeHasPrintedText = (node: any): boolean => {
+        if (!node || typeof node !== 'object') return false;
+        const txt = String(node.text || node.questionText || '').trim();
+        if (txt.length >= 10 && txt.toLowerCase() !== 'null') return true;
+        if (Array.isArray(node.subQuestions) && node.subQuestions.some(nodeHasPrintedText)) {
+            return true;
+        }
+        return false;
+    };
+
+    const downgraded: number[] = [];
+    for (const item of allClassificationResults || []) {
+        if (item?.result?.category !== 'questionAnswer') continue;
+        if (item.result.classificationFailed === true) continue;
+        const qs = Array.isArray(item.result.questions) ? item.result.questions : [];
+        if (qs.length === 0) continue;
+        if (!qs.some(nodeHasStudentWork) && qs.some(nodeHasPrintedText)) {
+            item.result.category = 'questionOnly';
+            downgraded.push(item.pageIndex);
+            console.log(
+                `🧹 [ZERO-WORK-DOWNGRADE] Page ${item.pageIndex} classified as questionAnswer had 0 student work lines and 0 drawings — downgrading to 'questionOnly'.`
+            );
+        }
+    }
+    return downgraded;
+}
+
 export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext): Promise<StageRunnerOutcome> {
     let {
         req, files, submissionId, options, progressCallback, usageTracker, startTime, stepTimings, totalLLMTokens, actualModel, questionOnlyResult, logStep,
@@ -525,6 +581,43 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
         return isDigitalPdfForAutoCatalog(art);
     });
+    const isBornDigitalByPageIndex = new Map<number, boolean>();
+    for (let i = 0; i < standardizedPages.length; i++) {
+        const p: any = standardizedPages[i];
+        const fileIdx = Number(p?._sourceIndex ?? p?._fileIndex ?? 0);
+        const art = resolveArtifactForFile(files[fileIdx], ctx) || ctx.intakePdfArtifacts?.get(fileIdx);
+        isBornDigitalByPageIndex.set(i, Boolean(art?.isDigitalTextRich || art?.hasDigitalTextLayer));
+    }
+    const onReversePageSegment = (startPos: number, endPos: number) => {
+        if (startPos < 0 || endPos <= startPos || endPos >= standardizedPages.length) return;
+        const reverseSubRange = <T,>(arr: T[]) => {
+            if (!Array.isArray(arr) || endPos >= arr.length) return;
+            const rev = arr.slice(startPos, endPos + 1).reverse();
+            for (let k = 0; k < rev.length; k++) {
+                arr[startPos + k] = rev[k];
+            }
+        };
+        reverseSubRange(standardizedPages);
+        reverseSubRange(lightweightPages);
+        reverseSubRange(geometryResults);
+        for (let idx = startPos; idx <= endPos; idx++) {
+            if (standardizedPages[idx]) standardizedPages[idx] = { ...standardizedPages[idx], pageIndex: idx };
+            if (lightweightPages[idx]) lightweightPages[idx] = { ...lightweightPages[idx], pageIndex: idx };
+        }
+        if (pageDimensionsMap instanceof Map) {
+            const snapshot = new Map<number, any>();
+            for (let idx = startPos; idx <= endPos; idx++) {
+                if (pageDimensionsMap.has(idx)) snapshot.set(idx, pageDimensionsMap.get(idx));
+            }
+            for (let idx = startPos; idx <= endPos; idx++) {
+                pageDimensionsMap.delete(idx);
+            }
+            snapshot.forEach((val, oldIdx) => {
+                const newIdx = startPos + (endPos - oldIdx);
+                pageDimensionsMap!.set(newIdx, val);
+            });
+        }
+    };
     let allClassificationResults = await ClassificationService.classifyMultipleImages(
         lightweightPages,
         actualModel as ModelType,  // Cast to ModelType
@@ -541,7 +634,9 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
             geoPaperCodeHint,
             customText: options.customText,
             hasUploadedMarkScheme: hasUploadedMarkSchemeForCls,
-            isDigitalQp: isDigitalQpForCls
+            isDigitalQp: isDigitalQpForCls,
+            isBornDigitalByPageIndex,
+            onReversePageSegment
         }
     );
 
@@ -581,6 +676,10 @@ export async function runClassificationAndOcrStage(ctx: PipelineExecutionContext
         pagesEjected = true;
         hasUploadedMarkingScheme = true;
     }
+
+    // Downgrade phantom `questionAnswer` pages with printed question text and 0 student work/drawings
+    // back to `questionOnly` before computing `answeredBaseQuestions` and running SEPARATE-ANSWER DEMUX.
+    downgradeZeroStudentWorkPagesToQuestionOnly(allClassificationResults);
 
     // Refine subjectProfile using extracted classification question text BEFORE Stage 3 OCR runs
     if (subjectProfile.key === 'MATHS') {

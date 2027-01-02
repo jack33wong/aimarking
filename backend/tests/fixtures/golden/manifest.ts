@@ -37,7 +37,7 @@ export interface GoldenFolderSpec {
 }
 
 /**
- * Canonical manifest for all 16 golden regression fixture folders under
+ * Canonical manifest for all 17 golden regression fixture folders under
  * `backend/tests/fixtures/golden/`. Binary PDFs/images may be gitignored in
  * minimal CI clones; tests check `fs.existsSync(...)` before reading media.
  */
@@ -393,6 +393,30 @@ export const GOLDEN_FOLDER_MANIFEST: GoldenFolderSpec[] = [
       'Omitted compulsory Q13 (6m) and Q14 (6m) are synthesized at $0.00 so full paper totals 26/80 (zero BUDGET_MISMATCH) while Page 0 circle remains 14/21',
       'User-uploaded digital MS PDF parsed via selective diagram rasterization (4/18 pages) and locked with resolvedMarkingSource.type === user_uploaded',
       'Loose handwritten script anchoring prevents 6ηπvr from stealing [QT Q6] and prevents HEADER-DETACH from severing handwritten answers',
+    ],
+  },
+  {
+    id: 'edexcel-9ec0-econ-reverse-separate-pdf',
+    dir: 'edexcel-9ec0-econ-reverse-separate-pdf',
+    files: [
+      { diskName: 'pdf-1798840027107-9gs42gunn.pdf', originalName: 'Economics paper 1 2020.pdf.pdf', mimetype: 'application/pdf', roleHint: 'student_paper' },
+      { diskName: 'pdf-1798840027129-kvym1woa4.pdf', originalName: 'June 2020 MS - Paper 1 Edexcel (A) Economics A-level.pdf', mimetype: 'application/pdf', roleHint: 'mark_scheme' },
+      { diskName: 'pdf-1798840027131-yxwtk8xzd.pdf', originalName: 'June 2020 QP - Paper 1 Edexcel (A) Economics A-level.pdf', mimetype: 'application/pdf', roleHint: 'question_paper' },
+    ],
+    subject: 'Economics',
+    board: 'Pearson Edexcel',
+    paperCode: '9EC0/01',
+    examSeries: 'October 2020',
+    expectedSchemeSource: 'user_uploaded',
+    expectedFullPaperTotalMarks: 100,
+    pageOrderingMode: 'straighten_loose_images',
+    autoCatalogPolicy: 'eligible',
+    expectedQuestions: ['1', '2', '3', '4', '5', '6', '7'],
+    keyInvariants: [
+      'Document-boundary-isolated Helium Mapper keeps 32p born-digital blank QP PDF separate from 17p scanned handwritten answer PDF (zero cross-PDF carry-forward leak)',
+      'Early reverse-scan recovery detects Page 17 -> Page 1 handwritten PDF, reverses before scoping/classification, and re-maps forward so Q6e & Q7 essays align cleanly',
+      'Noisy false-positive questionAnswer Page 10 on blank Reference QP is reconciled and zero-work downgraded so SEPARATE-ANSWER DEMUX ejects blank QP with zero S2-/S3-/S4- duplicates',
+      'Section C optional choice (Q7 attempted, Q8 unattempted) keeps full paper total at 100 marks',
     ],
   },
 ];

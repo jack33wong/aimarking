@@ -35,6 +35,10 @@ export interface DbSkipContext {
   hasUploadedMarkScheme?: boolean;
   /** True when any student/QP page comes from a born-digital PDF eligible for Auto-Catalog; false for scanned/photographed QPs */
   isDigitalQp?: boolean;
+  /** Optional map of pageIndex -> true if page originates from a born-digital PDF (prevents reversing digital PDFs) */
+  isBornDigitalByPageIndex?: Map<number, boolean>;
+  /** Optional callback to atomically reverse a scanned multi-page PDF segment [startPos..endPos] across all pipeline arrays */
+  onReversePageSegment?: (startPos: number, endPos: number) => void;
   /** Optional injection for deterministic offline unit tests */
   allDbPapers?: any[];
 }
